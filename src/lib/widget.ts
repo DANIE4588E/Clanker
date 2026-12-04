@@ -122,6 +122,8 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 textarea{min-height:76px;resize:vertical}
 input::placeholder,textarea::placeholder{color:var(--text-3)}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--accent)}
+input[type=radio]{-webkit-appearance:none;appearance:none;border:1.5px solid var(--text-3);border-radius:50%;background:transparent}
+input[type=radio]:checked{border-color:var(--text);background:radial-gradient(circle,var(--bg) 0 3px,var(--text) 3.5px)}
 input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;border:0;padding:0;height:40px;touch-action:none}
 input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:var(--surface-3)}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
@@ -133,6 +135,33 @@ label{display:flex;align-items:center;gap:10px}
 .chip{display:inline-block;padding:4px 11px;border-radius:999px;background:var(--surface-2);font-size:13px;font-weight:550}
 .good{color:var(--green)}
 .bad{color:var(--red)}
+.between{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.label{font-size:13px;color:var(--text-2)}
+.big{font-size:26px;font-weight:700;line-height:1.15}
+.huge{font-size:44px;font-weight:700;line-height:1.05;letter-spacing:-.5px}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:650;background:var(--surface-3);color:var(--text-2);white-space:nowrap}
+.badge.blue{background:var(--blue-bg);color:var(--blue)}.badge.green{background:var(--green-bg);color:var(--green)}
+.badge.amber{background:var(--amber-bg);color:var(--amber)}.badge.red{background:var(--red-bg);color:var(--red)}
+.badge.purple{background:var(--purple-bg);color:var(--purple)}
+.panel{background:var(--surface-2);border-radius:12px;padding:12px 14px;margin:10px 0}
+.stat{background:var(--surface-2);border-radius:12px;padding:12px 14px}
+.progress{height:8px;border-radius:4px;background:var(--surface-3);overflow:hidden;margin:8px 0}
+.progress>i{display:block;height:100%;width:0;border-radius:inherit;background:var(--c,var(--green));transition:width .3s}
+.pills{display:grid;grid-template-columns:repeat(auto-fill,minmax(62px,1fr));gap:6px;margin:10px 0}
+.pill{min-height:34px;padding:6px 8px;font-size:13px;background:transparent;border:1px solid var(--surface-3);color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill.on{background:var(--surface-3);color:var(--text)}
+.pill.done{border-color:var(--green);color:var(--green)}
+.pill.warn{border-color:var(--amber);color:var(--amber)}
+.pill.bad{border-color:var(--red);color:var(--red)}
+.pill.done.on,.pill.warn.on,.pill.bad.on{background:var(--surface-3)}
+label.option{padding:9px 10px;margin:2px -10px;border-radius:12px;cursor:pointer;min-height:44px}
+label.option.right{background:var(--green-bg)}
+label.option.wrong{background:var(--red-bg)}
+.ring{position:relative;flex:none;width:96px;height:96px;display:grid;place-items:center;font-size:18px;font-weight:700}
+.ring::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(var(--c,var(--green)) calc(var(--p,0)*1%),var(--surface-3) 0);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 9px),#000 calc(100% - 8px));mask:radial-gradient(farthest-side,transparent calc(100% - 9px),#000 calc(100% - 8px))}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(56px,1fr));gap:6px;margin:10px 0}
+.tile{background:var(--surface-2);border-radius:10px;padding:8px 4px;text-align:center;font-size:13px;line-height:1.35}
+button.block{display:block;width:100%;margin:8px 0}
 .katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0}
 `;
 
@@ -344,10 +373,14 @@ export function widgetTitle(source: string) {
 export const WIDGET_GUIDE = [
   "- Widgets: a ```widget block holds an HTML fragment (markup, <style> and <script>) that runs live in your reply as an interactive card. Reach for one whenever seeing or doing beats reading and the fixed blocks can't show it: explorable explanations (a slider that moves a threshold or redraws a curve), custom diagrams and illustrations in inline SVG (architectures, layered stacks, before/after, how data is laid out), worked examples revealed step by step, calculators, comparisons, progress checklists, answer sheets, quizzes in any format, simulations and small games. Build it with care, like a polished app card:",
   "  - Mobile first: it's as wide as the reply column on a phone (about 360px). Stack rather than set things side by side unless they're small; no fixed widths over 340px, no vh units, position:fixed or page background. The card grows to fit its content.",
-  '  - Themed for light and dark mode: use the CSS variables --text, --text-2, --text-3 (dimmer text), --surface, --surface-2, --surface-3, --border, --accent and the colours --blue, --green, --amber, --red, --purple, --teal, --pink, each with a soft tint for fills (--blue-bg, --green-bg, …). Never hard-code white or black. Buttons, inputs, textareas, selects, sliders, checkboxes, tables and code are already styled (button.primary is the main action), and there are helpers: .card (a rounded panel), .row, .stack, .grid, .chip, .muted, .good, .bad. In SVG give the <svg> a viewBox and colour shapes with style="fill:var(--blue-bg);stroke:var(--blue)".',
+  '  - Themed for light and dark mode: use the CSS variables --text, --text-2, --text-3 (dimmer text), --surface, --surface-2, --surface-3, --border, --accent and the colours --blue, --green, --amber, --red, --purple, --teal, --pink, each with a soft tint for fills (--blue-bg, --green-bg, …). Never hard-code white or black. Buttons, inputs, textareas, selects, sliders, checkboxes, tables and code are already styled (button.primary is the main action), and there are helpers: .card (a rounded panel), .row, .stack, .grid, .chip, .muted, .good, .bad, .between (space-between row), .label (small dim caption), .big and .huge (headline numbers), .badge (+ .blue .green .amber .red .purple), .panel and .stat (tinted boxes), .progress with an <i> inside whose width is the fill (style="--c:var(--amber)" recolours it), .pills of button.pill (.on current, .done green, .warn amber, .bad red), label.option (a tappable row holding a radio or checkbox and its text; add .right or .wrong after marking), .ring (a score ring: style="--p:84.5;--c:var(--green)" with the text inside it), .tiles of .tile (small result boxes) and button.block (full width). In SVG give the <svg> a viewBox and colour shapes with style="fill:var(--blue-bg);stroke:var(--blue)".',
   "  - Touch: use <input type=\"range\"> for sliders. For anything else dragged by finger (a point on an SVG plot, a draggable card), use pointer events and give the element style=\"touch-action:none\", so the drag stays in the widget instead of scrolling the chat. Keep tap targets at least 36px.",
-  "  - Math: TeX between \\( \\) or $$ $$ is typeset with KaTeX; after adding math to the page from script, call clanker.renderMath(element).",
+  "  - Math: TeX between \\( \\) or $$ $$ is typeset with KaTeX; after adding math to the page from script, call clanker.renderMath(element). Inside JavaScript strings, double every backslash (\"\\\\(\\\\hat y = 30 + 5x\\\\)\"), or the TeX loses them.",
   '  - Libraries (Chart.js, D3 and so on) load only from cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com or esm.sh, and every other network request is blocked, so put the data in the widget. Plain SVG and JavaScript are often enough.',
   "  - window.clanker connects it to the chat: clanker.send(text) sends text to you as the user's next message when they tap a button (\"Submit for marking\" sending their answers with the questions, \"Explain this step\"), so you can mark or continue; clanker.save(value) keeps JSON state that comes back as clanker.state when the card reloads (it reloads whenever it scrolls away), so save progress such as ticked items, answers and settings and restore it on load; clanker.copy(text) copies; clanker.haptic('light' | 'success' | 'error') taps the phone; clanker.dark says whether dark mode is on.",
-  "  - No alert(), prompt() or submitting forms; links open in the browser. Don't repeat the widget's content in your text: a sentence before it is enough. For a plain chart or a standard quiz, the ```chart and ```quiz blocks are simpler.",
+  "  - No alert(), prompt() or submitting forms; links open in the browser. Don't repeat the widget's content in your text: a sentence before it is enough. For a plain chart, the ```chart block is simpler.",
+  '- Quizzes, tests and mock exams are always widgets, designed for the request: there is no fixed format. Choose the shape that suits the request: a short practice quiz that marks each answer the moment it is chosen and explains it (.option.right / .wrong, the explanation revealed underneath), a one-question-at-a-time drill, a paged exam paper with sections, marks per question, structured parts (a), (b)… with a shared stem or data in a .panel, calculations with workings, code to trace, or whatever else the subject and the user ask for. Keep the questions in a JS array and render from it rather than writing markup for each, save the answers and the current page with clanker.save on every change, and restore them from clanker.state.',
+  '  - For a paper or anything longer than a handful of questions, build it like an exam app inside one .card: a header with the progress (answered/total as .big, the percentage, a .progress bar); .pills to jump between pages or sections, with answered ones .done and the current one .on; the current page\'s questions under a section title with its marks as a .badge (radio label.option rows for choices, a textarea with a placeholder like "Enter your answer and workings here…" for written parts, [n marks] beside each part); a footer .between with Previous, "N of M" and Next (button.primary). Finish on a Review page: answered counts per section in .stat boxes, an "N unanswered" .badge.amber, a .pills grid of every question and part (answered .done) that jumps back to it, then button.primary.block "Submit for marking" and button.block "Copy my answers". A paper for marking shows no answers or explanations before it is submitted; you may keep a marking key for yourself in a JS comment.',
+  '  - Submit sends you one message: a line asking you to mark the paper (its title, the total marks, partial marks for structured answers, model solutions and topics to revise), then every answer keyed by question number ("A1: C", "B4a: …"), with "(no answer)" for blanks. Don\'t repeat the questions: they\'re in your widget. It must stay under 16,000 characters.',
+  '- When the user sends answers to mark, mark them strictly and fairly, with partial credit where earned. Open your reply with a results widget: the score as .huge "x / total" beside a .ring of the percentage, a verdict .badge, one row per section or question with its marks and a .progress coloured by score (green from 80%, amber from 50%, red below), and for multiple-choice a .tiles grid of each answer with ✓ or ✗. Then, in markdown, go through every lost mark: the user\'s answer, the correct answer or a model solution, and why, with a table of marks per part for structured questions. End with the topics to revise and how.',
 ].join('\n');

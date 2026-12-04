@@ -651,7 +651,7 @@ export const PLUGINS: PluginDef[] = [
     title: 'Study',
     summary: 'Tutoring, quizzes, flashcards and diagrams',
     description:
-      'Study lets Clanker make interactive quizzes, flashcards and slides, and draw flowcharts, diagrams, electrical circuits and logic-gate diagrams right in the chat, in any conversation. Turn on study mode with /study when you want a tutor: it guides you to answers instead of handing them over, teaches step by step, tests you one question at a time, helps you find your own mistakes and adapts to how you are doing. Built in, no account needed.',
+      'Study lets Clanker make interactive quizzes and mock exams it marks for you, flashcards and slides, and draw flowcharts, diagrams, electrical circuits and logic-gate diagrams right in the chat, in any conversation. Turn on study mode with /study when you want a tutor: it guides you to answers instead of handing them over, teaches step by step, tests you one question at a time, helps you find your own mistakes and adapts to how you are doing. Built in, no account needed.',
     category: 'learning',
     popular: 0.5,
     isNew: true,
@@ -668,7 +668,7 @@ export const PLUGINS: PluginDef[] = [
     tools: [],
     features: [
       { title: 'Study mode', detail: '/study: guided answers, step-by-step teaching, adapts to you' },
-      { title: 'Quizzes', detail: 'Multiple-choice and open-ended questions with hints and grading' },
+      { title: 'Quizzes and mock exams', detail: 'Built for each request: sections, progress, review and marking' },
       { title: 'Flashcards', detail: 'Flip, shuffle and sort into known and still learning' },
       { title: 'Slides', detail: 'Lesson decks right in the chat, or as PowerPoint files' },
       { title: 'Diagrams', detail: 'Flowcharts, sequence, state, class, mind maps and timelines' },

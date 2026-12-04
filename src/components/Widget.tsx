@@ -18,7 +18,8 @@ import { hashKey, useStudyReply } from './study/shared';
 // Tall enough for a long quiz or answer sheet; past this the page is clipped.
 const MAX_HEIGHT = 5000;
 const MIN_HEIGHT = 24;
-const MAX_SEND = 8000;
+// Room for a whole exam paper's written answers.
+const MAX_SEND = 16000;
 /** How long after a touch the widget may send, copy or open a link for the user. */
 const GESTURE_MS = 4000;
 const SEND_GAP_MS = 1500;
