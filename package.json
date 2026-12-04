@@ -64,6 +64,7 @@
     "test:mentions": "node --test scripts/test-mentions.mjs",
     "test:planning": "node --test scripts/test-planning.mjs",
     "test:storage": "node --test scripts/test-storage.mjs",
+    "test:tools": "node --test scripts/test-deferred-tools.mjs",
     "test:plugins": "node --test scripts/test-google-plugin.mjs scripts/test-plugin-catalog.mjs scripts/test-plugin-auth.mjs scripts/test-plugin-mcp.mjs",
     "build:apk": "node scripts/build-apk.mjs"
   },

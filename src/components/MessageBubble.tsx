@@ -326,7 +326,7 @@ function CurrentStep({ seg, onPress }: { seg: Segment | null; onPress: () => voi
   let text = 'Thinking…';
   let running = false;
   if (seg?.kind === 'tool') {
-    icon = toolIcon(seg.part.name);
+    icon = toolIcon(seg.part.name, seg.part.input);
     text = describeCall(seg.part.name, seg.part.input);
     running = seg.part.status === 'writing' || seg.part.status === 'running';
   } else if (seg) {

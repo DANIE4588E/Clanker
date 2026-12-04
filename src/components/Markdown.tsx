@@ -66,6 +66,8 @@ const STUDY_BLOCKS = new Map<string, { load: () => StudyBlock; pending: string }
 ]);
 
 const loadDiagram = () => (require('./study/Diagram') as typeof import('./study/Diagram')).Diagram;
+const loadWidget = () => require('./Widget') as typeof import('./Widget');
+const loadWidgetTitle = () => (require('@/lib/widget') as typeof import('@/lib/widget')).widgetTitle;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 /** Image destinations that this Markdown will render, including images in cards. */
@@ -180,6 +182,19 @@ class ChatRenderer extends Renderer {
         );
       }
       if (this.live) return <Pending key={this.getKey()} label={block.pending} />;
+    } else if (lang === 'widget') {
+      // A widget's page runs as a whole, so it waits for its block to close.
+      if (this.live) {
+        const title = loadWidgetTitle()(text);
+        return <Pending key={this.getKey()} label={title ? `Building “${title}”…` : 'Building widget…'} />;
+      }
+      if (!text.trim()) return null;
+      const { Widget } = loadWidget();
+      return (
+        <View key={this.getKey()} nativeID={SKIP_SELECTION}>
+          <Widget source={text} />
+        </View>
+      );
     } else if (lang === 'mermaid') {
       // Mermaid can't be checked until it's drawn, so it waits for the block to close.
       if (this.live) return <Pending key={this.getKey()} label="Drawing diagram…" />;

@@ -155,7 +155,7 @@ export const useSettings = create<SettingsState>()(
       showArchived: false,
       titleGeneration: true,
       suggestions: true,
-      textSelection: false,
+      textSelection: true,
       titleModel: null,
       suggestionModel: null,
       memoryModel: null,
@@ -237,7 +237,7 @@ export const useSettings = create<SettingsState>()(
     {
       name: 'settings',
       storage: jsonFileStorage,
-      version: 3,
+      version: 4,
       // Endpoint headers are kept in the keychain (lib/secrets), and left out here once they're there.
       partialize: (s) => ({ ...s, endpoints: s.endpoints.map(persistedEndpoint) }),
       migrate: (persisted, version) => {
@@ -274,6 +274,8 @@ export const useSettings = create<SettingsState>()(
             }
           }
         }
+        // v3 had text selection off by default; it's on by default now.
+        if (version < 4) state.textSelection = true;
         return state;
       },
     }

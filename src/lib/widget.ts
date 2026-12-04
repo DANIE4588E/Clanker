@@ -1,0 +1,353 @@
+/**
+ * The page a ```widget block draws in: the model's HTML, CSS and JavaScript inside a document with
+ * the app's colours and base styles, a small `clanker` API for talking to the chat, and a content
+ * security policy that keeps it to a few script CDNs.
+ */
+
+/** The page's origin. Not a real site: it only gives the page a secure origin of its own. */
+export const WIDGET_BASE_URL = 'https://widget.clanker.local/';
+
+/** Libraries can load from these. Requests anywhere else (fetch, XHR, scripts) are refused. */
+const CDNS = ['https://cdn.jsdelivr.net', 'https://cdnjs.cloudflare.com', 'https://unpkg.com', 'https://esm.sh'];
+
+// Images and media may come from any https URL, as markdown images in the reply already can.
+const CSP = [
+  "default-src 'none'",
+  `script-src 'unsafe-inline' 'unsafe-eval' blob: ${CDNS.join(' ')}`,
+  `style-src 'unsafe-inline' ${CDNS.join(' ')} https://fonts.googleapis.com`,
+  `font-src data: ${CDNS.join(' ')} https://fonts.gstatic.com`,
+  'img-src data: blob: https:',
+  'media-src data: blob: https:',
+  `connect-src ${CDNS.join(' ')}`,
+  'worker-src blob:',
+  "form-action 'none'",
+  "base-uri 'none'",
+].join('; ');
+
+const KATEX = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist';
+
+/** TeX delimiters that make the page load KaTeX: $$…$$, \[…\] and \(…\). */
+const HAS_MATH = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/;
+
+type Palette = Record<string, string>;
+
+const DARK: Palette = {
+  bg: '#000000',
+  surface: '#171717',
+  'surface-2': '#242424',
+  'surface-3': '#333333',
+  border: '#333333',
+  text: '#ECECEC',
+  'text-2': '#B4B4B4',
+  'text-3': '#8E8E8E',
+  accent: '#3C6CF0',
+  'accent-text': '#93B1FF',
+  link: '#7AB7FF',
+  blue: '#60A5FA',
+  'blue-bg': 'rgba(96,165,250,0.15)',
+  green: '#4ADE80',
+  'green-bg': 'rgba(74,222,128,0.14)',
+  amber: '#FBBF24',
+  'amber-bg': 'rgba(251,191,36,0.15)',
+  red: '#F87171',
+  'red-bg': 'rgba(248,113,113,0.15)',
+  purple: '#C084FC',
+  'purple-bg': 'rgba(192,132,252,0.15)',
+  teal: '#2DD4BF',
+  'teal-bg': 'rgba(45,212,191,0.14)',
+  pink: '#F472B6',
+  'pink-bg': 'rgba(244,114,182,0.15)',
+};
+
+const LIGHT: Palette = {
+  bg: '#FFFFFF',
+  surface: '#F7F7F7',
+  'surface-2': '#EEEEEE',
+  'surface-3': '#E0E0E0',
+  border: '#E5E5E5',
+  text: '#0D0D0D',
+  'text-2': '#5D5D5D',
+  'text-3': '#8F8F8F',
+  accent: '#3C6CF0',
+  'accent-text': '#3C6CF0',
+  link: '#2964AA',
+  blue: '#2563EB',
+  'blue-bg': '#EAF1FF',
+  green: '#15803D',
+  'green-bg': '#E7F6EC',
+  amber: '#B45309',
+  'amber-bg': '#FFF3DC',
+  red: '#DC2626',
+  'red-bg': '#FDECEC',
+  purple: '#7C3AED',
+  'purple-bg': '#F2ECFF',
+  teal: '#0F766E',
+  'teal-bg': '#E2F6F3',
+  pink: '#DB2777',
+  'pink-bg': '#FCE8F3',
+};
+
+const BASE_CSS = `
+*{box-sizing:border-box}
+html{height:auto;-webkit-text-size-adjust:100%}
+html,body{margin:0;padding:0;background:transparent;color:var(--text);font:15px/1.5 -apple-system,system-ui,Roboto,"Segoe UI",sans-serif;-webkit-tap-highlight-color:transparent;overflow-wrap:break-word}
+#root{display:flow-root;padding:1px}
+h1,h2,h3,h4{margin:.6em 0 .35em;line-height:1.25;font-weight:650}
+h1{font-size:22px}h2{font-size:19px}h3{font-size:17px}h4{font-size:15px}
+p{margin:.5em 0}
+ul,ol{margin:.4em 0;padding-left:1.4em}
+li{margin:.2em 0}
+small,.muted{color:var(--text-2)}
+.faint{color:var(--text-3)}
+a{color:var(--link)}
+b,strong{font-weight:650}
+code,kbd,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em}
+code{background:var(--surface-2);padding:.1em .35em;border-radius:5px}
+pre{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px;overflow-x:auto}
+pre code{background:none;padding:0}
+hr{border:0;border-top:1px solid var(--border);margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{text-align:left;font-weight:600}
+th,td{padding:8px 10px 8px 0;border-bottom:1px solid var(--border);vertical-align:top}
+.scroll-x{overflow-x:auto}
+img,video{max-width:100%;border-radius:12px}
+svg{max-width:100%;height:auto}
+svg text:not([fill]):not([class]){fill:var(--text)}
+button{font:inherit;font-size:14px;font-weight:600;color:var(--text);background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:9px 16px;cursor:pointer;touch-action:manipulation;transition:transform .08s,opacity .08s}
+button:active{transform:scale(.97);opacity:.75}
+button.primary{background:var(--text);color:var(--bg);border-color:var(--text)}
+button:disabled{opacity:.4}
+input,textarea,select{font:inherit;color:var(--text);background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;width:100%;outline:none}
+input:focus,textarea:focus,select:focus{border-color:var(--accent)}
+textarea{min-height:76px;resize:vertical}
+input::placeholder,textarea::placeholder{color:var(--text-3)}
+input[type=checkbox],input[type=radio]{width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--accent)}
+input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;border:0;padding:0;height:40px;touch-action:none}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:var(--surface-3)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+label{display:flex;align-items:center;gap:10px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:16px;margin:10px 0}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.stack{display:flex;flex-direction:column;gap:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.chip{display:inline-block;padding:4px 11px;border-radius:999px;background:var(--surface-2);font-size:13px;font-weight:550}
+.good{color:var(--green)}
+.bad{color:var(--red)}
+.katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0}
+`;
+
+// Runs before the widget's own markup and scripts. Messages go to the app as JSON; the app checks
+// them (a send or a copy is only honoured right after the user touched the widget).
+const BRIDGE = `
+(function(){
+  var post=function(m){try{window.ReactNativeWebView.postMessage(JSON.stringify(m))}catch(e){}};
+  var boot=window.__clankerBoot||{};
+  var saveTimer=null,mathLoad=null,last=-1;
+  function measure(){
+    var r=document.getElementById('root');
+    if(!r)return;
+    var h=Math.ceil(r.getBoundingClientRect().height);
+    if(h!==last){last=h;post({type:'height',height:h})}
+  }
+  function loadMath(){
+    if(window.renderMathInElement)return Promise.resolve();
+    if(mathLoad)return mathLoad;
+    mathLoad=new Promise(function(resolve,reject){
+      var css=document.createElement('link');css.rel='stylesheet';css.href='${KATEX}/katex.min.css';css.onload=measure;document.head.appendChild(css);
+      var add=function(src,next){var s=document.createElement('script');s.src=src;s.onload=next;s.onerror=function(){reject(new Error('KaTeX could not load'))};document.head.appendChild(s)};
+      add('${KATEX}/katex.min.js',function(){add('${KATEX}/contrib/auto-render.min.js',resolve)});
+    });
+    return mathLoad;
+  }
+  var api={
+    dark:!!boot.dark,
+    theme:boot.dark?'dark':'light',
+    state:boot.state===undefined?null:boot.state,
+    save:function(value){
+      if(value!==undefined)api.state=value;
+      clearTimeout(saveTimer);
+      saveTimer=setTimeout(function(){
+        var json;
+        try{json=JSON.stringify(api.state)}catch(e){post({type:'error',message:'clanker.save: the state is not JSON'});return}
+        post({type:'save',json:json===undefined?'null':json});
+      },120);
+    },
+    send:function(text){post({type:'send',text:String(text)})},
+    copy:function(text){post({type:'copy',text:String(text)})},
+    haptic:function(kind){post({type:'haptic',kind:String(kind||'light')})},
+    open:function(url){post({type:'open',url:String(url)})},
+    renderMath:function(el){
+      return loadMath().then(function(){
+        window.renderMathInElement(el||document.getElementById('root'),{throwOnError:false,delimiters:[
+          {left:'$$',right:'$$',display:true},{left:'\\\\[',right:'\\\\]',display:true},{left:'\\\\(',right:'\\\\)',display:false}]});
+        measure();
+      }).catch(function(e){post({type:'error',message:e.message})});
+    },
+    resize:measure
+  };
+  window.clanker=api;
+  window.addEventListener('error',function(e){
+    if(e.message)post({type:'error',message:String(e.message)+(e.lineno?' (line '+e.lineno+')':'')});
+  });
+  window.addEventListener('unhandledrejection',function(e){
+    var r=e.reason;post({type:'error',message:'Unhandled: '+(r&&r.message||String(r))});
+  });
+  // Links open in the browser, not in the card.
+  document.addEventListener('click',function(e){
+    var a=e.target&&e.target.closest&&e.target.closest('a[href]');
+    if(!a)return;
+    var href=a.getAttribute('href');
+    if(!href||href.charAt(0)==='#')return;
+    e.preventDefault();
+    api.open(a.href);
+  },true);
+  // Sliders and things dragged by finger. The app decides who owns a touch as the finger lands,
+  // before the chat or the drawer can take it, so the page tells it ahead of time where its drag
+  // zones are (sliders, data-drag, touch-action:none) and where things scroll sideways. A touch
+  // in a drag zone then comes to the page through clanker.__touch rather than as a real touch.
+  var zoneKey='',zoneTimer=null,drag=null,THUMB=26;
+  function rectOf(el){
+    var r=el.getBoundingClientRect();
+    return r.width>0&&r.height>0?[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]:null;
+  }
+  function zones(){
+    zoneTimer=null;
+    var root=document.getElementById('root');
+    if(!root)return;
+    var all=root.getElementsByTagName('*'),drags=[],sides=[];
+    for(var i=0;i<all.length&&i<4000&&drags.length+sides.length<200;i++){
+      var el=all[i],cs=getComputedStyle(el),ta=cs.touchAction,r;
+      if(el.matches('input[type=range],[data-drag]')||ta==='none'||ta==='pinch-zoom'){if((r=rectOf(el)))drags.push(r)}
+      else if(ta==='pan-y'||(el.scrollWidth>el.clientWidth+1&&(cs.overflowX==='auto'||cs.overflowX==='scroll'))){if((r=rectOf(el)))sides.push(r)}
+    }
+    var key=JSON.stringify([drags,sides]);
+    if(key!==zoneKey){zoneKey=key;post({type:'zones',drag:drags,side:sides})}
+  }
+  function queueZones(){if(!zoneTimer)zoneTimer=setTimeout(zones,80)}
+  // Synthetic pointers have no real pointer to capture.
+  ['setPointerCapture','releasePointerCapture'].forEach(function(n){
+    var f=Element.prototype[n];
+    if(f)Element.prototype[n]=function(id){try{return f.call(this,id)}catch(e){}};
+  });
+  function fire(kind,x,y){
+    var t=drag.target,live=kind==='down'||kind==='move';
+    var touch=new Touch({identifier:1,target:t,clientX:x,clientY:y,pageX:x+window.scrollX,pageY:y+window.scrollY,screenX:x,screenY:y,radiusX:10,radiusY:10,force:live?1:0});
+    t.dispatchEvent(new PointerEvent('pointer'+(kind==='down'?'down':kind==='move'?'move':kind==='up'?'up':'cancel'),
+      {bubbles:true,cancelable:true,composed:true,view:window,pointerId:1,pointerType:'touch',isPrimary:true,clientX:x,clientY:y,
+       button:kind==='move'?-1:0,buttons:live?1:0,width:20,height:20,pressure:live?0.5:0}));
+    t.dispatchEvent(new TouchEvent('touch'+(kind==='down'?'start':kind==='move'?'move':kind==='up'?'end':'cancel'),
+      {bubbles:true,cancelable:true,composed:true,view:window,touches:live?[touch]:[],targetTouches:live?[touch]:[],changedTouches:[touch]}));
+  }
+  function rangeInfo(el){
+    var min=el.min===''?0:Number(el.min),max=el.max===''?100:Number(el.max),r=el.getBoundingClientRect();
+    return {min:min,max:max,r:r,span:Math.max(1,r.width-THUMB)};
+  }
+  function setRange(x){
+    var el=drag.range,k=rangeInfo(el);
+    var f=Math.min(1,Math.max(0,(x+drag.grip-k.r.left-THUMB/2)/k.span));
+    var before=el.value;
+    el.value=String(k.min+f*(k.max-k.min));
+    if(el.value!==before)el.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  api.__touch=function(phase,x,y){
+    if(phase==='start'){
+      var el=document.elementFromPoint(x,y);
+      if(!el){drag=null;return}
+      var range=el.closest('input[type=range]');
+      if(range&&range.disabled)range=null;
+      drag={target:el,range:range,x:x,y:y,moved:false,grip:0,from:range?range.value:null};
+      if(range){
+        // Held by the thumb, it moves with the finger; elsewhere on the track it jumps there.
+        var k=rangeInfo(range),f=k.max>k.min?(Number(range.value)-k.min)/(k.max-k.min):0;
+        var thumb=k.r.left+THUMB/2+f*k.span;
+        if(Math.abs(x-thumb)<=THUMB/2+6)drag.grip=thumb-x;
+        setRange(x);
+      }else fire('down',x,y);
+      return;
+    }
+    if(!drag)return;
+    if(Math.abs(x-drag.x)+Math.abs(y-drag.y)>10)drag.moved=true;
+    if(drag.range){
+      if(phase!=='cancel')setRange(x);
+      if(phase!=='move'&&drag.range.value!==drag.from)drag.range.dispatchEvent(new Event('change',{bubbles:true}));
+    }else if(phase==='move')fire('move',x,y);
+    else{
+      fire(phase==='end'?'up':'cancel',x,y);
+      // A tap still clicks (and focuses a field) as a real one would.
+      if(phase==='end'&&!drag.moved){
+        var c=drag.target;
+        if(/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(c.tagName)&&c.focus)c.focus();
+        c.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view:window,detail:1,clientX:x,clientY:y}));
+      }
+    }
+    if(phase!=='move'){drag=null;queueZones()}
+  };
+  document.addEventListener('scroll',queueZones,true);
+  document.addEventListener('transitionend',queueZones,true);
+  document.addEventListener('animationend',queueZones,true);
+  document.addEventListener('DOMContentLoaded',function(){
+    var r=document.getElementById('root');
+    if(window.ResizeObserver)new ResizeObserver(function(){measure();queueZones()}).observe(r);
+    new MutationObserver(queueZones).observe(r,{subtree:true,childList:true,attributes:true,characterData:true});
+    measure();
+    queueZones();
+    if(boot.math)api.renderMath();
+  });
+  window.addEventListener('load',function(){measure();queueZones()});
+})();
+`;
+
+const cssVars = (p: Palette) => Object.entries(p).map(([k, v]) => `--${k}:${v}`).join(';');
+
+/** JSON that can sit inside a <script>: "<" escaped so the text can't close it. */
+const scriptJson = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
+
+/**
+ * The widget's head and body. Models sometimes write a whole document; its head (styles, script
+ * tags) then goes after the base styles and its body into the root.
+ */
+export function splitWidget(source: string): { head: string; body: string } {
+  if (!/<html[\s>]|<body[\s>]/i.test(source)) return { head: '', body: source };
+  const head = source.match(/<head[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? '';
+  const body = source.match(/<body[^>]*>([\s\S]*?)(<\/body>|$)/i)?.[1] ?? source.replace(/<head[^>]*>[\s\S]*?<\/head>/i, '');
+  // A <title> or charset/viewport meta would fight the page's own.
+  const cleanHead = head.replace(/<title[^>]*>[\s\S]*?<\/title>/gi, '').replace(/<meta[^>]*(charset|viewport)[^>]*>/gi, '');
+  return { head: cleanHead, body: body.replace(/<\/?(html|!doctype)[^>]*>/gi, '') };
+}
+
+/** The whole page for a widget's source, in the app's theme, starting from its saved state. */
+export function widgetPage(source: string, opts: { dark: boolean; state: string | null }) {
+  const { head, body } = splitWidget(source);
+  let state: unknown = null;
+  try {
+    state = opts.state ? JSON.parse(opts.state) : null;
+  } catch {
+    state = null;
+  }
+  const boot = { dark: opts.dark, state, math: HAS_MATH.test(body) };
+  return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${CSP}">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>:root{color-scheme:${opts.dark ? 'dark' : 'light'};${cssVars(opts.dark ? DARK : LIGHT)}}${BASE_CSS}</style>
+<script>window.__clankerBoot=${scriptJson(boot)};${BRIDGE}</script>
+${head}
+</head><body><div id="root">${body}</div></body></html>`;
+}
+
+/** A rough label for a widget still streaming in: its first heading, if it has one yet. */
+export function widgetTitle(source: string) {
+  const m = source.match(/<(h[1-4]|title)[^>]*>([^<]{1,80})<\//i);
+  return m?.[2].trim() || null;
+}
+
+/** How the model writes widgets, for the system prompt. */
+export const WIDGET_GUIDE = [
+  "- Widgets: a ```widget block holds an HTML fragment (markup, <style> and <script>) that runs live in your reply as an interactive card. Reach for one whenever seeing or doing beats reading and the fixed blocks can't show it: explorable explanations (a slider that moves a threshold or redraws a curve), custom diagrams and illustrations in inline SVG (architectures, layered stacks, before/after, how data is laid out), worked examples revealed step by step, calculators, comparisons, progress checklists, answer sheets, quizzes in any format, simulations and small games. Build it with care, like a polished app card:",
+  "  - Mobile first: it's as wide as the reply column on a phone (about 360px). Stack rather than set things side by side unless they're small; no fixed widths over 340px, no vh units, position:fixed or page background. The card grows to fit its content.",
+  '  - Themed for light and dark mode: use the CSS variables --text, --text-2, --text-3 (dimmer text), --surface, --surface-2, --surface-3, --border, --accent and the colours --blue, --green, --amber, --red, --purple, --teal, --pink, each with a soft tint for fills (--blue-bg, --green-bg, …). Never hard-code white or black. Buttons, inputs, textareas, selects, sliders, checkboxes, tables and code are already styled (button.primary is the main action), and there are helpers: .card (a rounded panel), .row, .stack, .grid, .chip, .muted, .good, .bad. In SVG give the <svg> a viewBox and colour shapes with style="fill:var(--blue-bg);stroke:var(--blue)".',
+  "  - Touch: use <input type=\"range\"> for sliders. For anything else dragged by finger (a point on an SVG plot, a draggable card), use pointer events and give the element style=\"touch-action:none\", so the drag stays in the widget instead of scrolling the chat. Keep tap targets at least 36px.",
+  "  - Math: TeX between \\( \\) or $$ $$ is typeset with KaTeX; after adding math to the page from script, call clanker.renderMath(element).",
+  '  - Libraries (Chart.js, D3 and so on) load only from cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com or esm.sh, and every other network request is blocked, so put the data in the widget. Plain SVG and JavaScript are often enough.',
+  "  - window.clanker connects it to the chat: clanker.send(text) sends text to you as the user's next message when they tap a button (\"Submit for marking\" sending their answers with the questions, \"Explain this step\"), so you can mark or continue; clanker.save(value) keeps JSON state that comes back as clanker.state when the card reloads (it reloads whenever it scrolls away), so save progress such as ticked items, answers and settings and restore it on load; clanker.copy(text) copies; clanker.haptic('light' | 'success' | 'error') taps the phone; clanker.dark says whether dark mode is on.",
+  "  - No alert(), prompt() or submitting forms; links open in the browser. Don't repeat the widget's content in your text: a sentence before it is enough. For a plain chart or a standard quiz, the ```chart and ```quiz blocks are simpler.",
+].join('\n');

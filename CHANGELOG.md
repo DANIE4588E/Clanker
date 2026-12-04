@@ -1,3 +1,12 @@
+# Clanker 1.3.0-beta.12
+
+- **Interactive widgets in replies.** A model can now build a small live page right in the chat: a mock-exam answer sheet whose **Submit for marking** button sends your answers back for marking, a revision checklist that remembers what you ticked, a concept you can manipulate — a threshold slider, a confusion matrix, a draggable diagram. Widgets match the app's colours and theme, typeset maths, and keep their state across restarts. They're sandboxed: they load scripts only from well-known CDNs, and can send a message or copy text only right after you tap something in them.
+- **Connected apps stop crowding the chat.** A connected app's MCP tools are no longer sent with every message: the model looks them up in a catalog and loads only the ones it needs, so an app with dozens of tools no longer eats tens of thousands of tokens before you've typed a word. The tool rows show the tool that actually ran.
+- **Text selection is on by default** now (Settings → Appearance still turns it off). And after a hold selects a word, the selection follows your finger only once you clearly drag: a finger that slips while holding keeps just the word. Scrolling the chat no longer selects the text your finger started on.
+- **Send and Continue show a spinner** the moment you tap, so the app never looks stuck while a reply starts.
+
+---
+
 # Clanker 1.3.0-beta.11
 
 - **Settings → Appearance** has a **Text selection** toggle (off by default). Off, holding a message copies it whole, as before. On, holding selects chat text across paragraphs, code and lists, with **Ask Clanker** beside Copy.

@@ -23,20 +23,30 @@ import kotlin.math.hypot
  */
 class SelectionScopeView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val slop = ViewConfiguration.get(context).scaledTouchSlop
+  // How far the finger must go after a hold selects a word before the selection follows it, so a
+  // finger that shifts a little while holding keeps just the word.
+  private val dragSlop = slop * 3
   private var downX = 0f
   private var downY = 0f
   private var down: MotionEvent? = null
   // Whether this gesture became a selection, so the rest of it drags the selection out.
   private var selecting = false
+  // Whether the finger has gone past dragSlop since the hold, and the selection now follows it.
+  private var extending = false
+  // Set while the hold cancels the content's own touch handling, a cancel this sends itself.
+  private var cancellingContent = false
 
   private val longPress = Runnable {
     val event = down ?: return@Runnable
     if (!Selector.begin(this, event.rawX, event.rawY)) return@Runnable
     selecting = true
+    extending = false
     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     // The content (links, buttons) and the list around stop following the finger.
     val cancel = MotionEvent.obtain(event.downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, event.x, event.y, 0)
+    cancellingContent = true
     super.dispatchTouchEvent(cancel)
+    cancellingContent = false
     cancel.recycle()
     parent?.requestDisallowInterceptTouchEvent(true)
     NativeGestureUtil.notifyNativeGestureStarted(this, event)
@@ -68,7 +78,10 @@ class SelectionScopeView(context: Context, appContext: AppContext) : ExpoView(co
         Selector.endExtend()
       } else {
         when (ev.actionMasked) {
-          MotionEvent.ACTION_MOVE -> Selector.extend(ev.rawX, ev.rawY)
+          MotionEvent.ACTION_MOVE -> {
+            if (!extending && hypot(ev.rawX - downX, ev.rawY - downY) > dragSlop) extending = true
+            if (extending) Selector.extend(ev.rawX, ev.rawY)
+          }
           MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
             selecting = false
             NativeGestureUtil.notifyNativeGestureEnded(this, ev)
@@ -96,6 +109,24 @@ class SelectionScopeView(context: Context, appContext: AppContext) : ExpoView(co
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(longPress)
     }
     return super.dispatchTouchEvent(ev)
+  }
+
+  /**
+   * When the chat list (a gesture-handler native gesture) takes a touch to scroll, gesture-handler's
+   * root stops dispatching it down the tree and instead cancels the views under the finger through
+   * `onTouchEvent`, so `dispatchTouchEvent` above never hears the gesture end. Without this, a hold
+   * still pending when the scroll starts would fire mid-scroll and select text.
+   */
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_CANCEL && !cancellingContent) {
+      removeCallbacks(longPress)
+      if (selecting) {
+        selecting = false
+        NativeGestureUtil.notifyNativeGestureEnded(this, event)
+        Selector.endExtend()
+      }
+    }
+    return super.onTouchEvent(event)
   }
 
   override fun onDetachedFromWindow() {

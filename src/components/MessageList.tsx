@@ -44,6 +44,7 @@ import { useChats, type Message } from '@/store/chats';
 import { useUI } from '@/store/ui';
 import { FindContext, type FindTarget } from './FindHighlight';
 import { MessageBubble } from './MessageBubble';
+import { ChatListGestures } from './chatGestures';
 import { ChatScrollContext, useJsScrollRelay, type ChatScrollHandle } from './NestedScroll';
 import { PULL_MAX, PULL_RESISTANCE, PULL_THRESHOLD, PullNewChat } from './PullNewChat';
 
@@ -440,7 +441,8 @@ export const MessageList = memo(function MessageList({
   useEffect(() => {
     leaving.set(0);
   }, [conversationId, leaving]);
-  const listGesture = useMemo(() => {
+  const [listGesture, listGestures] = useMemo(() => {
+    const native = Gesture.Native();
     const pan = Gesture.Pan()
       .enabled(pullEnabled)
       // Only a drag up starts it, so sideways swipes (the drawer, code scrolling) never meet it.
@@ -475,7 +477,8 @@ export const MessageList = memo(function MessageList({
         pullFrom.set(-1);
         pull.set(withTiming(0, { duration: 220, easing: Easing.out(Easing.cubic) }));
       });
-    return Gesture.Simultaneous(Gesture.Native(), pan);
+    // Both are shared with the messages too, so a widget's slider can hold them off.
+    return [Gesture.Simultaneous(native, pan), [native, pan]] as const;
   }, [pullEnabled, atEndSV, pull, pullFrom, armed, onArmed, startNewChat]);
   const pullStyle = useAnimatedStyle(() => ({
     opacity: 1 - leaving.get(),
@@ -510,6 +513,7 @@ export const MessageList = memo(function MessageList({
   return (
     <ChatScrollContext.Provider value={chatScroll}>
       <CellLayoutContext.Provider value={cellLayout}>
+      <ChatListGestures.Provider value={listGestures}>
         <View style={styles.container}>
           <Animated.View style={[styles.container, pullStyle]}>
           <GestureDetector gesture={listGesture}>
@@ -565,6 +569,7 @@ export const MessageList = memo(function MessageList({
             </Animated.View>
           )}
         </View>
+      </ChatListGestures.Provider>
       </CellLayoutContext.Provider>
     </ChatScrollContext.Provider>
   );

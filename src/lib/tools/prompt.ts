@@ -7,10 +7,12 @@ import { currentMemories, memoriesFor, memoryDiff, memoryOn, memorySection } fro
 import { PLAN_RULES, todoText } from '../planning';
 import { projectSection, workspaceFor } from '../projects';
 import { skillsDiff, skillsFor, skillsSection } from '../skills';
+import { WIDGET_GUIDE } from '../widget';
 import { formatSize } from '../workspace';
 import { PLUGINS, pluginTools } from '../plugins/catalog';
 import { isStudying, STUDY_RULES, STUDY_SECTION, studyAvailable } from '../study';
-import { toolOn } from './index';
+import { TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH } from './deferred';
+import { isDeferredTool, toolOn } from './index';
 
 const FILE_TOOLS = ['list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'move_path', 'delete_path', 'present_files'];
 const RUN_TOOLS = ['run_python', 'run_javascript', 'run_shell'];
@@ -51,6 +53,10 @@ export function agentSystemPrompt() {
   const appNames = apps.map((p) => p.title);
   const appList = appNames.length > 1 ? `${appNames.slice(0, -1).join(', ')} and ${appNames[appNames.length - 1]}` : appNames[0];
   const appWrites = apps.some((p) => pluginTools(p).some((t) => t.write && on(t.name)));
+  // Apps whose tools load on demand rather than sitting in the tool list.
+  const deferredApps = apps.filter((p) => pluginTools(p).some((t) => on(t.name) && isDeferredTool(t.name))).map((p) => p.title);
+  const deferredList =
+    deferredApps.length > 1 ? `${deferredApps.slice(0, -1).join(', ')} and ${deferredApps[deferredApps.length - 1]}` : deferredApps[0];
 
   const abilities = [
     local && `work on files in a private workspace folder on the phone${code ? ' and run code there' : ''}`,
@@ -132,6 +138,8 @@ export function agentSystemPrompt() {
     '# Connected apps',
     `The user connected ${appList} under Plugins. These tools act on the user's real accounts and files, not copies. A message naming an app with /AppName (or @AppName) asks you to use that app.`,
     ...apps.map((p) => `- ${p.guide}`),
+    deferredApps.length > 0 &&
+      `- The tools of ${deferredList} load on demand: they are named in the ${TOOL_SEARCH} catalog rather than your tool list. Get the parameters of the ones you need with ${TOOL_DESCRIBE}, then run them with ${TOOL_CALL}.`,
     appWrites &&
       `- Change only what the task needs. ${ask ? 'Ask with ask_user' : 'Ask in chat'} before sending messages or emails, deleting or trashing anything, replacing a file's content, or changing things the user didn't ask you to change, unless they already told you to.`,
     appWrites && '- Give the links of the things you create or change in your reply.',
@@ -219,7 +227,8 @@ export function agentSystemPrompt() {
         "- Web pages: an HTML page you made in the workspace (an app, a game, an interactive chart) renders live in the chat, where the user can use it. It shows under your reply on its own; to place it in your text, write `![title](path/to/page.html)`. Show the page itself rather than a screenshot of it.",
       '- Image cards: an ```images block holding a JSON array of {"url", "title", "subtitle"?, "link"?, "fit"?} shows images side by side with captions, e.g. the products being compared. Set "fit": "contain" for product shots, logos and diagrams so they aren\'t cropped; "link" is opened on tap.',
       '- Charts: a ```chart block holding JSON draws a chart: {"type": "bar" | "hbar" | "line", "title", "labels": [...], "series": [{"name", "values": [...]}], "unit"?, "caption"?}. Use bar to compare amounts (one series, or a few for grouped bars), hbar for rankings or long category names, line for change over time. "unit" is shown with values ("tok/s", "%", "$"); "caption" names the source. At most 8 series, numbers only, null for a gap. The JSON must be valid: no comments or trailing commas.',
-      "- Use a table for specs and side-by-side comparisons, a chart when the shape of the numbers is the point, and images when seeing the thing helps. Don't add visuals for their own sake."
+      WIDGET_GUIDE,
+      "- Use a table for specs and side-by-side comparisons, a chart when the shape of the numbers is the point, images when seeing the thing helps, and a widget when the user should explore, practise, or see a process or structure. Don't add visuals for their own sake."
     ),
     studyAvailable() && STUDY_SECTION,
     jobs && jobsSection,
@@ -254,13 +263,15 @@ export function systemPrompt(conversationId: string | null, withTools: boolean) 
   // tools there is neither, so the blocks ride here while the plugin is added, and the rules too
   // while study mode is on.
   const study = withTools || !studyAvailable() ? '' : [STUDY_SECTION, isStudying(conversationId) && STUDY_RULES].filter(Boolean).join('\n\n');
+  // Widgets are part of the reply's markdown, so chats without tools can draw them too.
+  const widgets = withTools ? '' : lines('# Interactive widgets', 'Your replies render as markdown, with one extra:', WIDGET_GUIDE);
   const { customInstructions } = useSettings.getState();
   const custom = customInstructions && lines(
     '# Custom instructions',
     "Follow the user's general preferences below unless the project or the current request gives more specific instructions.",
     customInstructions,
   );
-  const parts = [withTools ? agentSystemPrompt() : '', study, skills, custom, projectSection(conversationId, withTools), memory].filter(Boolean);
+  const parts = [withTools ? agentSystemPrompt() : '', widgets, study, skills, custom, projectSection(conversationId, withTools), memory].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }
 

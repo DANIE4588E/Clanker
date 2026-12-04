@@ -50,7 +50,7 @@ export const gemini: ProviderAdapter = {
         ? {
             tools: [
               {
-                functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
+                functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.geminiParameters ?? t.parameters })),
               },
             ],
           }

@@ -1,0 +1,367 @@
+import * as Clipboard from 'expo-clipboard';
+import { memo, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Linking, StyleSheet, Text, View } from 'react-native';
+import { DrawerGestureContext } from 'react-native-drawer-layout';
+import { Gesture, GestureDetector, type GestureType, type TouchData } from 'react-native-gesture-handler';
+import { useSharedValue } from 'react-native-reanimated';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
+import { scheduleOnRN } from 'react-native-worklets';
+import { submitMessage } from '@/lib/chat';
+import * as Haptics from '@/lib/haptics';
+import { useTheme } from '@/lib/theme';
+import { WIDGET_BASE_URL, widgetPage } from '@/lib/widget';
+import { useWidgetState, WIDGET_STATE_MAX } from '@/store/widgets';
+import { ChatListGestures } from './chatGestures';
+import { hashKey, useStudyReply } from './study/shared';
+
+// Tall enough for a long quiz or answer sheet; past this the page is clipped.
+const MAX_HEIGHT = 5000;
+const MIN_HEIGHT = 24;
+const MAX_SEND = 8000;
+/** How long after a touch the widget may send, copy or open a link for the user. */
+const GESTURE_MS = 4000;
+const SEND_GAP_MS = 1500;
+/** How far outside a slider or other drag zone a finger still lands on it, in dp. */
+const ZONE_SLOP = 6;
+const MAX_ZONES = 200;
+
+// Heights already measured, so a widget scrolled back into view takes its size at once.
+const heights = new Map<string, number>();
+
+/** Where the page's drags go, as [x, y, width, height] rects in the widget's own coordinates. */
+type Zones = { drag: number[][]; side: number[][] };
+const NO_ZONES: Zones = { drag: [], side: [] };
+
+/** The touch the widget is following (see the gesture in Widget). */
+const IDLE = 0;
+/** On a slider or draggable thing, not moved yet. */
+const PRESSED = 1;
+/** Dragging one, the touch passed into the page. */
+const DRAGGING = 2;
+/** On a sideways scroller, direction not known yet. */
+const SIDEWAYS = 3;
+/** Swiping a sideways scroller sideways. */
+const SWIPING = 4;
+/** How far a finger on a sideways scroller moves before its direction counts, in dp. */
+const SIDEWAYS_DECIDE = 6;
+
+type Phase = 'start' | 'move' | 'end' | 'cancel';
+
+/**
+ * A widget's line to its page for touches: it remembers when the user last touched the widget (a
+ * send, copy or link is honoured only right after), and passes a drag the gesture took into the
+ * page, at most one move a frame.
+ */
+class TouchRelay {
+  private web: WebView<object> | null = null;
+  private touchedAt = 0;
+  private move: [number, number] | null = null;
+
+  attach = (web: WebView<object> | null) => {
+    this.web = web;
+  };
+
+  touched = () => {
+    this.touchedAt = Date.now();
+  };
+
+  /** Whether the user touched the widget just now. */
+  justTouched = () => Date.now() - this.touchedAt < GESTURE_MS;
+
+  private inject(phase: Phase, x: number, y: number) {
+    this.web?.injectJavaScript(
+      `window.clanker&&clanker.__touch&&clanker.__touch('${phase}',${x.toFixed(1)},${y.toFixed(1)});true;`
+    );
+  }
+
+  private flush = () => {
+    const p = this.move;
+    this.move = null;
+    if (p) this.inject('move', p[0], p[1]);
+  };
+
+  send = (phase: Phase, x: number, y: number) => {
+    if (phase === 'move') {
+      if (!this.move) requestAnimationFrame(this.flush);
+      this.move = [x, y];
+      return;
+    }
+    // A start or an end first sends the move still waiting.
+    this.flush();
+    if (phase === 'start') this.touched();
+    this.inject(phase, x, y);
+  };
+}
+
+const toRects = (value: unknown): number[][] =>
+  Array.isArray(value)
+    ? value
+        .filter((r): r is number[] => Array.isArray(r) && r.length === 4 && r.every((n) => typeof n === 'number' && Number.isFinite(n)))
+        .slice(0, MAX_ZONES)
+    : [];
+
+function inRects(rects: number[][], x: number, y: number) {
+  'worklet';
+  for (const r of rects) {
+    if (x >= r[0] - ZONE_SLOP && x <= r[0] + r[2] + ZONE_SLOP && y >= r[1] - ZONE_SLOP && y <= r[1] + r[3] + ZONE_SLOP) return true;
+  }
+  return false;
+}
+
+function findTouch(touches: TouchData[], id: number) {
+  'worklet';
+  for (const t of touches) if (t.id === id) return t;
+  return undefined;
+}
+
+/**
+ * An interactive card the model wrote as HTML, CSS and JavaScript in a ```widget block: a quiz that
+ * marks itself, a slider that moves a threshold, a checklist that remembers what was ticked, a
+ * diagram. It sizes itself to its content and talks to the chat through window.clanker (see
+ * lib/widget): it can send a message as the user, keep its state and copy text.
+ */
+function WidgetInner({ source }: { source: string }) {
+  const { colors, scheme } = useTheme();
+  const dark = scheme === 'dark';
+  const conversationId = useStudyReply()?.conversationId;
+  const key = useMemo(() => hashKey('w', source), [source]);
+  // The saved state is read when the page is made; later saves don't remake it.
+  const html = useMemo(
+    () => widgetPage(source, { dark, state: useWidgetState.getState().saved[key]?.json ?? null }),
+    [source, dark, key]
+  );
+  const [height, setHeight] = useState<number | null>(() => heights.get(key) ?? null);
+  const [error, setError] = useState<string | null>(null);
+  const [reloads, setReloads] = useState(0);
+  const [relay] = useState(() => new TouchRelay());
+  const sentAt = useRef(0);
+
+  // Drags. The chat list and the drawer both take an up-and-down or sideways drag for themselves
+  // once the finger drifts, so a slider in the page would lose it. The page reports where its
+  // sliders and draggable things are (and its sideways scrollers), and the gesture below decides
+  // on the UI thread, holding the list and the drawer off meanwhile:
+  // - On a slider or draggable thing, the first move takes the whole touch: from then on the chat
+  //   can't scroll and the drawer can't open, and the drag goes into the page through the app. It
+  //   waits for that first move because RNGH only cancels the list's scroll (and stops passing the
+  //   touch to native views) for a gesture that activates once they have all seen the finger. A
+  //   tap that never moves stays with the page as a real one.
+  // - On a sideways scroller, a sideways swipe holds the list and the drawer off till the finger
+  //   lifts while the page scrolls with the real touch; an up-and-down one lets the chat scroll.
+  // - Anywhere else it steps aside at once, so the chat scrolls and the drawer opens as usual.
+  const zones = useSharedValue<Zones>(NO_ZONES);
+  const mode = useSharedValue(IDLE);
+  const finger = useSharedValue(-1);
+  const startX = useSharedValue(0);
+  const startY = useSharedValue(0);
+  // Typed as the new gesture API's PanGesture, but the drawer builds it with the legacy one.
+  const drawer = useContext(DrawerGestureContext) as unknown as GestureType | undefined;
+  const list = useContext(ChatListGestures);
+  const touch = relay.send;
+  const attachWeb = useCallback((web: WebView<object> | null) => relay.attach(web), [relay]);
+
+  const gesture = useMemo(() => {
+    const manual = Gesture.Manual()
+      .onTouchesDown((e, manager) => {
+        'worklet';
+        if (mode.get() !== IDLE) return; // another finger joining in
+        const t = e.changedTouches[0];
+        if (!t) return;
+        const z = zones.get();
+        const next = inRects(z.drag, t.x, t.y) ? PRESSED : inRects(z.side, t.x, t.y) ? SIDEWAYS : IDLE;
+        if (next === IDLE) {
+          manager.fail();
+          return;
+        }
+        mode.set(next);
+        finger.set(t.id);
+        startX.set(t.x);
+        startY.set(t.y);
+      })
+      .onTouchesMove((e, manager) => {
+        'worklet';
+        const m = mode.get();
+        if (m === IDLE || m === SWIPING) return;
+        const t = findTouch(e.allTouches, finger.get());
+        if (!t) return;
+        if (m === PRESSED) {
+          mode.set(DRAGGING);
+          manager.activate();
+          scheduleOnRN(touch, 'start', startX.get(), startY.get());
+          scheduleOnRN(touch, 'move', t.x, t.y);
+        } else if (m === DRAGGING) {
+          scheduleOnRN(touch, 'move', t.x, t.y);
+        } else {
+          const dx = Math.abs(t.x - startX.get());
+          const dy = Math.abs(t.y - startY.get());
+          if (dx + dy < SIDEWAYS_DECIDE) return;
+          if (dx > dy) {
+            mode.set(SWIPING);
+          } else {
+            mode.set(IDLE);
+            manager.fail();
+          }
+        }
+      })
+      .onTouchesUp((e, manager) => {
+        'worklet';
+        const t = findTouch(e.changedTouches, finger.get());
+        if (!t) return;
+        if (mode.get() === DRAGGING) scheduleOnRN(touch, 'end', t.x, t.y);
+        mode.set(IDLE);
+        // Ending (not failing) cancels the drawer and list gestures waiting on this one.
+        manager.end();
+      })
+      .onFinalize(() => {
+        'worklet';
+        if (mode.get() === DRAGGING) scheduleOnRN(touch, 'cancel', 0, 0);
+        mode.set(IDLE);
+      });
+    const held = drawer ? [drawer, ...list] : [...list];
+    return held.length ? manual.blocksExternalGesture(...held) : manual;
+  }, [drawer, list, zones, mode, finger, startX, startY, touch]);
+
+  const openUrl = useCallback((url: string) => {
+    if (!/^(https?:|mailto:|tel:)/i.test(url)) return;
+    Linking.openURL(url).catch(() => {});
+  }, []);
+
+  const onMessage = useCallback(
+    (e: WebViewMessageEvent) => {
+      let msg: {
+        type?: string;
+        height?: number;
+        json?: string;
+        text?: string;
+        kind?: string;
+        url?: string;
+        message?: string;
+        drag?: unknown;
+        side?: unknown;
+      };
+      try {
+        msg = JSON.parse(e.nativeEvent.data);
+      } catch {
+        return;
+      }
+      switch (msg.type) {
+        case 'height': {
+          const h = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.ceil(Number(msg.height) || 0)));
+          heights.set(key, h);
+          setHeight(h);
+          break;
+        }
+        case 'zones':
+          zones.set({ drag: toRects(msg.drag), side: toRects(msg.side) });
+          break;
+        case 'save':
+          if (typeof msg.json === 'string' && msg.json.length <= WIDGET_STATE_MAX) useWidgetState.getState().save(key, msg.json);
+          else setError('Its state is too large to save.');
+          break;
+        case 'send': {
+          const text = (msg.text ?? '').trim().slice(0, MAX_SEND);
+          // Only for the user's own tap, so a widget can't talk to the model by itself, and never
+          // as a slash command.
+          if (!text || !conversationId || !relay.justTouched() || Date.now() - sentAt.current < SEND_GAP_MS) return;
+          if (text.startsWith('/')) return;
+          sentAt.current = Date.now();
+          Haptics.selectionAsync();
+          try {
+            submitMessage(conversationId, text, []);
+          } catch (err) {
+            Alert.alert('Couldn’t send', err instanceof Error ? err.message : String(err));
+          }
+          break;
+        }
+        case 'copy':
+          if (typeof msg.text === 'string' && relay.justTouched()) {
+            void Clipboard.setStringAsync(msg.text.slice(0, 100_000));
+            Haptics.selectionAsync();
+          }
+          break;
+        case 'haptic':
+          if (msg.kind === 'heavy') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+          else if (msg.kind === 'medium' || msg.kind === 'success' || msg.kind === 'error') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          else Haptics.selectionAsync();
+          break;
+        case 'open':
+          if (typeof msg.url === 'string' && relay.justTouched()) openUrl(msg.url);
+          break;
+        case 'error':
+          if (typeof msg.message === 'string') setError(msg.message.slice(0, 200));
+          break;
+      }
+    },
+    [key, conversationId, openUrl, zones, relay]
+  );
+
+  // The page stays put: links go to the browser (after a tap) and nothing else may load in it.
+  const onShouldStartLoad = useCallback(
+    (req: ShouldStartLoadRequest) => {
+      if (req.url.startsWith(WIDGET_BASE_URL) || req.url === 'about:blank' || req.url.startsWith('data:')) return true;
+      if ('isTopFrame' in req && req.isTopFrame === false) return true;
+      if (relay.justTouched()) openUrl(req.url);
+      return false;
+    },
+    [openUrl, relay]
+  );
+
+  const restart = useCallback(() => {
+    setError(null);
+    zones.set(NO_ZONES);
+    setReloads((n) => n + 1);
+  }, [zones]);
+
+  return (
+    <View style={styles.wrap}>
+      <GestureDetector gesture={gesture}>
+        <View
+          style={{ height: height ?? 160 }}
+          onTouchStart={relay.touched}
+        >
+          <WebView
+            ref={attachWeb}
+            key={reloads}
+            source={{ html, baseUrl: WIDGET_BASE_URL }}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            allowFileAccess={false}
+            scrollEnabled={false}
+            nestedScrollEnabled={false}
+            overScrollMode="never"
+            showsVerticalScrollIndicator={false}
+            showsHorizontalScrollIndicator={false}
+            setSupportMultipleWindows={false}
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction
+            onMessage={onMessage}
+            onShouldStartLoadWithRequest={onShouldStartLoad}
+            onRenderProcessGone={restart}
+            onContentProcessDidTerminate={restart}
+            style={styles.web}
+          />
+          {height == null && (
+            <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center]}>
+              <ActivityIndicator color={colors.textTertiary} />
+            </View>
+          )}
+        </View>
+      </GestureDetector>
+      {error && (
+        <Text style={[styles.error, { color: colors.textTertiary }]} numberOfLines={2}>
+          Widget error: {error}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+export const Widget = memo(WidgetInner);
+
+const styles = StyleSheet.create({
+  wrap: { marginVertical: 8 },
+  web: { flex: 1, backgroundColor: 'transparent' },
+  center: { alignItems: 'center', justifyContent: 'center' },
+  error: { fontSize: 12, marginTop: 4 },
+});

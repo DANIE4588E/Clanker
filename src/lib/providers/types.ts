@@ -170,6 +170,8 @@ export type ToolSpec = {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /** What Gemini is sent instead, for parameters its schema subset can't express. */
+  geminiParameters?: Record<string, unknown>;
 };
 
 export type ModelMediaInput = 'image' | 'video';

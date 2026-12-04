@@ -94,7 +94,7 @@ function buildRequest(
               functionDeclarations: tools.map((t) => ({
                 name: t.name,
                 description: t.description,
-                parameters: t.parameters,
+                parameters: t.geminiParameters ?? t.parameters,
               })),
             },
           ],

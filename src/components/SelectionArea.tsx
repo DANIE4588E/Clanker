@@ -8,7 +8,7 @@ const InArea = createContext(false);
 /** Whether areas select their text themselves, so the Text in them mustn't be selectable. */
 export const areasSelect = !!SelectionScope;
 
-/** Whether chat text selects at all: the user's setting, off unless they turn it on. */
+/** Whether chat text selects at all: the user's setting, on unless they turn it off. */
 export function useTextSelection() {
   return useSettings((s) => s.textSelection);
 }

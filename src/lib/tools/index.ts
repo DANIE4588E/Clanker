@@ -34,9 +34,22 @@ import { uid } from '../storage';
 import { formatSize, workspaceFilesChanged, type Workspace, type WorkspaceEntry } from '../workspace';
 import { askUser } from './ask';
 import type { ToolEntry } from './catalog';
-import { describeCall, lineChanges } from './describe';
+import {
+  callTarget,
+  DEFERRAL_TOOLS,
+  deferralSpecs,
+  describeTools,
+  namesOf,
+  queriesOf,
+  searchTools,
+  TOOL_CALL,
+  TOOL_DESCRIBE,
+  TOOL_SEARCH,
+  type DeferredTool,
+} from './deferred';
+import { callTool, describeCall, lineChanges } from './describe';
 import { extractZipDocument, ZIP_DOCUMENT_EXT } from './documents';
-import { isMcpTool, mcpTools } from './mcp';
+import { isMcpTool, mcpToolApp, mcpTools } from './mcp';
 import { PLAN_TOOLS } from './plan';
 import { PLUGIN_TOOLS } from './plugins';
 import { forgetObserved, isObserved, markObserved, requireObserved } from './observe';
@@ -1213,17 +1226,66 @@ function withoutBackground(parameters: Tool['parameters']) {
   return { ...parameters, properties };
 }
 
+/**
+ * Whether a tool is offered on demand, through tool_search, rather than in the tool list: those of
+ * connected MCP servers, which can bring dozens of long definitions each (see ./deferred).
+ */
+export const isDeferredTool = (name: string) => isMcpTool(name);
+
+/** The deferred tools offered in a chat, with the app each comes from. */
+function deferredTools(conversationId?: string | null): DeferredTool[] {
+  return mcpTools()
+    .filter((t) => enabled(t, conversationId))
+    .map(({ name, description, parameters }) => ({ name, description, parameters, group: mcpToolApp(name) ?? 'Other apps' }));
+}
+
 /** Tools offered to the model on this device, in the given chat (null: the chat about to be started). */
 export function availableTools(conversationId: string | null): ToolSpec[] {
   const jobs = jobsOn();
-  return allTools().filter((t) => enabled(t, conversationId)).map(({ name, description, parameters }) => ({
+  const direct = TOOLS.filter((t) => enabled(t, conversationId)).map(({ name, description, parameters }) => ({
     name,
     description,
     parameters: jobs || !BACKGROUND_TOOLS.includes(name) ? parameters : withoutBackground(parameters),
   }));
+  const deferred = deferredTools(conversationId);
+  return deferred.length ? [...direct, ...deferralSpecs(deferred)] : direct;
 }
 
-export async function executeTool(call: ToolCall, ctx: Omit<ToolContext, 'callId' | 'workspace'>): Promise<ToolOutcome> {
+type CallContext = Omit<ToolContext, 'callId' | 'workspace'>;
+
+/** tool_search, tool_describe and tool_call, which reach the deferred tools. */
+async function runDeferral(call: ToolCall, ctx: CallContext): Promise<ToolOutcome> {
+  const tools = deferredTools(ctx.conversationId);
+  if (!tools.length) return { output: `Unknown tool "${call.name}".`, isError: true };
+  if ('_raw' in call.input) {
+    return { output: `The arguments were not valid JSON: ${String(call.input._raw).slice(0, 500)}`, isError: true };
+  }
+  if (call.name === TOOL_SEARCH) {
+    const queries = queriesOf(call.input);
+    if (!queries.length) return { output: 'Pass queries: one or more keyword searches.', isError: true };
+    return { output: clip(searchTools(tools, queries, Number(call.input.limit) || undefined)) };
+  }
+  if (call.name === TOOL_DESCRIBE) {
+    const outcome = describeTools(tools, namesOf(call.input));
+    return { ...outcome, output: clip(outcome.output) };
+  }
+  const target = callTarget(call.input);
+  if ('error' in target) return { output: target.error, isError: true };
+  if (!tools.some((t) => t.name === target.name)) {
+    const direct = toolOn(target.name, ctx.conversationId) && !isDeferredTool(target.name);
+    return {
+      output: direct
+        ? `${target.name} is in your tool list: call it directly rather than through ${TOOL_CALL}.`
+        : `No tool "${target.name}" in the ${TOOL_SEARCH} catalog. Find the right name with ${TOOL_SEARCH}.`,
+      isError: true,
+    };
+  }
+  // Run as the tool itself, so plan mode and everything else treat it the same as a direct call.
+  return executeTool({ ...call, name: target.name, input: target.input }, ctx);
+}
+
+export async function executeTool(call: ToolCall, ctx: CallContext): Promise<ToolOutcome> {
+  if (DEFERRAL_TOOLS.includes(call.name)) return runDeferral(call, ctx);
   const tool = allTools().find((t) => t.name === call.name);
   if (!tool || !enabled(tool, ctx.conversationId)) {
     return { output: `Unknown tool "${call.name}".`, isError: true };
@@ -1250,4 +1312,4 @@ export async function executeTool(call: ToolCall, ctx: Omit<ToolContext, 'callId
   }
 }
 
-export { describeCall, lineChanges, phoneAvailable, phoneSupported };
+export { callTool, describeCall, lineChanges, phoneAvailable, phoneSupported };

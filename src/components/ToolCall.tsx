@@ -6,7 +6,7 @@ import { attachmentUri } from '@/lib/attachments';
 import { openWorkspaceFile, shareWorkspaceFile } from '@/lib/openFile';
 import type { ToolPart } from '@/lib/providers';
 import { fonts, useTheme } from '@/lib/theme';
-import { describeCall, lineChanges } from '@/lib/tools';
+import { callTool, describeCall, lineChanges } from '@/lib/tools';
 import { questionsOf } from '@/lib/tools/ask';
 import { todosOf } from '@/lib/tools/plan';
 import { todoText } from '@/lib/planning';
@@ -43,10 +43,15 @@ const ICONS: Record<string, keyof typeof Feather.glyphMap> = {
   goal_edit: 'target',
   goal_delete: 'target',
   goal_done: 'flag',
+  tool_search: 'search',
+  tool_describe: 'book-open',
 };
 
-export const toolIcon = (name: string): keyof typeof Feather.glyphMap =>
-  ICONS[name] ?? toolOf(name)?.icon ?? (pluginOfTool(name) ? 'grid' : 'tool');
+/** A call's icon; a tool_call call takes that of the tool it runs. */
+export const toolIcon = (name: string, input: Record<string, unknown> = {}): keyof typeof Feather.glyphMap => {
+  const tool = callTool(name, input);
+  return ICONS[tool] ?? toolOf(tool)?.icon ?? (pluginOfTool(tool) ? 'grid' : 'tool');
+};
 
 const toolOf = (name: string) => {
   const plugin = pluginOfTool(name);
@@ -201,7 +206,7 @@ function ToolCallInner({ part, showImages = true }: { part: ToolPart; showImages
         accessibilityLabel={`${label}, ${writing ? 'writing' : running ? 'running' : failed ? 'failed' : 'done'}`}
         style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
       >
-        <Feather name={toolIcon(part.name)} size={14} color={failed ? colors.danger : colors.textSecondary} />
+        <Feather name={toolIcon(part.name, part.input)} size={14} color={failed ? colors.danger : colors.textSecondary} />
         <Text numberOfLines={1} style={[styles.label, { color: failed ? colors.danger : colors.textSecondary }]}>
           {label}
         </Text>

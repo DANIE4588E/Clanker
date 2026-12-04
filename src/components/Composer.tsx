@@ -136,6 +136,9 @@ export function Composer({
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const [importing, setImporting] = useState(false);
+  // Send or Continue was tapped and the work is about to start: the button shows it straight
+  // away, since starting a reply (tools, system prompt, workspace copies) holds the JS thread.
+  const [sending, setSending] = useState(false);
   const images = attachments.filter((a): a is ImagePart => a.type === 'image');
   const files = attachments.filter((a): a is FilePart => a.type === 'file');
   const canSend = !importing && (text.trim().length > 0 || attachments.length > 0 || quotes.length > 0);
@@ -358,8 +361,23 @@ export function Composer({
     setAttachments((prev) => prev.filter((x) => x !== a));
   };
 
+  /** Shows the button busy, then runs `work` once that has had a frame to reach the screen. */
+  const afterPaint = (work: () => void) => {
+    setSending(true);
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        try {
+          work();
+        } finally {
+          // Batched with the store's update, so the button goes straight from busy to Stop.
+          setSending(false);
+        }
+      }, 0)
+    );
+  };
+
   const send = () => {
-    if (!canSend) return;
+    if (!canSend || sending) return;
     // "/goal" alone shows how the goal is doing, and "/goal clear", "pause" and "resume" manage it;
     // with no goal to manage, it needs saying what to work toward.
     const goalCmd = remote ? null : goalCommand(text);
@@ -388,14 +406,15 @@ export function Composer({
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     // Cleared first, so an owner that fills the box again on send (ending an edit) keeps what it puts back.
     const sent = attachments;
+    const message = text.trim();
     setAttachments([]);
-    onSend(text.trim(), sent);
+    afterPaint(() => onSend(message, sent));
   };
 
   const continueTurn = () => {
-    if (!showContinue) return;
+    if (!showContinue || sending) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    onContinue?.();
+    afterPaint(() => onContinue?.());
   };
 
   return (
@@ -601,7 +620,15 @@ export function Composer({
               <View style={[styles.stop, { backgroundColor: bothButtons ? colors.text : colors.accentFg }]} />
             </Pressable>
           )}
-          {showContinue ? (
+          {sending ? (
+            <View
+              style={[styles.circle, { backgroundColor: colors.accent }]}
+              accessibilityLabel="Sending"
+              accessibilityState={{ busy: true }}
+            >
+              <ActivityIndicator size="small" color={colors.accentFg} />
+            </View>
+          ) : showContinue ? (
             <Pressable
               onPress={continueTurn}
               hitSlop={6}

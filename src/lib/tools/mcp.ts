@@ -173,18 +173,27 @@ function toolFor(provider: ProviderId, info: McpToolInfo): Tool {
   };
 }
 
-let cache: { from: unknown; tools: Tool[] } | null = null;
+let cache: { from: unknown; tools: Tool[]; apps: Map<string, string> } | null = null;
 
-/** Every connected MCP server's tools; whether each is offered is up to the plugin catalog. */
-export function mcpTools(): Tool[] {
+function current() {
   const mcp = usePlugins.getState().mcp;
-  if (cache?.from === mcp) return cache.tools;
+  if (cache?.from === mcp) return cache;
+  const apps = new Map<string, string>();
   const tools = PLUGINS.flatMap((p) => {
     if (!mcpConfig(p.provider)) return [];
-    return (mcp[p.provider]?.tools ?? []).map((info) => toolFor(p.provider, info));
+    return (mcp[p.provider]?.tools ?? []).map((info) => {
+      apps.set(info.key, p.title);
+      return toolFor(p.provider, info);
+    });
   });
-  cache = { from: mcp, tools };
-  return tools;
+  cache = { from: mcp, tools, apps };
+  return cache;
 }
 
-export const isMcpTool = (name: string) => mcpTools().some((t) => t.name === name);
+/** Every connected MCP server's tools; whether each is offered is up to the plugin catalog. */
+export const mcpTools = (): Tool[] => current().tools;
+
+export const isMcpTool = (name: string) => current().apps.has(name);
+
+/** The title of the plugin an MCP tool comes from, e.g. "Notion". */
+export const mcpToolApp = (name: string) => current().apps.get(name);

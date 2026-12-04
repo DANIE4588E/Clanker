@@ -1,4 +1,5 @@
 import { pluginOfTool, pluginTools } from '../plugins/catalog';
+import { callTarget, namesOf, queriesOf, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH } from './deferred';
 import { todosOf } from './plan';
 import { PLUGIN_LABELS } from './plugins';
 
@@ -29,7 +30,7 @@ export function lineChanges(name: string, input: Record<string, unknown>) {
 }
 
 /** One-line label for a tool call, e.g. "Read report.pdf". */
-export function describeCall(name: string, input: Record<string, unknown>) {
+export function describeCall(name: string, input: Record<string, unknown>): string {
   const p = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
   switch (name) {
     case 'ask_user': {
@@ -145,6 +146,19 @@ export function describeCall(name: string, input: Record<string, unknown>) {
       return `Open ${p('app')}`;
     case 'phone_list_apps':
       return 'List apps';
+    case TOOL_SEARCH: {
+      const queries = queriesOf(input);
+      return queries.length ? `Search tools “${short(queries.join(', '))}”` : 'Search tools';
+    }
+    case TOOL_DESCRIBE: {
+      const names = namesOf(input);
+      return names.length === 1 ? `Look up ${toolTitle(names[0])}` : names.length ? `Look up ${names.length} tools` : 'Look up tools';
+    }
+    case TOOL_CALL: {
+      // Labelled as the tool it runs.
+      const target = callTarget(input);
+      return 'error' in target || target.name === TOOL_CALL ? 'Use a tool' : describeCall(target.name, target.input);
+    }
     default:
       return PLUGIN_LABELS[name]?.(input) ?? pluginToolLabel(name) ?? name;
   }
@@ -155,4 +169,13 @@ function pluginToolLabel(name: string) {
   const plugin = pluginOfTool(name);
   const tool = plugin && pluginTools(plugin).find((t) => t.name === name);
   return tool ? `${plugin.title}: ${tool.title}` : undefined;
+}
+
+const toolTitle = (name: string) => pluginToolLabel(name) ?? name;
+
+/** The tool a call runs: the one a tool_call call names, or else its own. */
+export function callTool(name: string, input: Record<string, unknown>) {
+  if (name !== TOOL_CALL) return name;
+  const target = callTarget(input);
+  return 'error' in target ? name : target.name;
 }
