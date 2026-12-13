@@ -1,6 +1,6 @@
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { Alert, StyleSheet, Text, View, type ImageStyle, type TextStyle, type ViewStyle } from 'react-native';
-import { MarkedLexer, Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked';
+import { MarkedLexer, MarkedTokenizer, Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked';
 import { FileMentions } from '@/lib/fileMentions';
 import { INLINE_MATH, MATH_LANG, PENDING_MATH_LANG, prepareMathFrom, type PreparedMath } from '@/lib/math';
 import { openWorkspaceFile } from '@/lib/openFile';
@@ -349,6 +349,24 @@ function splitBlocks(text: string, prev: Split | null): string[] {
   return [...settled, text.slice(start)];
 }
 
+// Models sometimes switch to HTML emphasis in prose after a widget. Match only
+// plain, paired tags at inline token boundaries, leaving code and fences alone.
+const HTML_EMPHASIS = /^<(b|strong|i|em)>([\s\S]+?)<\/\1>/i;
+class ChatTokenizer extends MarkedTokenizer {
+  override tag(src: string) {
+    // Let the emphasis tokenizer below consume the pair as one token.
+    return HTML_EMPHASIS.test(src) ? undefined : super.tag(src);
+  }
+
+  override emStrong(src: string, maskedSrc: string, prevChar?: string) {
+    const match = HTML_EMPHASIS.exec(src);
+    if (!match) return super.emStrong(src, maskedSrc, prevChar);
+    const [raw, tag, text] = match;
+    const type: 'strong' | 'em' = /^(b|strong)$/i.test(tag) ? 'strong' : 'em';
+    return { type, raw, text, tokens: this.lexer.inlineTokens(text) };
+  }
+}
+
 /** One top-level block, parsed again only when its own text changes. */
 const MarkdownBlock = memo(function MarkdownBlock({ value, live }: { value: string; live: boolean }) {
   const { colors, scheme } = useTheme();
@@ -367,7 +385,8 @@ const MarkdownBlock = memo(function MarkdownBlock({ value, live }: { value: stri
   );
   // useMarkdown parses during this render whenever the text changed.
   renderer.reset();
-  const elements = useMarkdown(value, { colorScheme: scheme, styles, theme, renderer });
+  const tokenizer = useMemo(() => new ChatTokenizer(), []);
+  const elements = useMarkdown(value, { colorScheme: scheme, styles, theme, renderer, tokenizer });
   const rendered = useFadeNodes(elements, live, colors.text);
   return (
     <>
