@@ -1,5 +1,5 @@
 import * as Haptics from '@/lib/haptics';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -23,11 +23,6 @@ import { useTheme } from '@/lib/theme';
 // up: it turns from blue to violet, fills with stars streaming left (faster the higher the
 // level), a band of light drifts across it, and the track glows. All of it follows the knob,
 // so dragging up fades the effect in rather than switching it on at a stop.
-const HEIGHT = 72;
-const PAD = 12;
-const FILL = HEIGHT - PAD * 2;
-const KNOB = 40;
-const DOT = 10;
 const SPRING = { damping: 22, stiffness: 320, mass: 0.8 };
 const BAND = 0.45;
 
@@ -47,10 +42,16 @@ type Props = {
   levels: string[];
   value: string;
   onChange: (level: string) => void;
+  /** Draws the heading in place of "<Level> effort", given the level's word and colour; it follows the knob mid-drag. */
+  label?: (word: string, color: string) => ReactNode;
+  /** compact: a slimmer track, for the desktop model menu. */
+  size?: 'regular' | 'compact';
 };
 
-export function EffortSlider({ levels, value, onChange }: Props) {
+export function EffortSlider({ levels, value, onChange, label, size = 'regular' }: Props) {
   const { colors, scheme } = useTheme();
+  const geo = SIZES[size];
+  const { styles, pad: PAD, fill: FILL } = geo;
   const index = Math.max(0, levels.indexOf(value));
   // The stop under the finger mid-drag. It stays local so only the slider re-renders until
   // release, when it's committed through onChange.
@@ -171,9 +172,13 @@ export function EffortSlider({ levels, value, onChange }: Props) {
 
   return (
     <View>
-      <Text style={[styles.label, { color: colors.text }]}>
-        <Text style={{ color: effortWordColor(tier, scheme, colors) }}>{word}</Text> {rest}
-      </Text>
+      {label ? (
+        label(word, effortWordColor(tier, scheme, colors))
+      ) : (
+        <Text style={[styles.label, { color: colors.text }]}>
+          <Text style={{ color: effortWordColor(tier, scheme, colors) }}>{word}</Text> {rest}
+        </Text>
+      )}
 
       <View>
         {/* A halo behind the track that brightens with the charge and breathes while lit. */}
@@ -183,7 +188,7 @@ export function EffortSlider({ levels, value, onChange }: Props) {
               styles.glow,
               {
                 backgroundColor: colors.surface,
-                boxShadow: `0 0 22px 3px ${EFFORT_GLOW}`,
+                boxShadow: `0 0 ${geo.glow} ${EFFORT_GLOW}`,
                 animationName: BREATHE,
                 animationDuration: 1800,
                 animationIterationCount: 'infinite',
@@ -221,9 +226,9 @@ export function EffortSlider({ levels, value, onChange }: Props) {
                           {([1, 2, 3] as const).map((t) => (
                             <GradientLayer key={t} tier={t} heat={heat} />
                           ))}
-                          <Band heat={heat} drift={drift} width={width} />
-                          {STARS.map((s, i) => (
-                            <StarView key={i} star={s} heat={heat} drift={drift} width={width} />
+                          <Band heat={heat} drift={drift} width={width} geo={geo} />
+                          {geo.stars.map((s, i) => (
+                            <StarView key={i} star={s} heat={heat} drift={drift} width={width} geo={geo} />
                           ))}
                         </>
                       )}
@@ -234,7 +239,7 @@ export function EffortSlider({ levels, value, onChange }: Props) {
             </View>
             <View style={styles.dots}>
               {levels.map((level, i) => (
-                <Dot key={level} at={stop(i)} pos={pos} heat={heat} off={colors.textTertiary} />
+                <Dot key={level} at={stop(i)} pos={pos} heat={heat} off={colors.textTertiary} geo={geo} />
               ))}
             </View>
             <Animated.View style={[styles.knobRun, knobStyle]}>
@@ -262,9 +267,20 @@ function GradientLayer({ tier, heat }: { tier: 1 | 2 | 3; heat: SharedValue<numb
 }
 
 /** A soft band of light drifting left across the fill, a little slower than the stars. */
-function Band({ heat, drift, width }: { heat: SharedValue<number>; drift: SharedValue<number>; width: SharedValue<number> }) {
+function Band({
+  heat,
+  drift,
+  width,
+  geo,
+}: {
+  heat: SharedValue<number>;
+  drift: SharedValue<number>;
+  width: SharedValue<number>;
+  geo: Geometry;
+}) {
+  const { pad } = geo;
   const style = useAnimatedStyle(() => {
-    const paint = Math.max(width.value - PAD * 2, 0);
+    const paint = Math.max(width.value - pad * 2, 0);
     // Runs from just off the right edge to just off the left, then starts over.
     const x = wrap(0.7 - drift.value * 0.35) * (1 + BAND) - BAND;
     return {
@@ -272,14 +288,14 @@ function Band({ heat, drift, width }: { heat: SharedValue<number>; drift: Shared
       transform: [{ translateX: x * paint }],
     };
   });
-  return <Animated.View pointerEvents="none" style={[styles.band, style]} />;
+  return <Animated.View pointerEvents="none" style={[geo.styles.band, style]} />;
 }
 
 type Star = { x: number; y: number; size: number; tier: 1 | 2 | 3; depth: number; delay: number; duration: number };
 
 // Deterministic scatter so the sky doesn't reshuffle between renders. Each tier adds more
 // stars, and each star has a depth: nearer ones are larger, brighter and faster.
-const STARS: Star[] = (() => {
+function makeStars(fill: number): Star[] {
   let seed = 7;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
@@ -292,7 +308,7 @@ const STARS: Star[] = (() => {
       const depth = 0.6 + rand() * 0.8;
       stars.push({
         x: rand(),
-        y: 5 + rand() * (FILL - 12),
+        y: fill * 0.1 + rand() * fill * 0.75,
         size: 1.2 + depth * (t === 3 ? 1.6 : 1.2),
         tier: t,
         depth,
@@ -302,7 +318,7 @@ const STARS: Star[] = (() => {
     }
   }
   return stars;
-})();
+}
 
 const TWINKLE = {
   from: { opacity: 0.35, transform: [{ scale: 0.7 }] },
@@ -320,14 +336,17 @@ function StarView({
   heat,
   drift,
   width,
+  geo,
 }: {
   star: Star;
   heat: SharedValue<number>;
   drift: SharedValue<number>;
   width: SharedValue<number>;
+  geo: Geometry;
 }) {
+  const { pad } = geo;
   const style = useAnimatedStyle(() => {
-    const paint = Math.max(width.value - PAD * 2, 0);
+    const paint = Math.max(width.value - pad * 2, 0);
     const x = wrap(star.x - drift.value * star.depth);
     // Fades at both ends so the wrap never pops.
     const edge = Math.min(1, x / 0.06, (1 - x) / 0.06);
@@ -337,7 +356,7 @@ function StarView({
     };
   });
   return (
-    <Animated.View pointerEvents="none" style={[styles.starRun, { top: star.y }, style]}>
+    <Animated.View pointerEvents="none" style={[geo.styles.starRun, { top: star.y }, style]}>
       <Animated.View
         style={{
           width: star.size,
@@ -360,72 +379,89 @@ function StarView({
  * A stop marker, tinted to sit on the fill once the knob has passed it. On a charged fill
  * the passed markers fade away and leave the sky clear.
  */
-function Dot({ at, pos, heat, off }: { at: number; pos: SharedValue<number>; heat: SharedValue<number>; off: string }) {
+function Dot({ at, pos, heat, off, geo }: { at: number; pos: SharedValue<number>; heat: SharedValue<number>; off: string; geo: Geometry }) {
   const style = useAnimatedStyle(() => {
     const on = 0.35 * (1 - Math.min(Math.max(heat.value, 0), 1));
     return { backgroundColor: pos.value > at ? `rgba(255,255,255,${on})` : off };
   });
-  return <Animated.View style={[styles.dot, style]} />;
+  return <Animated.View style={[geo.styles.dot, style]} />;
 }
 
-const styles = StyleSheet.create({
-  label: { fontSize: 24, fontWeight: '600', textAlign: 'center', marginBottom: 18 },
-  track: { height: HEIGHT, borderRadius: HEIGHT / 2, borderWidth: StyleSheet.hairlineWidth },
-  glow: { flex: 1, borderRadius: HEIGHT / 2 },
-  fillClip: {
-    position: 'absolute',
-    left: PAD,
-    right: PAD,
-    top: PAD,
-    height: FILL,
-    borderRadius: FILL / 2,
-    overflow: 'hidden',
-  },
-  // As wide as the knob's travel; slid back so its right edge sits on the knob centre.
-  window: { position: 'absolute', left: 0, right: FILL, top: 0, height: FILL },
-  // The visible fill: the window plus a round end under the knob.
-  windowShape: {
-    position: 'absolute',
-    left: 0,
-    right: -FILL,
-    top: 0,
-    height: FILL,
-    borderRadius: FILL / 2,
-    overflow: 'hidden',
-  },
-  // Counter-slides the paint so it stays fixed to the track while the window moves.
-  paintRun: { position: 'absolute', left: 0, right: FILL, top: 0, height: FILL },
-  // The full-track paint: accent base, tier gradients, band and stars.
-  paint: { position: 'absolute', left: 0, right: -FILL, top: 0, height: FILL },
-  band: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
-    width: `${BAND * 100}%`,
-    backgroundImage: 'linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0) 100%)',
-  },
-  // Placed by translate from the paint's left edge; centred on its point by the negative margin.
-  starRun: { position: 'absolute', left: 0, marginLeft: -2 },
-  // Spaced so the dot centres land on the stops.
-  dots: {
-    position: 'absolute',
-    left: PAD + FILL / 2 - DOT / 2,
-    right: PAD + FILL / 2 - DOT / 2,
-    top: 0,
-    bottom: 0,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  dot: { width: DOT, height: DOT, borderRadius: DOT / 2 },
-  // As wide as the knob's travel, with the knob at its left edge centred on the first stop.
-  knobRun: {
-    position: 'absolute',
-    left: PAD + FILL / 2 - KNOB / 2,
-    right: PAD + FILL / 2 + KNOB / 2,
-    top: (HEIGHT - KNOB) / 2,
-    height: KNOB,
-  },
-  knob: { width: KNOB, height: KNOB, borderRadius: KNOB / 2, backgroundColor: '#FFFFFF' },
-});
+/** The track's measurements: its height, the inset of the fill, the knob and the stop dots. */
+function makeStyles(HEIGHT: number, PAD: number, KNOB: number, DOT: number) {
+  const FILL = HEIGHT - PAD * 2;
+  return StyleSheet.create({
+    label: { fontSize: 24, fontWeight: '600', textAlign: 'center', marginBottom: 18 },
+    track: { height: HEIGHT, borderRadius: HEIGHT / 2, borderWidth: StyleSheet.hairlineWidth },
+    glow: { flex: 1, borderRadius: HEIGHT / 2 },
+    fillClip: {
+      position: 'absolute',
+      left: PAD,
+      right: PAD,
+      top: PAD,
+      height: FILL,
+      borderRadius: FILL / 2,
+      overflow: 'hidden',
+    },
+    // As wide as the knob's travel; slid back so its right edge sits on the knob centre.
+    window: { position: 'absolute', left: 0, right: FILL, top: 0, height: FILL },
+    // The visible fill: the window plus a round end under the knob.
+    windowShape: {
+      position: 'absolute',
+      left: 0,
+      right: -FILL,
+      top: 0,
+      height: FILL,
+      borderRadius: FILL / 2,
+      overflow: 'hidden',
+    },
+    // Counter-slides the paint so it stays fixed to the track while the window moves.
+    paintRun: { position: 'absolute', left: 0, right: FILL, top: 0, height: FILL },
+    // The full-track paint: accent base, tier gradients, band and stars.
+    paint: { position: 'absolute', left: 0, right: -FILL, top: 0, height: FILL },
+    band: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: `${BAND * 100}%`,
+      backgroundImage: 'linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0) 100%)',
+    },
+    // Placed by translate from the paint's left edge; centred on its point by the negative margin.
+    starRun: { position: 'absolute', left: 0, marginLeft: -2 },
+    // Spaced so the dot centres land on the stops.
+    dots: {
+      position: 'absolute',
+      left: PAD + FILL / 2 - DOT / 2,
+      right: PAD + FILL / 2 - DOT / 2,
+      top: 0,
+      bottom: 0,
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    dot: { width: DOT, height: DOT, borderRadius: DOT / 2 },
+    // As wide as the knob's travel, with the knob at its left edge centred on the first stop.
+    knobRun: {
+      position: 'absolute',
+      left: PAD + FILL / 2 - KNOB / 2,
+      right: PAD + FILL / 2 + KNOB / 2,
+      top: (HEIGHT - KNOB) / 2,
+      height: KNOB,
+    },
+    knob: { width: KNOB, height: KNOB, borderRadius: KNOB / 2, backgroundColor: '#FFFFFF' },
+  });
+}
+
+/** A track size. glow is the halo's blur and spread, as in a CSS box-shadow. */
+function geometry(height: number, pad: number, knob: number, dot: number, glow: string) {
+  const fill = height - pad * 2;
+  return { pad, fill, glow, styles: makeStyles(height, pad, knob, dot), stars: makeStars(fill) };
+}
+
+type Geometry = ReturnType<typeof geometry>;
+
+const SIZES = {
+  regular: geometry(72, 12, 40, 10, '22px 3px'),
+  compact: geometry(46, 8, 26, 7, '14px 2px'),
+};

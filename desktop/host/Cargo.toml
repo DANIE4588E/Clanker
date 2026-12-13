@@ -1,0 +1,37 @@
+[package]
+name = "clanker-host"
+description = "Clanker's device host: local file/secret/shell services for the desktop app, and the signed API paired devices use."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+dunce = "1"
+futures-util = "0.3"
+globset = "0.4"
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+hex = "0.4"
+hmac = "0.12"
+if-addrs = "0.13"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+ignore = "0.4"
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+open = "5"
+percent-encoding = "2"
+portable-pty = "0.9"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower-http = { version = "0.6", features = ["cors"] }
+mime_guess = "2"

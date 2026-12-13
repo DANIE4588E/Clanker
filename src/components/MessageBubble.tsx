@@ -11,6 +11,7 @@ import { attachmentUri } from '@/lib/attachments';
 import { answerNow } from '@/lib/chat';
 import type { ContentPart, FilePart, ImagePart, ToolPart } from '@/lib/providers';
 import { mentionSpans, sentLabels } from '@/lib/mentions';
+import { onlyNote, splitNotes, withoutNotes } from '@/lib/notes';
 import { splitQuotes } from '@/lib/quotes';
 import { sitesOf, sourcesOf, type Site } from '@/lib/sources';
 import { formatStats } from '@/lib/stats';
@@ -246,7 +247,8 @@ function splitWork(segments: Segment[], thoughts: boolean) {
   const end = segments.findLastIndex((s) => s.kind !== 'text');
   if (end < 0 || (!thoughts && !segments.some((s) => s.kind === 'tool'))) return null;
   const answer = segments[end + 1];
-  return answer?.kind === 'text' ? { end, chars: answer.text.trim().length, at: answer.at } : { end, chars: 0 };
+  // Working notes after the last step aren't the answer yet.
+  return answer?.kind === 'text' ? { end, chars: withoutNotes(answer.text).trim().length, at: answer.at } : { end, chars: 0 };
 }
 
 function isImageRead(part: ContentPart): part is ToolPart & { input: { path: string }; images: ImagePart[] } {
@@ -353,6 +355,12 @@ function CurrentStep({ seg, onPress }: { seg: Segment | null; onPress: () => voi
       {running && <ActivityIndicator size="small" color={colors.textTertiary} style={styles.stepSpinner} />}
     </Pressable>
   );
+}
+
+/** A stretch of text holding only a working note, as the step it describes: shown while the work is folded. */
+function noteStep(seg: Segment | undefined): Segment | null {
+  const note = seg?.kind === 'text' ? onlyNote(seg.text) : null;
+  return note ? { kind: 'text', text: note } : null;
 }
 
 /** The toggle for the tool calls and thoughts shown in the reply. */
@@ -533,18 +541,21 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   const streamingReply = assistant && message.status === 'streaming';
   const parts = useMemo(() => {
     const tools = content.filter((p): p is ToolPart => p.type === 'tool');
+    const segments: Segment[] = assistant ? (reasoning ? segmentsOf(content, reasoning, thoughtMs) : streamedSegments(content)) : [];
     return {
-      text: streamingReply ? '' : messageText({ content }),
+      text: streamingReply ? '' : withoutNotes(messageText({ content })),
       images: content.filter((p): p is ImagePart => p.type === 'image'),
       files: content.filter((p): p is FilePart => p.type === 'file'),
-      segments: assistant ? (reasoning ? segmentsOf(content, reasoning, thoughtMs) : streamedSegments(content)) : [],
+      segments,
+      // Whether the model marked its working notes (lib/notes.ts); a reply that didn't is folded by guesswork.
+      tagged: segments.some((s) => s.kind === 'text' && splitNotes(s.text).some((p) => p.note)),
       // Questions waiting on the user show under the work rather than in it, where folding could hide them.
       asking: tools.filter((p) => p.name === 'ask_user' && p.status === 'running'),
       // A plan being written or waiting for approval shows there too; once decided it folds into the work.
       planning: tools.filter((p) => p.name === 'exit_plan_mode' && (p.status === 'writing' || p.status === 'running')),
     };
   }, [content, reasoning, thoughtMs, assistant, streamingReply]);
-  const { text, images, files, segments, asking, planning } = parts;
+  const { text, images, files, segments, tagged, asking, planning } = parts;
   // Gathered at the end of the turn, since the calls that made them fold away with the work.
   const finished = message.status === 'done';
   const sources = useMemo(() => (assistant && finished ? sourcesOf(content) : []), [assistant, finished, content]);
@@ -649,7 +660,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   // Folded work that's still under way shows its current step in one line, except when compact.
   const workStep =
     split && working && !workOpen && detail !== 'compact' ? (
-      <CurrentStep seg={waiting ? null : segments[split.end]} onPress={() => setWorkOverride(true)} />
+      <CurrentStep seg={waiting ? null : (noteStep(segments[split.end + 1]) ?? segments[split.end])} onPress={() => setWorkOverride(true)} />
     ) : null;
   // From the start of the reply to the start of its answer; replies saved without that time add up their steps.
   const workedMs =
@@ -664,9 +675,37 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   const canAnswerNow =
     working && !!onRegenerate && segments.some((s) => s.kind !== 'text') && (split ? true : lastSeg?.kind !== 'text');
 
+  // The model's working notes (lib/notes.ts) fold away with the steps; with them open, or in a
+  // reply with no steps, they show dimmed among the answer.
+  const showNotes = !split || workOpen;
+  // A reply without marked notes (older chats, or a model that ignored the instruction) has its
+  // notes guessed instead: text before the last step folds away, except text running straight into
+  // the last steps and then the answer, with no thinking between ("here's a widget…", a run to check
+  // it, the widget). That's shown once the answer comes, so notes don't flash up meanwhile.
+  let leadIn = -1;
+  if (!tagged && split?.chars) {
+    let j = split.end;
+    while (j >= 0 && segments[j].kind === 'tool') j--;
+    if (j < split.end && segments[j]?.kind === 'text') leadIn = j;
+  }
+  const guessedNote = (i: number) => !tagged && !!split && !workOpen && i < split.end && i !== leadIn;
+
   const render = (seg: Segment, i: number) => {
     if (seg.kind === 'text') {
-      return !!seg.text.trim() && <Markdown key={`t${i}`} value={seg.text} live={streaming && seg === lastSeg} />;
+      if (guessedNote(i)) return null;
+      const pieces = splitNotes(seg.text);
+      const live = streaming && seg === lastSeg;
+      return pieces.map((piece, k) =>
+        piece.note ? (
+          showNotes && (
+            <View key={`t${i}-${k}`} style={styles.note}>
+              <Markdown value={piece.text} live={live && k === pieces.length - 1} />
+            </View>
+          )
+        ) : (
+          <Markdown key={`t${i}-${k}`} value={piece.text} live={live && k === pieces.length - 1} />
+        )
+      );
     }
     if (seg.kind === 'thought') {
       return showSteps && (
@@ -929,6 +968,8 @@ const styles = StyleSheet.create({
   workHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, marginLeft: 2, alignSelf: 'flex-start' },
   step: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, marginLeft: 2, maxWidth: '100%' },
   stepText: { fontSize: 14, flexShrink: 1 },
+  // A working note: set back from the answer around it.
+  note: { opacity: 0.6 },
   stepSpinner: { transform: [{ scale: 0.7 }], marginVertical: -4 },
   workLabel: { fontSize: 15, fontWeight: '500' },
   error: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 10, marginTop: 4 },

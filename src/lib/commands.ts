@@ -5,7 +5,7 @@ import { studyAvailable } from './study';
 
 /**
  * Slash commands: typed at the start of a message, they change how the chat handles it rather
- * than pointing the model at something (see lib/mentions for the rest of what "/" offers).
+ * than pointing the model at something (that is "@", in lib/mentions).
  */
 export type CommandName = 'goal' | 'plan' | 'study' | 'compact';
 
@@ -112,6 +112,7 @@ const CHANGING_TOOLS = new Set([
   'run_python',
   'run_javascript',
   'run_shell',
+  'transfer_file',
   'job_kill',
   'memory_save',
   'memory_update',

@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { BackHandler, Dimensions, Pressable, StyleSheet, View } from 'react-native';
+import { BackHandler, Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { OverlayPortal } from '@/components/OverlayHost';
-import { useTheme } from '@/lib/theme';
+import { useWideLayout } from '@/lib/layout';
+import { popupRadius, useTheme } from '@/lib/theme';
 
 // Same motion as the attach menu: a quick ease-out in, a shorter exit.
 const ENTER = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1) };
@@ -17,7 +18,15 @@ type Props = {
   /** Given instead of `right`: screen distance from the left of the screen to the composer's left edge. */
   left?: number;
   /** Screen distance from the top of the composer down to the bottom of the screen. */
-  bottom: number;
+  bottom?: number;
+  /** Given instead of `bottom`: the card drops down from this far below the top of the screen. */
+  top?: number;
+  /** The card's width, when not the default. */
+  width?: number;
+  /** No padding inside the card, for a list that runs to its edges. */
+  flush?: boolean;
+  /** The card's colour, when not the usual surface. */
+  background?: string;
   /** Width of the overlay host, used to cap the card width accurately across fold states. */
   maxWidth?: number;
   onClose: () => void;
@@ -31,8 +40,9 @@ type Props = {
  * Lives in the root in-window overlay host (not a Modal, which grabs focus and closes the
  * keyboard, and not OverKeyboardView, which breaks touch hit-testing on some Android devices).
  */
-export function ComposerPopover({ visible, right, left, bottom, maxWidth, onClose, closeLabel, children }: Props) {
+export function ComposerPopover({ visible, right, left, bottom, top, width: cardWidth, flush, background, maxWidth, onClose, closeLabel, children }: Props) {
   const { colors } = useTheme();
+  const wide = useWideLayout();
   const reduceMotion = useReducedMotion();
   const [mounted, setMounted] = useState(visible);
   if (visible && !mounted) setMounted(true);
@@ -44,7 +54,15 @@ export function ComposerPopover({ visible, right, left, bottom, maxWidth, onClos
       onClose();
       return true;
     });
-    return () => sub.remove();
+    // With a keyboard (the desktop app), Escape closes it too.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    if (Platform.OS === 'web') window.addEventListener('keydown', onKey, true);
+    return () => {
+      sub.remove();
+      if (Platform.OS === 'web') window.removeEventListener('keydown', onKey, true);
+    };
   }, [visible, onClose]);
 
   const open = useSharedValue(0);
@@ -73,7 +91,10 @@ export function ComposerPopover({ visible, right, left, bottom, maxWidth, onClos
   }));
 
   if (!mounted) return null;
-  const width = Math.min(CARD_WIDTH, (maxWidth ?? Dimensions.get('window').width) - 24);
+  const width = Math.min(cardWidth ?? CARD_WIDTH, (maxWidth ?? Dimensions.get('window').width) - 24);
+  // Dropping down, it grows from its top corner instead.
+  const vertical = top !== undefined ? { top } : { bottom };
+  const originY = top !== undefined ? '0%' : '100%';
 
   return (
     <OverlayPortal>
@@ -88,12 +109,21 @@ export function ComposerPopover({ visible, right, left, bottom, maxWidth, onClos
         style={[
           styles.anchor,
           left !== undefined
-            ? { bottom, left: Math.max(12, left), width, transformOrigin: '0% 100%' }
-            : { bottom, right: Math.max(12, right ?? 0), width },
+            ? { ...vertical, left: Math.max(12, left), width, transformOrigin: `0% ${originY}` }
+            : { ...vertical, right: Math.max(12, right ?? 0), width, transformOrigin: `100% ${originY}` },
           cardStyle,
         ]}
       >
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>{children}</View>
+        <View
+          style={[
+            styles.card,
+            wide && styles.cardWide,
+            flush && styles.flush,
+            { backgroundColor: background ?? (wide ? colors.popover : colors.surface), borderColor: wide ? colors.popoverBorder : colors.border },
+          ]}
+        >
+          {children}
+        </View>
       </Animated.View>
     </OverlayPortal>
   );
@@ -105,6 +135,9 @@ const styles = StyleSheet.create({
     // The card grows out of the toolbar, from the corner it hangs from (bottom-right by default).
     transformOrigin: '100% 100%',
   },
+  // A desktop's tighter curve and padding, and a ring rather than a hairline so it reads over the page.
+  cardWide: { borderRadius: popupRadius.menu + 2, padding: 16, borderWidth: 1, shadowOpacity: 0.28, shadowRadius: 20, shadowOffset: { width: 0, height: 10 } },
+  flush: { padding: 0, overflow: 'hidden' },
   card: {
     borderRadius: 22,
     padding: 18,

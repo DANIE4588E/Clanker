@@ -12,6 +12,7 @@ import { formatSize } from '../workspace';
 import { PLUGINS, pluginTools } from '../plugins/catalog';
 import { isStudying, STUDY_RULES, STUDY_SECTION, studyAvailable } from '../study';
 import { TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH } from './deferred';
+import { devicesPromptSection } from '../devices/tools';
 import { isDeferredTool, toolOn } from './index';
 
 const FILE_TOOLS = ['list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'move_path', 'delete_path', 'present_files'];
@@ -35,6 +36,7 @@ export function agentSystemPrompt() {
   const runTools = RUN_TOOLS.filter(on);
   const code = runTools.length > 0;
   const local = code || has(...FILE_TOOLS);
+  const pages = has('check_page');
   const search = has('web_search');
   const fetch = has('web_fetch');
   const web = search || fetch;
@@ -105,7 +107,9 @@ export function agentSystemPrompt() {
     has('run_shell') &&
       `${scripts ? '  ' : ''}- run_shell runs Android shell utilities for quick file operations; it has no interpreters.`,
     code &&
-      '- When a script fails, read the error, fix the script and run it again. Inspect the results (read the output file back, or render a page to an image) before reporting success.',
+      '- When a script fails, read the error, fix the script and run it again. Inspect the results (read the output file back) before reporting success.',
+    pages &&
+      "- check_page runs a workspace page and reports its errors, failed files, console output and screenshots; investigate failures before moving on.",
     scripts && `- ${runtimes} from the internet on first use and ${python && javascript ? 'are' : 'is'} cached afterwards.`
   );
 
@@ -224,7 +228,7 @@ export function agentSystemPrompt() {
         fetch ? "ones in pages you fetched (web_fetch keeps a page's images and reports its preview image) or " : ''
       }workspace paths of images you read or made, e.g. \`![Revenue by month](charts/revenue.png)\`. Put the image in your reply where it helps the explanation. Never guess an image URL.`,
       local &&
-        "- Web pages: an HTML page you made in the workspace (an app, a game, an interactive chart) renders live in the chat, where the user can use it. It shows under your reply on its own; to place it in your text, write `![title](path/to/page.html)`. Show the page itself rather than a screenshot of it.",
+        `- Web pages: an HTML page you made in the workspace (an app, a game, an interactive chart) renders live in the chat, where the user can use it${Platform.OS === 'web' ? '' : ' on a touchscreen phone, with no keyboard or mouse'}. It shows under your reply on its own; to place it in your text, write \`![title](path/to/page.html)\`. Show the page itself rather than a screenshot of it.`,
       '- Image cards: an ```images block holding a JSON array of {"url", "title", "subtitle"?, "link"?, "fit"?} shows images side by side with captions, e.g. the products being compared. Set "fit": "contain" for product shots, logos and diagrams so they aren\'t cropped; "link" is opened on tap.',
       '- Charts: a ```chart block holding JSON draws a chart: {"type": "bar" | "hbar" | "line", "title", "labels": [...], "series": [{"name", "values": [...]}], "unit"?, "caption"?}. Use bar to compare amounts (one series, or a few for grouped bars), hbar for rankings or long category names, line for change over time. "unit" is shown with values ("tok/s", "%", "$"); "caption" names the source. At most 8 series, numbers only, null for a gap. The JSON must be valid: no comments or trailing commas.',
       WIDGET_GUIDE,
@@ -235,7 +239,8 @@ export function agentSystemPrompt() {
     context && contextSection,
     lines(
       '# Style',
-      "Keep replies concise. Briefly say what you're about to do before a series of tool calls, and finish with a short summary of what changed and where the output files are."
+      "Keep replies concise. Finish with a short summary of what changed and where the output files are.",
+      "- Wrap what you write while working in <note>…</note>: what you're about to do before a series of tool calls (say it briefly), progress, and what you noticed along the way. The user sees notes only when they open your steps, so everything meant for them goes outside notes, including any introduction to your answer. Never put a note inside a code block, and keep each note to its own stretch of text rather than mid-sentence."
     ),
   ];
   return sections.filter(Boolean).join('\n\n');
@@ -271,7 +276,8 @@ export function systemPrompt(conversationId: string | null, withTools: boolean) 
     "Follow the user's general preferences below unless the project or the current request gives more specific instructions.",
     customInstructions,
   );
-  const parts = [withTools ? agentSystemPrompt() : '', widgets, study, skills, custom, projectSection(conversationId, withTools), memory].filter(Boolean);
+  const devices = withTools ? devicesPromptSection() : '';
+  const parts = [withTools ? agentSystemPrompt() : '', devices, widgets, study, skills, custom, projectSection(conversationId, withTools), memory].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }
 

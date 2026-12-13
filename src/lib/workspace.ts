@@ -1,27 +1,66 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { desktopConfig, localJsonSync } from '@/platform/desktop';
+import { useProjects } from '@/store/projects';
 
 export type WorkspaceEntry = { path: string; size: number; modified: number };
+
+/**
+ * The folder a project keeps its files in on this computer, or undefined: on a phone, and for a
+ * project not given a folder here (one made on another device, or before projects had folders).
+ */
+export function projectFolder(projectId: string): string | undefined {
+  const c = desktopConfig();
+  return c ? useProjects.getState().projects[projectId]?.folders?.[c.deviceId] : undefined;
+}
 
 /**
  * A folder the agent works in. Tools resolve every path against it and can't reach outside.
  * Each chat has its own, except chats in a project, which share the project's. `key` names it:
  * "chat:<id>", "project:<id>", or "shared" for the one folder chats used before that.
+ *
+ * In the desktop app a project's workspace is a real folder the user chose on their computer
+ * (`external`): the app never deletes it, and lists it as git would, leaving out ignored and hidden
+ * files (node_modules, build output, .git).
  */
 export class Workspace {
-  readonly dir: Directory;
+  constructor(readonly key: string) {}
 
-  constructor(readonly key: string) {
-    const [kind, id] = key.split(':');
-    this.dir =
-      kind === 'chat'
+  private cached?: { folder: string | undefined; dir: Directory };
+
+  /** The user's own folder, for a project that has one on this computer. */
+  get folder(): string | undefined {
+    const [kind, id] = this.key.split(':');
+    return kind === 'project' ? projectFolder(id) : undefined;
+  }
+
+  get external() {
+    return !!this.folder;
+  }
+
+  get dir(): Directory {
+    // Looked up each time (it's a map read), so a project given a folder moves its chats there.
+    const folder = this.folder;
+    if (this.cached && this.cached.folder === folder) return this.cached.dir;
+    const [kind, id] = this.key.split(':');
+    const dir = folder
+      ? new Directory(folder)
+      : kind === 'chat'
         ? new Directory(Paths.document, 'workspaces', 'chats', id)
         : kind === 'project'
           ? new Directory(Paths.document, 'workspaces', 'projects', id)
           : new Directory(Paths.document, 'workspace');
+    this.cached = { folder, dir };
+    return dir;
   }
 
   ensure() {
-    if (!this.dir.exists) this.dir.create({ intermediates: true });
+    if (this.dir.exists) return;
+    // A folder that went away (deleted, renamed, on a drive that isn't plugged in) isn't made
+    // again somewhere the user no longer expects files.
+    if (this.external) {
+      throw new Error(`The project's folder ${this.folder} is missing. Choose its folder again in the project's settings.`);
+    }
+    this.dir.create({ intermediates: true });
   }
 
   /** Plain filesystem path of the workspace, for the shell's working directory. */
@@ -37,7 +76,13 @@ export class Workspace {
     let p = (input ?? '').trim().replace(/\\/g, '/');
     const real = this.path();
     if (p.startsWith('file://')) p = decodeURIComponent(p.slice(7));
-    if (p === real || p.startsWith(real + '/')) p = p.slice(real.length);
+    // A Windows path as the model writes it ("C:/x", or "C:\x" before the slashes were turned) is
+    // "/C:/x" here; drive letters and names are matched without case, as Windows does.
+    if (/^[A-Za-z]:\//.test(p)) p = `/${p}`;
+    const windows = /^\/[A-Za-z]:\//.test(real);
+    const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+    if (same(p, real) || same(p.slice(0, real.length + 1), real + '/')) p = p.slice(real.length);
+    else if (/^\/[A-Za-z]:\//.test(p)) throw new Error(`"${input}" is outside the workspace (${real.replace(/^\//, '')}).`);
     p = p.replace(/^\/?workspace(?=\/|$)/, '').replace(/^~(?=\/|$)/, '');
     const parts: string[] = [];
     for (const seg of p.split('/')) {
@@ -75,6 +120,15 @@ export class Workspace {
   walk(path = '', limit = 20000): WorkspaceEntry[] {
     if (!this.dir.exists) return [];
     const root = this.normalizePath(path);
+    if (this.external) {
+      const dir = this.dirAt(root);
+      if (!dir.exists) return [];
+      return this.listed(dir.uri, limit).map((e) => ({
+        path: root ? `${root}/${e.path}` : e.path,
+        size: e.size,
+        modified: e.mtime,
+      }));
+    }
     const out: WorkspaceEntry[] = [];
     const visit = (dir: Directory, prefix: string) => {
       for (const entry of dir.list()) {
@@ -96,6 +150,22 @@ export class Workspace {
   entries(limit = 2000): { path: string; folder: boolean; modified: number }[] {
     if (!this.dir.exists) return [];
     const out: { path: string; folder: boolean; modified: number }[] = [];
+    if (this.external) {
+      const folders = new Set<string>();
+      for (const e of this.listed(this.dir.uri, limit)) {
+        const parts = e.path.split('/');
+        for (let i = 1; i < parts.length; i++) {
+          const folder = parts.slice(0, i).join('/');
+          if (!folders.has(folder)) {
+            folders.add(folder);
+            out.push({ path: folder, folder: true, modified: 0 });
+          }
+        }
+        out.push({ path: e.path, folder: false, modified: e.mtime });
+        if (out.length >= limit) break;
+      }
+      return out.slice(0, limit);
+    }
     const visit = (dir: Directory, prefix: string) => {
       for (const entry of dir.list()) {
         if (out.length >= limit) return;
@@ -122,8 +192,20 @@ export class Workspace {
     }
   }
 
-  /** Deletes the workspace and everything in it. */
+  /**
+   * Every file under a folder of the user's own, in one request to the desktop host, skipping
+   * what git ignores and hidden files, as their folder may hold a project's dependencies.
+   */
+  private listed(uri: string, limit: number) {
+    return localJsonSync<{ entries: { path: string; size: number; mtime: number }[] }>('/local/fs/glob', {
+      path: uri,
+      limit: Math.min(limit, 20000),
+    }).entries;
+  }
+
+  /** Deletes the workspace and everything in it; never a folder of the user's own. */
   remove() {
+    if (this.external) return;
     if (this.dir.exists) this.dir.delete();
   }
 }

@@ -1,11 +1,13 @@
 import Feather from '@expo/vector-icons/Feather';
 import { memo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import { parseTokens } from '@/lib/context';
+import { useWideLayout } from '@/lib/layout';
 import { defaultMediaInputs, modelMediaInputs, supportsVideoInput } from '@/lib/providers/modelOptions';
 import type { ModelMediaInput, ModelOptions, ProviderType } from '@/lib/providers/types';
 import { fonts, useTheme } from '@/lib/theme';
 import { resolveBudget } from '@/store/settings';
+import { ContextMenu, type MenuAnchor, type MenuItem } from './ContextMenu';
 import { choose, notify, prompt } from './Dialogs';
 import { Input } from './Form';
 import { Toggle } from './Toggle';
@@ -76,6 +78,9 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
   const inputs = modelMediaInputs(endpoint, options);
   const videoAvailable = supportsVideoInput(endpoint);
   const reasoningOn = levels.length > 0 && !options?.reasoningDisabled;
+  // A desktop window picks a level from a menu under the control that was clicked, not a sheet.
+  const wide = useWideLayout();
+  const [levelMenu, setLevelMenu] = useState<{ anchor: MenuAnchor; items: MenuItem[] } | null>(null);
 
   const finishEditing = () => {
     pendingRef.current?.();
@@ -105,23 +110,25 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
       return { ...current, effortValues: apiValue && apiValue !== next ? { ...rest, [next]: apiValue } : rest };
     });
   };
-  const chooseLevel = (previous?: string) => {
+  const chooseLevel = (previous: string | undefined, e: GestureResponderEvent) => {
     finishEditing();
-    choose({
-      title: previous ? 'Change reasoning level' : 'Add reasoning level',
-      choices: [
-        ...LEVELS.filter((level) => level === previous || !levels.includes(level)).map((level) => ({
-          label: level,
-          icon: { feather: 'sliders' as const },
-          selected: level === previous,
-          onPress: () => setLevel(level, previous),
-        })),
-        { label: 'Custom level…', icon: { feather: 'edit-2' }, onPress: () => prompt({
-          title: 'Custom reasoning level', initial: previous, placeholder: 'Level name', confirmLabel: 'Save',
-          onSubmit: (value) => setLevel(value, previous),
-        }) },
-      ],
-    });
+    const choices = [
+      ...LEVELS.filter((level) => level === previous || !levels.includes(level)).map((level) => ({
+        label: level,
+        icon: { feather: 'sliders' as const },
+        selected: level === previous,
+        onPress: () => setLevel(level, previous),
+      })),
+      { label: 'Custom level…', icon: { feather: 'edit-2' as const }, onPress: () => prompt({
+        title: 'Custom reasoning level', initial: previous, placeholder: 'Level name', confirmLabel: 'Save',
+        onSubmit: (value) => setLevel(value, previous),
+      }) },
+    ];
+    if (wide) {
+      setLevelMenu({ anchor: anchorUnder(e), items: choices });
+      return;
+    }
+    choose({ title: previous ? 'Change reasoning level' : 'Add reasoning level', choices });
   };
   const removeLevel = (level: string) => {
     finishEditing();
@@ -208,7 +215,7 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
               </View>
               {levels.map((level) => (
                 <View key={level} style={styles.levelRow}>
-                  <Pressable accessibilityRole="button" accessibilityLabel={`Change ${level} level`} onPress={() => chooseLevel(level)}
+                  <Pressable accessibilityRole="button" accessibilityLabel={`Change ${level} level`} onPress={(e) => chooseLevel(level, e)}
                     style={[styles.column, styles.level, { borderColor: colors.border, backgroundColor: colors.background }]}
                   >
                     <Text numberOfLines={1} style={[styles.column, { color: colors.text }]}>{level}</Text>
@@ -225,7 +232,7 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
                   </Pressable>
                 </View>
               ))}
-              <Pressable accessibilityRole="button" onPress={() => chooseLevel()} style={styles.addLevel}>
+              <Pressable accessibilityRole="button" onPress={(e) => chooseLevel(undefined, e)} style={styles.addLevel}>
                 <Feather name="plus" size={17} color={colors.link} />
                 <Text style={{ color: colors.link, fontWeight: '600' }}>Add level</Text>
               </Pressable>
@@ -233,9 +240,20 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
           </View>
         </View>
       )}
+      {wide && <ContextMenu anchor={levelMenu?.anchor ?? null} items={levelMenu?.items ?? []} onClose={() => setLevelMenu(null)} />}
     </View>
   );
 });
+
+/**
+ * Where a menu opens for the control that was clicked: lined up with its left edge, just under it.
+ * ContextMenu sets its card 40 to the left of the point it's given, so that's added back here.
+ */
+function anchorUnder(e: GestureResponderEvent): MenuAnchor {
+  const node = e.currentTarget as unknown as { getBoundingClientRect?: () => DOMRect };
+  const rect = node?.getBoundingClientRect?.();
+  return rect ? { x: rect.left + 40, y: rect.bottom } : { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+}
 
 function InputType({ label, checked, onPress, hint }: { label: string; checked: boolean; onPress?: () => void; hint?: string }) {
   const { colors } = useTheme();

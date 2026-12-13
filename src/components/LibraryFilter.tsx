@@ -4,6 +4,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import Animated, { Easing, SlideInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { LibraryItem, LibraryKind } from '@/lib/library';
+import { useSheetInset } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { MenuGlyph, type MenuIcon } from './ContextMenu';
 
@@ -54,6 +55,7 @@ export function LibraryFilterSheet({
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const side = useSheetInset();
   const [draft, setDraft] = useState(value);
   // Each time it opens it starts from what is applied.
   const [wasVisible, setWasVisible] = useState(visible);
@@ -81,7 +83,7 @@ export function LibraryFilterSheet({
       <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]} onPress={onClose} accessibilityLabel="Close filters" />
       <Animated.View
         entering={SlideInDown.duration(260).easing(Easing.bezier(0.23, 1, 0.32, 1).factory())}
-        style={[styles.sheet, { backgroundColor: colors.surface, paddingBottom: insets.bottom + 8 }]}
+        style={[styles.sheet, { left: side, right: side, backgroundColor: colors.surface, paddingBottom: insets.bottom + 8 }]}
       >
         <View style={[styles.grabber, { backgroundColor: colors.textTertiary }]} />
         <View style={styles.header}>

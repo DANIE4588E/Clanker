@@ -1,0 +1,88 @@
+import { usePathname } from 'expo-router';
+import { useEffect, useMemo } from 'react';
+import { useDialogOpen } from '@/components/Dialogs';
+import { isDialogPath } from '@/lib/layout';
+import { workspaceKeyOf } from '@/lib/projects';
+import { closeTerminal } from '@/lib/terminals';
+import { Workspace } from '@/lib/workspace';
+import { invoke } from '@/platform/tauri';
+import { useChats } from '@/store/chats';
+import { useProjects } from '@/store/projects';
+import { useUI } from '@/store/ui';
+import { panesOf, useWorkbench, type WorkbenchTab } from '@/store/workbench';
+
+/**
+ * The workspace of what's on screen: the open chat's, or on a project page or a new chat in a
+ * project, the project's. Null for a new chat outside a project, which has no files yet.
+ */
+export function useScreenWorkspace(): { workspace: Workspace; label: string; projectId?: string } | null {
+  const currentId = useUI((s) => s.currentId);
+  const newProject = useUI((s) => s.newChatProjectId);
+  const key = useChats((s) => {
+    const c = currentId ? s.conversations[currentId] : undefined;
+    return c ? workspaceKeyOf(c) : newProject ? `project:${newProject}` : null;
+  });
+  const [kind, id] = key?.split(':') ?? [];
+  const label = useChats((s) => (kind === 'chat' ? s.conversations[id]?.title : undefined));
+  const projectName = useProjects((s) => (kind === 'project' ? s.projects[id]?.name : undefined));
+  // The folder is part of the identity: a project given a folder shows the new one.
+  const folder = useProjects((s) => (kind === 'project' ? JSON.stringify(s.projects[id]?.folders ?? {}) : ''));
+  return useMemo(() => {
+    if (!key) return null;
+    const workspace = new Workspace(key);
+    return {
+      workspace,
+      label: projectName ?? label ?? (kind === 'shared' ? 'Older chats' : 'This chat'),
+      projectId: kind === 'project' ? id : undefined,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, label, projectName, folder]);
+}
+
+/** Ends what a tab runs (its shell, its browser) and takes it away. */
+export function closeTab(tab: WorkbenchTab) {
+  if (tab.kind === 'terminal' && tab.session) void closeTerminal(tab.session);
+  if (tab.kind === 'browser') void invoke('browser_close', { label: browserLabel(tab.id) }).catch(() => {});
+  useWorkbench.getState().removeTab(tab.id);
+}
+
+/** Closes a pane of a split with everything in it. */
+export function closePane(paneId: string) {
+  const pane = panesOf(useWorkbench.getState().root).find((p) => p.id === paneId);
+  if (!pane) return;
+  for (const tab of pane.tabs) {
+    if (tab.kind === 'terminal' && tab.session) void closeTerminal(tab.session);
+    if (tab.kind === 'browser') void invoke('browser_close', { label: browserLabel(tab.id) }).catch(() => {});
+  }
+  useWorkbench.getState().removePane(paneId);
+}
+
+/** Height of the toolbar under each tab's title (the Files tree, a file's viewer, a browser). */
+export const TOOLBAR = 36;
+
+export const browserLabel = (tabId: string) => `browser-${tabId.replace(/[^A-Za-z0-9_-]/g, '')}`;
+
+/** While `on`, the browsers (native views above the page) step aside for something drawn over them. */
+export function useCover(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    return useWorkbench.getState().cover();
+  }, [on]);
+}
+
+/** Whether something covers the window that the browsers would hide: a dialog, a page shown as one, a menu. */
+export function useCovered() {
+  const covers = useWorkbench((s) => s.covers > 0);
+  const dialog = useDialogOpen();
+  const path = usePathname();
+  return covers || dialog || isDialogPath(path);
+}
+
+/** A file's name, from its URI. */
+export const nameOf = (uri: string) => decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop() ?? uri);
+
+/** A file URI as the path people know, "C:\\Users\\..." on Windows. */
+export function displayPath(uri: string) {
+  const path = decodeURIComponent(uri.replace(/^file:\/\//, '')).replace(/\/+$/, '');
+  return /^\/[A-Za-z]:\//.test(path) ? path.slice(1).replace(/\//g, '\\') : path;
+}

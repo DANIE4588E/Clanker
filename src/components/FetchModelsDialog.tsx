@@ -67,7 +67,7 @@ export function FetchModelsDialog({
         />
         <View
           accessibilityViewIsModal
-          style={[styles.dialog, { backgroundColor: colors.background, borderColor: colors.border }]}
+          style={[styles.dialog, { backgroundColor: colors.popover, borderColor: colors.popoverBorder }]}
         >
           <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Select models</Text>
 

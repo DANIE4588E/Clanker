@@ -13,6 +13,7 @@ import {
 } from 'react';
 import {
   FlatList,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -46,6 +47,7 @@ import { FindContext, type FindTarget } from './FindHighlight';
 import { MessageBubble } from './MessageBubble';
 import { ChatListGestures } from './chatGestures';
 import { ChatScrollContext, useJsScrollRelay, type ChatScrollHandle } from './NestedScroll';
+import { attachInvertedWheel } from './invertedWheel';
 import { PULL_MAX, PULL_RESISTANCE, PULL_THRESHOLD, PullNewChat } from './PullNewChat';
 
 const NO_MESSAGES: Message[] = [];
@@ -72,6 +74,8 @@ const GLIDE_MARGIN = 200;
 // Screens of messages kept rendered (half each way); each one rendered is laid out again as a reply
 // grows above it. The default of 21 kept far more than scrolling needs.
 const WINDOW_SIZE = 9;
+// The desktop app (web): no glides, no snap-backs, and the browser's own scroll anchoring.
+const IS_WEB = Platform.OS === 'web';
 
 const CellLayoutContext = createContext<LayoutAnimationFunction | null>(null);
 
@@ -132,6 +136,8 @@ type Props = {
   find?: { needle: string; focusId: string | null } | null;
   /** Given while nothing runs: pulling the chat up past its end and letting go starts a new chat. */
   onPullNewChat?: () => void;
+  /** A desktop: the list spans the window (its scrollbar at the far right) with messages centred this wide. */
+  contentMaxWidth?: number;
 };
 
 export const MessageList = memo(function MessageList({
@@ -144,6 +150,7 @@ export const MessageList = memo(function MessageList({
   bottomInset,
   find,
   onPullNewChat,
+  contentMaxWidth,
 }: Props) {
   const focusId = find?.focusId ?? null;
   const needle = find?.needle ?? '';
@@ -295,7 +302,9 @@ export const MessageList = memo(function MessageList({
       // content reflow — gets snapped straight back to the bottom so the reply stays followed.
       const userMoving = userScrollingRef.current || (useJsScrollRelay && outerDriving.get());
       let nextPinned = y <= BOTTOM_STICK_THRESHOLD;
-      if (!userMoving && pinnedRef.current) {
+      // On the web a mouse wheel or the scrollbar never starts a drag, so there's no telling the
+      // user from the list here; and nothing there nudges the offset on its own (see below).
+      if (!IS_WEB && !userMoving && pinnedRef.current) {
         nextPinned = true;
         // Moving toward the bottom (e.g. the jump button's animated scroll) is left alone.
         if (y > 0.5 && y >= prevY) {
@@ -361,6 +370,27 @@ export const MessageList = memo(function MessageList({
     },
     [outerContentH],
   );
+
+  // Chromium keeps a node on screen still as content above it changes size. Inverted, the reply
+  // streaming in sits above everything in the page, so at the bottom that pulled the view up off the
+  // reply at every token. Scrolled up, the same anchoring keeps what's being read from drifting.
+  useEffect(() => {
+    if (!IS_WEB) return;
+    const node = (listRef.current?.getScrollableNode() ?? null) as HTMLElement | null;
+    if (node?.style) node.style.overflowAnchor = pinnedToBottom ? 'none' : 'auto';
+  }, [pinnedToBottom]);
+  // The wheel, with tables and code scrolling sideways and the list the right way up (invertedWheel.ts).
+  useEffect(() => {
+    if (!IS_WEB) return;
+    const node = (listRef.current?.getScrollableNode() ?? null) as HTMLElement | null;
+    return node?.addEventListener ? attachInvertedWheel(node) : undefined;
+  }, []);
+  // Centred messages would sit half a scrollbar left of the composer: keep its room on both sides.
+  useEffect(() => {
+    if (!IS_WEB || !contentMaxWidth) return;
+    const node = (listRef.current?.getScrollableNode() ?? null) as HTMLElement | null;
+    if (node?.style) node.style.setProperty('scrollbar-gutter', 'stable both-edges');
+  }, [contentMaxWidth]);
 
   const onLayout = useCallback(
     (e: LayoutChangeEvent) => {
@@ -489,8 +519,12 @@ export const MessageList = memo(function MessageList({
   const jumpStyle = useAnimatedStyle(() => ({ transform: [{ translateY: -bottomInset.value }] }));
   const listHeader = useMemo(() => <Animated.View style={spacerStyle} />, [spacerStyle]);
   const contentContainerStyle = useMemo(
-    () => ({ paddingTop: LIST_PADDING_TOP, paddingBottom: 12 + topInset }),
-    [topInset],
+    () => ({
+      paddingTop: LIST_PADDING_TOP,
+      paddingBottom: 12 + topInset,
+      ...(contentMaxWidth ? { width: '100%' as const, maxWidth: contentMaxWidth, alignSelf: 'center' as const } : null),
+    }),
+    [topInset, contentMaxWidth],
   );
 
   const renderItem = useCallback(
@@ -512,7 +546,8 @@ export const MessageList = memo(function MessageList({
 
   return (
     <ChatScrollContext.Provider value={chatScroll}>
-      <CellLayoutContext.Provider value={cellLayout}>
+      {/* The glides are Fabric's: on the web they only shook the list. */}
+      <CellLayoutContext.Provider value={IS_WEB ? null : cellLayout}>
       <ChatListGestures.Provider value={listGestures}>
         <View style={styles.container}>
           <Animated.View style={[styles.container, pullStyle]}>

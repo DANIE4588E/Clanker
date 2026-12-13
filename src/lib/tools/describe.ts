@@ -57,6 +57,8 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return p('pattern') ? `Find ${p('pattern')}` : `List ${p('path') || 'workspace'}`;
     case 'search_files':
       return `Search “${p('pattern')}”`;
+    case 'check_page':
+      return `Check ${p('path')}`;
     case 'run_python':
       return input.background ? 'Run Python in background' : 'Run Python';
     case 'run_javascript':

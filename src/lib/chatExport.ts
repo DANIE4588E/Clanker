@@ -3,6 +3,7 @@ import * as Sharing from 'expo-sharing';
 import { messageText, type Conversation } from '@/store/chats';
 import { attachmentUri, sanitize } from './attachments';
 import type { AttachmentPart } from './providers';
+import { withoutNotes } from './notes';
 import { splitQuotes } from './quotes';
 
 const dir = new Directory(Paths.cache, 'share');
@@ -24,7 +25,7 @@ export function chatMarkdown(c: Conversation) {
   const out = [`# ${c.title}`, ''];
   for (const m of c.messages) {
     const raw = messageText(m).trim();
-    const { quotes, text } = m.role === 'user' ? splitQuotes(raw) : { quotes: [], text: raw };
+    const { quotes, text } = m.role === 'user' ? splitQuotes(raw) : { quotes: [], text: withoutNotes(raw) };
     const attached = m.content.filter((p): p is AttachmentPart => p.type === 'image' || p.type === 'file');
     if (!text && !attached.length && !quotes.length) continue;
     out.push(m.role === 'user' ? '## You' : `## ${m.model ?? 'Assistant'}`, '');

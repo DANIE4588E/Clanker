@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { stopStreaming } from '@/lib/chat';
 import { deleteProject } from '@/lib/projects';
+import { projectFolder } from '@/lib/workspace';
 import { useChats } from '@/store/chats';
 import { useProjects, type Project } from '@/store/projects';
 import { ContextMenu, type MenuAnchor, type MenuItem } from './ContextMenu';
@@ -19,9 +20,13 @@ export function openProjectChat(projectId: string, chatId: string | null, onPage
 
 export function confirmDeleteProject(project: Project, onDeleted?: () => void) {
   const count = Object.values(useChats.getState().conversations).filter((c) => c.projectId === project.id).length;
+  const folder = projectFolder(project.id);
+  const chats = count ? `, its ${count} chat${count === 1 ? '' : 's'}` : '';
   confirm({
     title: `Delete "${project.name}"?`,
-    message: `This deletes the project${count ? `, its ${count} chat${count === 1 ? '' : 's'}` : ''}, its sources and files, and any memories only it could see. This can't be undone.`,
+    message: folder
+      ? `This deletes the project${chats} and any memories only it could see. Its folder, ${folder}, and the files in it are kept. This can't be undone.`
+      : `This deletes the project${chats}, its sources and files, and any memories only it could see. This can't be undone.`,
     confirmLabel: 'Delete',
     destructive: true,
     onConfirm: () => {

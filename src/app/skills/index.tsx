@@ -2,9 +2,11 @@ import Feather from '@expo/vector-icons/Feather';
 import { router, Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { DesktopPageHeader, HeaderPillButton, pageColumn } from '@/components/desktop/DesktopPage';
 import { Row, Section, ToggleRow } from '@/components/Form';
 import { addSkill, SKILL_ICONS } from '@/components/SkillActions';
 import { friendlyModelName } from '@/lib/modelNames';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { resolveTaskModel, useSettings } from '@/store/settings';
 import { useSkills } from '@/store/skills';
@@ -20,6 +22,8 @@ export default function SkillsScreen() {
   const skillModel = useSettings((s) => resolveTaskModel(s.endpoints, s.skillModel)?.model);
   const friendly = useSettings((s) => s.friendlyModelNames);
   const [query, setQuery] = useState('');
+  // A desktop window: a page header with search and Add, and the skills in two columns.
+  const wide = useWideLayout();
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -32,6 +36,68 @@ export default function SkillsScreen() {
 
   const open = (name: string) => router.push({ pathname: '/skills/skill', params: { name } });
   const modelName = skillModel && (friendly ? friendlyModelName(skillModel) || skillModel : skillModel);
+
+  const skillRow = (s: (typeof list)[number]) => (
+    <ToggleRow
+      key={s.name}
+      icon={SKILL_ICONS[s.source]}
+      title={s.name}
+      detail={s.description}
+      muted={!s.enabled}
+      value={s.enabled}
+      onValueChange={(v) => setEnabled(s.name, v)}
+      onPress={() => open(s.name)}
+    />
+  );
+
+  if (wide) {
+    return (
+      <View style={[styles.screen, { backgroundColor: colors.background }]}>
+        <DesktopPageHeader
+          title="Skills"
+          subtitle="Teach models how to do particular kinds of task: the steps, scripts and know-how that worked before"
+          search={{ value: query, onChange: setQuery, placeholder: 'Search skills' }}
+          actions={<HeaderPillButton label="Add" icon="plus" onPress={addSkill} />}
+        />
+        <ScrollView contentContainerStyle={[pageColumn, styles.wideContent]} keyboardShouldPersistTaps="handled">
+          {!tools && (
+            <Text style={[styles.wideNote, { color: colors.textTertiary }]}>
+              Turn on files & code in Settings → Agent for models to use skills.
+            </Text>
+          )}
+          <Section>
+            <ToggleRow
+              icon="zap"
+              title="Learn from tasks"
+              detail={modelName ? `Save and improve skills, with ${modelName}` : 'Models save and improve skills as they work'}
+              value={learn}
+              onValueChange={setLearn}
+              onPress={() => router.push({ pathname: '/settings/task-model', params: { task: 'skills' } })}
+            />
+          </Section>
+          <Text style={[styles.wideHeading, { color: colors.text }]}>
+            {total ? `Skills · ${on} of ${total} on` : 'Skills'}
+          </Text>
+          <View style={styles.columns}>
+            {list.map((s) => (
+              <View key={s.name} style={styles.column}>
+                {skillRow(s)}
+              </View>
+            ))}
+          </View>
+          {!total && (
+            <View style={styles.empty}>
+              <Feather name="book-open" size={24} color={colors.textTertiary} />
+              <Text style={[styles.emptyText, { color: colors.textTertiary }]}>
+                No skills yet. Install some, write your own, or let models learn them from your tasks.
+              </Text>
+            </View>
+          )}
+          {!!total && !list.length && <Text style={[styles.none, { color: colors.textTertiary }]}>No skills found</Text>}
+        </ScrollView>
+      </View>
+    );
+  }
 
   return (
     <ScrollView
@@ -79,18 +145,7 @@ export default function SkillsScreen() {
       )}
 
       <Section title={total ? `Skills · ${on} of ${total} on` : 'Skills'} footer={total ? 'Tap a skill to read, edit or remove it.' : undefined}>
-        {list.map((s) => (
-          <ToggleRow
-            key={s.name}
-            icon={SKILL_ICONS[s.source]}
-            title={s.name}
-            detail={s.description}
-            muted={!s.enabled}
-            value={s.enabled}
-            onValueChange={(v) => setEnabled(s.name, v)}
-            onPress={() => open(s.name)}
-          />
-        ))}
+        {list.map(skillRow)}
         {!total && (
           <View style={styles.empty}>
             <Feather name="book-open" size={24} color={colors.textTertiary} />
@@ -107,6 +162,12 @@ export default function SkillsScreen() {
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  wideContent: { paddingBottom: 48 },
+  wideNote: { fontSize: 13, lineHeight: 18, marginBottom: 16 },
+  wideHeading: { fontSize: 17, fontWeight: '600', marginTop: 8, marginBottom: 8 },
+  columns: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -16 },
+  column: { width: '50%' },
   content: { padding: 16, paddingBottom: 48 },
   intro: { fontSize: 13, lineHeight: 18, marginHorizontal: 16, marginBottom: 24 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, paddingHorizontal: 12, marginBottom: 16 },

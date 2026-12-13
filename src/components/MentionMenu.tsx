@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useEffect, useState } from 'react';
-import { BackHandler, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { BackHandler, Platform, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { FileIcon } from '@/components/FileIcon';
@@ -8,12 +8,19 @@ import { OverlayPortal } from '@/components/OverlayHost';
 import { PluginTile } from '@/components/PluginIcon';
 import { itemUri } from '@/lib/library';
 import { SLASH_KINDS, type MentionOption, type MentionSection } from '@/lib/mentions';
-import { useTheme, type Colors } from '@/lib/theme';
+import { useWideLayout } from '@/lib/layout';
+import { popupRadius, useTheme, type Colors } from '@/lib/theme';
 
 // Same motion as the composer's other popovers: a quick ease-out in, a shorter exit.
 const ENTER = { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) };
 const EXIT = { duration: 120, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
 const ICON = 32;
+const CARD_PAD = 6;
+// The desktop app, with a mouse and keyboard to move through the list.
+const WEB = Platform.OS === 'web';
+// Scrolling the list under a still pointer makes the browser report a hover; for this long after a
+// key moves the mark, a hover is taken for the list moving rather than the mouse, and ignored.
+const KEY_HOVER_GRACE = 250;
 
 type Props = {
   visible: boolean;
@@ -39,6 +46,7 @@ type Props = {
  */
 export function MentionMenu({ visible, sections, query, left, width, bottom, maxHeight, modal = false, onPick, onClose }: Props) {
   const { colors } = useTheme();
+  const wide = useWideLayout();
   const reduceMotion = useReducedMotion();
   const [mounted, setMounted] = useState(visible);
   if (visible && !mounted) setMounted(true);
@@ -57,6 +65,44 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
     });
     return () => sub.remove();
   }, [visible, onClose]);
+
+  // With a mouse and keyboard one row is always marked: the top one to begin with, then the one
+  // under the pointer or moved to with the arrow keys. Tab or Enter picks it.
+  const options = useMemo(() => shown.sections.flatMap((s) => s.data), [shown.sections]);
+  const order = useMemo(() => new Map(options.map((o, i) => [o.key, i])), [options]);
+  const [mark, setMark] = useState({ options, index: 0, byKey: false });
+  if (mark.options !== options) setMark({ options, index: 0, byKey: false });
+  const marked = mark.options === options ? Math.min(mark.index, options.length - 1) : 0;
+  // Set for a moment after a key moves the mark.
+  const keyHold = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!WEB || !visible || options.length === 0) return;
+    // Caught on the way down, before the composer's own Enter (send) and the browser's Tab (next field).
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+      if (step) {
+        if (keyHold.current) clearTimeout(keyHold.current);
+        keyHold.current = setTimeout(() => (keyHold.current = null), KEY_HOVER_GRACE);
+        setMark({ options, index: (marked + step + options.length) % options.length, byKey: true });
+      } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+        const option = options[marked];
+        if (option) onPick(option);
+      } else if (e.key === 'Escape') {
+        onClose();
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [visible, options, marked, onPick, onClose]);
+
+  const hover = (index: number) => {
+    if (keyHold.current) return;
+    if (index !== marked) setMark({ options, index, byKey: false });
+  };
 
   const open = useSharedValue(0);
   useEffect(() => {
@@ -99,20 +145,44 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
         pointerEvents={visible ? 'box-none' : 'none'}
         style={[styles.anchor, { left, width, bottom }, cardStyle]}
       >
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        {/* The card's padding, not the list's, keeps the rows off its rounded ends, so the list's
+            scrollbar stops short of the corners too. */}
+        <View
+          style={[
+            styles.card,
+            wide && styles.cardWide,
+            { backgroundColor: wide ? colors.popover : colors.surface, borderColor: wide ? colors.popoverBorder : colors.border },
+          ]}
+        >
           <SectionList
             sections={shown.sections}
             keyExtractor={(o) => o.key}
+            // Rows redraw as the mark moves.
+            extraData={marked}
             // Taps pick at once, with the keyboard left up.
             keyboardShouldPersistTaps="always"
             stickySectionHeadersEnabled={false}
             initialNumToRender={14}
-            style={{ maxHeight: Math.max(120, maxHeight) }}
+            style={{ maxHeight: Math.max(120, maxHeight - CARD_PAD * 2) }}
             contentContainerStyle={styles.content}
             renderSectionHeader={({ section }) => (
               <Text style={[styles.section, { color: colors.textTertiary }]}>{section.title}</Text>
             )}
-            renderItem={({ item }) => <Row option={item} query={shown.query} colors={colors} onPress={() => onPick(item)} />}
+            renderItem={({ item }) => {
+              const index = order.get(item.key) ?? -1;
+              const active = WEB && index === marked;
+              return (
+                <Row
+                  option={item}
+                  query={shown.query}
+                  colors={colors}
+                  active={active}
+                  reveal={active && mark.byKey}
+                  onHover={WEB ? () => hover(index) : undefined}
+                  onPress={() => onPick(item)}
+                />
+              );
+            }}
           />
         </View>
       </Animated.View>
@@ -120,15 +190,34 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
   );
 }
 
-function Row({ option, query, colors, onPress }: { option: MentionOption; query: string; colors: Colors; onPress: () => void }) {
+type RowProps = {
+  option: MentionOption;
+  query: string;
+  colors: Colors;
+  /** The marked row: the one Tab or Enter would pick. */
+  active: boolean;
+  /** Marked with an arrow key, so it's scrolled into view. */
+  reveal: boolean;
+  onHover?: () => void;
+  onPress: () => void;
+};
+
+function Row({ option, query, colors, active, reveal, onHover, onPress }: RowProps) {
   const slash = SLASH_KINDS.includes(option.kind);
   // The part of the name that was typed shows bold, the way it was matched.
   const name = slash ? option.title.slice(1) : option.title;
   const typed = query && name.toLowerCase().startsWith(query.toLowerCase()) ? query.length : 0;
+  const ref = useRef<ComponentRef<typeof View>>(null);
+  useEffect(() => {
+    // On the web the row is a DOM element; just enough scrolling to show it whole.
+    if (reveal) (ref.current as unknown as HTMLElement | null)?.scrollIntoView?.({ block: 'nearest' });
+  }, [reveal]);
   return (
     <Pressable
+      ref={ref}
       onPress={onPress}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
+      onHoverIn={onHover}
+      style={({ pressed }) => [styles.row, WEB && styles.rowWeb, (pressed || active) && { backgroundColor: colors.surfaceHover }]}
       accessibilityRole="button"
       accessibilityLabel={`${option.title}${option.subtitle ? `, ${option.subtitle}` : ''}`}
     >
@@ -165,6 +254,7 @@ const styles = StyleSheet.create({
   anchor: { position: 'absolute', transformOrigin: '50% 100%' },
   card: {
     borderRadius: 22,
+    paddingVertical: CARD_PAD,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
     shadowColor: '#000',
@@ -173,9 +263,12 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 10 },
     elevation: 14,
   },
-  content: { paddingVertical: 6 },
+  cardWide: { borderRadius: popupRadius.menu + 2, borderWidth: 1 },
+  content: {},
   section: { fontSize: 12, fontWeight: '600', letterSpacing: 0.3, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 7, marginHorizontal: 4, borderRadius: 14 },
+  // Nested in the desktop card's tighter curve.
+  rowWeb: { borderRadius: 10 },
   tile: { width: ICON, height: ICON, borderRadius: ICON / 4, alignItems: 'center', justifyContent: 'center' },
   texts: { flex: 1, minWidth: 0 },
   title: { fontSize: 15 },

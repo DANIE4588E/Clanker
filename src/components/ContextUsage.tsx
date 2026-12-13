@@ -1,4 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 import { ComposerPopover } from '@/components/ComposerPopover';
 import { formatTokens } from '@/lib/context';
 import { useTheme, type Colors } from '@/lib/theme';
@@ -39,11 +40,47 @@ export function ContextMeter({ usage }: { usage: ContextUsage }) {
   );
 }
 
+/** The ring's drawn size on a desktop. */
+export const CONTEXT_RING_SIZE = 18;
+const RING_STROKE = 2.5;
+
+/** Desktop gauge: a ring that fills clockwise from the top as the chat uses up the model's budget. */
+export function ContextRing({ usage }: { usage: ContextUsage }) {
+  const { colors } = useTheme();
+  const warnPercent = useSettings((s) => s.compression.trigger);
+  const frac = Math.min(1, totalOf(usage) / usage.budget);
+  const threshold = usage.remote ? 90 : warnPercent;
+  const r = (CONTEXT_RING_SIZE - RING_STROKE) / 2;
+  const c = CONTEXT_RING_SIZE / 2;
+  const length = 2 * Math.PI * r;
+  return (
+    <Svg width={CONTEXT_RING_SIZE} height={CONTEXT_RING_SIZE}>
+      <Circle cx={c} cy={c} r={r} stroke={colors.textTertiary} strokeOpacity={0.3} strokeWidth={RING_STROKE} fill="none" />
+      {frac > 0 && (
+        <Circle
+          cx={c}
+          cy={c}
+          r={r}
+          stroke={frac * 100 >= threshold ? colors.danger : colors.accent}
+          strokeWidth={RING_STROKE}
+          strokeLinecap="round"
+          // A sliver still reads as "something used", rather than vanishing into the cap.
+          strokeDasharray={`${Math.max(frac * length, 1)} ${length}`}
+          fill="none"
+          transform={`rotate(-90 ${c} ${c})`}
+        />
+      )}
+    </Svg>
+  );
+}
+
 type PopoverProps = {
   visible: boolean;
   usage: ContextUsage;
   /** Screen distance from the composer's right edge to the right of the screen. */
-  right: number;
+  right?: number;
+  /** Given instead of `right`: screen distance from the left of the screen to the composer's left edge. */
+  left?: number;
   /** Screen distance from the top of the composer down to the bottom of the screen. */
   bottom: number;
   /** Width of the overlay host, used to cap the card width accurately across fold states. */
@@ -52,7 +89,7 @@ type PopoverProps = {
 };
 
 /** Breakdown of the context estimate, popping up from the composer's right-hand corner. */
-export function ContextPopover({ visible, usage, right, bottom, maxWidth, onClose }: PopoverProps) {
+export function ContextPopover({ visible, usage, right, left, bottom, maxWidth, onClose }: PopoverProps) {
   const { colors } = useTheme();
   // Past this share of the budget the app starts compressing history on its own.
   const warnPercent = useSettings((s) => s.compression.trigger);
@@ -68,6 +105,7 @@ export function ContextPopover({ visible, usage, right, bottom, maxWidth, onClos
     <ComposerPopover
       visible={visible}
       right={right}
+      left={left}
       bottom={bottom}
       maxWidth={maxWidth}
       onClose={onClose}

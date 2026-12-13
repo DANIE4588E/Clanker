@@ -3,6 +3,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { pickNewProjectFolder } from '@/components/desktop/ProjectFolder';
 import { useProjectMenu } from '@/components/ProjectMenu';
 import { useTheme } from '@/lib/theme';
 import { messageCount, useChatList } from '@/store/chats';
@@ -35,7 +36,11 @@ export default function ProjectsScreen() {
       .sort((a, b) => Number(!!b.project.pinnedAt) - Number(!!a.project.pinnedAt) || b.at - a.at);
   }, [projects, conversations, query]);
 
-  const create = () => router.push('/projects/edit');
+  const create = async () => {
+    const picked = await pickNewProjectFolder();
+    if (picked === null) return;
+    router.push({ pathname: '/projects/edit', params: picked ? { folder: picked.path } : {} });
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>

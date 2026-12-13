@@ -99,9 +99,11 @@ test('"@" alone shows everything; "@Morn" only what starts with morn, case aside
   const all = mentions.atSections('current', false);
   assert.deepEqual(
     all.map((s) => s.title),
-    ['Workspace', 'Library', 'Chats']
+    ['Plugins', 'Skills', 'Workspace', 'Library', 'Chats']
   );
   assert.deepEqual(titles(mentions.filterSections(all, '')), [
+    'Gmail',
+    'pdf-tools',
     'reports',
     'Morning brief.pdf',
     'notes.md',
@@ -121,10 +123,31 @@ test('remote chats offer only Library files', () => {
   assert.deepEqual(mentions.atSections('current', true).map((s) => s.title), ['Library']);
 });
 
-test('"/" offers commands only at the start, then skills and plugins', () => {
-  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/plan', '/compact', '/pdf-tools', '/Gmail']);
-  assert.deepEqual(titles(mentions.slashSections(false)), ['/pdf-tools', '/Gmail']);
-  assert.deepEqual(titles(mentions.filterSections(mentions.slashSections(true), 'G')), ['/goal', '/Gmail']);
+test('a command picked anywhere goes to the front, the cursor staying where the typing was', () => {
+  const place = (text, start, end, name) => mentions.placeCommand(text, start, end, name);
+  // Typed at the start, as before.
+  assert.deepEqual(place('/pl', 0, 3, 'plan'), { text: '/plan ', cursor: 6 });
+  assert.deepEqual(place('/pl rest', 0, 3, 'plan'), { text: '/plan rest', cursor: 6 });
+  // Typed further in: what was typed goes, the command leads, and no double space is left.
+  assert.deepEqual(place('hi /pl', 3, 6, 'plan'), { text: '/plan hi ', cursor: 9 });
+  assert.deepEqual(place('hi /pl there', 3, 6, 'plan'), { text: '/plan hi there', cursor: 9 });
+  assert.deepEqual(place('  hi /pl', 5, 8, 'plan'), { text: '/plan hi ', cursor: 9 });
+  // A command already at the front gives way; a word that only looks like one stays.
+  assert.deepEqual(place('/goal do x /pl', 11, 14, 'plan'), { text: '/plan do x ', cursor: 11 });
+  assert.deepEqual(place('/goal rest', 0, 0, 'plan'), { text: '/plan rest', cursor: 6 });
+  assert.deepEqual(place('/usr/bin is /pl', 12, 15, 'plan'), { text: '/plan /usr/bin is ', cursor: 18 });
+  // Picked from the Plugins list, with nothing typed for it.
+  assert.deepEqual(place('hello world', 5, 5, 'plan'), { text: '/plan hello world', cursor: 11 });
+  assert.deepEqual(place('', 0, 0, 'goal'), { text: '/goal ', cursor: 6 });
+});
+
+test('"/" offers commands; plugins and skills come with "@"', () => {
+  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/plan', '/compact']);
+  assert.deepEqual(mentions.slashSections(false), []);
+  assert.deepEqual(titles(mentions.filterSections(mentions.slashSections(true), 'G')), ['/goal']);
+  assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'gm')), ['Gmail']);
+  assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'pdf')), ['pdf-tools']);
+  assert.deepEqual(titles(mentions.browseSections()), ['Gmail', 'pdf-tools', '/goal', '/plan', '/compact']);
   assert.equal(mentions.atStart('  /plan', 2), true);
   assert.equal(mentions.atStart('do /plan', 3), false);
 });
@@ -145,17 +168,18 @@ test('picks the longest name a mention could be', () => {
   assert.doesNotMatch(note, /folder/);
 });
 
-test('resolves skills and plugins after "/", and plugins after "@" as before', () => {
-  assert.match(mentions.resolveMentions('current', '/pdf-tools merge these').context, /\/pdf-tools: use the skill "pdf-tools"\. Load it with skill_view/);
-  assert.match(mentions.resolveMentions('current', '/gmail find receipts').context, /\/gmail: use Gmail for this/);
-  assert.match(mentions.resolveMentions('current', '@Gmail find receipts').context, /@Gmail: use Gmail for this/);
+test('resolves skills and plugins after "@"', () => {
+  assert.match(mentions.resolveMentions('current', '@pdf-tools merge these').context, /@pdf-tools: use the skill "pdf-tools"\. Load it with skill_view/);
+  assert.match(mentions.resolveMentions('current', '@gmail find receipts').context, /@gmail: use Gmail for this/);
+  assert.equal(mentions.resolveMentions('current', '/Gmail find receipts').context, undefined);
+  assert.equal(mentions.resolveMentions('current', '/pdf-tools merge these').context, undefined);
 });
 
 test('inlines chats and skills when there is no tool to read them with', () => {
   toolsOn.clear();
   try {
     assert.match(mentions.resolveMentions('current', '@Trip ideas').context, /<chat>\nTRANSCRIPT OF trip\n<\/chat>/);
-    assert.match(mentions.resolveMentions('current', '/pdf-tools').context, /<skill name="pdf-tools">\nINSTRUCTIONS FOR pdf-tools/);
+    assert.match(mentions.resolveMentions('current', '@pdf-tools').context, /<skill name="pdf-tools">\nINSTRUCTIONS FOR pdf-tools/);
   } finally {
     toolsOn.add('read_chat').add('skill_view');
   }
@@ -169,8 +193,8 @@ test('leaves messages without mentions alone', () => {
 
 test('lists the mentions as written, for coloring', () => {
   assert.deepEqual(
-    mentions.resolveMentions('current', '/plan merge @reports/ and @notes.md with /PDF-tools').mentions,
-    ['@reports/', '@notes.md', '/PDF-tools', '/plan']
+    mentions.resolveMentions('current', '/plan merge @reports/ and @notes.md with @PDF-tools').mentions,
+    ['@reports/', '@notes.md', '@PDF-tools', '/plan']
   );
   assert.deepEqual(mentions.resolveMentions('current', '/goal Ship it').mentions, ['/goal']);
   assert.deepEqual(mentions.resolveMentions('current', 'nothing here').mentions, []);
@@ -183,7 +207,8 @@ test('lists the mentions as written, for coloring', () => {
 test('cuts text into plain runs and mentions', () => {
   const labels = mentions.mentionLabels('current', false);
   const spans = (text) => mentions.mentionSpans(text, labels).map((s) => (s.mention ? `[${s.text}]` : s.text)).join('');
-  assert.equal(spans('/plan sort @reports/Morning brief.pdf, then /gmail it'), '[/plan] sort [@reports/Morning brief.pdf], then [/gmail] it');
+  assert.equal(spans('/plan sort @reports/Morning brief.pdf, then @gmail it'), '[/plan] sort [@reports/Morning brief.pdf], then [@gmail] it');
+  assert.equal(spans('then /gmail it'), 'then /gmail it');
   assert.equal(spans('see @Morning standup.'), 'see [@Morning standup].');
   assert.equal(spans('see @reports and @reports/'), 'see [@reports] and [@reports/]');
   // Commands only count at the start; unknown names and emails stay plain.
@@ -208,9 +233,9 @@ test('/study comes with the Study plugin, which it stands in for', () => {
     assert.equal(commands.studyCommand('/study fractions'), null);
     assert.ok(!titles(mentions.slashSections(true)).includes('/study'));
     studyAdded = true;
-    const offered = titles(mentions.slashSections(true));
+    const offered = titles(mentions.browseSections());
     assert.ok(offered.includes('/study'));
-    assert.ok(!offered.includes('/Study'), 'the plugin itself is not offered next to its command');
+    assert.ok(!offered.includes('Study'), 'the plugin itself is not offered next to its command');
     assert.deepEqual(commands.studyCommand('/study fractions'), { start: 'fractions' });
     assert.deepEqual(commands.studyCommand('/Study'), { start: '' });
     assert.deepEqual(commands.studyCommand('/study off'), { exit: true });

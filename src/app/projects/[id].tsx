@@ -8,6 +8,8 @@ import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanima
 import { useChatMenu } from '@/components/ChatMenu';
 import { reportSendError } from '@/components/ChatScreen';
 import { ComposerDock } from '@/components/ComposerDock';
+import { chooseFolderFor } from '@/components/desktop/ProjectFolder';
+import { WorkbenchToggle } from '@/components/desktop/workbench';
 import { FileList } from '@/components/FileList';
 import { openProjectChat, useProjectMenu } from '@/components/ProjectMenu';
 import { sendMessage } from '@/lib/chat';
@@ -20,6 +22,7 @@ import { projectWorkspace } from '@/lib/workspace';
 import { chatPreview, messageCount, useChatList } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useSettings } from '@/store/settings';
+import { desktopConfig } from '@/platform/desktop';
 
 type Tab = 'chats' | 'sources' | 'files';
 
@@ -101,13 +104,16 @@ export default function ProjectScreen() {
         options={{
           title: project.name,
           headerRight: () => (
-            <Pressable
-              onPress={(e) => show(project, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-              hitSlop={10}
-              accessibilityLabel="Project options"
-            >
-              <Feather name="more-vertical" size={22} color={colors.text} />
-            </Pressable>
+            <View style={styles.headerRight}>
+              <WorkbenchToggle />
+              <Pressable
+                onPress={(e) => show(project, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+                hitSlop={10}
+                accessibilityLabel="Project options"
+              >
+                <Feather name="more-vertical" size={22} color={colors.text} />
+              </Pressable>
+            </View>
           ),
         }}
       />
@@ -119,6 +125,9 @@ export default function ProjectScreen() {
           came up short, leaving the composer partly under the keyboard. */}
       <Animated.View style={[styles.container, keyboardPad]}>
         <View style={styles.container}>
+          {!!desktopConfig() && !project.folders?.[desktopConfig()!.deviceId] && (
+            <FolderBanner projectId={project.id} />
+          )}
           <View style={styles.tabs} accessibilityRole="tablist">
             {TABS.map((t) => (
               <Pressable
@@ -230,8 +239,42 @@ export default function ProjectScreen() {
   );
 }
 
+/**
+ * In the desktop app, for a project with no folder on this computer (made before projects had
+ * folders, or on another device): asks for one, and moves the files its chats made so far into it.
+ */
+function FolderBanner({ projectId }: { projectId: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.banner, { backgroundColor: colors.surface }]}>
+      <Feather name="folder" size={20} color={colors.text} />
+      <View style={styles.bannerTexts}>
+        <Text style={[styles.bannerTitle, { color: colors.text }]}>Choose a folder for this project</Text>
+        <Text style={[styles.bannerText, { color: colors.textSecondary }]}>
+          On this computer, the project&apos;s files live in a folder of yours, where its chats also run commands. Files its chats made so far
+          move there.
+        </Text>
+      </View>
+      <Pressable
+        onPress={() => void chooseFolderFor(projectId)}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.bannerButton, { backgroundColor: colors.sendBg, opacity: pressed ? 0.8 : 1 }]}
+      >
+        <Text style={[styles.bannerButtonText, { color: colors.sendFg }]}>Choose folder…</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  banner: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 14, marginHorizontal: 16, marginBottom: 12, padding: 16, borderRadius: 20 },
+  bannerTexts: { flex: 1, minWidth: 220, gap: 3 },
+  bannerTitle: { fontSize: 15, fontWeight: '600' },
+  bannerText: { fontSize: 14, lineHeight: 19 },
+  bannerButton: { height: 36, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },
+  bannerButtonText: { fontSize: 14, fontWeight: '500' },
   tabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12 },
   tab: { paddingHorizontal: 18, paddingVertical: 9, borderRadius: 999 },
   tabText: { fontSize: 16, fontWeight: '500' },

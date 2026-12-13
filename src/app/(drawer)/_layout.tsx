@@ -1,6 +1,7 @@
 import { Drawer } from 'expo-router/drawer';
 import { useWindowDimensions } from 'react-native';
 import { Sidebar } from '@/components/Sidebar';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useUI } from '@/store/ui';
 
@@ -13,15 +14,22 @@ export default function DrawerLayout() {
   const webTouch = useUI((s) => s.webTouch);
   // and so is a finger on a sideways scroller, whose swipe should scroll, not open.
   const hScrollTouch = useUI((s) => s.hScrollTouch);
+  // A desktop window shows the chats in its section panel (DesktopShell) instead, so the drawer
+  // stays shut and out of the way there.
+  const wide = useWideLayout();
 
   return (
     <Drawer
       drawerContent={(props) => <Sidebar {...props} />}
       screenOptions={{
         headerShown: false,
-        drawerType: 'slide',
-        swipeEnabled: !effortOpen && !webTouch && !hScrollTouch,
-        drawerStyle: { width: Math.min(width * 0.85, 360), backgroundColor: colors.sidebar },
+        drawerType: wide ? 'front' : 'slide',
+        swipeEnabled: !wide && !effortOpen && !webTouch && !hScrollTouch,
+        drawerStyle: {
+          width: Math.min(width * 0.85, 360),
+          backgroundColor: colors.sidebar,
+          ...(wide ? { display: 'none' } : null),
+        },
         overlayColor: colors.overlay,
         swipeEdgeWidth: width / 2,
       }}

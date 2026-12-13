@@ -1,6 +1,7 @@
 import { AppState, Platform } from 'react-native';
 import { Notifications } from '@/lib/expoNotifications';
 import { messageText, useChats } from '@/store/chats';
+import { withoutNotes } from './notes';
 
 /**
  * A reply that finishes, or stops to ask the user something, while the app is in the background
@@ -76,7 +77,7 @@ export async function notifyReplyFinished(conversationId: string, messageId: str
   const message = conversation?.messages.find((m) => m.id === messageId);
   if (!conversation || !message) return;
   const body =
-    message.status === 'error' ? `Couldn't finish: ${message.error ?? 'something went wrong.'}` : preview(messageText(message)) || 'Done.';
+    message.status === 'error' ? `Couldn't finish: ${message.error ?? 'something went wrong.'}` : preview(withoutNotes(messageText(message))) || 'Done.';
   await notify(conversationId, conversation.title, body);
 }
 

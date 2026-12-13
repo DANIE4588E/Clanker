@@ -4,20 +4,23 @@ import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { DesktopPageHeader, HeaderIconButton, pageColumn } from '@/components/desktop/DesktopPage';
 import { EdgeFade } from '@/components/EdgeFade';
 import { usePluginMenu } from '@/components/PluginActions';
 import { PluginTile } from '@/components/PluginIcon';
 import { PluginHeader, PluginRow, SectionHeading } from '@/components/PluginRow';
 import { CATEGORY_TITLES, newPlugins, PLUGINS, pluginTools, popularPlugins, type PluginCategory, type PluginDef } from '@/lib/plugins/catalog';
 import { refreshStaleMcpTools } from '@/lib/plugins/mcp';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { usePlugins } from '@/store/plugins';
 import { useSettings } from '@/store/settings';
 
 /** Installed tiles shown before the "+N" tile. */
 const STRIP = 5;
-/** Rows a section shows before "›" opens the rest. */
+/** Rows a section shows before "›" opens the rest: on a desktop, three rows of two. */
 const PREVIEW = 4;
+const PREVIEW_WIDE = 6;
 
 const CATEGORIES: PluginCategory[] = ['google', 'microsoft', 'productivity', 'learning', 'business', 'design', 'developer', 'files', 'lifestyle'];
 
@@ -30,6 +33,9 @@ export default function PluginsScreen() {
   const { show, menu } = usePluginMenu();
   const [query, setQuery] = useState('');
   const mcp = usePlugins((s) => s.mcp);
+  // A desktop window: a page header with search, plugins in two columns, installed ones in the panel.
+  const wide = useWideLayout();
+  const preview = wide ? PREVIEW_WIDE : PREVIEW;
 
   // MCP servers can add or change tools; check the ones not checked for a while.
   useEffect(() => {
@@ -52,19 +58,43 @@ export default function PluginsScreen() {
   }, [query, mcp]);
 
   const openSection = (section: string) => router.push({ pathname: '/plugins/list', params: { section } });
-  const rows = (list: PluginDef[]) => list.map((p) => <PluginRow key={p.id} plugin={p} onMenu={show} />);
+  const rows = (list: PluginDef[]) =>
+    wide ? (
+      <View style={styles.columns}>
+        {list.map((p) => (
+          <View key={p.id} style={styles.column}>
+            <PluginRow plugin={p} onMenu={show} />
+          </View>
+        ))}
+      </View>
+    ) : (
+      list.map((p) => <PluginRow key={p.id} plugin={p} onMenu={show} />)
+    );
   const section = (key: string, title: string, list: PluginDef[]) =>
     list.length > 0 && (
       <View key={key}>
-        <SectionHeading title={title} onPress={list.length > PREVIEW ? () => openSection(key) : undefined} />
-        {rows(list.slice(0, PREVIEW))}
+        <SectionHeading title={title} onPress={list.length > preview ? () => openSection(key) : undefined} />
+        {rows(list.slice(0, preview))}
       </View>
     );
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
-      <PluginHeader title="Plugins" />
-      <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 110 }} keyboardShouldPersistTaps="handled">
+      {!wide && <PluginHeader title="Plugins" />}
+      <ScrollView
+        contentContainerStyle={wide ? styles.wideScroll : { paddingBottom: insets.bottom + 110 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* In the scrolling area, so the scrollbar narrows it and the rows alike. */}
+        {wide && (
+          <DesktopPageHeader
+            title="Plugins"
+            subtitle="Connect your apps so agents can work across them"
+            search={{ value: query, onChange: setQuery, placeholder: 'Search plugins' }}
+            actions={<HeaderIconButton icon="refresh-cw" label="Check for new tools" onPress={() => void refreshStaleMcpTools()} />}
+          />
+        )}
+        <View style={wide ? [pageColumn, styles.wideContent] : undefined}>
         {!tools && (
           <Pressable onPress={() => router.push('/settings/agent')} style={[styles.notice, { backgroundColor: colors.surface }]}>
             <Feather name="alert-circle" size={18} color={colors.textSecondary} />
@@ -81,6 +111,10 @@ export default function PluginsScreen() {
           </>
         ) : (
           <>
+            {wide ? (
+              mine.length > 0 && section('installed', 'Installed', mine)
+            ) : (
+            <>
             <SectionHeading title="Installed" onPress={mine.length ? () => openSection('installed') : undefined} />
             {mine.length ? (
               <View style={styles.strip}>
@@ -109,6 +143,8 @@ export default function PluginsScreen() {
                 Add a plugin with + to let agents work in that app. It shows up here.
               </Text>
             )}
+            </>
+            )}
 
             {section('popular', 'Popular', popularPlugins())}
             {section('new', 'New & Noteworthy', newPlugins())}
@@ -120,8 +156,10 @@ export default function PluginsScreen() {
             </Text>
           </>
         )}
+        </View>
       </ScrollView>
 
+      {!wide && (
       <KeyboardStickyView offset={{ opened: insets.bottom }} style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
         <EdgeFade solid="bottom" style={styles.fade} />
         <View style={[styles.search, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
@@ -141,6 +179,7 @@ export default function PluginsScreen() {
           )}
         </View>
       </KeyboardStickyView>
+      )}
       {menu}
     </View>
   );
@@ -148,6 +187,10 @@ export default function PluginsScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  wideScroll: { paddingBottom: 48 },
+  wideContent: { paddingHorizontal: 24 },
+  columns: { flexDirection: 'row', flexWrap: 'wrap' },
+  column: { width: '50%' },
   notice: { flexDirection: 'row', gap: 10, alignItems: 'center', marginHorizontal: 16, marginTop: 8, padding: 14, borderRadius: 14 },
   noticeText: { flex: 1, fontSize: 13, lineHeight: 18 },
   strip: { flexDirection: 'row', gap: 12, paddingHorizontal: 16, paddingVertical: 6 },

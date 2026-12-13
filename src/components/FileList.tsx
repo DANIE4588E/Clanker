@@ -33,7 +33,7 @@ export function FileList({
   empty: string;
   header?: ReactElement;
   footer?: ReactElement;
-  /** Offers to delete every listed file. */
+  /** Offers to delete every listed file; never in a folder of the user's own (a desktop project's). */
   allowClear?: boolean;
   /** Change it to list the files again (after adding some, say). */
   refreshKey?: unknown;
@@ -165,7 +165,7 @@ export function FileList({
       }}
       ListFooterComponent={
         <>
-          {allowClear && entries.length > 0 && (
+          {allowClear && !workspace.external && entries.length > 0 && (
             <Pressable onPress={clearAll} style={styles.clear} hitSlop={6}>
               <Text style={{ color: colors.danger, fontSize: 16 }}>Delete all files</Text>
             </Pressable>

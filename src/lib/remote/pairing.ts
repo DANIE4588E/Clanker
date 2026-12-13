@@ -15,6 +15,8 @@ function bridgeUrl(value: string) {
 /** From the clanker://pair link's parameters, as the bridge writes them: bridge, token, name, and url once per address. */
 export function pairingFromParams(params: Params): Pairing | null {
   const all = (key: string) => [params[key] ?? []].flat();
+  // A desktop's pairing code for Settings → Devices, not a bridge (see lib/devices/pairing).
+  if (all('kind')[0] === 'device') return null;
   const bridgeId = all('bridge')[0]?.trim();
   const token = all('token')[0]?.trim();
   const urls = all('url').map((u) => u.trim().replace(/\/+$/, '')).filter(bridgeUrl);
@@ -23,8 +25,8 @@ export function pairingFromParams(params: Params): Pairing | null {
   return { bridgeId, token, name: (all('name')[0] ?? '').trim().slice(0, 80), urls: [...new Set(urls)] };
 }
 
-/** Reads a scanned code. Anything other than a clanker://pair link is null. */
-export function parsePairingLink(text: string): Pairing | null {
+/** A clanker://pair link's parameters, each with all its values; null for anything else. */
+export function pairingLinkParams(text: string): Record<string, string[]> | null {
   const match = /^clanker:\/\/pair\/?\?(.*)$/i.exec(text.trim());
   if (!match) return null;
   const params: Record<string, string[]> = {};
@@ -38,5 +40,11 @@ export function parsePairingLink(text: string): Pairing | null {
   } catch {
     return null;
   }
-  return pairingFromParams(params);
+  return params;
+}
+
+/** Reads a scanned code. Anything other than a bridge's clanker://pair link is null. */
+export function parsePairingLink(text: string): Pairing | null {
+  const params = pairingLinkParams(text);
+  return params && pairingFromParams(params);
 }

@@ -13,9 +13,10 @@ import { splitQuotes } from './quotes';
 import { projectWorkspace, type Workspace } from './workspace';
 
 /**
- * Mentions in the composer: "@" points the model at a file or folder in the chat's workspace, a
- * file in the Library or an earlier chat; "/" at a command, a skill or a plugin. Picking one only
- * writes "@label" or "/label" into the message, so typing it by hand works the same. When a
+ * Mentions in the composer: "@" points the model at a plugin, a skill, a file or folder in the
+ * chat's workspace, a file in the Library or an earlier chat; "/" at the start of a message starts
+ * a command. Picking one only writes "@label" or "/label" into the message, so typing it by hand
+ * works the same. When a
  * message is sent, resolveMentions works out what each one names, for the model.
  */
 export type MentionKind = 'folder' | 'file' | 'library' | 'chat' | 'command' | 'skill' | 'plugin';
@@ -40,7 +41,7 @@ export type MentionSection = { title: string; data: MentionOption[] };
 
 export type MentionTrigger = { char: '@' | '/'; start: number; query: string };
 
-export const SLASH_KINDS: MentionKind[] = ['command', 'skill', 'plugin'];
+export const SLASH_KINDS: MentionKind[] = ['command'];
 
 // Past this, what follows the "@" or "/" is taken for ordinary text.
 const MAX_QUERY = 80;
@@ -68,6 +69,30 @@ export function mentionTrigger(text: string, cursor: number): MentionTrigger | n
 /** Whether only spaces come before `index`, where a command must start (quotes ride outside the text). */
 export const atStart = (text: string, index: number) => !text.slice(0, index).trim();
 
+/**
+ * Writes the command `name` into `text` in place of `text[start, end)` (what was typed for it, or
+ * nothing). Commands only work at the start of a message, so one picked further in goes to the
+ * front, in place of any command already there; the cursor stays where the typing was.
+ */
+export function placeCommand(text: string, start: number, end: number, name: string): { text: string; cursor: number } {
+  const token = `/${name} `;
+  let before = text.slice(0, start);
+  let after = text.slice(end);
+  // Taking out what was typed leaves no double space behind.
+  if (/\s$/.test(before) || !before) after = after.replace(/^ +/, '');
+  // Spaces and a command already at the front give way to the new one.
+  const names = availableCommands().map((c) => c.name.toLowerCase());
+  const lead = /^\s*\/(\S+)\s*/.exec(before + after);
+  const leadLength = lead && names.includes(lead[1].toLowerCase()) ? lead[0].length : (/^\s*/.exec(before + after)?.[0].length ?? 0);
+  if (leadLength <= before.length) {
+    before = before.slice(leadLength);
+  } else {
+    after = after.slice(leadLength - before.length);
+    before = '';
+  }
+  return { text: `${token}${before}${after}`, cursor: token.length + before.length };
+}
+
 /** The folder the chat's tools work in; for a chat not yet started, its project's, if any. */
 function workspaceOfChat(conversationId: string | null): Workspace | null {
   if (conversationId) return workspaceFor(conversationId);
@@ -75,7 +100,7 @@ function workspaceOfChat(conversationId: string | null): Workspace | null {
   return project ? projectWorkspace(project.id) : null;
 }
 
-/** Plugins "/" and "@" can name. Study has no tools to point at: /study, a command, stands in for it. */
+/** Plugins "@" can name. Study has no tools to point at: /study, a command, stands in for it. */
 const mentionablePlugins = () => PLUGINS.filter((p) => p.id !== 'study' && pluginReady(p));
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -96,14 +121,53 @@ function whenLabel(ms: number) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
 }
 
+/** The connected plugins, as "@" offers them. */
+function pluginSection(): MentionSection | null {
+  const data = mentionablePlugins().map(
+    (p): MentionOption => ({
+      key: `p:${p.id}`,
+      kind: 'plugin',
+      label: p.title,
+      title: p.title,
+      subtitle: p.summary,
+      match: [p.title.toLowerCase(), p.id],
+      plugin: p.id,
+    })
+  );
+  return data.length ? { title: 'Plugins', data } : null;
+}
+
+/** The skills models may use, as "@" offers them. */
+function skillSection(): MentionSection | null {
+  const data = Object.values(useSkills.getState().skills)
+    .filter((s) => s.enabled)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(
+      (s): MentionOption => ({
+        key: `s:${s.name}`,
+        kind: 'skill',
+        label: s.name,
+        title: s.name,
+        subtitle: oneLine(s.description),
+        match: [s.name.toLowerCase()],
+        icon: 'zap',
+      })
+    );
+  return data.length ? { title: 'Skills', data } : null;
+}
+
 /**
- * What "@" offers, in sections: the workspace's folders and files, the Library's files, and earlier
- * chats. A remote chat works on another machine, so it gets only Library files, which go along
- * as attachments.
+ * What "@" offers, in sections: the connected plugins, the skills, the workspace's folders and
+ * files, the Library's files, and earlier chats. A remote chat works on another machine, so it gets
+ * only Library files, which go along as attachments.
  */
 export function atSections(conversationId: string | null, remote: boolean): MentionSection[] {
   const sections: MentionSection[] = [];
   const ws = remote ? null : workspaceOfChat(conversationId);
+
+  if (!remote) {
+    for (const section of [pluginSection(), skillSection()]) if (section) sections.push(section);
+  }
 
   if (ws) {
     let entries: ReturnType<Workspace['entries']> = [];
@@ -168,14 +232,11 @@ export function atSections(conversationId: string | null, remote: boolean): Ment
   return sections;
 }
 
-/**
- * What "/" offers: commands (only at the start of the message, where they work), then the
- * skills models may use and the plugins that are connected.
- */
+/** What "/" offers: commands, only at the start of the message, where they work. */
 export function slashSections(commands: boolean): MentionSection[] {
-  const sections: MentionSection[] = [];
-  if (commands) {
-    sections.push({
+  if (!commands) return [];
+  return [
+    {
       title: 'Commands',
       data: availableCommands().map((c) => ({
         key: `x:${c.name}`,
@@ -186,36 +247,13 @@ export function slashSections(commands: boolean): MentionSection[] {
         match: [c.name],
         icon: c.icon,
       })),
-    });
-  }
-  const skills = Object.values(useSkills.getState().skills)
-    .filter((s) => s.enabled)
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map(
-      (s): MentionOption => ({
-        key: `s:${s.name}`,
-        kind: 'skill',
-        label: s.name,
-        title: `/${s.name}`,
-        subtitle: oneLine(s.description),
-        match: [s.name.toLowerCase()],
-        icon: 'zap',
-      })
-    );
-  if (skills.length) sections.push({ title: 'Skills', data: skills });
-  const plugins = mentionablePlugins().map(
-    (p): MentionOption => ({
-      key: `p:${p.id}`,
-      kind: 'plugin',
-      label: p.title,
-      title: `/${p.title}`,
-      subtitle: p.summary,
-      match: [p.title.toLowerCase(), p.id],
-      plugin: p.id,
-    })
-  );
-  if (plugins.length) sections.push({ title: 'Plugins', data: plugins });
-  return sections;
+    },
+  ];
+}
+
+/** What the composer's Plugins list offers: the plugins and skills ("@"), then the commands ("/"). */
+export function browseSections(): MentionSection[] {
+  return [pluginSection(), skillSection(), ...slashSections(true)].filter((s): s is MentionSection => !!s);
 }
 
 /** The options a name starts with the query in (case aside), sections that keep none dropped. */
@@ -289,14 +327,7 @@ export function mentionLabels(conversationId: string | null, remote: boolean): M
   const at = atSections(conversationId, remote).flatMap((s) =>
     s.data.flatMap((o) => (o.kind === 'folder' ? [o.label, o.label.slice(0, -1)] : [o.label]))
   );
-  if (remote) return { at, slash: [], commands: [] };
-  // Plugins still answer to "@" (see resolveMentions).
-  at.push(...mentionablePlugins().map((p) => p.title));
-  return {
-    at,
-    slash: slashSections(false).flatMap((s) => s.data.map((o) => o.label)),
-    commands: availableCommands().map((c) => c.name),
-  };
+  return { at, slash: [], commands: remote ? [] : availableCommands().map((c) => c.name) };
 }
 
 /** The labels for the mentions a sent message was found to have (see resolveMentions). */
@@ -354,7 +385,6 @@ export function resolveMentions(
   if (marks.length) {
     // Built once, only for a message with something to look up.
     let at: Target[] | null = null;
-    let slash: Target[] | null = null;
     const plugins = (): Target[] =>
       mentionablePlugins().map((p) => ({ label: p.title, describe: (w) => `- ${w}: use ${p.title} for this.` }));
     const atTargets = () => {
@@ -372,24 +402,18 @@ export function resolveMentions(
       }
       at.push(...attached.map((name) => ({ label: name, describe: (w: string) => `- ${w}: the file "${name}" attached to this message.` })));
       at.push(...readableChats(conversationId).map((c) => chatTarget(conversationId, c)));
-      // Plugins were named with "@" before they moved under "/"; their example prompts still are.
       at.push(...plugins());
+      for (const s of Object.values(useSkills.getState().skills)) if (s.enabled) at.push(skillTarget(conversationId, s.name));
       return at;
-    };
-    const slashTargets = () => {
-      if (slash) return slash;
-      slash = Object.values(useSkills.getState().skills)
-        .filter((s) => s.enabled)
-        .map((s) => skillTarget(conversationId, s.name));
-      slash.push(...plugins());
-      return slash;
     };
 
     const seen = new Set<string>();
     const lines: string[] = [];
     for (const { char, at: index } of marks) {
+      // "/" starts only commands, which are read below.
+      if (char !== '@') continue;
       const rest = text.slice(index + 1);
-      const target = longestAt(rest, char === '@' ? atTargets() : slashTargets(), (t) => t.label);
+      const target = longestAt(rest, atTargets(), (t) => t.label);
       if (!target) continue;
       const written = `${char}${rest.slice(0, target.label.length)}`;
       if (seen.has(written.toLowerCase())) continue;
@@ -397,7 +421,7 @@ export function resolveMentions(
       mentions.push(written);
       lines.push(target.describe(written));
     }
-    if (lines.length) notes.push(`[What the user's @mentions and /mentions in this message refer to:\n${lines.join('\n')}]`);
+    if (lines.length) notes.push(`[What the user's @mentions in this message refer to:\n${lines.join('\n')}]`);
   }
 
   const plan = planCommand(text);

@@ -1,0 +1,677 @@
+import Feather from '@expo/vector-icons/Feather';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { router, usePathname } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View, type HostInstance, type ViewStyle } from 'react-native';
+import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
+import { notify } from '@/components/Dialogs';
+import { fileKind } from '@/components/FileIcon';
+import { isDialogPath } from '@/lib/layout';
+import { useTheme } from '@/lib/theme';
+import { closeTerminal, shellName, terminalSessions, terminalShells, type ShellInfo } from '@/lib/terminals';
+import { isDesktop } from '@/platform/desktop';
+import { hasNativeBrowser, invoke } from '@/platform/tauri';
+import {
+  panesOf,
+  useWorkbench,
+  WORKBENCH_MAX,
+  WORKBENCH_MIN,
+  WORKBENCH_WIDTH,
+  type LayoutNode,
+  type PaneNode,
+  type SplitNode,
+  type WorkbenchTab,
+} from '@/store/workbench';
+import { BrowserTab } from './BrowserTab';
+import { FilesTab, IconButton } from './FilesTab';
+import { FileTab } from './FileTab';
+import { browserLabel, closePane, closeTab, displayPath, nameOf, useCover, useCovered, useScreenWorkspace } from './shared';
+import { TerminalTab } from './TerminalTab';
+
+const SLIDE_MS = 240;
+const SLIDE_EASE = 'cubic-bezier(0.32, 0.72, 0, 1)';
+const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max);
+
+/** The folder new terminals start in: the screen's workspace, or the home folder without one. */
+function useTerminalCwd() {
+  const screen = useScreenWorkspace();
+  return useCallback(() => {
+    try {
+      return screen && screen.workspace.dir.exists ? screen.workspace.dir.uri : '';
+    } catch {
+      return '';
+    }
+  }, [screen]);
+}
+
+function newTerminal(shell: string, cwd: string, pane?: string) {
+  useWorkbench.getState().openTab({ kind: 'terminal', shell, cwd }, pane);
+}
+
+function newBrowser(pane?: string) {
+  useWorkbench.getState().openTab({ kind: 'browser' }, pane);
+}
+
+/** The first shell the computer has, for a terminal opened without choosing (PowerShell on Windows). */
+async function defaultShell() {
+  const shells = await terminalShells().catch(() => [] as ShellInfo[]);
+  return shells.find((s) => s.available)?.id ?? 'powershell';
+}
+
+/**
+ * The desktop app's sidebar on the right (DesktopShell mounts it in the desktop app only): the files of what's on screen, files opened from them,
+ * browsers and terminals, in panes that split. Folded away by default (its toggle is in the chat's
+ * top bar, or Ctrl+Alt+B). Its contents stay alive while it's folded: terminals keep running.
+ */
+export function Workbench({ max }: { max: number }) {
+  const { colors } = useTheme();
+  const open = useWorkbench((s) => s.open);
+  const dragged = useWorkbench((s) => s.width);
+  const root = useWorkbench((s) => s.root);
+  const width = clamp(dragged ?? WORKBENCH_WIDTH, WORKBENCH_MIN, Math.max(WORKBENCH_MIN, Math.min(WORKBENCH_MAX, max)));
+  // Built the first time it opens, then kept.
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  const [resizing, setResizing] = useState(false);
+  const slide = !resizing && !reduceMotion();
+  const cwd = useTerminalCwd();
+  const path = usePathname();
+
+  useWorkbenchShortcuts(cwd);
+  useCleanup();
+
+  return (
+    <View
+      {...({ inert: open ? undefined : true } as object)}
+      aria-hidden={!open}
+      style={[
+        styles.slot,
+        { width: open ? width : 0 },
+        slide && ({ transitionProperty: 'width', transitionDuration: `${SLIDE_MS}ms`, transitionTimingFunction: SLIDE_EASE } as unknown as ViewStyle),
+      ]}
+    >
+      <View style={styles.clip}>
+        <View style={[styles.panel, { width, backgroundColor: colors.background, borderLeftColor: colors.border }]}>
+          {mounted && (
+            <>
+              <Header cwd={cwd} />
+              <View style={styles.flex}>
+                <Layout node={root} shown={open} />
+              </View>
+            </>
+          )}
+        </View>
+      </View>
+      {open && <EdgeHandle width={width} max={max} onDragging={setResizing} />}
+      {/* Dimmed with the rest of the window while a page shows as a dialog (see DesktopShell). */}
+      {open && isDialogPath(path) && (
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+          accessibilityLabel="Close"
+          style={[StyleSheet.absoluteFill, styles.dim, { backgroundColor: colors.overlay }]}
+        />
+      )}
+    </View>
+  );
+}
+
+/** Ctrl+Alt+B shows or hides the workbench; Ctrl+` goes to a terminal, opening one if there's none. */
+function useWorkbenchShortcuts(cwd: () => string) {
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKey = (e: KeyboardEvent) => {
+      const wb = useWorkbench.getState();
+      if (e.ctrlKey && e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        wb.toggle();
+      } else if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote')) {
+        e.preventDefault();
+        const found = panesOf(wb.root)
+          .flatMap((p) => p.tabs.map((t) => ({ p, t })))
+          .find(({ t }) => t.kind === 'terminal');
+        if (found) {
+          wb.setOpen(true);
+          wb.activate(found.p.id, found.t.id);
+        } else void defaultShell().then((shell) => newTerminal(shell, cwd()));
+      }
+    };
+    // Captured on the way down: react-native-web's text inputs stop keydown from bubbling past them.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [cwd]);
+}
+
+/**
+ * After the page reloads, the host may still run terminals and browsers no tab knows of (their tab
+ * was closed while the page was gone); those end.
+ */
+function useCleanup() {
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const tabs = panesOf(useWorkbench.getState().root).flatMap((p) => p.tabs);
+    const sessions = new Set(tabs.map((t) => t.session).filter(Boolean));
+    void terminalSessions()
+      .then((all) => all.filter((s) => !sessions.has(s.id)).forEach((s) => void closeTerminal(s.id)))
+      .catch(() => {});
+    if (hasNativeBrowser()) {
+      const labels = tabs.filter((t) => t.kind === 'browser').map((t) => browserLabel(t.id));
+      void invoke('browser_keep', { labels }).catch(() => {});
+    }
+  }, []);
+}
+
+function Header({ cwd }: { cwd: () => string }) {
+  const { colors } = useTheme();
+  const screen = useScreenWorkspace();
+  const focused = useWorkbench((s) => s.focused);
+  const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: MenuItem[] } | null>(null);
+  useCover(!!menu);
+
+  const terminalMenu = async (anchor: MenuAnchor, split?: 'row' | 'column') => {
+    let shells: ShellInfo[];
+    try {
+      shells = await terminalShells();
+    } catch (e) {
+      notify("Couldn't list the shells", e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const at = cwd();
+    setMenu({
+      anchor,
+      items: shells.map((s) => ({
+        label: s.available ? s.name : `${s.name} (not installed)`,
+        icon: { mci: s.id === 'powershell' ? 'powershell' : s.id === 'cmd' ? 'console-line' : 'bash' },
+        onPress: () => {
+          if (!s.available) {
+            notify(`${s.name} isn't installed`, s.id === 'bash' ? 'Install Git for Windows (git-scm.com) for Git Bash, or WSL for a Linux bash.' : undefined);
+            return;
+          }
+          if (split) {
+            const wb = useWorkbench.getState();
+            wb.split(wb.focused ?? panesOf(wb.root)[0].id, split, { kind: 'terminal', shell: s.id, cwd: at });
+          } else newTerminal(s.id, at);
+        },
+      })),
+    });
+  };
+
+  const splitFocused = (dir: 'row' | 'column') => {
+    const wb = useWorkbench.getState();
+    const pane = panesOf(wb.root).find((p) => p.id === wb.focused) ?? panesOf(wb.root)[0];
+    wb.split(pane.id, dir);
+  };
+
+  // Where the files of what's on screen live: its own folder on this computer, or the app's storage.
+  let where = 'Files, browsers and terminals';
+  if (screen) {
+    try {
+      where = screen.workspace.external ? displayPath(screen.workspace.dir.uri) : screen.projectId ? 'Project files, stored in the app' : 'Chat files, stored in the app';
+    } catch {
+      where = '';
+    }
+  }
+
+  return (
+    <View style={[styles.header, { borderBottomColor: colors.border, backgroundColor: colors.sidebar }]}>
+      <View style={[styles.badge, { backgroundColor: colors.surface }]}>
+        <Feather name={!screen ? 'tool' : screen.workspace.external || screen.projectId ? 'folder' : 'message-square'} size={14} color={colors.textSecondary} />
+      </View>
+      <View style={styles.headerTexts} {...({ title: where } as object)}>
+        <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.text }]}>
+          {screen?.label ?? 'Workbench'}
+        </Text>
+        {!!where && (
+          <Text numberOfLines={1} style={[styles.headerSub, { color: colors.textTertiary }]}>
+            {where}
+          </Text>
+        )}
+      </View>
+      {/* What can be opened, then where it goes, then the sidebar itself, each its own group. */}
+      <View style={styles.group}>
+        <IconButton icon="folder" label="Files" onPress={() => useWorkbench.getState().openTab({ kind: 'files' }, focused ?? undefined)} />
+        <IconButton icon="globe" label="New browser tab" onPress={() => newBrowser()} />
+        <View style={styles.split}>
+          <Pressable
+            onPress={() => void defaultShell().then((s) => newTerminal(s, cwd()))}
+            accessibilityLabel="New terminal (Ctrl+`)"
+            {...({
+              title: 'New terminal (Ctrl+`)',
+              onContextMenu: (e: { nativeEvent: MouseEvent }) => {
+                e.nativeEvent.preventDefault();
+                void terminalMenu({ x: e.nativeEvent.clientX, y: e.nativeEvent.clientY });
+              },
+            } as object)}
+            style={({ hovered }: { hovered?: boolean }) => [styles.termButton, hovered && { backgroundColor: colors.surfaceHover }]}
+          >
+            <Feather name="terminal" size={15} color={colors.textSecondary} />
+          </Pressable>
+          <Pressable
+            onPress={(e) => void terminalMenu(below(e))}
+            accessibilityLabel="Choose a shell"
+            {...({ title: 'Choose a shell' } as object)}
+            style={({ hovered }: { hovered?: boolean }) => [styles.chevron, hovered && { backgroundColor: colors.surfaceHover }]}
+          >
+            <Feather name="chevron-down" size={12} color={colors.textTertiary} />
+          </Pressable>
+        </View>
+      </View>
+      <View style={[styles.divider, { backgroundColor: colors.border }]} />
+      <View style={styles.group}>
+        <IconButton icon="columns" label="Split right" onPress={() => splitFocused('row')} />
+        {/* The same two columns, turned to lie one above the other. */}
+        <View style={styles.rotated}>
+          <IconButton icon="columns" label="Split down" onPress={() => splitFocused('column')} />
+        </View>
+      </View>
+      <View style={[styles.divider, { backgroundColor: colors.border }]} />
+      <View style={styles.mirrored}>
+        <IconButton icon="sidebar" label="Hide sidebar (Ctrl+Alt+B)" onPress={() => useWorkbench.getState().setOpen(false)} />
+      </View>
+      <ContextMenu anchor={menu?.anchor ?? null} items={menu?.items ?? []} onClose={() => setMenu(null)} />
+    </View>
+  );
+}
+
+/** Just under the control pressed, its left edge lined up with the menu's. */
+function below(e: { nativeEvent: unknown }): MenuAnchor {
+  const ev = e.nativeEvent as MouseEvent;
+  const r = (ev.currentTarget as HTMLElement | null)?.getBoundingClientRect?.();
+  return r ? { x: r.left, y: r.bottom + 2 } : { x: ev.clientX, y: ev.clientY };
+}
+
+function Layout({ node, shown }: { node: LayoutNode; shown: boolean }) {
+  if (node.type === 'pane') return <Pane pane={node} shown={shown} />;
+  return <Split node={node} shown={shown} />;
+}
+
+function Split({ node, shown }: { node: SplitNode; shown: boolean }) {
+  const { colors } = useTheme();
+  const box = useRef<HostInstance>(null);
+  const [dragging, setDragging] = useState(false);
+  const row = node.dir === 'row';
+
+  const onPointerDown = (e: { nativeEvent: unknown }) => {
+    const down = e.nativeEvent as PointerEvent;
+    if (down.button !== 0) return;
+    down.preventDefault();
+    const el = box.current as unknown as HTMLElement | null;
+    const rect = el?.getBoundingClientRect();
+    if (!rect) return;
+    setDragging(true);
+    const body = document.body.style;
+    const before = { cursor: body.cursor, userSelect: body.userSelect };
+    body.cursor = row ? 'col-resize' : 'row-resize';
+    body.userSelect = 'none';
+    // Iframes would swallow the pointer as it crosses them.
+    const shield = document.createElement('div');
+    Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '9999', cursor: body.cursor });
+    document.body.appendChild(shield);
+    let ratio = node.ratio;
+    const move = (m: PointerEvent) => {
+      ratio = row ? (m.clientX - rect.left) / rect.width : (m.clientY - rect.top) / rect.height;
+      useWorkbench.getState().setRatio(node.id, ratio);
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      shield.remove();
+      body.cursor = before.cursor;
+      body.userSelect = before.userSelect;
+      setDragging(false);
+      useWorkbench.getState().setRatio(node.id, ratio, true);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  };
+
+  return (
+    <View ref={box} style={[styles.flex, { flexDirection: row ? 'row' : 'column' }]}>
+      <View style={{ flexGrow: node.ratio, flexShrink: 1, flexBasis: 0, minWidth: 0, minHeight: 0 }}>
+        <Layout node={node.a} shown={shown} />
+      </View>
+      <View style={[row ? styles.dividerV : styles.dividerH, { backgroundColor: dragging ? colors.accent : colors.border }]}>
+        {/* Wider than the line it draws, so it's easy to catch. */}
+        <View
+          onPointerDown={onPointerDown}
+          {...({ onDoubleClick: () => useWorkbench.getState().setRatio(node.id, 0.5, true), title: 'Drag to resize. Double-click to even out.' } as object)}
+          style={[row ? styles.grabV : styles.grabH, { cursor: row ? 'col-resize' : 'row-resize' } as unknown as ViewStyle]}
+        />
+      </View>
+      <View style={{ flexGrow: 1 - node.ratio, flexShrink: 1, flexBasis: 0, minWidth: 0, minHeight: 0 }}>
+        <Layout node={node.b} shown={shown} />
+      </View>
+    </View>
+  );
+}
+
+function tabTitle(tab: WorkbenchTab) {
+  switch (tab.kind) {
+    case 'files':
+      return 'Files';
+    case 'file':
+      return nameOf(tab.uri ?? '');
+    case 'browser': {
+      if (tab.title) return tab.title;
+      try {
+        return tab.url && tab.url !== 'about:blank' ? new URL(tab.url).host || tab.url : 'New tab';
+      } catch {
+        return tab.url ?? 'New tab';
+      }
+    }
+    case 'terminal': {
+      const folder = tab.cwd ? nameOf(tab.cwd) : '';
+      return folder ? `${shellName(tab.shell)} · ${folder}` : shellName(tab.shell);
+    }
+  }
+}
+
+function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
+  if (tab.kind === 'file') {
+    const kind = fileKind(nameOf(tab.uri ?? ''));
+    return <MaterialCommunityIcons name={kind.icon} size={15} color={kind.color} />;
+  }
+  if (tab.kind === 'terminal') {
+    return <MaterialCommunityIcons name={tab.shell === 'powershell' ? 'powershell' : tab.shell === 'cmd' ? 'console-line' : 'bash'} size={15} color={color} />;
+  }
+  return <Feather name={tab.kind === 'files' ? 'folder' : 'globe'} size={13} color={color} />;
+}
+
+function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
+  const { colors, scheme } = useTheme();
+  const focused = useWorkbench((s) => s.focused === pane.id);
+  const split = useWorkbench((s) => s.root.type === 'split');
+  const covered = useCovered();
+  const cwd = useTerminalCwd();
+  const [menu, setMenu] = useState<MenuAnchor | null>(null);
+  useCover(!!menu);
+  // The current tab stands up off the strip: the page's colour in a light theme, a raised grey in a dark one.
+  const chip = scheme === 'dark' ? colors.surface : colors.background;
+  // A hovered tab only hints at that, never brighter than the current one.
+  const hover = scheme === 'dark' ? colors.chrome : colors.surfaceHover;
+
+  const open = {
+    files: () => useWorkbench.getState().openTab({ kind: 'files' }, pane.id),
+    browser: () => newBrowser(pane.id),
+    terminal: () => void defaultShell().then((s) => newTerminal(s, cwd(), pane.id)),
+  };
+
+  return (
+    <View style={styles.flex} onPointerDown={() => useWorkbench.getState().focus(pane.id)}>
+      <View style={[styles.strip, { backgroundColor: colors.sidebar, borderBottomColor: colors.border }]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.flex} contentContainerStyle={styles.tabs}>
+          {pane.tabs.map((tab) => {
+            const active = tab.id === pane.active;
+            return (
+              <Pressable
+                key={tab.id}
+                onPress={() => useWorkbench.getState().activate(pane.id, tab.id)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                {...({
+                  title: tab.kind === 'file' ? tab.uri && decodeURIComponent(tab.uri.replace(/^file:\/\/\/?/, '')) : tabTitle(tab),
+                  // A middle click closes, as in browsers.
+                  onAuxClick: (e: MouseEvent) => {
+                    if (e.button === 1) closeTab(tab);
+                  },
+                } as object)}
+                style={({ hovered }: { hovered?: boolean }) => [
+                  styles.tab,
+                  active
+                    ? [styles.tabActive, { backgroundColor: chip, borderColor: scheme === 'dark' ? 'transparent' : colors.border }]
+                    : hovered && { backgroundColor: hover },
+                ]}
+              >
+                {({ hovered }: { hovered?: boolean }) => (
+                  <>
+                    <TabIcon tab={tab} color={active ? colors.text : colors.textSecondary} />
+                    <Text numberOfLines={1} style={[styles.tabText, { color: active ? colors.text : colors.textSecondary }, active && styles.tabTextActive]}>
+                      {tabTitle(tab)}
+                    </Text>
+                    {/* Only on the current tab and the one under the pointer; the others keep its room so nothing shifts. */}
+                    <Pressable
+                      onPress={() => closeTab(tab)}
+                      accessibilityLabel={`Close ${tabTitle(tab)}`}
+                      hitSlop={4}
+                      style={({ hovered: over }: { hovered?: boolean }) => [
+                        styles.tabClose,
+                        !(active || hovered) && styles.invisible,
+                        over && { backgroundColor: colors.surfaceHover },
+                      ]}
+                    >
+                      <Feather name="x" size={12} color={colors.textSecondary} />
+                    </Pressable>
+                    {/* In a split, the pane taking the keyboard shows it under its current tab. */}
+                    {active && split && focused && <View style={[styles.focusMark, { backgroundColor: colors.accent }]} />}
+                  </>
+                )}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        {/* Outside the scrolling tabs, so it stays in reach however many there are. */}
+        <IconButton icon="plus" label="Open a new tab here" size={14} onPress={(e) => setMenu(below(e))} />
+        {split && <IconButton icon="x" label="Close this pane" size={14} onPress={() => closePane(pane.id)} />}
+      </View>
+      <View style={styles.flex}>
+        {pane.tabs.length === 0 && <Launcher open={open} />}
+        {pane.tabs.map((tab) => {
+          const active = tab.id === pane.active;
+          const visible = shown && active;
+          return (
+            // Every tab stays mounted, so terminals keep their screen and pages their state.
+            <View key={tab.id} style={[StyleSheet.absoluteFill, !active && styles.hidden]}>
+              {tab.kind === 'files' ? (
+                <FilesTab paneId={pane.id} visible={visible} />
+              ) : tab.kind === 'file' ? (
+                <FileTab tabId={tab.id} uri={tab.uri ?? ''} visible={visible} />
+              ) : tab.kind === 'browser' ? (
+                <BrowserTab tab={tab} visible={visible && !covered} />
+              ) : (
+                <TerminalTab tab={tab} visible={visible} />
+              )}
+            </View>
+          );
+        })}
+      </View>
+      <ContextMenu
+        anchor={menu}
+        items={[
+          { label: 'Files', icon: { feather: 'folder' }, onPress: open.files },
+          { label: 'Browser', icon: { feather: 'globe' }, onPress: open.browser },
+          { label: 'Terminal', icon: { feather: 'terminal' }, onPress: open.terminal },
+        ]}
+        onClose={() => setMenu(null)}
+      />
+    </View>
+  );
+}
+
+/** An empty pane: what it can show, each a click away, with the keys that open it from anywhere. */
+function Launcher({ open }: { open: Record<'files' | 'browser' | 'terminal', () => void> }) {
+  const { colors } = useTheme();
+  const rows = [
+    { key: 'files', icon: 'folder', label: 'Files', detail: 'The folder of what’s on screen' },
+    { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you' },
+    { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: 'Ctrl+`' },
+  ] as const;
+  return (
+    <View style={styles.launcher}>
+      <View style={styles.launchList}>
+        <Text style={[styles.launcherTitle, { color: colors.textSecondary }]}>Open in this pane</Text>
+        {rows.map((row) => (
+          <Pressable
+            key={row.key}
+            onPress={open[row.key]}
+            accessibilityRole="button"
+            style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [
+              styles.launchRow,
+              (hovered || pressed) && { backgroundColor: colors.surfaceHover },
+            ]}
+          >
+            <View style={[styles.launchIcon, { backgroundColor: colors.surface }]}>
+              <Feather name={row.icon} size={15} color={colors.text} />
+            </View>
+            <View style={styles.launchTexts}>
+              <Text style={[styles.launchLabel, { color: colors.text }]}>{row.label}</Text>
+              <Text numberOfLines={1} style={[styles.launchDetail, { color: colors.textTertiary }]}>
+                {row.detail}
+              </Text>
+            </View>
+            {'keys' in row && (
+              <Text style={[styles.keys, { color: colors.textTertiary, borderColor: colors.border }]}>{row.keys}</Text>
+            )}
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** The sidebar's left edge: drag to widen it, double-click for the default width. */
+function EdgeHandle({ width, max, onDragging }: { width: number; max: number; onDragging: (on: boolean) => void }) {
+  const { colors } = useTheme();
+  const [hovered, setHovered] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const lastDown = useRef(0);
+
+  const onPointerDown = (e: { nativeEvent: unknown }) => {
+    const down = e.nativeEvent as PointerEvent;
+    if (down.button !== 0) return;
+    down.preventDefault();
+    const setWidth = useWorkbench.getState().setWidth;
+    if (down.timeStamp - lastDown.current < 350) {
+      lastDown.current = 0;
+      setWidth(null, true);
+      return;
+    }
+    lastDown.current = down.timeStamp;
+    const startX = down.clientX;
+    let latest = width;
+    setDragging(true);
+    onDragging(true);
+    const body = document.body.style;
+    const before = { cursor: body.cursor, userSelect: body.userSelect };
+    body.cursor = 'col-resize';
+    body.userSelect = 'none';
+    const shield = document.createElement('div');
+    Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '9999', cursor: 'col-resize' });
+    document.body.appendChild(shield);
+    const move = (m: PointerEvent) => {
+      latest = clamp(width - (m.clientX - startX), WORKBENCH_MIN, Math.max(WORKBENCH_MIN, max));
+      setWidth(latest);
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      shield.remove();
+      body.cursor = before.cursor;
+      body.userSelect = before.userSelect;
+      setDragging(false);
+      onDragging(false);
+      setWidth(latest, true);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  };
+
+  return (
+    <View
+      accessibilityLabel="Resize the workbench"
+      {...({ title: 'Drag to resize. Double-click to reset.' } as object)}
+      onPointerDown={onPointerDown}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      style={[styles.edge, { cursor: 'col-resize' } as unknown as ViewStyle]}
+    >
+      <View style={[styles.edgeLine, (hovered || dragging) && { backgroundColor: colors.accent }]} />
+    </View>
+  );
+}
+
+/** The button that shows and hides the workbench, for the top bars of chats and projects. */
+export function WorkbenchToggle() {
+  const { colors } = useTheme();
+  const open = useWorkbench((s) => s.open);
+  if (!isDesktop()) return null;
+  const label = open ? 'Hide files, browser and terminals (Ctrl+Alt+B)' : 'Show files, browser and terminals (Ctrl+Alt+B)';
+  return (
+    <Pressable
+      onPress={() => useWorkbench.getState().toggle()}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ expanded: open }}
+      {...({ title: label } as object)}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        styles.toggle,
+        (open || pressed || hovered) && { backgroundColor: colors.surfaceHover },
+      ]}
+    >
+      {/* The sidebar icon, turned to put its bar on the right. */}
+      <View style={styles.mirrored}>
+        <Feather name="sidebar" size={19} color={open ? colors.text : colors.textSecondary} />
+      </View>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1, minWidth: 0, minHeight: 0 },
+  slot: { zIndex: 1 },
+  dim: { zIndex: 20 },
+  clip: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' },
+  panel: { position: 'absolute', top: 0, bottom: 0, left: 0, borderLeftWidth: StyleSheet.hairlineWidth },
+  edge: { position: 'absolute', top: 0, bottom: 0, left: -4, width: 8, zIndex: 10, alignItems: 'center' },
+  edgeLine: { width: 2, height: '100%' },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 52, paddingLeft: 12, paddingRight: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  badge: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  headerTexts: { flex: 1, minWidth: 0, marginLeft: 4, marginRight: 4 },
+  headerTitle: { fontSize: 13, fontWeight: '600', lineHeight: 17 },
+  headerSub: { fontSize: 11.5, lineHeight: 15 },
+  group: { flexDirection: 'row', alignItems: 'center', gap: 1 },
+  split: { flexDirection: 'row', alignItems: 'center' },
+  termButton: { width: 26, height: 28, borderTopLeftRadius: 7, borderBottomLeftRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  chevron: { width: 16, height: 28, borderTopRightRadius: 7, borderBottomRightRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  divider: { width: StyleSheet.hairlineWidth, height: 16, marginHorizontal: 3 },
+  strip: { flexDirection: 'row', alignItems: 'center', gap: 1, height: 36, paddingRight: 4, borderBottomWidth: StyleSheet.hairlineWidth },
+  tabs: { alignItems: 'center', gap: 2, height: 36, paddingHorizontal: 6 },
+  tab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 26,
+    maxWidth: 200,
+    paddingLeft: 9,
+    paddingRight: 3,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+  },
+  tabActive: { shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
+  tabText: { fontSize: 12.5, flexShrink: 1 },
+  tabTextActive: { fontWeight: '500' },
+  tabClose: { width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  invisible: { opacity: 0 },
+  focusMark: { position: 'absolute', left: 9, right: 9, bottom: -1, height: 2, borderRadius: 1 },
+  dividerV: { width: 1, zIndex: 5 },
+  dividerH: { height: 1, zIndex: 5 },
+  grabV: { position: 'absolute', top: 0, bottom: 0, left: -4, width: 9 },
+  grabH: { position: 'absolute', left: 0, right: 0, top: -4, height: 9 },
+  hidden: { display: 'none' },
+  launcher: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 },
+  launcherTitle: { fontSize: 13, fontWeight: '500', paddingHorizontal: 10, marginBottom: 8 },
+  launchList: { width: '100%', maxWidth: 300, gap: 2 },
+  launchRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10 },
+  launchIcon: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  launchTexts: { flex: 1, minWidth: 0 },
+  launchLabel: { fontSize: 13.5, fontWeight: '500' },
+  launchDetail: { fontSize: 12, marginTop: 1 },
+  keys: { fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, borderWidth: 1, fontVariant: ['tabular-nums'] },
+  toggle: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  mirrored: { transform: [{ scaleX: -1 }] },
+  rotated: { transform: [{ rotate: '90deg' }] },
+});

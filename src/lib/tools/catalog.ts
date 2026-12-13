@@ -52,6 +52,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
       { names: ['run_python'], title: 'Python', detail: 'Data, charts, Office documents and PDFs' },
       { names: ['run_javascript'], title: 'JavaScript', detail: 'Scripts with npm packages' },
       { names: ['run_shell'], title: 'Shell', detail: 'Android shell utilities' },
+      { names: ['check_page'], title: 'Check pages', detail: 'Run pages, apps and games it built, try them and see them' },
       {
         names: ['job_output', 'job_kill'],
         title: 'Background jobs',

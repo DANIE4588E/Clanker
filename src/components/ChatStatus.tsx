@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import Animated, { FadeIn, type SharedValue } from 'react-native-reanimated';
 import { leavePlanMode, stopStreaming } from '@/lib/chat';
 import { setCompaction, useCompaction } from '@/lib/compact';
 import * as Haptics from '@/lib/haptics';
@@ -11,7 +11,7 @@ import { useTheme } from '@/lib/theme';
 import { useChats, type Todo } from '@/store/chats';
 import { usePlugins } from '@/store/plugins';
 import { useSettings } from '@/store/settings';
-import { composerMargin } from './Composer';
+import { useComposerMargins } from './Composer';
 import { showGoalDetails } from './GoalSheet';
 
 type IconName = keyof typeof Feather.glyphMap;
@@ -121,7 +121,7 @@ export function ChatStatus({ conversationId, progress }: { conversationId: strin
   const compaction = useCompaction((s) => s[conversationId]);
   const maxTurns = useSettings((s) => s.goalMaxTurns);
   const [listOpen, setListOpen] = useState(false);
-  const cardStyle = useAnimatedStyle(() => ({ marginHorizontal: composerMargin(progress.value) + INSET }));
+  const cardStyle = useComposerMargins(progress, INSET);
 
   if (!plan && !study && !goal && !todos?.length && !compaction) return null;
   const tally = todos?.length ? todoSummary(todos) : null;

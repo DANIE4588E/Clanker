@@ -1,0 +1,37 @@
+// Learn more https://docs.expo.dev/guides/customizing-metro
+const path = require('path');
+const { getDefaultConfig } = require('expo/metro-config');
+
+const config = getDefaultConfig(__dirname);
+
+/**
+ * The desktop app runs the web build (desktop/README.md). There, native-only modules are swapped for
+ * versions backed by the desktop's Rust host, so the app's code uses the same imports everywhere.
+ * Phone builds are untouched: this applies only when bundling for web.
+ */
+const shimDir = path.join(__dirname, 'src', 'platform', 'web');
+const WEB_SHIMS = {
+  'expo-document-picker': 'expo-document-picker.ts',
+  'expo-file-system': 'expo-file-system.ts',
+  'expo-haptics': 'expo-haptics.ts',
+  'expo-image': 'expo-image.tsx',
+  'expo-image-manipulator': 'expo-image-manipulator.ts',
+  'expo-image-picker': 'expo-image-picker.ts',
+  'expo-intent-launcher': 'expo-intent-launcher.ts',
+  'expo-secure-store': 'expo-secure-store.ts',
+  'expo-sharing': 'expo-sharing.ts',
+  'expo-web-browser': 'expo-web-browser.ts',
+  'llama.rn': 'llama.rn.ts',
+  'react-native-webview': 'react-native-webview.tsx',
+};
+
+config.resolver.resolveRequest = (context, moduleName, platform) => {
+  const shim = platform === 'web' && WEB_SHIMS[moduleName];
+  // A shim importing the module it wraps gets the real one.
+  if (shim && !context.originModulePath.startsWith(shimDir)) {
+    return { type: 'sourceFile', filePath: path.join(shimDir, shim) };
+  }
+  return context.resolveRequest(context, moduleName, platform);
+};
+
+module.exports = config;

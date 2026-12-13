@@ -5,6 +5,7 @@ import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View 
 import { Row, Section, ToggleRow } from '@/components/Form';
 import { friendlyModelName } from '@/lib/modelNames';
 import { entryOn, MEMORY_TOOLS } from '@/lib/tools/catalog';
+import { DIALOG_MAX } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useShallow } from 'zustand/react/shallow';
 import { MAX_MEMORY_CHARS, MAX_TOTAL_CHARS, poolOf, useMemory, type Memory } from '@/store/memory';
@@ -197,7 +198,7 @@ const styles = StyleSheet.create({
   emptyText: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
   clear: { alignSelf: 'center', marginTop: 4, padding: 8 },
   backdrop: { flex: 1, justifyContent: 'center', padding: 32 },
-  dialog: { borderRadius: 20, padding: 20, gap: 16 },
+  dialog: { width: '100%', maxWidth: DIALOG_MAX, alignSelf: 'center', borderRadius: 20, padding: 20, gap: 16 },
   dialogTitle: { fontSize: 18, fontWeight: '600' },
   input: {
     borderWidth: 1,

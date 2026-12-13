@@ -1,0 +1,739 @@
+//! The local API (`/local/*`): what the desktop app's own web UI uses in place of a phone's native
+//! modules. Loopback only, and every request carries the per-launch token, in `X-Clanker-Local` or,
+//! where a header can't be set (an <img>), the `t` query parameter.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use futures_util::TryStreamExt;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
+
+use crate::device::{fs_dispatch, send_file_ranged, PathQuery};
+use crate::paths::Access;
+use crate::state::{Folder, Peer, Permission};
+use crate::{auth, exec, fsops, now_ms, pairing, restart_lan, rpc, secrets, ApiError, ApiResult, AppState, Shared};
+
+pub fn router(shared: AppState) -> Router {
+    Router::new()
+        .route("/local/ping", get(ping))
+        .route("/local/fs/read", get(read))
+        .route("/local/files/scope", post(scope))
+        .route("/local/files/{scope}/{*rest}", get(scoped_file))
+        .route("/local/fs/write", put(write))
+        .route("/local/fs/{op}", post(fs_json))
+        .route("/local/download", post(download))
+        .route("/local/proxy", post(proxy))
+        .route("/local/image/info", post(image_info))
+        .route("/local/image/convert", post(image_convert))
+        .route("/local/secrets/{op}", post(secret))
+        .route("/local/exec", post(run))
+        .route("/local/exec/kill", post(kill))
+        .route("/local/term/shells", get(term_shells))
+        .route("/local/term/list", get(term_list))
+        .route("/local/term/open", post(term_open))
+        .route("/local/term/{id}/stream", get(term_stream))
+        .route("/local/term/{id}/input", post(term_input))
+        .route("/local/term/{id}/resize", post(term_resize))
+        .route("/local/term/{id}/close", post(term_close))
+        .route("/local/host", get(host))
+        .route("/local/host/settings", post(settings))
+        .route("/local/host/pair", post(pair))
+        .route("/local/host/peer", post(peer))
+        .route("/local/dialog", post(dialog))
+        .route("/local/open", post(open_target))
+        .route("/local/rpc/next", get(rpc_next))
+        .route("/local/rpc/reply", post(rpc_reply))
+        .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
+        .with_state(shared)
+}
+
+fn given_token(headers: &HeaderMap, uri: &Uri) -> Option<String> {
+    headers
+        .get("x-clanker-local")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            uri.query().and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("t=").map(|v| percent_encoding::percent_decode_str(v).decode_utf8_lossy().into_owned()))
+            })
+        })
+}
+
+/// The full token, or for reading files only, the read token.
+fn check_read(s: &Shared, headers: &HeaderMap, uri: &Uri) -> ApiResult<()> {
+    match given_token(headers, uri) {
+        Some(t) if auth::same_secret(&t, &s.local_token) || auth::same_secret(&t, &s.read_token) => Ok(()),
+        _ => Err(ApiError::new(StatusCode::UNAUTHORIZED, "Missing or wrong local token.")),
+    }
+}
+
+fn check(s: &Shared, headers: &HeaderMap, uri: &Uri) -> ApiResult<()> {
+    let given = headers
+        .get("x-clanker-local")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            uri.query().and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("t=").map(|v| percent_encoding::percent_decode_str(v).decode_utf8_lossy().into_owned()))
+            })
+        });
+    match given {
+        Some(t) if auth::same_secret(&t, &s.local_token) => Ok(()),
+        _ => Err(ApiError::new(StatusCode::UNAUTHORIZED, "Missing or wrong local token.")),
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn self_access() -> Access {
+    Access::unrestricted(home())
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(body: &[u8]) -> ApiResult<T> {
+    serde_json::from_slice(if body.is_empty() { b"{}" } else { body }).map_err(|e| ApiError::bad(format!("Bad request body: {e}")))
+}
+
+async fn ping(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let st = s.state.read().await;
+    Ok(Json(json!({
+        "ok": true,
+        "readToken": s.read_token,
+        "deviceId": st.device_id,
+        "name": st.name,
+        "os": std::env::consts::OS,
+        "shell": exec::shell_name(),
+        "home": home().to_string_lossy(),
+        "dataDir": s.opts.data_dir.to_string_lossy(),
+        "cacheDir": s.opts.cache_dir.to_string_lossy(),
+    })))
+}
+
+async fn read(State(s): State<AppState>, Query(q): Query<PathQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Response> {
+    check_read(&s, &headers, &uri)?;
+    send_file_ranged(self_access().resolve(&q.path)?, &headers).await
+}
+
+async fn write(State(s): State<AppState>, Query(q): Query<PathQuery>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let path = self_access().resolve(&q.path)?;
+    fsops::write(&path, &body, q.append.as_deref() == Some("1"))?;
+    Ok(Json(json!({ "bytes": body.len() })))
+}
+
+async fn fs_json(State(s): State<AppState>, UrlPath(op): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(fs_dispatch(&self_access(), &op, &body).await?))
+}
+
+/// `File.downloadFileAsync`: fetches a URL into a file.
+async fn download(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct D {
+        url: String,
+        path: String,
+        #[serde(default)]
+        headers: std::collections::HashMap<String, String>,
+    }
+    let d: D = parse(&body)?;
+    let path = self_access().resolve(&d.path)?;
+    let client = reqwest::Client::new();
+    let mut req = client.get(&d.url);
+    for (k, v) in &d.headers {
+        req = req.header(k, v);
+    }
+    let res = req.send().await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    if !res.status().is_success() {
+        return Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("Download failed: HTTP {}", res.status())));
+    }
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let tmp = path.with_extension("clanker-download");
+    let mut file = tokio::fs::File::create(&tmp).await?;
+    let mut stream = res.bytes_stream();
+    let mut total = 0u64;
+    while let Some(chunk) = stream.try_next().await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))? {
+        total += chunk.len() as u64;
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    drop(file);
+    let _ = tokio::fs::remove_file(&path).await;
+    tokio::fs::rename(&tmp, &path).await?;
+    Ok(Json(json!({ "bytes": total })))
+}
+
+fn proxy_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            // Only when the page sets none: some APIs (GitHub's) refuse a request without one.
+            .user_agent(concat!("Clanker/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+/// An error with its causes ("error sending request: dns error: no such host"), not just the top one.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// Makes a web request for the page. A phone app may call any server, but a web page only servers
+/// that allow its origin (CORS), and several the app needs don't: chatgpt.com (Codex chat, models
+/// and usage), Claude's usage endpoint, Google's Cloud Code. So on desktop, fetch
+/// (src/platform/init.web.ts) sends requests for other sites here and the host makes them, as a
+/// phone would. That also lets through headers a browser drops, such as User-Agent.
+///
+/// The target comes in `X-Clanker-Url` and `X-Clanker-Method`, its headers in `X-Clanker-Headers`
+/// (JSON `[name, value]` pairs), each percent-encoded; the body is the request's own. The reply
+/// streams back with the target's status, and its headers packed the same way into
+/// `X-Clanker-Proxy-Headers`, since a page can read only a few headers of a cross-origin reply.
+async fn proxy(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Response> {
+    check(&s, &headers, &uri)?;
+    let field = |name: &str| -> ApiResult<String> {
+        let raw = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| ApiError::bad(format!("Missing {name}.")))?;
+        percent_encoding::percent_decode_str(raw)
+            .decode_utf8()
+            .map(|v| v.into_owned())
+            .map_err(|_| ApiError::bad(format!("Bad {name}.")))
+    };
+    let url = reqwest::Url::parse(&field("x-clanker-url")?).map_err(|e| ApiError::bad(format!("Bad URL: {e}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ApiError::bad("Only http and https URLs can be fetched."));
+    }
+    let method = reqwest::Method::from_bytes(field("x-clanker-method")?.as_bytes()).map_err(|_| ApiError::bad("Bad method."))?;
+    let pairs: Vec<(String, String)> =
+        serde_json::from_str(&field("x-clanker-headers")?).map_err(|_| ApiError::bad("Bad headers."))?;
+
+    let mut req = proxy_client().request(method, url);
+    for (name, value) in &pairs {
+        // The connection sets these itself. Accept-Encoding too: this reqwest doesn't decompress,
+        // so a compressed reply would reach the page as bytes it can't read.
+        let skip = matches!(
+            name.to_ascii_lowercase().as_str(),
+            "host" | "content-length" | "connection" | "keep-alive" | "transfer-encoding" | "te" | "upgrade" | "accept-encoding"
+        );
+        if skip {
+            continue;
+        }
+        // Header values are bytes, which fetch gives as one character per byte (Latin-1).
+        let bytes: Option<Vec<u8>> = value.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect();
+        let header = axum::http::HeaderName::from_bytes(name.as_bytes())
+            .ok()
+            .zip(bytes.and_then(|b| axum::http::HeaderValue::from_bytes(&b).ok()));
+        let Some((name, value)) = header else {
+            return Err(ApiError::bad(format!("Bad header {name}.")));
+        };
+        req = req.header(name, value);
+    }
+    if !body.is_empty() {
+        req = req.body(body);
+    }
+    let res = req.send().await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, error_chain(&e)))?;
+
+    let status = res.status();
+    let packed = {
+        let list: Vec<(&str, String)> = res
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes().iter().map(|&b| char::from(b)).collect::<String>()))
+            .collect();
+        let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+        percent_encoding::utf8_percent_encode(&json, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let packed = axum::http::HeaderValue::from_str(&packed).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let mut out = Response::new(axum::body::Body::from_stream(res.bytes_stream()));
+    *out.status_mut() = status;
+    out.headers_mut().insert("x-clanker-proxy-headers", packed);
+    Ok(out)
+}
+
+async fn secret(State(s): State<AppState>, UrlPath(op): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct K {
+        key: String,
+        #[serde(default)]
+        value: Option<String>,
+    }
+    let k: K = parse(&body)?;
+    let service = s.opts.secret_service.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        Ok(match op.as_str() {
+            "get" => json!({ "value": secrets::get(&service, &k.key)? }),
+            "set" => {
+                secrets::set(&service, &k.key, k.value.as_deref().unwrap_or(""))?;
+                json!({ "ok": true })
+            }
+            "delete" => {
+                secrets::delete(&service, &k.key)?;
+                json!({ "ok": true })
+            }
+            _ => anyhow::bail!("Unknown secrets operation."),
+        })
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(result))
+}
+
+async fn run(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: exec::ExecRequest = parse(&body)?;
+    let cwd = self_access().resolve(&req.cwd)?;
+    if !cwd.is_dir() {
+        return Err(ApiError::not_found(format!("No such folder: {}", cwd.display())));
+    }
+    Ok(Json(json!(s.exec.run(req, &cwd).await?)))
+}
+
+async fn kill(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct K {
+        id: String,
+    }
+    let k: K = parse(&body)?;
+    Ok(Json(json!({ "killed": s.exec.kill(&k.id) })))
+}
+
+async fn term_shells(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(json!({ "shells": crate::terminal::shells() })))
+}
+
+async fn term_list(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(json!({ "terminals": s.terminals.list() })))
+}
+
+/// Starts a shell in a folder: `{ shell, cwd, cols, rows }`.
+async fn term_open(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct O {
+        #[serde(flatten)]
+        req: crate::terminal::OpenRequest,
+        #[serde(default)]
+        cwd: String,
+    }
+    let o: O = parse(&body)?;
+    let cwd = self_access().resolve(&o.cwd)?;
+    if !cwd.is_dir() {
+        return Err(ApiError::not_found(format!("No such folder: {}", cwd.display())));
+    }
+    let shared = s.clone();
+    let term = tokio::task::spawn_blocking(move || shared.terminals.open(&o.req, &cwd))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(json!({ "id": term.id, "shell": term.shell, "cwd": crate::paths::display(&term.cwd) })))
+}
+
+/// The terminal's output so far, then live until it exits, as one streamed response.
+async fn term_stream(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Response> {
+    check(&s, &headers, &uri)?;
+    let term = s.terminals.get(&id)?;
+    let mut res = axum::body::Body::from_stream(crate::terminal::stream(&term)).into_response();
+    let h = res.headers_mut();
+    h.insert("content-type", axum::http::HeaderValue::from_static("application/octet-stream"));
+    h.insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
+    Ok(res)
+}
+
+/// Keystrokes and pasted text, as raw bytes.
+async fn term_input(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let term = s.terminals.get(&id)?;
+    tokio::task::spawn_blocking(move || term.write(&body)).await.map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn term_resize(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct R {
+        cols: u16,
+        rows: u16,
+    }
+    let r: R = parse(&body)?;
+    s.terminals.get(&id)?.resize(r.cols, r.rows)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn term_close(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(json!({ "closed": s.terminals.close(&id) })))
+}
+
+fn peer_view(p: &Peer) -> Value {
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "permission": p.permission,
+        "createdAt": p.created_at,
+        "lastSeen": p.last_seen,
+        "joined": p.joined,
+        "deviceId": p.device_id,
+        "platform": p.platform,
+    })
+}
+
+async fn host_view(s: &Shared) -> Value {
+    let st = s.state.read().await;
+    let lan = s.lan_status.read().await.clone();
+    json!({
+        "deviceId": st.device_id,
+        "name": st.name,
+        "os": std::env::consts::OS,
+        "shell": exec::shell_name(),
+        "lanEnabled": st.lan_enabled,
+        "lanPort": st.lan_port,
+        "lan": lan,
+        "addresses": pairing::urls(st.lan_port),
+        "folders": st.folders,
+        "peers": st.peers.iter().filter(|p| p.joined || now_ms() - p.created_at < 30 * 60 * 1000).map(peer_view).collect::<Vec<_>>(),
+    })
+}
+
+async fn host(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(host_view(&s).await))
+}
+
+async fn settings(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Patch {
+        name: Option<String>,
+        lan_enabled: Option<bool>,
+        lan_port: Option<u16>,
+        folders: Option<Vec<Folder>>,
+    }
+    let p: Patch = parse(&body)?;
+    let restart = {
+        let mut st = s.state.write().await;
+        let before = (st.lan_enabled, st.lan_port);
+        if let Some(name) = p.name {
+            let name: String = name.trim().chars().take(60).collect();
+            if !name.is_empty() {
+                st.name = name;
+            }
+        }
+        if let Some(v) = p.lan_enabled {
+            st.lan_enabled = v;
+        }
+        if let Some(v) = p.lan_port {
+            if v < 1024 {
+                return Err(ApiError::bad("Pick a port from 1024 up."));
+            }
+            st.lan_port = v;
+        }
+        if let Some(folders) = p.folders {
+            let mut clean = Vec::new();
+            for f in folders {
+                let path = crate::paths::normalize(&crate::paths::from_input(&f.path))?;
+                if !path.is_absolute() {
+                    return Err(ApiError::bad(format!("{} isn't a full path.", f.path)));
+                }
+                if !path.is_dir() {
+                    return Err(ApiError::not_found(format!("No such folder: {}", path.display())));
+                }
+                let label = if f.label.trim().is_empty() {
+                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
+                } else {
+                    f.label.trim().to_string()
+                };
+                clean.push(Folder { path: path.to_string_lossy().replace('\\', "/"), label });
+            }
+            st.folders = clean;
+        }
+        st.save()?;
+        before != (st.lan_enabled, st.lan_port)
+    };
+    if restart {
+        restart_lan(&s).await;
+    }
+    Ok(Json(host_view(&s).await))
+}
+
+async fn pair(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct P {
+        permission: Permission,
+    }
+    let p: P = parse(&body)?;
+    let mut st = s.state.write().await;
+    // Codes nobody used within half an hour go.
+    let now = now_ms();
+    st.peers.retain(|p| p.joined || now - p.created_at < 30 * 60 * 1000);
+    let peer = Peer {
+        id: auth::random_hex(8),
+        name: "New device".into(),
+        token: auth::random_hex(32),
+        permission: p.permission,
+        created_at: now,
+        last_seen: 0,
+        device_id: None,
+        platform: None,
+        joined: false,
+    };
+    let link = pairing::link(&st, &peer.id, &peer.token);
+    let svg = pairing::qr_svg(&link)?;
+    let id = peer.id.clone();
+    st.peers.push(peer);
+    st.save()?;
+    let lan = s.lan_status.read().await.clone();
+    Ok(Json(json!({ "peerId": id, "link": link, "svg": svg, "lan": lan })))
+}
+
+async fn peer(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct P {
+        id: String,
+        name: Option<String>,
+        permission: Option<Permission>,
+        #[serde(default)]
+        remove: bool,
+    }
+    let p: P = parse(&body)?;
+    {
+        let mut st = s.state.write().await;
+        if p.remove {
+            st.peers.retain(|x| x.id != p.id);
+        } else {
+            let peer = st.peer_mut(&p.id).ok_or_else(|| ApiError::not_found("No such device."))?;
+            if let Some(name) = p.name {
+                peer.name = name.trim().chars().take(60).collect();
+            }
+            if let Some(permission) = p.permission {
+                peer.permission = permission;
+            }
+        }
+        st.save()?;
+    }
+    Ok(Json(host_view(&s).await))
+}
+
+/// Native open/save dialogs, for attaching files and choosing folders to share.
+async fn dialog(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct D {
+        kind: String,
+        multiple: bool,
+        title: Option<String>,
+        extensions: Vec<String>,
+        default_name: Option<String>,
+    }
+    let d: D = parse(&body)?;
+    let paths = tokio::task::spawn_blocking(move || {
+        let mut dlg = rfd::FileDialog::new();
+        if let Some(t) = &d.title {
+            dlg = dlg.set_title(t);
+        }
+        if !d.extensions.is_empty() {
+            let exts: Vec<&str> = d.extensions.iter().map(|e| e.trim_start_matches('.')).collect();
+            dlg = dlg.add_filter("Files", &exts);
+        }
+        let picked: Vec<PathBuf> = match d.kind.as_str() {
+            "folder" => dlg.pick_folder().into_iter().collect(),
+            "save" => {
+                if let Some(n) = &d.default_name {
+                    dlg = dlg.set_file_name(n);
+                }
+                dlg.save_file().into_iter().collect()
+            }
+            _ if d.multiple => dlg.pick_files().unwrap_or_default(),
+            _ => dlg.pick_file().into_iter().collect(),
+        };
+        picked
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let out: Vec<Value> = paths
+        .iter()
+        .map(|p| {
+            let st = fsops::stat(p);
+            json!({ "path": p.to_string_lossy(), "uri": crate::paths::to_uri(p, st.dir), "name": p.file_name().map(|n| n.to_string_lossy().into_owned()), "size": st.size })
+        })
+        .collect();
+    Ok(Json(json!({ "paths": out })))
+}
+
+/// Opens a link in the browser, or a file or folder in its default app.
+async fn open_target(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct O {
+        target: String,
+        #[serde(default)]
+        reveal: bool,
+    }
+    let o: O = parse(&body)?;
+    let target = if o.target.starts_with("file://") || !o.target.contains("://") {
+        crate::paths::from_input(&o.target).to_string_lossy().into_owned()
+    } else {
+        o.target.clone()
+    };
+    if !(target.starts_with("http://") || target.starts_with("https://") || target.starts_with("mailto:") || std::path::Path::new(&target).exists()) {
+        return Err(ApiError::bad("Only web links and existing files can be opened."));
+    }
+    let to_open = if o.reveal {
+        std::path::Path::new(&target).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or(target)
+    } else {
+        target
+    };
+    open::that_detached(&to_open).map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn rpc_next(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Response> {
+    check(&s, &headers, &uri)?;
+    match s.rpc.next(Duration::from_secs(25)).await {
+        Some(req) => Ok(Json(req).into_response()),
+        None => Ok(StatusCode::NO_CONTENT.into_response()),
+    }
+}
+
+async fn rpc_reply(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let reply: rpc::RpcReply = parse(&body)?;
+    Ok(Json(json!({ "delivered": s.rpc.reply(reply).await })))
+}
+
+#[derive(Deserialize)]
+struct ImagePath {
+    path: String,
+}
+
+/// An image's pixel size, for the web build's expo-image-manipulator.
+async fn image_info(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let p: ImagePath = parse(&body)?;
+    let path = self_access().resolve(&p.path)?;
+    let (w, h) = tokio::task::spawn_blocking(move || image::image_dimensions(&path))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::bad(format!("Not an image this app can read: {e}")))?;
+    Ok(Json(json!({ "width": w, "height": h })))
+}
+
+/// Scales an image and saves it as JPEG, PNG or WebP in the cache folder.
+async fn image_convert(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct C {
+        path: String,
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        format: String,
+        #[serde(default = "q")]
+        quality: u8,
+        #[serde(default)]
+        base64: bool,
+    }
+    fn q() -> u8 {
+        90
+    }
+    let c: C = parse(&body)?;
+    let src = self_access().resolve(&c.path)?;
+    let dir = s.opts.cache_dir.join("ImageManipulator");
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(PathBuf, u32, u32, Option<String>)> {
+        std::fs::create_dir_all(&dir)?;
+        let img = image::ImageReader::open(&src)?.with_guessed_format()?.decode()?;
+        let img = if img.width() != c.width || img.height() != c.height {
+            img.resize_exact(c.width.max(1), c.height.max(1), image::imageops::FilterType::Lanczos3)
+        } else {
+            img
+        };
+        let (ext, fmt) = match c.format.as_str() {
+            "png" => ("png", image::ImageFormat::Png),
+            "webp" => ("webp", image::ImageFormat::WebP),
+            _ => ("jpg", image::ImageFormat::Jpeg),
+        };
+        let out = dir.join(format!("{}.{ext}", crate::auth::random_hex(8)));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        if fmt == image::ImageFormat::Jpeg {
+            let rgb = img.to_rgb8();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, c.quality.clamp(1, 100));
+            enc.encode_image(&rgb)?;
+        } else {
+            img.write_to(&mut buf, fmt)?;
+        }
+        let bytes = buf.into_inner();
+        std::fs::write(&out, &bytes)?;
+        let b64 = c.base64.then(|| {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        });
+        Ok((out, img.width(), img.height(), b64))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::bad(format!("Couldn't convert the image: {e}")))?;
+    let (out, w, h, b64) = result;
+    Ok(Json(json!({ "uri": crate::paths::to_uri(&out, false), "width": w, "height": h, "base64": b64 })))
+}
+
+/// Registers a folder a page may load from, and returns its id for `/local/files/<id>/...` URLs.
+async fn scope(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let p: ImagePath = parse(&body)?;
+    let dir = self_access().resolve(&p.path)?;
+    if !dir.is_dir() {
+        return Err(ApiError::not_found(format!("No such folder: {}", dir.display())));
+    }
+    let mut scopes = s.scopes.lock().unwrap();
+    if let Some((id, _)) = scopes.iter().find(|(_, d)| **d == dir) {
+        return Ok(Json(json!({ "scope": id })));
+    }
+    let id = auth::random_hex(16);
+    scopes.insert(id.clone(), dir);
+    Ok(Json(json!({ "scope": id })))
+}
+
+/// A file inside a registered folder. No token: the folder id is the capability, and nothing
+/// outside that folder can be reached through it.
+async fn scoped_file(State(s): State<AppState>, UrlPath((scope, rest)): UrlPath<(String, String)>, headers: HeaderMap) -> ApiResult<Response> {
+    let root = s.scopes.lock().unwrap().get(&scope).cloned().ok_or_else(|| ApiError::not_found("Unknown folder."))?;
+    let access = Access { roots: Some(vec![root.clone()]), write: false, base: root };
+    let rel = percent_encoding::percent_decode_str(&rest).decode_utf8_lossy().into_owned();
+    if rel.contains(':') || rel.starts_with('/') || rel.starts_with('\\') {
+        return Err(ApiError::forbidden("Only paths inside the folder."));
+    }
+    send_file_ranged(access.resolve(&rel)?, &headers).await
+}

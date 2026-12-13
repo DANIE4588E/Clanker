@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
 import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import { decorativeSvg } from './decorativeSvg';
 import type { PluginId } from '@/lib/plugins/catalog';
 import { BRAND_MARKS } from '@/lib/plugins/marks';
 import { useTheme } from '@/lib/theme';
@@ -76,7 +77,7 @@ function luminance(hex: string) {
 function Mark({ id, size }: { id: PluginId; size: number }) {
   const { colors, scheme } = useTheme();
   const key = SIMPLE_ICON[id];
-  const svg = { width: size, height: size, viewBox: '0 0 24 24', accessibilityElementsHidden: true, importantForAccessibility: 'no' as const };
+  const svg = { width: size, height: size, viewBox: '0 0 24 24', ...decorativeSvg };
   if (key) {
     const { hex, d } = BRAND_MARKS[key];
     // Marks too dark to see on the tile (GitHub, Notion; on the dark theme also Sentry, PayPal,

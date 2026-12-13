@@ -18,6 +18,12 @@ export interface Project {
   memory: ProjectMemory;
   /** When it was pinned to the sidebar; unset when it isn't. */
   pinnedAt?: number;
+  /**
+   * The folder on each computer (by desktop device id) that holds the project's files, where its
+   * chats' tools read, write and run commands. Keyed by device so the project can sync between
+   * computers that each keep it in a folder of their own. Phones keep the files in the app.
+   */
+  folders?: Record<string, string>;
   createdAt: number;
   updatedAt: number;
 }
@@ -26,9 +32,11 @@ export const MAX_INSTRUCTIONS_CHARS = 8000;
 
 interface ProjectsState {
   projects: Record<string, Project>;
-  create: (name: string, memory?: ProjectMemory) => string;
+  create: (name: string, memory?: ProjectMemory, folder?: { device: string; path: string }) => string;
   update: (id: string, patch: Partial<Pick<Project, 'name' | 'instructions' | 'memory'>>) => void;
   setPinned: (id: string, pinned: boolean) => void;
+  /** Sets (or with null, forgets) the project's folder on the computer `device`. */
+  setFolder: (id: string, device: string, path: string | null) => void;
   /** Forgets the project; lib/projects deleteProject also clears its chats, files and memories. */
   remove: (id: string) => void;
 }
@@ -44,16 +52,22 @@ export const useProjects = create<ProjectsState>()(
 
       return {
         projects: {},
-        create: (name, memory = 'default') => {
+        create: (name, memory = 'default', folder) => {
           const id = uid();
           const now = Date.now();
+          const folders = folder ? { folders: { [folder.device]: folder.path } } : {};
           set((s) => ({
-            projects: { ...s.projects, [id]: { id, name, instructions: '', memory, createdAt: now, updatedAt: now } },
+            projects: { ...s.projects, [id]: { id, name, instructions: '', memory, ...folders, createdAt: now, updatedAt: now } },
           }));
           return id;
         },
         update: (id, changes) => patch(id, () => ({ ...changes, updatedAt: Date.now() })),
         setPinned: (id, pinned) => patch(id, () => ({ pinnedAt: pinned ? Date.now() : undefined })),
+        setFolder: (id, device, path) =>
+          patch(id, (p) => {
+            const { [device]: _, ...others } = p.folders ?? {};
+            return { folders: path ? { ...others, [device]: path } : others, updatedAt: Date.now() };
+          }),
         remove: (id) => {
           if (!get().projects[id]) return;
           set((s) => {

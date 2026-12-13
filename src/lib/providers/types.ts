@@ -93,9 +93,17 @@ export type ToolPart = {
    * With thinking on, the API rejects a tool_use turn replayed without them.
    */
   thinking?: unknown[];
+  /**
+   * On a step's first call: the message field its reasoning streamed in (`reasoning_content`,
+   * `reasoning`, Ollama's `thinking`). The step's thought parts go back in that field.
+   */
+  reasoningField?: string;
 };
 
-/** Streamed thinking/reasoning from one stretch of a model response. Shown only, never sent back. */
+/**
+ * Streamed thinking/reasoning from one stretch of a model response. OpenAI-compatible and Ollama
+ * endpoints get a step's reasoning back with its tool calls (WireMessage.reasoning).
+ */
 export type ThoughtPart = {
   type: 'thought';
   text: string;
@@ -162,6 +170,12 @@ export type WireMessage = {
   toolCalls?: ToolCall[];
   /** Anthropic thinking blocks that preceded `toolCalls`. */
   thinking?: unknown[];
+  /**
+   * The reasoning that preceded `toolCalls`, and the field it streamed in. Reasoning models served
+   * over chat completions (DeepSeek, Qwen, GLM, Kimi...) expect it back while they work through a
+   * task's tool calls; without it every step starts its thinking from scratch.
+   */
+  reasoning?: { field: string; text: string };
   results?: WireToolResult[];
 };
 
@@ -201,6 +215,8 @@ export type StreamResult = {
   toolCalls: ToolCall[];
   /** Anthropic thinking blocks (with signatures) from this response, to replay with its tool calls. */
   thinking?: unknown[];
+  /** The message field reasoning streamed in, when it came as plain text in a field. */
+  reasoningField?: string;
   usage?: StreamUsage;
 };
 

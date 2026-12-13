@@ -56,11 +56,15 @@ export const ollama: ProviderAdapter = {
     // Ollama streams newline-delimited JSON rather than SSE.
     const toolCalls: ToolCall[] = [];
     let usage: StreamUsage | undefined;
+    let thought = false;
     for await (const line of readLines(res)) {
       if (!line.trim()) continue;
       const json = JSON.parse(line);
       if (json.error) throw new Error(json.error);
-      if (json.message?.thinking) onReasoning?.(json.message.thinking);
+      if (json.message?.thinking) {
+        thought = true;
+        onReasoning?.(json.message.thinking);
+      }
       if (json.message?.content) onToken(json.message.content);
       // Each tool call arrives whole, with its arguments already parsed.
       for (const tc of json.message?.tool_calls ?? []) {
@@ -82,7 +86,7 @@ export const ollama: ProviderAdapter = {
         break;
       }
     }
-    return { toolCalls, usage };
+    return { toolCalls, usage, ...(thought ? { reasoningField: 'thinking' } : {}) };
   },
 };
 
@@ -112,6 +116,7 @@ function toOllama(m: WireMessage): object[] {
       role: m.role,
       content: m.text,
       ...(m.images.length ? { images: m.images.map((img) => img.base64) } : {}),
+      ...(m.reasoning?.field === 'thinking' ? { thinking: m.reasoning.text } : {}),
       ...(m.toolCalls?.length
         ? { tool_calls: m.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.input } })) }
         : {}),

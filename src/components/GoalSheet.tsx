@@ -4,6 +4,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { create } from 'zustand';
 import * as Haptics from '@/lib/haptics';
 import { clearGoal, formatElapsed, pauseGoal, resumeGoal } from '@/lib/planning';
+import { SHEET_MAX } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useChats } from '@/store/chats';
 import { useSettings } from '@/store/settings';
@@ -73,7 +74,7 @@ export function GoalSheetHost() {
   return (
     <Modal visible={!!goal} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={close}>
       <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={close}>
-        <Pressable style={[styles.sheet, { backgroundColor: colors.background, borderColor: colors.border }]}>
+        <Pressable style={[styles.sheet, { backgroundColor: colors.popover, borderColor: colors.popoverBorder }]}>
           {goal && id && (
             <>
               <View style={styles.head}>
@@ -249,7 +250,8 @@ function Button({
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'center', padding: 20 },
-  sheet: { borderRadius: 24, padding: 20, gap: 16, borderWidth: StyleSheet.hairlineWidth, maxHeight: '85%' },
+  // Kept to a readable width on a tablet or desktop window rather than spanning it.
+  sheet: { width: '100%', maxWidth: SHEET_MAX, alignSelf: 'center', borderRadius: 24, padding: 20, gap: 16, borderWidth: StyleSheet.hairlineWidth, maxHeight: '85%' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   badge: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   headText: { flex: 1, gap: 2 },
@@ -288,8 +290,9 @@ const styles = StyleSheet.create({
   planBox: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, overflow: 'hidden' },
   planHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 11 },
   planTitle: { flex: 1, fontSize: 15, fontWeight: '500' },
-  plan: { maxHeight: 260 },
-  planContent: { paddingHorizontal: 12, paddingBottom: 12 },
+  // Stops short of the box's rounded bottom, so its scrollbar isn't cut by the corners.
+  plan: { maxHeight: 260, marginBottom: 8 },
+  planContent: { paddingHorizontal: 12, paddingBottom: 4 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
   spacer: { flex: 1 },
   button: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 999 },

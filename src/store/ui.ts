@@ -55,7 +55,31 @@ interface UIState extends ChatView {
   pushLayer: (view: ChatView) => string;
   /** Takes a layer away, in any order: an inner layer's view beneath passes to the one above it. */
   popLayer: (token: string) => void;
+  /** The desktop's section panel is folded away, leaving the icon rail; kept across launches. */
+  sidebarCollapsed: boolean;
+  toggleSidebar: () => void;
+  /** The section panel's width as dragged, or null for the default; kept across launches. */
+  sidebarWidth: number | null;
+  /** Saves it for the next launch only when `save` is set, so a drag writes once, on release. */
+  setSidebarWidth: (width: number | null, save?: boolean) => void;
+  /** The desktop chat panel's Projects section is folded away; kept across launches. */
+  projectsFolded: boolean;
+  toggleProjectsFolded: () => void;
+  /** The desktop chat panel's Recents section is folded away; kept across launches. */
+  recentsFolded: boolean;
+  toggleRecentsFolded: () => void;
+  /** Projects whose chats the desktop chat panel lists under them, until the app closes. */
+  expandedProjects: Record<string, true>;
+  setProjectExpanded: (id: string, expanded: boolean) => void;
 }
+
+// The desktop app's sidebar state lives in the page's own storage: it's a window preference, not
+// part of the synced settings.
+const SIDEBAR_KEY = 'clanker-sidebar-collapsed';
+const SIDEBAR_WIDTH_KEY = 'clanker-sidebar-width';
+const PROJECTS_FOLDED_KEY = 'clanker-projects-folded';
+const RECENTS_FOLDED_KEY = 'clanker-recents-folded';
+const webStorage = () => (typeof localStorage === 'undefined' ? null : localStorage);
 
 const viewOf = ({ currentId, newChatMemoryOff, newChatProjectId }: ChatView): ChatView => ({
   currentId,
@@ -75,6 +99,46 @@ export const useUI = create<UIState>()((set, get) => ({
   newChatProjectId: null,
   layers: [],
   seed: null,
+  sidebarCollapsed: webStorage()?.getItem(SIDEBAR_KEY) === '1',
+  toggleSidebar: () => {
+    const sidebarCollapsed = !get().sidebarCollapsed;
+    try {
+      webStorage()?.setItem(SIDEBAR_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {}
+    set({ sidebarCollapsed });
+  },
+  sidebarWidth: Number(webStorage()?.getItem(SIDEBAR_WIDTH_KEY)) || null,
+  setSidebarWidth: (sidebarWidth, save) => {
+    if (save) {
+      try {
+        if (sidebarWidth === null) webStorage()?.removeItem(SIDEBAR_WIDTH_KEY);
+        else webStorage()?.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
+      } catch {}
+    }
+    set({ sidebarWidth });
+  },
+  projectsFolded: webStorage()?.getItem(PROJECTS_FOLDED_KEY) === '1',
+  toggleProjectsFolded: () => {
+    const projectsFolded = !get().projectsFolded;
+    try {
+      webStorage()?.setItem(PROJECTS_FOLDED_KEY, projectsFolded ? '1' : '0');
+    } catch {}
+    set({ projectsFolded });
+  },
+  recentsFolded: webStorage()?.getItem(RECENTS_FOLDED_KEY) === '1',
+  toggleRecentsFolded: () => {
+    const recentsFolded = !get().recentsFolded;
+    try {
+      webStorage()?.setItem(RECENTS_FOLDED_KEY, recentsFolded ? '1' : '0');
+    } catch {}
+    set({ recentsFolded });
+  },
+  expandedProjects: {},
+  setProjectExpanded: (id, expanded) =>
+    set((s) => {
+      const { [id]: _, ...rest } = s.expandedProjects;
+      return { expandedProjects: expanded ? { ...rest, [id]: true } : rest };
+    }),
   startWith: (seed) => set({ currentId: null, effortOpen: false, newChatMemoryOff: false, newChatProjectId: null, seed }),
   open: (currentId) => set({ currentId, effortOpen: false, newChatMemoryOff: false, newChatProjectId: null }),
   openNewInProject: (newChatProjectId) =>

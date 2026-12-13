@@ -4,13 +4,17 @@ import { useCallback, useState } from 'react';
 import { stopStreaming } from '@/lib/chat';
 import { shareChat } from '@/lib/chatExport';
 import { moveChatToProject } from '@/lib/projects';
+import { useHandoff } from '@/lib/devices/handoff';
+import { useDevices } from '@/store/devices';
 import { useChats, type Conversation } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useUI } from '@/store/ui';
 import { ContextMenu, type MenuAnchor, type MenuItem } from './ContextMenu';
 import { choose, confirm, notify, prompt, type Choice } from './Dialogs';
+import { pickNewProjectFolder } from './desktop/ProjectFolder';
 
-function move(c: Conversation, projectId: string | null) {
+/** Moves a chat into a project (null: out of its project), saying so when that goes wrong. */
+export function moveChat(c: Conversation, projectId: string | null) {
   try {
     const renamed = moveChatToProject(c.id, projectId);
     if (renamed.length) {
@@ -24,6 +28,24 @@ function move(c: Conversation, projectId: string | null) {
   }
 }
 
+/**
+ * Makes a project from a name prompt, then calls `then` with it. On a desktop the folder picker
+ * opens first and the name starts as the folder's; cancelling the picker makes nothing.
+ */
+export async function promptNewProject(then: (projectId: string) => void) {
+  const picked = await pickNewProjectFolder();
+  if (picked === null) return;
+  prompt({
+    title: 'New project',
+    placeholder: 'Project name',
+    initial: picked?.name,
+    confirmLabel: 'Create',
+    maxLength: 80,
+    onSubmit: (name) =>
+      then(useProjects.getState().create(name, undefined, picked ? { device: picked.device, path: picked.path } : undefined)),
+  });
+}
+
 /** Picks the project to move a chat to: an existing one, a new one, or none. */
 function chooseProject(c: Conversation) {
   const projects = Object.values(useProjects.getState().projects).sort(
@@ -35,23 +57,16 @@ function chooseProject(c: Conversation) {
         label: p.name,
         icon: { feather: 'folder' },
         selected: p.id === c.projectId,
-        onPress: () => move(c, p.id),
+        onPress: () => moveChat(c, p.id),
       })
     ),
     {
       label: 'New project',
       icon: { feather: 'folder-plus' },
-      onPress: () =>
-        prompt({
-          title: 'New project',
-          placeholder: 'Project name',
-          confirmLabel: 'Create',
-          maxLength: 80,
-          onSubmit: (name) => move(c, useProjects.getState().create(name)),
-        }),
+      onPress: () => void promptNewProject((id) => moveChat(c, id)),
     },
     ...(c.projectId
-      ? [{ label: 'Remove from project', icon: { feather: 'x-circle' as const }, onPress: () => move(c, null) }]
+      ? [{ label: 'Remove from project', icon: { feather: 'x-circle' as const }, onPress: () => moveChat(c, null) }]
       : []),
   ];
   choose({
@@ -117,6 +132,35 @@ const deleteAction = (c: Conversation, after?: () => void): MenuItem => ({
   onPress: () => confirmDeleteChat(c, after),
 });
 
+/** Where the chat's replies are written: here, or on a paired computer (see lib/devices/handoff). */
+function chooseRunOn(c: Conversation) {
+  const devices = useDevices.getState().devices.filter((d) => d.permission === 'full');
+  const current = useHandoff.getState().runOn[c.id];
+  choose({
+    title: 'Run replies on',
+    message: devices.length
+      ? 'A paired computer writes the replies with its own model, keys, files and tools, and this device shows them as they come in.'
+      : 'Pair a computer in Settings → Devices and give this device full access there to run replies on it.',
+    choices: [
+      { label: 'This device', icon: { feather: 'smartphone' }, selected: !current, onPress: () => useHandoff.getState().set(c.id, undefined) },
+      ...devices.map(
+        (d): Choice => ({
+          label: d.name,
+          icon: { feather: 'monitor' },
+          selected: current === d.id,
+          onPress: () => useHandoff.getState().set(c.id, d.id),
+        })
+      ),
+    ],
+  });
+}
+
+const runOnAction = (c: Conversation): MenuItem | null => {
+  if ((c.backendId ?? 'local') !== 'local' || !useDevices.getState().devices.length) return null;
+  const target = useDevices.getState().devices.find((d) => d.id === useHandoff.getState().runOn[c.id]);
+  return { label: target ? `Running on ${target.name}` : 'Run on…', icon: { feather: 'monitor' }, more: true, onPress: () => chooseRunOn(c) };
+};
+
 /** The actions on a chat, for its long-press menu. */
 export function chatActions(c: Conversation): MenuItem[] {
   return [
@@ -147,7 +191,7 @@ export function chatScreenActions(
   c: Conversation,
   { onNewChat, onFind, onLeave }: { onNewChat: () => void; onFind: () => void; onLeave: () => void }
 ): MenuItem[] {
-  return [
+  const items: (MenuItem | null)[] = [
     { label: 'New chat', icon: { feather: 'edit' }, onPress: onNewChat },
     {
       label: 'Share',
@@ -160,6 +204,7 @@ export function chatScreenActions(
     },
     pinAction(c),
     projectAction(c, true),
+    runOnAction(c),
     {
       label: 'Uploaded files',
       icon: { feather: 'paperclip' },
@@ -169,6 +214,7 @@ export function chatScreenActions(
     archiveAction(c, onLeave),
     deleteAction(c, onLeave),
   ];
+  return items.filter((i): i is MenuItem => !!i);
 }
 
 /** A chat's popup menu. `show` opens it at the point pressed; render `menu` once on the screen. */

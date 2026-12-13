@@ -1,8 +1,10 @@
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+// First: fills in platform APIs the rest relies on (the desktop app's web build; nothing on a phone).
+import '@/platform/init';
+import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import { useEffect, useMemo, useState } from 'react';
-import { Appearance } from 'react-native';
+import { Appearance, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -10,12 +12,19 @@ import { DialogHost } from '@/components/Dialogs';
 import { GoalSheetHost } from '@/components/GoalSheet';
 import { OverlayHost } from '@/components/OverlayHost';
 import { ReplyNotifications } from '@/components/ReplyNotifications';
+import { PageCheckHost } from '@/components/PageCheckHost';
 import { ScriptRuntime } from '@/components/ScriptRuntime';
+import { RouteDialog } from '@/components/desktop/DesktopDialog';
+import { DesktopShell } from '@/components/desktop/DesktopShell';
 import { MermaidHost } from '@/components/study/mermaid';
 import { UpdateCheck } from '@/components/Updates';
 import { resumeInterruptedReplies } from '@/lib/chat';
+import { resumeFollowing } from '@/lib/devices/handoff';
+import { startDeviceRpc } from '@/lib/devices/rpc';
+import { startChatSync } from '@/lib/devices/sync';
 // Keeps the On-device endpoint in step with downloaded models.
 import '@/lib/local/endpoint';
+import { DIALOG_ROUTES, useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useSettings } from '@/store/settings';
 
@@ -42,7 +51,13 @@ export default function RootLayout() {
   useEffect(() => {
     let idle: number | undefined;
     const frame = requestAnimationFrame(() => {
-      idle = requestIdleCallback(() => resumeInterruptedReplies(), { timeout: 1500 });
+      idle = requestIdleCallback(() => {
+        resumeInterruptedReplies();
+        // Paired computers: chat sync, replies being written on one, and (desktop) their requests.
+        startChatSync();
+        void resumeFollowing();
+        startDeviceRpc();
+      }, { timeout: 1500 });
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -73,6 +88,18 @@ export default function RootLayout() {
     };
   }, [scheme, colors]);
 
+  // On a desktop the rail and section panel open these pages in place of whatever was open, so
+  // they have no page to go back to.
+  const wide = useWideLayout();
+  const top = wide ? { headerBackVisible: false, headerLeft: () => null } : null;
+  // Settings-style pages read best in a centred column on a desktop; screens that lay themselves
+  // out for a desktop (the chat, Library, the Plugins and Skills indexes) take the whole width.
+  const column = wide ? { contentStyle: { width: '100%', maxWidth: 820, alignSelf: 'center' } as const } : null;
+  const full = wide ? { contentStyle: {} } : null;
+  // Pages that slide up over the app on a phone open as dialogs over a desktop window instead
+  // (screenLayout frames them), with the page underneath still showing behind the dimming.
+  const dialog = wide ? ({ presentation: 'transparentModal', headerShown: false, contentStyle: {} } as const) : null;
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       {/* Moves content for the keyboard itself rather than leaning on the window resize, which
@@ -85,18 +112,37 @@ export default function RootLayout() {
             <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
             {/* Screens under the top one stay mounted; frozen, they skip re-rendering meanwhile (a
                 project's chat streaming over the main chat screen, which shows the same stores). */}
-            <Stack screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', freezeOnBlur: true }}>
-              <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
-              <Stack.Screen name="settings/index" options={{ title: 'Settings' }} />
-              <Stack.Screen name="settings/general" options={{ title: 'General' }} />
+            <DesktopShell>
+            <Stack
+              screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', freezeOnBlur: true, ...column }}
+              screenLayout={({ route, options, navigation, children }) =>
+                wide && DIALOG_ROUTES.includes(route.name) ? (
+                  // With a title bar of the frame's own, as `dialog` hides the stack's; Connect draws its own.
+                  <RouteDialog
+                    options={{ ...options, headerShown: route.name !== 'plugins/connect' }}
+                    // The project form is short: name, folder and memory.
+                    height={route.name === 'projects/edit' ? 640 : undefined}
+                    onClose={() => (navigation.canGoBack() ? navigation.goBack() : router.replace('/'))}
+                  >
+                    {children}
+                  </RouteDialog>
+                ) : (
+                  children
+                )
+              }
+            >
+              <Stack.Screen name="(drawer)" options={{ headerShown: false, ...full }} />
+              <Stack.Screen name="settings/index" options={{ title: 'Settings', ...top }} />
+              <Stack.Screen name="settings/general" options={{ title: 'General', ...top }} />
               <Stack.Screen name="settings/custom-instructions" options={{ title: 'Custom instructions' }} />
-              <Stack.Screen name="settings/providers" options={{ title: 'Providers' }} />
-              <Stack.Screen name="settings/agent" options={{ title: 'Agent' }} />
-              <Stack.Screen name="settings/appearance" options={{ title: 'Appearance' }} />
-              <Stack.Screen name="settings/updates" options={{ title: 'Updates' }} />
-              <Stack.Screen name="settings/backend" options={{ presentation: 'modal', title: 'Backend' }} />
-              <Stack.Screen name="settings/endpoint" options={{ presentation: 'modal', title: 'Endpoint' }} />
-              <Stack.Screen name="settings/subscription" options={{ presentation: 'modal', title: 'Subscription' }} />
+              <Stack.Screen name="settings/providers" options={{ title: 'Providers', ...top }} />
+              <Stack.Screen name="settings/agent" options={{ title: 'Agent', ...top }} />
+              <Stack.Screen name="settings/appearance" options={{ title: 'Appearance', ...top }} />
+              <Stack.Screen name="settings/updates" options={{ title: 'Updates', ...top }} />
+              <Stack.Screen name="settings/devices" options={{ title: 'Devices', ...top }} />
+              <Stack.Screen name="settings/backend" options={{ presentation: 'modal', title: 'Backend', ...dialog }} />
+              <Stack.Screen name="settings/endpoint" options={{ presentation: 'modal', title: 'Endpoint', ...dialog }} />
+              <Stack.Screen name="settings/subscription" options={{ presentation: 'modal', title: 'Subscription', ...dialog }} />
               <Stack.Screen name="settings/local" options={{ title: 'On-device models' }} />
               <Stack.Screen name="settings/local-browse" options={{ title: 'Hugging Face' }} />
               <Stack.Screen name="settings/local-repo" options={{ title: '' }} />
@@ -109,35 +155,39 @@ export default function RootLayout() {
               <Stack.Screen name="settings/search" options={{ title: 'Web access' }} />
               <Stack.Screen name="settings/memory" options={{ title: 'Memory' }} />
               <Stack.Screen name="settings/files" options={{ title: 'Files' }} />
-              <Stack.Screen name="usage" options={{ title: 'Usage' }} />
-              <Stack.Screen name="chats/files" options={{ title: 'Uploaded files' }} />
-              <Stack.Screen name="library/index" options={{ headerShown: false }} />
-              <Stack.Screen name="library/file" options={{ headerShown: false }} />
-              <Stack.Screen name="library/deleted" options={{ title: 'Deleted' }} />
-              <Stack.Screen name="projects/index" options={{ title: 'Projects' }} />
+              <Stack.Screen name="usage" options={{ title: 'Usage', ...top }} />
+              <Stack.Screen name="chats/files" options={{ title: 'Uploaded files', ...top }} />
+              <Stack.Screen name="library/index" options={{ headerShown: false, ...full }} />
+              <Stack.Screen name="library/file" options={{ headerShown: false, ...full }} />
+              <Stack.Screen name="library/deleted" options={{ title: 'Deleted', ...top }} />
+              <Stack.Screen name="projects/index" options={{ title: 'Projects', ...top }} />
               <Stack.Screen name="projects/[id]" options={{ title: '' }} />
-              <Stack.Screen name="projects/chat" options={{ headerShown: false }} />
-              <Stack.Screen name="projects/edit" options={{ title: 'Edit project' }} />
+              <Stack.Screen name="projects/chat" options={{ headerShown: false, ...full }} />
+              {/* A popup on a desktop, as its form is short; a page on a phone. */}
+              <Stack.Screen name="projects/edit" options={{ title: 'Edit project', ...dialog }} />
               <Stack.Screen name="projects/instructions" options={{ title: 'Instructions' }} />
-              <Stack.Screen name="skills/index" options={{ title: 'Skills' }} />
+              <Stack.Screen name="skills/index" options={{ title: 'Skills', headerShown: !wide, ...full }} />
               <Stack.Screen name="skills/skill" options={{ title: '' }} />
               <Stack.Screen name="skills/edit" options={{ title: '' }} />
-              <Stack.Screen name="skills/install" options={{ presentation: 'modal', title: 'Install skills' }} />
-              <Stack.Screen name="plugins/index" options={{ headerShown: false }} />
+              <Stack.Screen name="skills/install" options={{ presentation: 'modal', title: 'Install skills', ...dialog }} />
+              <Stack.Screen name="plugins/index" options={{ headerShown: false, ...full }} />
               <Stack.Screen name="plugins/list" options={{ headerShown: false }} />
               <Stack.Screen name="plugins/plugin" options={{ headerShown: false }} />
               <Stack.Screen name="plugins/settings" options={{ headerShown: false }} />
-              <Stack.Screen name="plugins/connect" options={{ headerShown: false, presentation: 'modal' }} />
+              <Stack.Screen name="plugins/connect" options={{ headerShown: false, presentation: 'modal', ...dialog }} />
               {/* Sign-in redirects that slip past +native-intent close themselves at once, unseen. */}
               <Stack.Screen name="oauth/[provider]" options={{ headerShown: false, presentation: 'transparentModal', animation: 'none' }} />
               <Stack.Screen name="oauth2redirect" options={{ headerShown: false, presentation: 'transparentModal', animation: 'none' }} />
             </Stack>
+            </DesktopShell>
             <OverlayHost />
             <GoalSheetHost />
             <DialogHost />
             <UpdateCheck />
             <ReplyNotifications />
             {runtimeOn && <ScriptRuntime />}
+            {/* Runs pages for check_page, unseen; nothing until a check runs. */}
+            {runtimeOn && Platform.OS !== 'web' && <PageCheckHost />}
             {/* Draws Mermaid diagrams for every chat, unseen; nothing until one needs drawing. */}
             <MermaidHost />
           </ThemeProvider>

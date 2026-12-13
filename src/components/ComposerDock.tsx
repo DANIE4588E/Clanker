@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useIsFocused } from 'expo-router';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Alert, findNodeHandle, Keyboard, Pressable, StyleSheet, Text, View, type TextInputInstance } from 'react-native';
+import { Alert, findNodeHandle, Keyboard, Platform, Pressable, StyleSheet, Text, View, type TextInputInstance } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { OverKeyboardView, useGenericKeyboardHandler, useReanimatedFocusedInput } from 'react-native-keyboard-controller';
 import Animated, { Easing, useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
@@ -17,13 +17,17 @@ import { useChats } from '@/store/chats';
 import { resolveEffort, useSettings } from '@/store/settings';
 import { useBackends } from '@/store/backends';
 import { resolveRemoteEffort } from '@/lib/remote/effort';
+import { defaultEffort } from '@/lib/providers/effort';
 import { useUI } from '@/store/ui';
 import { useSubscriptionQuota } from '@/lib/useSubscriptionQuota';
-import { Composer, composerGrowth } from './Composer';
+import { Composer, composerGrowth, type ComposerModel } from './Composer';
 import { EdgeFade } from './EdgeFade';
 import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
 import { QueuedMessages } from './QueuedMessages';
+import { useHandoff } from '@/lib/devices/handoff';
+import { useDevices } from '@/store/devices';
+import { useWideLayout } from '@/lib/layout';
 
 // Effort panel backdrop: a solid wash of background from just above the label down to the
 // screen bottom, with a fade of VEIL_FADE above it, so text behind the panel drops out.
@@ -82,6 +86,11 @@ type Props = {
   hidden?: boolean;
   /** A new value focuses the box (a chat just started by pulling up the last one). */
   focusKey?: number;
+  /** A new chat in a desktop window: the box sits this far down the screen, with no fade, and
+   *  chips under it (see Composer's tray) instead of resting at the bottom. */
+  heroTop?: number;
+  /** A desktop window: the model button in the toolbar (see Composer's model). */
+  model?: ComposerModel;
 };
 
 /**
@@ -108,13 +117,20 @@ export function ComposerDock({
   onCancelEdit,
   hidden = false,
   focusKey = 0,
+  heroTop,
+  model,
 }: Props) {
   const { colors } = useTheme();
   const [ownAttachments, setOwnAttachments] = useState<AttachmentPart[]>([]);
   const attachments = controlledAttachments ?? ownAttachments;
   const setAttachments = onChangeAttachments ?? setOwnAttachments;
   const input = useRef<TextInputInstance>(null);
+  // A desktop window (see lib/layout).
+  const wide = useWideLayout();
   const queue = useChats((s) => (conversationId ? s.conversations[conversationId]?.queue : undefined));
+  // A chat whose replies are written on a paired computer says so (see lib/devices/handoff).
+  const runOnId = useHandoff((s) => (conversationId ? s.runOn[conversationId] : undefined));
+  const runOnName = useDevices((s) => (runOnId ? s.devices.find((d) => d.id === runOnId)?.name : undefined));
   // A message sent while the reply waits on its questions answers them (see lib/chat submitMessage).
   const asking = useChats((s) => {
     const messages = conversationId ? s.conversations[conversationId]?.messages : undefined;
@@ -139,6 +155,9 @@ export function ComposerDock({
     return { model: chat?.model, effort: chat?.remote?.effort };
   }));
   const effort = remote ? resolveRemoteEffort(backend, remoteChoice.model ?? backend?.model, remoteChoice.effort) : localEffort;
+  // Where resetting the level puts it: the backend's default for the model, else the usual one.
+  const backendDefault = remote ? backend?.modelOptions?.[remoteChoice.model ?? backend?.model ?? '']?.defaultEffort : undefined;
+  const effortDefault = effort ? (backendDefault && effort.levels.includes(backendDefault) ? backendDefault : defaultEffort(effort.levels)) : undefined;
   const changeEffort = (level: string) => {
     if (!remote) { if (active) useSettings.getState().setEffort(active, level); return; }
     if (conversationId) useChats.getState().setRemote(conversationId, { effort: level });
@@ -165,7 +184,8 @@ export function ComposerDock({
   const dockHidden = hidden || keyboardTaken;
 
   useLayoutEffect(() => {
-    inputTag.set(findNodeHandle(input.current) ?? null);
+    // Native view tags don't exist on web (the desktop app), where there's no keyboard to track.
+    inputTag.set(Platform.OS === 'web' ? null : (findNodeHandle(input.current) ?? null));
   }, [inputTag]);
 
   useGenericKeyboardHandler({
@@ -296,8 +316,10 @@ export function ComposerDock({
     if (hidden) input.current?.blur();
   }, [hidden]);
 
-  const panelBottom = keyboardVisible ? keyboard.height + 8 : Math.max(insets.bottom, 8);
-  const bottomPad = keyboardVisible ? 8 : Math.max(insets.bottom, 8);
+  // The gap under the composer with the keyboard closed: clear of the system bar, plus some air.
+  const restingGap = Math.max(insets.bottom, 8) + 12;
+  const panelBottom = keyboardVisible ? keyboard.height + 8 : restingGap;
+  const bottomPad = keyboardVisible ? 8 : restingGap;
 
   return (
     <>
@@ -315,9 +337,17 @@ export function ComposerDock({
           if (p > 0 && p < 1) return;
           onBaseHeight(Math.round(height - composerGrowth(p)));
         }}
-        style={[styles.area, { paddingBottom: bottomPad }, dockStyle]}
+        style={[
+          styles.area,
+          { paddingBottom: bottomPad },
+          // 'auto', not undefined: react-native-web keeps the area's bottom: 0 for an undefined one, which
+          // stretched the dock to the foot of the column and pushed the suggestions (placed under its
+          // measured height) off the screen.
+          heroTop != null && { top: heroTop, bottom: 'auto', paddingTop: 0, paddingBottom: 0 },
+          dockStyle,
+        ]}
       >
-        <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />
+        {heroTop == null && <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />}
         {/* Faded out rather than unmounted while the slider is up, so attached images survive,
             and untouchable as a backstop in case the overlay window mounts a beat late. */}
         <Animated.View style={composerStyle} pointerEvents={showEffort ? 'none' : 'auto'}>
@@ -350,16 +380,22 @@ export function ComposerDock({
             attachments={attachments}
             onChangeAttachments={setAttachments}
             placeholder={
-              editing ? 'Edit message' : asking ? 'Answer the question' : reviewing ? 'Give feedback on the plan' : streaming ? (followUp === 'steer' ? 'Steer the reply' : 'Queue a follow-up') : 'Ask anything'
+              editing ? 'Edit message' : asking ? 'Answer the question' : reviewing ? 'Give feedback on the plan' : streaming ? (followUp === 'steer' ? 'Steer the reply' : 'Queue a follow-up') : runOnName ? `Ask anything · runs on ${runOnName}` : 'Ask anything'
             }
             inputRef={input}
             streaming={streaming}
             onSend={onSend}
             onStop={onStop}
             onContinue={onContinue}
-            keyboardVisible={keyboardVisible && !dockHidden}
-            hidden={dockHidden}
-            effort={effort ? { ...effort, onPress: () => setEffortOpen(true) } : undefined}
+            // A desktop has no on-screen keyboard to wait for: the box stays open, toolbar and all.
+            keyboardVisible={(wide || keyboardVisible) && !dockHidden}
+            // Its popovers live in the root overlay, so they'd float over a page pushed on top
+            // (the desktop's Library, say) unless closed while this screen isn't the one showing.
+            hidden={dockHidden || !focused}
+            effort={effort ? (wide ? { ...effort, defaultLevel: effortDefault, onChange: changeEffort } : { ...effort, onPress: () => setEffortOpen(true) }) : undefined}
+            desktop={wide}
+            model={wide ? model : undefined}
+            tray={heroTop != null}
             context={usage}
             quota={quota}
             progress={progress}

@@ -1,5 +1,5 @@
 import { useContext, useMemo, type ReactNode } from 'react';
-import { ScrollView, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, type StyleProp, type ViewStyle } from 'react-native';
 import { DrawerGestureContext } from 'react-native-drawer-layout';
 import { Gesture, GestureDetector, type GestureType } from 'react-native-gesture-handler';
 import { runOnJS } from 'react-native-reanimated';
@@ -9,6 +9,8 @@ type Props = {
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
   contentContainerStyle?: StyleProp<ViewStyle>;
+  /** On a computer, shows the scrollbar when the content runs past the edge, for dragging with a mouse. */
+  webScrollbar?: boolean;
 };
 
 // The gesture handlers below run on the UI thread, where the store isn't — they hop back to JS to reach it.
@@ -21,7 +23,7 @@ const touchOff = () => useUI.getState().setHScrollTouch(false);
  * here pauses the drawer swipe till it lifts (the effort slider pauses it the same way), and the
  * drawer also waits for this scroller to pass on the touch once scrolling actually starts.
  */
-export function HorizontalScroll({ children, style, contentContainerStyle }: Props) {
+export function HorizontalScroll({ children, style, contentContainerStyle, webScrollbar }: Props) {
   // Typed as the new gesture API's PanGesture, but the drawer builds it with the legacy one.
   const drawer = useContext(DrawerGestureContext) as unknown as GestureType | undefined;
   const native = useMemo(() => {
@@ -51,7 +53,7 @@ export function HorizontalScroll({ children, style, contentContainerStyle }: Pro
       <GestureDetector gesture={native}>
         <ScrollView
           horizontal
-          showsHorizontalScrollIndicator={false}
+          showsHorizontalScrollIndicator={!!webScrollbar && Platform.OS === 'web'}
           style={style}
           contentContainerStyle={contentContainerStyle}
         >

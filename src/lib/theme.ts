@@ -30,6 +30,10 @@ const light = {
   danger: '#E02E2A',
   dangerBg: '#FDECEC',
   overlay: 'rgba(0,0,0,0.4)',
+  // Menus, popovers and dialogs: lifted off the page, with a faint ring so they read on any surface.
+  popover: '#FFFFFF',
+  popoverHover: '#F0F0F0',
+  popoverBorder: 'rgba(0,0,0,0.1)',
   // Find in chat: every match, and the matches in the message being shown (with their text color).
   findMatch: 'rgba(255, 200, 0, 0.35)',
   findCurrent: '#FFB020',
@@ -67,6 +71,9 @@ const dark: Colors = {
   danger: '#F87171',
   dangerBg: '#3B1F1F',
   overlay: 'rgba(0,0,0,0.6)',
+  popover: '#212121',
+  popoverHover: '#303030',
+  popoverBorder: 'rgba(255,255,255,0.1)',
   findMatch: 'rgba(255, 200, 0, 0.3)',
   findCurrent: '#FFB020',
   findCurrentText: '#0D0D0D',
@@ -76,6 +83,20 @@ export function useTheme() {
   const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
   return { scheme, colors: scheme === 'dark' ? dark : light } as const;
 }
+
+/**
+ * Corner radii for what floats over a desktop window: one family of curves, each nested one
+ * smaller than its container by the gap between them, so corners stay concentric.
+ */
+export const popupRadius = {
+  /** Dialogs and pages shown as dialogs. */
+  dialog: 14,
+  /** Menus and popovers. */
+  menu: 12,
+  /** Rows and buttons inside a menu, inset `menuPad` from its edge. */
+  row: 7,
+  menuPad: 5,
+} as const;
 
 export const fonts = {
   mono: Platform.select({ ios: 'Menlo', default: 'monospace' }),

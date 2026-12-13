@@ -1,11 +1,11 @@
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
 import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
-import Animated, { FadeIn, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import Animated, { FadeIn, type SharedValue } from 'react-native-reanimated';
 import { firstLine } from '@/lib/quotes';
 import { useTheme } from '@/lib/theme';
 import type { QueuedMessage } from '@/store/chats';
-import { composerMargin } from './Composer';
+import { useComposerMargins } from './Composer';
 
 const ROW = 40;
 // How far the card tucks in under the composer, so it reads as hanging off the box's top.
@@ -36,7 +36,7 @@ function summary(message: QueuedMessage) {
 /** Messages sent while a reply runs, stacked above the composer until they go out. */
 export function QueuedMessages({ messages, streaming, progress, onEdit, onDelete, onSendNow, allowSteer = true }: Props) {
   const { colors } = useTheme();
-  const cardStyle = useAnimatedStyle(() => ({ marginHorizontal: composerMargin(progress.value) + INSET }));
+  const cardStyle = useComposerMargins(progress, INSET);
 
   const press = (fn: (id: string) => void, id: string) => () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

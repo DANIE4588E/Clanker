@@ -5,12 +5,14 @@ import { BackHandler, FlatList, Pressable, StyleSheet, Text, TextInput, View, ty
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
+import { DesktopPageHeader, HeaderIconButton, pageColumn } from '@/components/desktop/DesktopPage';
 import { EdgeFade } from '@/components/EdgeFade';
 import { libraryItemActions, removeFromLibrary, reportLibraryError } from '@/components/LibraryActions';
 import { filterCount, LibraryFilterSheet, NO_FILTERS, passes, type LibraryFilters } from '@/components/LibraryFilter';
 import { LibraryCard, LibraryRow } from '@/components/LibraryTile';
 import * as Haptics from '@/lib/haptics';
 import { libraryItems, shareItem, type LibraryItem } from '@/lib/library';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useChats } from '@/store/chats';
 import { useLibrary } from '@/store/library';
@@ -44,6 +46,10 @@ export default function LibraryScreen() {
   const deleted = useLibrary((s) => s.deleted);
   const purged = useLibrary((s) => s.purged);
   const view = useLibrary((s) => s.view);
+  // A desktop window: a page header with search and the view, filter and select buttons, and
+  // more files to a row.
+  const wide = useWideLayout();
+  const columns = view === 'grid' ? (wide ? 4 : 2) : 1;
 
   const [all, setAll] = useState<LibraryItem[]>([]);
   // Read again whenever the screen comes back into view: chats may have added or removed files.
@@ -143,8 +149,29 @@ export default function LibraryScreen() {
   const allChosen = selecting && shown.length > 0 && chosen.length === shown.length;
   const anyUnfavorite = chosen.some((i) => !favorites[i.key]);
 
-  const header = (
-    <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
+  const header = wide && !selecting ? (
+    <DesktopPageHeader
+      title="Library"
+      subtitle="Files you upload and files agents make for you, across every chat"
+      search={{ value: query, onChange: setQuery, placeholder: 'Search Library' }}
+      actions={
+        <>
+          <HeaderIconButton
+            icon={view === 'grid' ? 'list' : 'grid'}
+            label={view === 'grid' ? 'View as list' : 'View as grid'}
+            onPress={() => useLibrary.getState().setView(view === 'grid' ? 'list' : 'grid')}
+          />
+          <HeaderIconButton
+            icon="filter"
+            label={filterCount(filters) ? `Filter (${filterCount(filters)})` : 'Filter'}
+            onPress={() => setFilterOpen(true)}
+          />
+          <HeaderIconButton icon="check-circle" label="Select" onPress={() => setSelection(new Set())} />
+        </>
+      }
+    />
+  ) : (
+    <View style={[styles.header, { paddingTop: insets.top + 8 }, wide && [pageColumn, styles.wideHeader]]}>
       {selecting ? (
         <>
           <Pressable onPress={endSelect} accessibilityLabel="Stop selecting" style={[styles.round, { backgroundColor: colors.chrome }]}>
@@ -176,7 +203,7 @@ export default function LibraryScreen() {
   );
 
   const tabs = (
-    <View style={styles.tabs}>
+    <View style={[styles.tabs, wide && [pageColumn, styles.wideTabs]]}>
       {TABS.map((t) => {
         const on = t.value === tab;
         return (
@@ -202,12 +229,16 @@ export default function LibraryScreen() {
       {header}
       {tabs}
       <FlatList
-        key={view}
+        key={`${view}-${columns}`}
         data={shown}
-        numColumns={view === 'grid' ? 2 : 1}
+        numColumns={columns}
         keyExtractor={(i) => i.key}
         columnWrapperStyle={view === 'grid' ? { gap: GAP } : undefined}
-        contentContainerStyle={[view === 'grid' ? styles.grid : styles.list, { paddingBottom: bottomSpace }]}
+        contentContainerStyle={[
+          view === 'grid' ? styles.grid : styles.list,
+          wide && [pageColumn, view === 'grid' ? styles.wideGrid : styles.wideList],
+          { paddingBottom: wide && !selecting ? 48 : bottomSpace },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         renderItem={({ item }) => {
@@ -273,7 +304,7 @@ export default function LibraryScreen() {
             />
           </View>
         </View>
-      ) : (
+      ) : wide ? null : (
         <KeyboardStickyView offset={{ opened: insets.bottom }} style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
           <EdgeFade solid="bottom" style={styles.fade} />
           <View style={[styles.search, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
@@ -339,6 +370,10 @@ function BarButton({
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  wideHeader: { paddingTop: 24 },
+  wideTabs: { paddingHorizontal: 36 },
+  wideGrid: { paddingHorizontal: 40 },
+  wideList: { paddingHorizontal: 24 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingBottom: 8 },
   round: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
   dot: { position: 'absolute', top: 10, right: 11, width: 8, height: 8, borderRadius: 4 },

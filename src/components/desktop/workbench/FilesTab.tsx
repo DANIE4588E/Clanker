@@ -1,0 +1,400 @@
+import Feather from '@expo/vector-icons/Feather';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { Directory, File } from 'expo-file-system';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
+import { confirm, notify, prompt } from '@/components/Dialogs';
+import { fileKind } from '@/components/FileIcon';
+import { useTheme } from '@/lib/theme';
+import { workspaceFilesChanged, workspaceFilesVersion, type Workspace } from '@/lib/workspace';
+import { openExternal } from '@/platform/desktop';
+import { useWorkbench } from '@/store/workbench';
+import { chooseFolderFor } from '../ProjectFolder';
+import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace } from './shared';
+
+type Entry = { name: string; uri: string; dir: boolean };
+
+const ROW = 26;
+const INDENT = 14;
+
+function list(uri: string): Entry[] {
+  const dir = new Directory(uri);
+  if (!dir.exists) return [];
+  return dir
+    .list()
+    .map((e) => ({ name: e.name, uri: e.uri, dir: e instanceof Directory }))
+    .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) : a.dir ? -1 : 1));
+}
+
+/** The listings of the root and every open folder in it. */
+function readAll(root: string, open: Set<string>) {
+  const out: Record<string, Entry[]> = {};
+  for (const uri of [root, ...open]) {
+    try {
+      out[uri] = list(uri);
+    } catch {
+      out[uri] = [];
+    }
+  }
+  return out;
+}
+
+const childUri = (dirUri: string, name: string) => `${dirUri.replace(/\/+$/, '')}/${encodeURIComponent(name)}`;
+const parentUri = (uri: string) => uri.replace(/\/+$/, '').replace(/\/[^/]*$/, '');
+
+const report = (title: string) => (e: unknown) => notify(title, e instanceof Error ? e.message : String(e));
+
+/** Opens a file in the workbench, beside the Files tab when another pane is open. */
+function openFile(uri: string, fromPane: string) {
+  const wb = useWorkbench.getState();
+  const other = wb.recent.find((p) => p !== fromPane);
+  wb.openTab({ kind: 'file', uri }, other ?? fromPane);
+}
+
+/**
+ * The files of the chat or project on screen, as a tree: click a file to open it in the workbench,
+ * right-click for more. It follows the screen, and refreshes as the agent changes files.
+ */
+export function FilesTab({ paneId, visible }: { paneId: string; visible: boolean }) {
+  const { colors } = useTheme();
+  const screen = useScreenWorkspace();
+
+  if (!screen) {
+    return (
+      <View style={styles.empty}>
+        <Feather name="folder" size={26} color={colors.textTertiary} />
+        <Text style={[styles.emptyText, { color: colors.textTertiary }]}>
+          Open a chat or a project to see its files here. A new chat gets its files once it starts.
+        </Text>
+      </View>
+    );
+  }
+  if (screen.projectId && !screen.workspace.external) {
+    return (
+      <View style={styles.empty}>
+        <Feather name="folder-plus" size={26} color={colors.textTertiary} />
+        <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+          Choose a folder on this computer for “{screen.label}”. Its chats keep their files there and run their commands in it.
+        </Text>
+        <SmallButton label="Choose folder…" primary onPress={() => void chooseFolderFor(screen.projectId!)} />
+      </View>
+    );
+  }
+  return <Tree key={screen.workspace.dir.uri} workspace={screen.workspace} paneId={paneId} visible={visible} />;
+}
+
+function Tree({ workspace, paneId, visible }: { workspace: Workspace; paneId: string; visible: boolean }) {
+  const { colors } = useTheme();
+  const root = workspace.dir.uri.replace(/\/+$/, '');
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [listings, setListings] = useState<Record<string, Entry[]>>(() => readAll(root, new Set()));
+  const [selected, setSelected] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ anchor: MenuAnchor; entry: Entry | null } | null>(null);
+  useCover(!!menu);
+
+  const show = useCallback((open: Set<string>) => {
+    const next = readAll(root, open);
+    setListings((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+  }, [root]);
+  const refresh = useCallback(() => show(expanded), [show, expanded]);
+  const expand = (next: Set<string>) => {
+    setExpanded(next);
+    show(next);
+  };
+
+  // Follows the agent's changes and the user's own while showing: soon after the app's tools say
+  // files changed, and every few seconds for changes made outside the app.
+  useEffect(() => {
+    if (!visible) return;
+    const first = setTimeout(refresh, 0);
+    let seen = workspaceFilesVersion();
+    let ticks = 0;
+    const t = setInterval(() => {
+      const v = workspaceFilesVersion();
+      if (v !== seen || ++ticks >= 5) {
+        seen = v;
+        ticks = 0;
+        refresh();
+      }
+    }, 600);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, [visible, refresh]);
+
+  const toggle = (uri: string) => {
+    const next = new Set(expanded);
+    if (next.has(uri)) {
+      for (const u of next) if (u === uri || u.startsWith(`${uri}/`)) next.delete(u);
+    } else next.add(uri);
+    expand(next);
+  };
+
+  const rows = useMemo(() => {
+    const out: { entry: Entry; depth: number }[] = [];
+    const walk = (uri: string, depth: number) => {
+      for (const entry of listings[uri] ?? []) {
+        out.push({ entry, depth });
+        if (entry.dir && expanded.has(trim(entry.uri))) walk(trim(entry.uri), depth + 1);
+      }
+    };
+    walk(root, 0);
+    return out;
+  }, [listings, expanded, root]);
+
+  const changed = () => {
+    workspaceFilesChanged();
+    refresh();
+  };
+
+  // New files and folders go in the folder right-clicked, or beside the file right-clicked.
+  const create = (kind: 'file' | 'folder', at: Entry | null) => {
+    const dir = at ? (at.dir ? trim(at.uri) : parentUri(at.uri)) : root;
+    prompt({
+      title: kind === 'file' ? 'New file' : 'New folder',
+      placeholder: kind === 'file' ? 'notes.md' : 'Folder name',
+      confirmLabel: 'Create',
+      onSubmit: (name) => {
+        try {
+          if (/[\\/:*?"<>|]/.test(name)) throw new Error('A name can\'t have \\ / : * ? " < > or |.');
+          const uri = childUri(dir, name);
+          if (new File(uri).exists || new Directory(uri).exists) throw new Error(`"${name}" is already there.`);
+          if (kind === 'file') {
+            new File(uri).create();
+            openFile(uri, paneId);
+          } else new Directory(uri).create();
+          workspaceFilesChanged();
+          if (dir !== root) expand(new Set(expanded).add(dir));
+          else refresh();
+        } catch (e) {
+          report(`Couldn't create "${name}"`)(e);
+        }
+      },
+    });
+  };
+
+  const rename = (entry: Entry) =>
+    prompt({
+      title: `Rename "${entry.name}"`,
+      initial: entry.name,
+      confirmLabel: 'Rename',
+      onSubmit: (name) => {
+        if (name === entry.name) return;
+        try {
+          if (/[\\/:*?"<>|]/.test(name)) throw new Error('A name can\'t have \\ / : * ? " < > or |.');
+          if (entry.dir) new Directory(entry.uri).rename(name);
+          else new File(entry.uri).rename(name);
+          changed();
+        } catch (e) {
+          report(`Couldn't rename "${entry.name}"`)(e);
+        }
+      },
+    });
+
+  const remove = (entry: Entry) =>
+    confirm({
+      title: `Delete "${entry.name}"?`,
+      message: entry.dir ? 'The folder and everything in it are deleted from your computer.' : 'The file is deleted from your computer.',
+      confirmLabel: 'Delete',
+      destructive: true,
+      onConfirm: () => {
+        try {
+          if (entry.dir) new Directory(entry.uri).delete();
+          else new File(entry.uri).delete();
+          changed();
+        } catch (e) {
+          report(`Couldn't delete "${entry.name}"`)(e);
+        }
+      },
+    });
+
+  const menuItems = (entry: Entry | null): MenuItem[] => {
+    const items: MenuItem[] = [];
+    if (entry && !entry.dir) {
+      items.push({ label: 'Open', icon: { feather: 'file-text' }, onPress: () => openFile(entry.uri, paneId) });
+      items.push({ label: 'Open with default app', icon: { feather: 'external-link' }, onPress: () => void openExternal(entry.uri).catch(report("Couldn't open it")) });
+    }
+    items.push(
+      { label: 'New file', icon: { feather: 'file-plus' }, onPress: () => create('file', entry), separated: !!entry && !entry.dir },
+      { label: 'New folder', icon: { feather: 'folder-plus' }, onPress: () => create('folder', entry) }
+    );
+    const target = entry?.uri ?? root;
+    items.push(
+      {
+        label: entry ? 'Show in file explorer' : 'Open in file explorer',
+        icon: { feather: 'folder' },
+        separated: true,
+        onPress: () => void openExternal(entry ? target : root, !!entry).catch(report("Couldn't open the folder")),
+      },
+      {
+        label: 'Copy path',
+        icon: { feather: 'copy' },
+        onPress: () => void navigator.clipboard?.writeText(displayPath(target)).catch(() => {}),
+      }
+    );
+    if (entry) {
+      items.push(
+        { label: 'Rename…', icon: { feather: 'edit-2' }, onPress: () => rename(entry), separated: true },
+        { label: 'Delete', icon: { feather: 'trash-2' }, destructive: true, onPress: () => remove(entry) }
+      );
+    }
+    return items;
+  };
+
+  const showMenu = (e: { nativeEvent: unknown; stopPropagation?: () => void }, entry: Entry | null) => {
+    const ev = e.nativeEvent as MouseEvent;
+    ev.preventDefault?.();
+    // React's own propagation, too: otherwise the list's handler runs next and swaps a file's menu
+    // for the folder's.
+    e.stopPropagation?.();
+    ev.stopPropagation?.();
+    if (entry) setSelected(entry.uri);
+    setMenu({ anchor: { x: ev.clientX, y: ev.clientY }, entry });
+  };
+
+  return (
+    <View style={styles.flex}>
+      {/* The workbench's header names what's on screen and where its folder is; this bar names the
+          folder the tree starts at, beside what can be done in it. */}
+      <View style={[styles.head, { borderBottomColor: colors.border }]}>
+        <View style={styles.headTexts} {...({ title: displayPath(root) } as object)}>
+          <Feather name={workspace.external ? 'folder' : 'hard-drive'} size={13} color={colors.textTertiary} />
+          <Text numberOfLines={1} style={[styles.headTitle, { color: colors.textSecondary }]}>
+            {workspace.external ? nameOf(root) : 'Stored in the app'}
+          </Text>
+        </View>
+        <IconButton icon="file-plus" label="New file" onPress={() => create('file', null)} />
+        <IconButton icon="folder-plus" label="New folder" onPress={() => create('folder', null)} />
+        <IconButton icon="refresh-cw" label="Refresh" onPress={refresh} />
+        <IconButton icon="minus-square" label="Collapse folders" onPress={() => expand(new Set())} />
+        <IconButton icon="external-link" label="Open in file explorer" onPress={() => void openExternal(root).catch(report("Couldn't open the folder"))} />
+      </View>
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={styles.list}
+        {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, null) } as object)}
+      >
+        {rows.length === 0 && (
+          <Text style={[styles.none, { color: colors.textTertiary }]}>
+            {workspace.dir.exists ? 'No files yet. Files the agent makes and files you add appear here.' : 'This folder is missing.'}
+          </Text>
+        )}
+        {rows.map(({ entry, depth }) => {
+          const open = entry.dir && expanded.has(trim(entry.uri));
+          const kind = fileKind(entry.name);
+          return (
+            <Pressable
+              key={entry.uri}
+              onPress={() => {
+                setSelected(entry.uri);
+                if (entry.dir) toggle(trim(entry.uri));
+                else openFile(entry.uri, paneId);
+              }}
+              {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, entry), title: entry.name } as object)}
+              style={({ hovered }: { hovered?: boolean }) => [
+                styles.row,
+                { paddingLeft: 8 + depth * INDENT },
+                selected === entry.uri ? { backgroundColor: colors.surfaceHover } : hovered && { backgroundColor: colors.surface },
+              ]}
+            >
+              {entry.dir ? (
+                <>
+                  <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={colors.textTertiary} />
+                  <Feather name="folder" size={15} color={colors.textSecondary} />
+                </>
+              ) : (
+                <>
+                  <View style={styles.chevronSpace} />
+                  <MaterialCommunityIcons name={kind.icon} size={16} color={kind.color} />
+                </>
+              )}
+              <Text numberOfLines={1} style={[styles.name, { color: entry.name.startsWith('.') ? colors.textTertiary : colors.text }]}>
+                {entry.name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+      <ContextMenu anchor={menu?.anchor ?? null} items={menu ? menuItems(menu.entry) : []} onClose={() => setMenu(null)} />
+    </View>
+  );
+}
+
+const trim = (uri: string) => uri.replace(/\/+$/, '');
+
+export function IconButton({
+  icon,
+  mci,
+  label,
+  onPress,
+  onContextMenu,
+  active,
+  disabled,
+  size = 15,
+}: {
+  icon?: keyof typeof Feather.glyphMap;
+  /** A MaterialCommunityIcons glyph instead of `icon`, for the few Feather lacks. */
+  mci?: keyof typeof MaterialCommunityIcons.glyphMap;
+  label: string;
+  onPress: (e: { nativeEvent: unknown }) => void;
+  onContextMenu?: (e: { nativeEvent: MouseEvent }) => void;
+  active?: boolean;
+  disabled?: boolean;
+  size?: number;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      {...({ title: label, onContextMenu } as object)}
+      style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [
+        styles.icon,
+        (active || hovered || pressed) && !disabled && { backgroundColor: colors.surfaceHover },
+        disabled && { opacity: 0.35 },
+      ]}
+    >
+      {({ hovered }: { hovered?: boolean }) => {
+        const color = active || (hovered && !disabled) ? colors.text : colors.textSecondary;
+        return mci ? <MaterialCommunityIcons name={mci} size={size + 2} color={color} /> : <Feather name={icon ?? 'circle'} size={size} color={color} />;
+      }}
+    </Pressable>
+  );
+}
+
+export function SmallButton({ label, onPress, primary }: { label: string; onPress: () => void; primary?: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [
+        styles.small,
+        { backgroundColor: primary ? colors.sendBg : hovered || pressed ? colors.surfaceHover : colors.surface },
+      ]}
+    >
+      <Text style={[styles.smallText, { color: primary ? colors.sendFg : colors.text }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 28 },
+  emptyText: { fontSize: 14, lineHeight: 20, textAlign: 'center', maxWidth: 340 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 1, height: TOOLBAR, paddingLeft: 12, paddingRight: 4, borderBottomWidth: StyleSheet.hairlineWidth },
+  headTexts: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 7, marginRight: 4 },
+  headTitle: { flexShrink: 1, fontSize: 12.5, fontWeight: '600' },
+  list: { paddingVertical: 6, minHeight: '100%' as unknown as number },
+  none: { fontSize: 13, padding: 16, lineHeight: 18 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, height: ROW, paddingRight: 8, marginHorizontal: 6, borderRadius: 6 },
+  chevronSpace: { width: 14 },
+  name: { flex: 1, fontSize: 13 },
+  icon: { width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  small: { height: 30, borderRadius: 15, paddingHorizontal: 14, justifyContent: 'center' },
+  smallText: { fontSize: 13, fontWeight: '500' },
+});

@@ -3,6 +3,8 @@ import { resolveBudget, resolveEffort, resolveTaskModel, useSettings } from '@/s
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
 import { localToolsOn } from '@/store/localModels';
 import { useUI } from '@/store/ui';
+import { notify } from '@/components/Dialogs';
+import { followingTurn, handoffTarget, sendOnDevice, stopOnDevice } from './devices/handoff';
 import { deleteAttachment, duplicateAttachment, readAttachmentBase64, saveToWorkspace } from './attachments';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, unitsOf } from './context';
 import { compactRequest, dismissCompactionError, setCompaction } from './compact';
@@ -361,7 +363,8 @@ export function continueReply(conversationId: string) {
  */
 export function resumeInterruptedReplies() {
   for (const id of takeCutOffReplies()) {
-    if (controllers.has(id)) continue;
+    // Its reply was being written on another computer, which picks it up there (see devices/handoff).
+    if (controllers.has(id) || handoffTarget(id)) continue;
     const messages = useChats.getState().conversations[id]?.messages;
     const last = messages?.[messages.length - 1];
     if (last?.role !== 'assistant' || last.status !== 'done' || !last.interrupted) continue;
@@ -379,6 +382,7 @@ export function answerNow(conversationId: string) {
 
 export function stopStreaming(conversationId: string) {
   if (isRemoteChat(conversationId)) return stopRemoteChat(conversationId);
+  if (followingTurn(conversationId)) return void stopOnDevice(conversationId);
   controllers.get(conversationId)?.abort();
 }
 
@@ -396,6 +400,14 @@ export function submitMessage(conversationId: string | null, text: string, attac
     const chat = useChats.getState().conversations[conversationId];
     if (!chat?.remote?.submissionId) return sendRemoteMessage(conversationId, text, attachments);
     useChats.getState().setQueue(conversationId, [...(chat.queue ?? []), { id: uid(), text, attachments, remoteEffort: remoteEffortForChat(conversationId) }]);
+    return conversationId;
+  }
+  // A chat that runs on another computer: Clanker there takes the message, commands included.
+  const runsOn = handoffTarget(conversationId);
+  if (conversationId && runsOn) {
+    sendOnDevice(conversationId, runsOn, text, attachments).catch((e) =>
+      notify(`Couldn't send to ${runsOn.name}`, e instanceof Error ? e.message : String(e))
+    );
     return conversationId;
   }
   // "/goal clear", "/goal pause" and the like, and "/plan" on its own or "/plan exit", act at once,
@@ -927,6 +939,7 @@ async function runCompletion(
         step: stepId,
         ...(c.signature ? { signature: c.signature } : {}),
         ...(i === 0 && result.thinking ? { thinking: result.thinking } : {}),
+        ...(i === 0 && result.reasoningField ? { reasoningField: result.reasoningField } : {}),
       }));
       settleDrafts(calls);
       // One at a time: calls in a batch often depend on each other's files.

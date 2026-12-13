@@ -1,5 +1,7 @@
 import { Directory, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
+import { desktopConfig, isDesktop } from '@/platform/desktop';
+import { hasDevices, reachableDevices, runOnDevice, targetsDevice, transferFileTool } from '@/lib/devices/tools';
 import { useMemory } from '@/store/memory';
 import { useSettings } from '@/store/settings';
 import { ClankerShell } from '../../../modules/clanker-shell';
@@ -33,6 +35,7 @@ import { releaseWorker, runScript, type ScriptResult } from '../runtime';
 import { uid } from '../storage';
 import { formatSize, workspaceFilesChanged, type Workspace, type WorkspaceEntry } from '../workspace';
 import { askUser } from './ask';
+import { checkPageTool, pageCheckSupported } from './check';
 import type { ToolEntry } from './catalog';
 import {
   callTarget,
@@ -55,6 +58,7 @@ import { PLUGIN_TOOLS } from './plugins';
 import { forgetObserved, isObserved, markObserved, requireObserved } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { download, htmlToMarkdown, renderPage, SEARCH_PROVIDERS, searchWeb } from './web';
+import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf, SKIP_SEARCH_EXT } from './text';
 
 export type ToolOutcome = {
   output: string;
@@ -82,23 +86,7 @@ export type ToolContext = {
 
 export type Tool = ToolSpec & { run: (input: any, ctx: ToolContext) => Promise<ToolOutcome> };
 
-// Results above this are cut down to their head and tail before going back to the model.
-const MAX_OUTPUT_CHARS = 30_000;
-const DEFAULT_READ_LINES = 2000;
-const MAX_LINE_CHARS = 2000;
-// Files above this aren't scanned by search_files or decoded as text by read_file.
-const MAX_TEXT_BYTES = 10 * 1024 * 1024;
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i;
-const SKIP_SEARCH_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif|ico|pdf|zip|gz|tgz|7z|rar|docx|xlsx|pptx|odt|ods|odp|epub|mp[34]|mov|wav|ogg|woff2?|ttf|otf|so|dex|apk|bin|db|sqlite)$/i;
-
 class ToolError extends Error {}
-
-function clip(text: string, max = MAX_OUTPUT_CHARS) {
-  if (text.length <= max) return text;
-  const head = text.slice(0, Math.floor(max * 0.7));
-  const tail = text.slice(-Math.floor(max * 0.25));
-  return `${head}\n\n[… ${text.length - head.length - tail.length} characters omitted …]\n\n${tail}`;
-}
 
 function str(value: unknown, name: string, required = true): string {
   if (value == null || value === '') {
@@ -143,12 +131,6 @@ function globToRegex(glob: string) {
 const normalizeGlob = (g: string) => g.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/?workspace\//, '');
 const escapeRe = (s: string) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 
-function isBinary(bytes: Uint8Array) {
-  const n = Math.min(bytes.length, 8000);
-  for (let i = 0; i < n; i++) if (bytes[i] === 0) return true;
-  return false;
-}
-
 /** Snapshot of the workspace for spotting what a shell command or script changed. */
 function snapshot(ws: Workspace) {
   return new Map(ws.walk().map((e) => [e.path, `${e.modified}:${e.size}`]));
@@ -171,55 +153,6 @@ function existing(ws: Workspace, path: string) {
 }
 
 // ---- read_file -----------------------------------------------------------------------------
-
-/**
- * Lines from `offset` with their numbers, stopping at a whole line once the output would pass
- * the result cap, so the "read on" offset never skips anything.
- */
-function numbered(text: string, offset: number, limit: number) {
-  const lines = text.split(/\r?\n/);
-  const start = Math.max(1, offset);
-  const width = String(Math.min(lines.length, start + limit - 1)).length;
-  const out: string[] = [];
-  let size = 0;
-  for (let i = start - 1; i < Math.min(lines.length, start - 1 + limit); i++) {
-    const l = lines[i];
-    const line = `${String(i + 1).padStart(width)}\t${l.length > MAX_LINE_CHARS ? l.slice(0, MAX_LINE_CHARS) + '…' : l}`;
-    if (out.length && size + line.length + 1 > MAX_OUTPUT_CHARS - 300) break;
-    out.push(line);
-    size += line.length + 1;
-  }
-  const end = start + out.length - 1;
-  const more = end < lines.length ? `\n\n[Lines ${start}-${end} of ${lines.length}. Pass offset=${end + 1} to read on.]` : '';
-  return { body: out.join('\n') + more, total: lines.length };
-}
-
-async function readPdf(ws: Workspace, path: string, offset: number, limit: number, signal: AbortSignal) {
-  const code = `
-import json, pypdf
-reader = pypdf.PdfReader(${JSON.stringify(path)})
-total = len(reader.pages)
-start = max(1, ${offset})
-end = min(total, start + ${limit} - 1)
-print(f"[PDF: {total} pages; showing {start}-{end}]")
-for i in range(start - 1, end):
-    print(f"\\n--- Page {i + 1} ---")
-    print(reader.pages[i].extract_text() or "[no extractable text on this page]")
-if end < total:
-    print(f"\\n[Pass offset={end + 1} to read further pages.]")
-`;
-  const r = await runScript({ lang: 'python', code, packages: ['pypdf'], timeoutMs: 120_000, signal, workspace: ws });
-  if (r.error) {
-    throw new ToolError(
-      `Could not extract the PDF's text: ${r.error}\nWrite a run_python script (pypdf, pdfminer.six or pymupdf) to process it instead.`
-    );
-  }
-  const text = r.stdout.trim();
-  const sparse = text.replace(/\[[^\]]*\]|--- Page \d+ ---/g, '').trim().length < 20;
-  return sparse
-    ? `${text}\n\n[Little or no text was found; this may be a scanned PDF. Render pages to images with run_python (e.g. pymupdf) and read the images.]`
-    : text;
-}
 
 const readFile: Tool = {
   name: 'read_file',
@@ -614,27 +547,68 @@ const runJavaScript: Tool = {
   },
 };
 
+const ANDROID_SHELL_DESCRIPTION =
+  "Run a command with Android's /system/bin/sh in the workspace folder. Only the phone's built-in utilities exist " +
+  '(typically ls, cat, cp, mv, rm, mkdir, find, grep, sed, awk, sort, uniq, wc, head, tail, tar, gzip, unzip, base64, md5sum, sha256sum, date, ...): ' +
+  'there is no python, node, git or package manager here, so use run_python / run_javascript for scripting. Commands run as the app with access to the app\'s private storage; stay inside the workspace.';
+
+/** On the desktop app the shell is the PC's own, with whatever is installed there. */
+function desktopShellDescription() {
+  const c = desktopConfig()!;
+  const shell = c.shell === 'PowerShell' ? 'Windows PowerShell 5.1 (PowerShell syntax: `;` between commands, `$env:NAME`, Get-ChildItem, ...)' : c.shell;
+  return (
+    `Run a command on this computer (${c.os}) with ${shell}, in the chat's workspace folder. ` +
+    "The computer's installed programs are available (for example git, python, node or a package manager, if installed): prefer them to run_python / run_javascript for real builds, tests and tools. " +
+    'Commands run as the user, so be careful with anything that changes files outside the workspace.'
+  );
+}
+
+const SHELL_PARAMS = {
+  command: { type: 'string' },
+  timeout_seconds: { type: 'number', description: 'Default 60 (600 in the background), max 1800.' },
+  background: BACKGROUND_PARAM,
+};
+
 const runShell: Tool = {
   name: 'run_shell',
-  description:
-    "Run a command with Android's /system/bin/sh in the workspace folder. Only the phone's built-in utilities exist " +
-    '(typically ls, cat, cp, mv, rm, mkdir, find, grep, sed, awk, sort, uniq, wc, head, tail, tar, gzip, unzip, base64, md5sum, sha256sum, date, ...): ' +
-    'there is no python, node, git or package manager here, so use run_python / run_javascript for scripting. Commands run as the app with access to the app\'s private storage; stay inside the workspace.',
-  parameters: {
-    type: 'object',
-    properties: {
-      command: { type: 'string' },
-      timeout_seconds: { type: 'number', description: 'Default 60 (600 in the background), max 1800.' },
-      background: BACKGROUND_PARAM,
-    },
-    required: ['command'],
+  get description() {
+    const own = desktopConfig() ? desktopShellDescription() : shellAvailable() ? ANDROID_SHELL_DESCRIPTION : '';
+    if (!hasDevices()) return own;
+    const devices = reachableDevices()
+      .filter((d) => !d.local)
+      .map((d) => `${d.handle} (${d.os ?? 'unknown OS'}${d.shell ? `, ${d.shell}` : ''})`);
+    const remote = devices.length
+      ? `With device, it runs on one of the user's other devices instead: ${devices.join(', ')}, in cwd (default: its first shared folder). Use that device's shell syntax.`
+      : '';
+    return [own || 'Run a command on one of the user\'s devices (pass device).', remote].filter(Boolean).join(' ');
+  },
+  get parameters() {
+    if (!hasDevices()) return { type: 'object', properties: SHELL_PARAMS, required: ['command'] };
+    return {
+      type: 'object',
+      properties: {
+        ...SHELL_PARAMS,
+        device: { type: 'string', description: shellAvailable() ? 'Device handle to run on. Omit for this chat\'s workspace here.' : 'Device handle to run on.' },
+        cwd: { type: 'string', description: 'With device: the folder to run in.' },
+      },
+      required: shellAvailable() ? ['command'] : ['command', 'device'],
+    };
   },
   async run(input, ctx) {
     const command = str(input.command, 'command');
+    if (!shellAvailable()) throw new ToolError('This device has no shell of its own: pass device to run on one of your other devices.');
     if (!input.background) return shell(ctx.workspace, command, seconds(input.timeout_seconds, 60, 1800), ctx.signal);
     return background(ctx, 'run_shell', command.split('\n')[0].slice(0, 60), (signal) =>
       shell(ctx.workspace, command, seconds(input.timeout_seconds, 600, 1800), signal)
     );
+  },
+};
+
+/** Runs through ../devices/tools (see executeTool); this is only its place in the tool list. */
+const transferFile: Tool = {
+  ...transferFileTool,
+  async run() {
+    throw new ToolError('transfer_file needs a device on one end.');
   },
 };
 
@@ -1166,9 +1140,11 @@ const TOOLS: Tool[] = [
   movePath,
   deletePath,
   presentFiles,
+  checkPageTool,
   runPython,
   runJavaScript,
   runShell,
+  transferFile,
   jobOutput,
   jobKill,
   webSearch,
@@ -1184,18 +1160,27 @@ const TOOLS: Tool[] = [
   ...PLUGIN_TOOLS,
 ];
 
-export const shellAvailable = () => Platform.OS === 'android' && !!ClankerShell;
+/** Android's own shell, or the desktop app's (through its host). */
+export const shellAvailable = () => (Platform.OS === 'android' || isDesktop()) && !!ClankerShell;
 
 export const webEnabled = () => useSettings.getState().web;
 
 /** Whether this device can offer a settings entry's tools at all, whether or not they are turned on. */
 export const entryAvailable = (entry: ToolEntry) =>
-  entry.names.includes('run_shell') ? shellAvailable() : entry.names.includes('phone_screen') ? phoneSupported() : true;
+  entry.names.includes('run_shell')
+    ? shellAvailable()
+    : entry.names.includes('phone_screen')
+      ? phoneSupported()
+      : entry.names.includes(checkPageTool.name)
+        ? pageCheckSupported()
+        : true;
 
 /** `conversationId` is the chat the tool is for; null is the chat about to be started. */
 function enabled(tool: Tool, conversationId?: string | null) {
   if (useSettings.getState().disabledTools.includes(tool.name)) return false;
-  if (tool === runShell) return shellAvailable();
+  if (tool === runShell) return shellAvailable() || hasDevices();
+  if (tool === transferFile) return hasDevices();
+  if (tool === checkPageTool) return pageCheckSupported();
   if (PHONE_TOOLS.includes(tool)) return phoneAvailable();
   // Connected, granted and turned on under Plugins.
   if (PLUGIN_TOOLS.includes(tool) || isMcpTool(tool.name)) return pluginToolOn(tool.name);
@@ -1293,6 +1278,10 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
   if (isPlanning(ctx.conversationId) && changesThings(call.name)) return { output: PLAN_REFUSAL, isError: true };
   if ('_raw' in call.input) {
     return { output: `The arguments were not valid JSON: ${String(call.input._raw).slice(0, 500)}`, isError: true };
+  }
+  // A device path or device: the call goes to that device's host instead of the workspace.
+  if (targetsDevice(call)) {
+    return runOnDevice(call, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId) });
   }
   try {
     const input = jobsOn() ? call.input : { ...call.input, background: undefined };

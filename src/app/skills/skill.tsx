@@ -1,14 +1,15 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import * as Linking from 'expo-linking';
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { DesktopCard } from '@/components/desktop/DesktopDialog';
 import { confirm, notify } from '@/components/Dialogs';
 import { Row, Section, ToggleRow } from '@/components/Form';
 import { Markdown } from '@/components/Markdown';
 import { openChat } from '@/components/ReplyNotifications';
 import { SKILL_SOURCES } from '@/components/SkillActions';
 import { deleteSkill, listSkillFiles, parseSkillMd, readSkillMd, skillFile } from '@/lib/skills';
+import { useWideLayout } from '@/lib/layout';
 import { findSkills, installPackage } from '@/lib/skills/install';
 import { useTheme } from '@/lib/theme';
 import { formatSize } from '@/lib/workspace';
@@ -32,6 +33,7 @@ export default function SkillScreen() {
   const setEnabled = useSkills((s) => s.setEnabled);
   const chat = useChats((s) => (skill?.conversationId ? s.conversations[skill.conversationId] : undefined));
   const [preview, setPreview] = useState<{ path: string; text: string } | null>(null);
+  const wide = useWideLayout();
   const [updating, setUpdating] = useState(false);
 
   // Read again whenever the skill changes.
@@ -164,22 +166,25 @@ export default function SkillScreen() {
         <Text style={{ color: colors.danger, fontSize: 16 }}>Delete skill</Text>
       </Pressable>
 
-      <Modal visible={!!preview} animationType="slide" onRequestClose={() => setPreview(null)}>
-        <View style={[styles.previewWrap, { backgroundColor: colors.background }]}>
-          <View style={[styles.previewHeader, { borderBottomColor: colors.border }]}>
-            <Text numberOfLines={1} style={[styles.previewTitle, { color: colors.text }]}>
-              {preview?.path}
-            </Text>
-            <Pressable onPress={() => setPreview(null)} hitSlop={10} accessibilityLabel="Close">
-              <Feather name="x" size={24} color={colors.text} />
-            </Pressable>
+      {/* Full screen on a phone; on a desktop, a card over the dimmed window. */}
+      <Modal visible={!!preview} transparent={wide} animationType={wide ? 'fade' : 'slide'} onRequestClose={() => setPreview(null)}>
+        <DesktopCard onClose={() => setPreview(null)}>
+          <View style={[styles.previewWrap, wide && styles.previewWrapWide, { backgroundColor: colors.background }]}>
+            <View style={[styles.previewHeader, { borderBottomColor: colors.border }]}>
+              <Text numberOfLines={1} style={[styles.previewTitle, { color: colors.text }]}>
+                {preview?.path}
+              </Text>
+              <Pressable onPress={() => setPreview(null)} hitSlop={10} accessibilityLabel="Close">
+                <Feather name="x" size={24} color={colors.text} />
+              </Pressable>
+            </View>
+            <ScrollView contentContainerStyle={styles.previewBody}>
+              <Text selectable style={[styles.code, { color: colors.text }]}>
+                {preview?.text}
+              </Text>
+            </ScrollView>
           </View>
-          <ScrollView contentContainerStyle={styles.previewBody}>
-            <Text selectable style={[styles.code, { color: colors.text }]}>
-              {preview?.text}
-            </Text>
-          </ScrollView>
-        </View>
+        </DesktopCard>
       </Modal>
     </ScrollView>
   );
@@ -194,6 +199,7 @@ const styles = StyleSheet.create({
   body: { borderRadius: 16, paddingHorizontal: 16, paddingVertical: 8, marginBottom: 24 },
   delete: { alignSelf: 'center', marginTop: 4, padding: 8 },
   previewWrap: { flex: 1, paddingTop: 48 },
+  previewWrapWide: { paddingTop: 0 },
   previewHeader: {
     flexDirection: 'row',
     alignItems: 'center',

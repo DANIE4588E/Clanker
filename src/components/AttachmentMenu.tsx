@@ -14,7 +14,8 @@ import type { SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { OverlayPortal } from '@/components/OverlayHost';
 import type { Colors } from '@/lib/theme';
-import { useTheme } from '@/lib/theme';
+import { popupRadius, useTheme } from '@/lib/theme';
+import { useWideLayout } from '@/lib/layout';
 
 export type AttachAction = 'camera' | 'photos' | 'files' | 'plugins';
 
@@ -26,7 +27,7 @@ const ITEMS: { key: AttachAction; icon: Icon; label: string }[] = [
   { key: 'files', icon: 'paperclip', label: 'Files' },
 ];
 
-// Connected plugins, for browsing without typing "/" (see MentionMenu).
+// Connected plugins, skills and commands, for browsing without typing "@" or "/" (see MentionMenu).
 const SLASH_ITEMS: { key: AttachAction; icon: Icon; label: string }[] = [{ key: 'plugins', icon: 'grid', label: 'Plugins' }];
 
 // Enter: strong ease-out so the card feels instant; exit: shorter, dismissal should be snappy.
@@ -57,6 +58,7 @@ type Props = {
  */
 export function AttachmentMenu({ visible, x, bottom, onPick, onClose, slash = false }: Props) {
   const { colors } = useTheme();
+  const wide = useWideLayout();
   const reduceMotion = useReducedMotion();
   // Stay mounted through the exit animation; unmount only when it has played out.
   const [mounted, setMounted] = useState(visible);
@@ -115,7 +117,13 @@ export function AttachmentMenu({ visible, x, bottom, onPick, onClose, slash = fa
         pointerEvents={visible ? 'box-none' : 'none'}
         style={[styles.anchor, { bottom, left: x }, cardStyle]}
       >
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View
+          style={[
+            styles.card,
+            wide && styles.cardWide,
+            { backgroundColor: wide ? colors.popover : colors.surface, borderColor: wide ? colors.popoverBorder : colors.border },
+          ]}
+        >
           {rows.map((item, i) => (
             <Row
               key={item.key}
@@ -132,6 +140,7 @@ export function AttachmentMenu({ visible, x, bottom, onPick, onClose, slash = fa
                 onPick(item.key);
               }}
               colors={colors}
+              wide={wide}
             />
           ))}
         </View>
@@ -148,6 +157,7 @@ function Row({
   reduceMotion,
   onPress,
   colors,
+  wide,
 }: {
   label: string;
   icon: Icon;
@@ -157,6 +167,8 @@ function Row({
   reduceMotion: boolean;
   onPress: () => void;
   colors: Colors;
+  /** A desktop's compact menu row, with a hover state. */
+  wide: boolean;
 }) {
   // Each row rides the master progress a little later: a light cascade, no extra timers,
   // and closing mid-cascade still retargets.
@@ -177,14 +189,22 @@ function Row({
     <Animated.View style={style}>
       <Pressable
         onPress={onPress}
-        style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+        style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) =>
+          wide
+            ? [styles.row, styles.rowWide, (pressed || hovered) && { backgroundColor: colors.popoverHover }]
+            : [styles.row, pressed && styles.rowPressed]
+        }
         accessibilityRole="button"
         accessibilityLabel={label}
       >
-        <View style={[styles.iconCircle, { backgroundColor: colors.surfaceHover }]}>
-          <Feather name={icon} size={19} color={colors.text} />
-        </View>
-        <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
+        {wide ? (
+          <Feather name={icon} size={16} color={colors.textSecondary} />
+        ) : (
+          <View style={[styles.iconCircle, { backgroundColor: colors.surfaceHover }]}>
+            <Feather name={icon} size={19} color={colors.text} />
+          </View>
+        )}
+        <Text style={[styles.label, wide && styles.labelWide, { color: colors.text }]}>{label}</Text>
       </Pressable>
     </Animated.View>
   );
@@ -214,6 +234,18 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 4,
   },
+  cardWide: {
+    minWidth: 200,
+    borderRadius: popupRadius.menu,
+    borderWidth: 1,
+    paddingVertical: popupRadius.menuPad,
+    paddingHorizontal: popupRadius.menuPad,
+    shadowOpacity: 0.28,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 10 },
+  },
+  rowWide: { height: 32, gap: 10, paddingVertical: 0, paddingHorizontal: 10, borderRadius: popupRadius.row },
+  labelWide: { fontSize: 14, fontWeight: '400' },
   rowPressed: { opacity: 0.6, transform: [{ scale: 0.97 }] },  iconCircle: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   label: { fontSize: 17, fontWeight: '500' },
 });

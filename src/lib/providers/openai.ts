@@ -142,6 +142,7 @@ export const openai: ProviderAdapter = {
     // Tool calls stream in fragments keyed by index: the id and name first, then the arguments.
     const calls: { id?: string; name: string; args: string }[] = [];
     let usage: StreamUsage | undefined;
+    let reasoningField: string | undefined;
     for await (const data of readSSE(res)) {
       if (data === '[DONE]') break;
       const json = JSON.parse(data);
@@ -150,8 +151,13 @@ export const openai: ProviderAdapter = {
       const delta = json.choices?.[0]?.delta;
       // Reasoning arrives as `reasoning_content` on DeepSeek/llama.cpp-style servers and as
       // `reasoning` on OpenRouter.
-      const thought = delta?.reasoning_content ?? delta?.reasoning;
-      if (typeof thought === 'string' && thought) onReasoning?.(thought);
+      const field = typeof delta?.reasoning_content === 'string' && delta.reasoning_content
+        ? 'reasoning_content'
+        : typeof delta?.reasoning === 'string' && delta.reasoning ? 'reasoning' : undefined;
+      if (field) {
+        reasoningField = field;
+        onReasoning?.(delta[field]);
+      }
       const text = delta?.content;
       if (text) onToken(text);
       for (const [i, tc] of ((delta?.tool_calls ?? []) as any[]).entries()) {
@@ -178,7 +184,7 @@ export const openai: ProviderAdapter = {
         }
         return { id: c.id ?? `call_${uid()}`, name: c.name, input };
       });
-    return { toolCalls, usage };
+    return { toolCalls, usage, ...(reasoningField ? { reasoningField } : {}) };
   },
 };
 
@@ -224,6 +230,9 @@ function toOpenAI(m: WireMessage): object[] {
       {
         role: 'assistant',
         content: m.text || null,
+        // A step's reasoning goes back in the field it came in, as reasoning models expect
+        // while they work through tool calls. Ollama's field belongs to its own API.
+        ...(m.reasoning && m.reasoning.field !== 'thinking' ? { [m.reasoning.field]: m.reasoning.text } : {}),
         tool_calls: m.toolCalls.map((c) => ({
           id: c.id,
           type: 'function',

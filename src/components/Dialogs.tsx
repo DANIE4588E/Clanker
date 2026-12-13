@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { create } from 'zustand';
-import { useTheme } from '@/lib/theme';
+import { DIALOG_MAX, useWideLayout } from '@/lib/layout';
+import { popupRadius, useTheme } from '@/lib/theme';
 import { MenuGlyph, type MenuIcon } from './ContextMenu';
 
 /**
@@ -41,20 +42,36 @@ export type Choice = { label: string; icon: MenuIcon; detail?: string; selected?
 
 type Choose = { kind: 'choose'; title: string; message?: string; choices: Choice[] };
 
-type Dialog = (Confirm | Prompt | Choose) & { id: number };
+/** Called when the dialog closes without a choice: the backdrop, Back, Cancel, or another dialog replacing it. */
+type Dismissable = { onDismiss?: () => void };
+
+type Dialog = (Confirm | Prompt | Choose) & Dismissable & { id: number };
 
 const useDialogs = create<{ dialog: Dialog | null }>()(() => ({ dialog: null }));
 
 let nextId = 1;
-const show = (dialog: Confirm | Prompt | Choose) => useDialogs.setState({ dialog: { ...dialog, id: nextId++ } });
+const show = (dialog: (Confirm | Prompt | Choose) & Dismissable) => {
+  const replaced = useDialogs.getState().dialog;
+  useDialogs.setState({ dialog: { ...dialog, id: nextId++ } });
+  replaced?.onDismiss?.();
+};
 const close = () => useDialogs.setState({ dialog: null });
+/** Closes without a choice, telling the dialog's owner. */
+const dismiss = () => {
+  const open = useDialogs.getState().dialog;
+  close();
+  open?.onDismiss?.();
+};
 
-export const confirm = (opts: Omit<Confirm, 'kind'>) => show({ kind: 'confirm', ...opts });
+export const confirm = (opts: Omit<Confirm, 'kind'> & Dismissable) => show({ kind: 'confirm', ...opts });
 /** A notice with an OK button. */
 export const notify = (title: string, message?: string) =>
   show({ kind: 'confirm', title, message, confirmLabel: 'OK', noCancel: true, onConfirm: () => {} });
 export const prompt = (opts: Omit<Prompt, 'kind'>) => show({ kind: 'prompt', ...opts });
-export const choose = (opts: Omit<Choose, 'kind'>) => show({ kind: 'choose', ...opts });
+export const choose = (opts: Omit<Choose, 'kind'> & Dismissable) => show({ kind: 'choose', ...opts });
+
+/** True while any dialog is up (the desktop workbench hides its browsers, which would cover it). */
+export const useDialogOpen = () => useDialogs((s) => !!s.dialog);
 
 /** True while a dialog asking for text is up, with the keyboard open for it. */
 export const usePromptOpen = () => useDialogs((s) => s.dialog?.kind === 'prompt');
@@ -62,6 +79,7 @@ export const usePromptOpen = () => useDialogs((s) => s.dialog?.kind === 'prompt'
 /** Mount once, at the root, above every screen. */
 export function DialogHost() {
   const { colors } = useTheme();
+  const wide = useWideLayout();
   const dialog = useDialogs((s) => s.dialog);
 
   // A choice or a confirmation may open the next dialog, so close this one before acting.
@@ -71,19 +89,28 @@ export function DialogHost() {
   };
 
   return (
-    <Modal visible={!!dialog} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={close}>
-      <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={close}>
-        <Pressable style={[styles.dialog, { backgroundColor: colors.background, borderColor: colors.border }]}>
+    <Modal visible={!!dialog} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={dismiss}>
+      <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={dismiss}>
+        <Pressable
+          style={[styles.dialog, wide && styles.dialogWide, { backgroundColor: colors.popover, borderColor: colors.popoverBorder }]}
+          {...({ role: 'alertdialog' } as object)}
+        >
           {dialog && (
             <>
-              <Text style={[styles.title, { color: colors.text }]}>{dialog.title}</Text>
-              {!!dialog.message && <Text style={[styles.message, { color: colors.textSecondary }]}>{dialog.message}</Text>}
+              <Text style={[styles.title, wide && styles.titleWide, { color: colors.text }]}>{dialog.title}</Text>
+              {/* A long message scrolls, so the buttons under it always stay in the card. It runs out
+                  to the card's edge, where its scrollbar sits clear of the text and the corners. */}
+              {!!dialog.message && (
+                <ScrollView style={[styles.scroll, wide && styles.scrollWide]} contentContainerStyle={wide && styles.scrollInnerWide} bounces={false}>
+                  <Text style={[styles.message, wide && styles.messageWide, { color: colors.textSecondary }]}>{dialog.message}</Text>
+                </ScrollView>
+              )}
               {dialog.kind === 'confirm' && (
                 <View style={styles.buttons}>
                   {!dialog.noCancel && (
                     <Button
                       label={dialog.cancelLabel ?? 'Cancel'}
-                      onPress={dialog.onCancel ? () => act(dialog.onCancel!) : close}
+                      onPress={dialog.onCancel ? () => act(dialog.onCancel!) : dismiss}
                     />
                   )}
                   <Button
@@ -97,18 +124,22 @@ export function DialogHost() {
               {dialog.kind === 'prompt' && <PromptBody key={dialog.id} dialog={dialog} onDone={act} />}
               {dialog.kind === 'choose' && (
                 <>
-                  <ScrollView style={styles.choices} bounces={false}>
+                  <ScrollView style={[styles.choices, wide && styles.scrollWide]} bounces={false}>
                     {dialog.choices.map((c) => (
                       <Pressable
                         key={c.label}
                         onPress={() => act(c.onPress)}
-                        style={({ pressed }) => [styles.choice, pressed && { backgroundColor: colors.surfaceHover }]}
+                        style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                          styles.choice,
+                          wide && styles.choiceWide,
+                          (pressed || hovered) && { backgroundColor: colors.popoverHover },
+                        ]}
                         accessibilityRole="button"
                         accessibilityState={{ selected: c.selected }}
                       >
-                        <MenuGlyph icon={c.icon} size={20} color={colors.textSecondary} />
+                        <MenuGlyph icon={c.icon} size={wide ? 18 : 20} color={colors.textSecondary} />
                         <View style={styles.choiceText}>
-                          <Text numberOfLines={1} style={[styles.choiceLabel, { color: colors.text }]}>
+                          <Text numberOfLines={1} style={[styles.choiceLabel, wide && styles.choiceLabelWide, { color: colors.text }]}>
                             {c.label}
                           </Text>
                           {!!c.detail && (
@@ -122,7 +153,7 @@ export function DialogHost() {
                     ))}
                   </ScrollView>
                   <View style={styles.buttons}>
-                    <Button label="Cancel" onPress={close} />
+                    <Button label="Cancel" onPress={dismiss} />
                   </View>
                 </>
               )}
@@ -136,7 +167,9 @@ export function DialogHost() {
 
 function PromptBody({ dialog, onDone }: { dialog: Prompt; onDone: (fn: () => void) => void }) {
   const { colors } = useTheme();
+  const wide = useWideLayout();
   const [text, setText] = useState(dialog.initial ?? '');
+  const [focused, setFocused] = useState(false);
   const submit = () => {
     const t = text.trim();
     if (t) onDone(() => dialog.onSubmit(t));
@@ -153,7 +186,14 @@ function PromptBody({ dialog, onDone }: { dialog: Prompt; onDone: (fn: () => voi
         selectTextOnFocus
         returnKeyType="done"
         onSubmitEditing={submit}
-        style={[styles.input, { color: colors.text, borderColor: colors.border }]}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        style={[
+          styles.input,
+          wide && styles.inputWide,
+          // The box itself shows it has the keyboard, as the page's focus ring is off for text boxes.
+          { color: colors.text, borderColor: focused && wide ? colors.accent : colors.border },
+        ]}
       />
       <View style={styles.buttons}>
         <Button label="Cancel" onPress={close} />
@@ -175,6 +215,7 @@ function Button({
   disabled?: boolean;
 }) {
   const { colors } = useTheme();
+  const wide = useWideLayout();
   const bg = variant === 'danger' ? colors.danger : variant === 'primary' ? colors.sendBg : 'transparent';
   const fg = variant === 'danger' ? '#FFFFFF' : variant === 'primary' ? colors.sendFg : colors.textSecondary;
   return (
@@ -182,24 +223,55 @@ function Button({
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
-      style={({ pressed }) => [styles.button, { backgroundColor: bg }, (pressed || disabled) && { opacity: disabled ? 0.4 : 0.7 }]}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        styles.button,
+        wide && styles.buttonWide,
+        { backgroundColor: bg },
+        !variant && hovered && !disabled && { backgroundColor: colors.popoverHover },
+        variant && hovered && !disabled && { opacity: 0.88 },
+        (pressed || disabled) && { opacity: disabled ? 0.4 : 0.7 },
+      ]}
     >
-      <Text style={{ color: fg, fontSize: 16, fontWeight: variant ? '600' : '400' }}>{label}</Text>
+      <Text style={{ color: fg, fontSize: wide ? 14 : 16, fontWeight: variant ? '600' : '500' }}>{label}</Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'center', padding: 28 },
-  dialog: { borderRadius: 24, padding: 22, gap: 14, borderWidth: StyleSheet.hairlineWidth, maxHeight: '80%' },
+  // Kept to a readable width on a tablet or desktop window rather than spanning it.
+  dialog: { width: '100%', maxWidth: DIALOG_MAX, alignSelf: 'center', borderRadius: 24, padding: 22, gap: 14, borderWidth: StyleSheet.hairlineWidth, maxHeight: '80%' },
+  dialogWide: {
+    maxWidth: 420,
+    borderRadius: popupRadius.dialog + 2,
+    borderWidth: 1,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 16,
+    gap: 12,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 40,
+    shadowOffset: { width: 0, height: 18 },
+  },
   title: { fontSize: 19, fontWeight: '600' },
+  titleWide: { fontSize: 16, lineHeight: 22 },
+  scroll: { flexGrow: 0, flexShrink: 1 },
+  // Out to the card's edge, with the text kept where it was.
+  scrollWide: { marginHorizontal: -20 },
+  scrollInnerWide: { paddingHorizontal: 20 },
   message: { fontSize: 15, lineHeight: 21 },
+  messageWide: { fontSize: 14, lineHeight: 20 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+  inputWide: { borderRadius: 10, paddingVertical: 8, fontSize: 14 },
   buttons: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 4 },
   button: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999 },
-  choices: { marginHorizontal: -10, flexGrow: 0 },
+  buttonWide: { height: 34, paddingVertical: 0, paddingHorizontal: 16, justifyContent: 'center' },
+  choices: { marginHorizontal: -10, flexGrow: 0, flexShrink: 1 },
   choice: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 10, paddingVertical: 12, borderRadius: 12 },
+  choiceWide: { gap: 12, paddingVertical: 8, marginHorizontal: 10, borderRadius: popupRadius.row + 2 },
   choiceText: { flex: 1 },
   choiceLabel: { fontSize: 16 },
+  choiceLabelWide: { fontSize: 14 },
   choiceDetail: { fontSize: 13, marginTop: 1 },
 });

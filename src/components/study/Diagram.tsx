@@ -3,6 +3,8 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
+import { DesktopCard } from '@/components/desktop/DesktopDialog';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { CodeBlock } from '../CodeBlock';
 import { MERMAID_SCRIPT, mermaidFailures, PAGE_ERROR, pageHead, svgPage, useMermaid } from './mermaid';
@@ -31,25 +33,29 @@ const heights = new Map<string, number>();
 function FullScreen({ source, dark, onClose }: { source: string; dark: boolean; onClose: () => void }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const wide = useWideLayout();
   const html = useMemo(() => page(source, dark), [source, dark]);
   return (
-    <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent>
-      <View style={[styles.full, { backgroundColor: colors.background, paddingTop: insets.top }]}>
-        <View style={styles.fullBar}>
-          <Text style={[styles.fullTitle, { color: colors.textSecondary }]}>Pinch to zoom</Text>
-          <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close diagram" style={[styles.close, { backgroundColor: colors.surface }]}>
-            <Feather name="x" size={22} color={colors.text} />
-          </Pressable>
+    // On a desktop, a large card over the dimmed window rather than the whole of it.
+    <Modal visible transparent={wide} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+      <DesktopCard onClose={onClose} closeLabel="Close diagram" width={1100} height={900}>
+        <View style={[styles.full, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+          <View style={styles.fullBar}>
+            <Text style={[styles.fullTitle, { color: colors.textSecondary }]}>Pinch to zoom</Text>
+            <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close diagram" style={[styles.close, { backgroundColor: colors.surface }]}>
+              <Feather name="x" size={22} color={colors.text} />
+            </Pressable>
+          </View>
+          <WebView
+            source={{ html }}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            setBuiltInZoomControls
+            setDisplayZoomControls={false}
+            style={{ flex: 1, backgroundColor: 'transparent' }}
+          />
         </View>
-        <WebView
-          source={{ html }}
-          originWhitelist={['*']}
-          javaScriptEnabled
-          setBuiltInZoomControls
-          setDisplayZoomControls={false}
-          style={{ flex: 1, backgroundColor: 'transparent' }}
-        />
-      </View>
+      </DesktopCard>
     </Modal>
   );
 }

@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import { Pressable, StyleSheet, Text, View, type HostInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandIcon, type BrandId } from './BrandIcon';
+import { WorkbenchToggle } from './desktop/workbench';
 import { useTheme } from '@/lib/theme';
 
 type Props = {
@@ -22,14 +23,59 @@ type Props = {
   backend?: string;
   /** With friendly model names on, the mark shown before the title: the backend's or the model's provider. */
   brand?: BrandId;
+  /** A desktop window: a slim bar with the chat's name on the left; the model is picked in the composer. */
+  desktop?: boolean;
+  /** The chat's name, shown on a desktop; unset for a chat yet to start. */
+  chatTitle?: string;
 };
 
-export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, onToggleMemory, backend, brand }: Props) {
+export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, onToggleMemory, backend, brand, desktop, chatTitle }: Props) {
   const { colors } = useTheme();
   const moreRef = useRef<HostInstance>(null);
   const openMore = () =>
     moreRef.current?.measureInWindow((x, y, width, height) => onMore?.({ x: x + width, y: y + height + 4 }));
   const insets = useSafeAreaInsets();
+  if (desktop) {
+    return (
+      <View pointerEvents="box-none" style={styles.desktopHeader}>
+        {onBack && <BarButton icon="arrow-left" label="Back to project" onPress={onBack} />}
+        <Text numberOfLines={1} style={[styles.desktopTitle, { color: colors.text }]}>
+          {chatTitle ?? ''}
+        </Text>
+        {memoryOff && !onToggleMemory && (
+          <View style={styles.desktopTag} accessibilityLabel="Temporary chat">
+            <Feather name="eye-off" size={14} color={colors.textTertiary} />
+            <Text style={[styles.desktopTagText, { color: colors.textTertiary }]}>Temporary</Text>
+          </View>
+        )}
+        {onMore ? (
+          <View ref={moreRef} collapsable={false}>
+            <BarButton icon="more-horizontal" label="Chat menu" onPress={openMore} />
+          </View>
+        ) : onToggleMemory ? (
+          <Pressable
+            onPress={onToggleMemory}
+            accessibilityRole="switch"
+            accessibilityLabel="Temporary chat, without memory"
+            accessibilityState={{ checked: !!memoryOff }}
+            {...({ title: memoryOff ? 'Turn memory back on' : 'Temporary chat' } as object)}
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+              styles.desktopPill,
+              memoryOff
+                ? { backgroundColor: colors.sendBg }
+                : (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+            ]}
+          >
+            <Feather name="eye-off" size={16} color={memoryOff ? colors.sendFg : colors.textSecondary} />
+            <Text style={[styles.desktopTagText, { color: memoryOff ? colors.sendFg : colors.textSecondary }]}>
+              Temporary
+            </Text>
+          </Pressable>
+        ) : null}
+        <WorkbenchToggle />
+      </View>
+    );
+  }
   const circle = [styles.circle, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }];
 
   return (
@@ -45,6 +91,9 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
         >
           <Feather name="arrow-left" size={22} color={colors.text} />
         </Pressable>
+      ) : !onMenu ? (
+        // The sidebar is always shown beside the chat (desktop): keep the title centred.
+        <View style={[styles.circle, { opacity: 0 }]} />
       ) : (
         <Pressable
           onPress={onMenu}
@@ -113,7 +162,32 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
   );
 }
 
+/** A plain round icon button for the desktop bar, shaded on hover. */
+function BarButton({ icon, label, onPress }: { icon: keyof typeof Feather.glyphMap; label: string; onPress: () => void }) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      {...({ title: label } as object)}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        styles.desktopButton,
+        (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+      ]}
+    >
+      <Feather name={icon} size={19} color={colors.textSecondary} />
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  desktopHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 56, paddingHorizontal: 16 },
+  desktopTitle: { flex: 1, fontSize: 15, fontWeight: '500', paddingHorizontal: 4 },
+  desktopButton: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  desktopTag: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8 },
+  desktopTagText: { fontSize: 14, fontWeight: '500' },
+  desktopPill: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 34, borderRadius: 17, paddingHorizontal: 12 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingBottom: 8, gap: 10 },
   circle: {
     width: 46,

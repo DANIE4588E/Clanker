@@ -13,6 +13,7 @@ import { QuotaLines, usageToneColor } from './SubscriptionUsageCard';
 import { brandOfBackendKind, brandOfEndpoint, brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { accountsOf, accountUsageKey, primaryDisplayAccount } from '@/lib/subscriptions/router';
 import { sessionWindow } from '@/lib/subscriptions/usage';
+import { useSheetInset } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { groupByProvider, groupLabel, isModelHidden, modelGroup, modelInGroup, modelProvider } from '@/lib/remote/types';
 import { useBackends } from '@/store/backends';
@@ -38,6 +39,106 @@ const SHEET_HEIGHT = 0.6;
 type Choice = { key: string; model: string; display: string; brand?: BrandId; selected: boolean; onPress: () => void };
 
 /**
+ * The models a chat can switch to, in sections by endpoint (or, for a remote chat, by its backend's
+ * providers), with the current one marked. Shared by the phone's sheet and the desktop's menu.
+ */
+export function useModelSections(conversationId: string | null, query = '') {
+  const endpoints = useSettings((s) => s.endpoints);
+  const active = useSettings((s) => s.active);
+  const friendly = useSettings((s) => s.friendlyModelNames);
+  const remotes = useBackends((s) => s.remotes);
+  const selectedBackend = useBackends((s) => s.selected);
+  const conversation = useChats(
+    useShallow((s) => {
+      const c = conversationId ? s.conversations[conversationId] : undefined;
+      return c ? { backendId: c.backendId ?? 'local', model: c.model, started: c.messages.length > 0 } : undefined;
+    })
+  );
+  const backendId = conversation?.backendId ?? selectedBackend;
+  const backend = remotes.find((b) => b.id === backendId);
+  const remote = backendId !== 'local';
+  // Chats are created by their first message, so only the new-chat state can still switch.
+  const canSwitch = !conversation && remotes.length > 0;
+  const remoteStarted = remote && !!conversation?.started;
+  // Bridges from before model switching keep a chat on the model it started with.
+  const remoteLocked = remoteStarted && !backend?.modelSwitching;
+  const chatModel = remoteStarted ? conversation?.model : undefined;
+
+  // The current model stays listed even when hidden, so its check mark shows.
+  const remoteModels = useMemo(() => {
+    if (!remote || !backend || remoteLocked) return [];
+    const current = chatModel ?? backend.model;
+    // Bridges from before switching across providers keep a chat on the provider it started with.
+    const provider = chatModel && backend.modelSwitching !== 'any' && modelProvider(chatModel);
+    return backend.models.filter(
+      (m) =>
+        m === current ||
+        (!isModelHidden(m, backend.hiddenModels, backend.hiddenProviders) && (!provider || modelProvider(m) === provider))
+    );
+  }, [remote, backend, remoteLocked, chatModel]);
+
+  const sections = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    // With friendly names, rows show the brand mark and a tidied name; the raw id still matches search.
+    const shown = (m: string, brand?: BrandId) => (friendly ? { display: friendlyModelName(m) || m, brand } : { display: m, brand: undefined as BrandId | undefined });
+    if (remote) {
+      if (!backend || remoteLocked) return [];
+      const groups = groupByProvider(remoteModels);
+      // Several providers each get a heading; a backend with one keeps its own name over the list.
+      const grouped = groups.length > 1;
+      return groups
+        .map((g) => ({
+          key: `${backend.id}-${g.provider}`,
+          // Friendly mode: the backend's mark carries the kind, so the text drops it.
+          title: grouped ? groupLabel(g.provider) : friendly ? backend.name : `${backend.name} · ${BACKEND_LABELS[backend.kind]}`,
+          brand: friendly ? (grouped ? brandOfModel(g.provider) : brandOfBackendKind(backend.kind)) : undefined,
+          subscriptionEndpoint: undefined as Endpoint | undefined,
+          data: g.models
+            .filter((m) => !q || m.toLowerCase().includes(q) || friendlyModelName(m).toLowerCase().includes(q))
+            .map(
+              (m): Choice => ({
+                key: m,
+                model: m,
+                // Under its provider's heading, a raw id drops the provider it repeats.
+                ...(grouped && !friendly && modelGroup(m) ? { display: modelInGroup(m), brand: undefined } : shown(m, brandOfModel(m))),
+                selected: (chatModel ?? backend.model) === m,
+                onPress: () =>
+                  chatModel && conversationId
+                    ? useChats.getState().setRemoteModel(conversationId, m)
+                    : useBackends.getState().save({ ...backend, model: m }),
+              })
+            ),
+        }))
+        .filter((s) => s.data.length > 0);
+    }
+    return endpoints
+      .map((e) => ({
+        key: e.id,
+        title: friendly ? e.name : `${e.name} · ${PROVIDER_LABELS[e.type]}`,
+        brand: friendly ? brandOfEndpoint(e) : undefined,
+        subscriptionEndpoint: isSubscriptionType(e.type) ? e : undefined,
+        data: e.models
+          .filter((m) => !q || m.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (friendly && friendlyModelName(m).toLowerCase().includes(q)))
+          .map(
+            (m): Choice => ({
+              key: `${e.id}-${m}`,
+              model: m,
+              // A route like `openrouter/qwen/...` names its own brand; a plain id takes the endpoint's.
+              ...shown(m, brandOfModel(m) ?? brandOfEndpoint(e)),
+              selected: active?.endpointId === e.id && active.model === m,
+              onPress: () => useSettings.getState().setActive({ endpointId: e.id, model: m }),
+            })
+          ),
+      }))
+      .filter((s) => s.data.length > 0);
+  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly]);
+
+  const totalModels = remote ? remoteModels.length : endpoints.reduce((n, e) => n + e.models.length, 0);
+
+  return { backendId, backend, remote, canSwitch, remoteStarted, remoteLocked, sections, totalModels };
+}
+
+/**
  * The sheet behind the chat title. On a new chat it also picks the backend, from chips above the
  * models; once a chat has started its backend is fixed. A remote chat can still switch to another of
  * its backend's models, and the sheet lists that chat's remote files under them.
@@ -45,14 +146,12 @@ type Choice = { key: string; model: string; display: string; brand?: BrandId; se
 export function ModelPicker({ visible, onClose, conversationId }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const side = useSheetInset();
   const { height } = useWindowDimensions();
-  const endpoints = useSettings((s) => s.endpoints);
-  const active = useSettings((s) => s.active);
   const friendly = useSettings((s) => s.friendlyModelNames);
   const byAccount = useSubscriptionUsage((s) => s.byAccount);
   const usageLoading = useSubscriptionUsage((s) => s.loading);
   const remotes = useBackends((s) => s.remotes);
-  const selectedBackend = useBackends((s) => s.selected);
   const conversation = useChats(
     useShallow((s) => {
       const c = conversationId ? s.conversations[conversationId] : undefined;
@@ -159,86 +258,7 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
   };
   const tap = Gesture.Tap().onEnd(resize);
 
-  const backendId = conversation?.backendId ?? selectedBackend;
-  const backend = remotes.find((b) => b.id === backendId);
-  const remote = backendId !== 'local';
-  // Chats are created by their first message, so only the new-chat state can still switch.
-  const canSwitch = !conversation && remotes.length > 0;
-  const remoteStarted = remote && !!conversation?.started;
-  // Bridges from before model switching keep a chat on the model it started with.
-  const remoteLocked = remoteStarted && !backend?.modelSwitching;
-  const chatModel = remoteStarted ? conversation?.model : undefined;
-
-  // The current model stays listed even when hidden, so its check mark shows.
-  const remoteModels = useMemo(() => {
-    if (!remote || !backend || remoteLocked) return [];
-    const current = chatModel ?? backend.model;
-    // Bridges from before switching across providers keep a chat on the provider it started with.
-    const provider = chatModel && backend.modelSwitching !== 'any' && modelProvider(chatModel);
-    return backend.models.filter(
-      (m) =>
-        m === current ||
-        (!isModelHidden(m, backend.hiddenModels, backend.hiddenProviders) && (!provider || modelProvider(m) === provider))
-    );
-  }, [remote, backend, remoteLocked, chatModel]);
-
-  const sections = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    // With friendly names, rows show the brand mark and a tidied name; the raw id still matches search.
-    const shown = (m: string, brand?: BrandId) => (friendly ? { display: friendlyModelName(m) || m, brand } : { display: m, brand: undefined as BrandId | undefined });
-    if (remote) {
-      if (!backend || remoteLocked) return [];
-      const groups = groupByProvider(remoteModels);
-      // Several providers each get a heading; a backend with one keeps its own name over the list.
-      const grouped = groups.length > 1;
-      return groups
-        .map((g) => ({
-          key: `${backend.id}-${g.provider}`,
-          // Friendly mode: the backend's mark carries the kind, so the text drops it.
-          title: grouped ? groupLabel(g.provider) : friendly ? backend.name : `${backend.name} · ${BACKEND_LABELS[backend.kind]}`,
-          brand: friendly ? (grouped ? brandOfModel(g.provider) : brandOfBackendKind(backend.kind)) : undefined,
-          subscriptionEndpoint: undefined as Endpoint | undefined,
-          data: g.models
-            .filter((m) => !q || m.toLowerCase().includes(q) || friendlyModelName(m).toLowerCase().includes(q))
-            .map(
-              (m): Choice => ({
-                key: m,
-                model: m,
-                // Under its provider's heading, a raw id drops the provider it repeats.
-                ...(grouped && !friendly && modelGroup(m) ? { display: modelInGroup(m), brand: undefined } : shown(m, brandOfModel(m))),
-                selected: (chatModel ?? backend.model) === m,
-                onPress: () =>
-                  chatModel && conversationId
-                    ? useChats.getState().setRemoteModel(conversationId, m)
-                    : useBackends.getState().save({ ...backend, model: m }),
-              })
-            ),
-        }))
-        .filter((s) => s.data.length > 0);
-    }
-    return endpoints
-      .map((e) => ({
-        key: e.id,
-        title: friendly ? e.name : `${e.name} · ${PROVIDER_LABELS[e.type]}`,
-        brand: friendly ? brandOfEndpoint(e) : undefined,
-        subscriptionEndpoint: isSubscriptionType(e.type) ? e : undefined,
-        data: e.models
-          .filter((m) => !q || m.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (friendly && friendlyModelName(m).toLowerCase().includes(q)))
-          .map(
-            (m): Choice => ({
-              key: `${e.id}-${m}`,
-              model: m,
-              // A route like `openrouter/qwen/...` names its own brand; a plain id takes the endpoint's.
-              ...shown(m, brandOfModel(m) ?? brandOfEndpoint(e)),
-              selected: active?.endpointId === e.id && active.model === m,
-              onPress: () => useSettings.getState().setActive({ endpointId: e.id, model: m }),
-            })
-          ),
-      }))
-      .filter((s) => s.data.length > 0);
-  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly]);
-
-  const totalModels = remote ? remoteModels.length : endpoints.reduce((n, e) => n + e.models.length, 0);
+  const { backendId, backend, remote, canSwitch, remoteStarted, remoteLocked, sections, totalModels } = useModelSections(conversationId, query);
 
   // What of the list sits behind the bottom bar or off the bottom of the screen, so its last rows
   // can still scroll into view.
@@ -255,7 +275,7 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
           pointerEvents={visible ? 'auto' : 'none'}
           style={[
             styles.sheet,
-            { height: full, backgroundColor: colors.background, borderColor: colors.border },
+            { left: side, right: side, height: full, backgroundColor: colors.background, borderColor: colors.border },
             sheetStyle,
           ]}
         >

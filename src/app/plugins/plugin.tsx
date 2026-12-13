@@ -35,7 +35,8 @@ function Examples({ plugin, ready }: { plugin: PluginDef; ready: boolean }) {
   };
   return (
     <View style={styles.card}>
-      <Svg style={StyleSheet.absoluteFill} preserveAspectRatio="none">
+      {/* Sized explicitly: on web an <svg> without width and height is 300x150 whatever its style. */}
+      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} preserveAspectRatio="none">
         <Defs>
           <LinearGradient id="wash" x1="0" y1="0" x2="1" y2="1">
             <Stop offset="0" stopColor={tint(color, 0.55)} />

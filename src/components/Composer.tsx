@@ -1,12 +1,14 @@
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
 import { Image } from 'expo-image';
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import { ActivityIndicator, Alert, Dimensions, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type TextInputInstance } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { ActivityIndicator, Alert, Dimensions, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type GestureResponderEvent, type HostInstance, type TextInputInstance, type TextStyle } from 'react-native';
 import Animated, { Easing, interpolate, useAnimatedStyle, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentMenu, type AttachAction } from '@/components/AttachmentMenu';
+import { BrandIcon, type BrandId } from '@/components/BrandIcon';
 import { showGoalDetails } from '@/components/GoalSheet';
+import { MentionBackdrop } from '@/components/MentionBackdrop';
 import { MentionMenu } from '@/components/MentionMenu';
 import { attachmentUri, deleteAttachment, pickFiles, pickImages } from '@/lib/attachments';
 import { canCompact } from '@/lib/chat';
@@ -14,25 +16,41 @@ import { compactCommand, goalCommand } from '@/lib/commands';
 import { attachmentFor, type LibraryItem } from '@/lib/library';
 import {
   atSections,
-  atStart,
+  browseSections,
   filterSections,
   mentionLabels,
   mentionSpans,
   mentionTrigger,
+  placeCommand,
   SLASH_KINDS,
   slashSections,
   type MentionOption,
 } from '@/lib/mentions';
-import { CONTEXT_METER_WIDTH, ContextMeter, ContextPopover } from '@/components/ContextUsage';
+import {
+  CONTEXT_METER_WIDTH,
+  CONTEXT_RING_SIZE,
+  ContextMeter,
+  ContextPopover,
+  ContextRing,
+} from '@/components/ContextUsage';
+import { ComposerPopover } from '@/components/ComposerPopover';
+import { ContextMenu, type MenuAnchor } from '@/components/ContextMenu';
 import { EFFORT_METER_EXTENT, EffortMeter } from '@/components/EffortMeter';
+import { EffortSlider } from '@/components/EffortSlider';
+import { promptNewProject } from '@/components/ChatMenu';
+import { ModelMenu } from '@/components/desktop/ModelMenu';
 import { FileIcon } from '@/components/FileIcon';
 import { HorizontalScroll } from '@/components/HorizontalScroll';
 import { measureInOverlay } from '@/components/OverlayHost';
 import { QUOTA_METER_WIDTH, QuotaMeter, QuotaPopover, quotaMeterLabel } from '@/components/QuotaUsage';
 import type { AttachmentPart, FilePart, ImagePart } from '@/lib/providers';
+import { describeEffort } from '@/lib/providers/effort';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import type { ContextUsage } from '@/lib/usage';
 import { useChats } from '@/store/chats';
+import { useProjects } from '@/store/projects';
+import { useUI } from '@/store/ui';
 import type { SubscriptionQuota } from '@/lib/useSubscriptionQuota';
 
 // The composer is a one-line pill while the keyboard is down and a two-row box (text above,
@@ -55,6 +73,12 @@ const EFFORT_INSET = (BUTTON - EFFORT_METER_EXTENT) / 2;
 const STOP_INSET = (BUTTON - 12) / 2;
 // Empty space inside the attach button beside its plus (24pt Feather glyph: 14pt of lines plus round caps).
 const ATTACH_INSET = (BUTTON - 16) / 2;
+// Room on each side of a desktop's context ring, which sits right of the plus: with the plus's own
+// inset it puts the ring ICON_SPACING from it. The hit slop gives the pointer more.
+const RING_PAD = Math.max(0, ICON_SPACING - ATTACH_INSET);
+
+// The text box's font and padding (the copy that colors mentions on the web must match them).
+const INPUT_TEXT = { fontSize: 17, lineHeight: 22, paddingVertical: (ROW - 22) / 2 } as const;
 
 // The mention list's tallest, and the room it keeps from the top of the screen.
 const MENTION_MAX_HEIGHT = 320;
@@ -73,6 +97,32 @@ export function composerGrowth(progress: number) {
 export function composerMargin(progress: number) {
   'worklet';
   return interpolate(progress, [0, 1], [COLLAPSED.margin, EXPANDED.margin]);
+}
+
+/** The model button in a desktop composer's toolbar: what the chat runs on, and a way to change it. */
+export type ComposerModel = {
+  title: string;
+  /** The provider's or backend's mark, with friendly model names on. */
+  brand?: BrandId;
+  /** The remote backend it runs on, for a remote chat. */
+  backend?: string;
+  /** Opens the full model sheet (search, backends, accounts), from the bottom of the card's list. */
+  onPress: () => void;
+};
+
+/**
+ * Side margins for the box, or for a card lined up with it `inset` further in. A desktop window
+ * keeps the box expanded, so it gets them fixed: react-native-web never applies an animated margin
+ * (the box stayed at its collapsed one).
+ */
+export function useComposerMargins(progress: SharedValue<number>, inset = 0) {
+  const wide = useWideLayout();
+  const animated = useAnimatedStyle(() => {
+    if (wide) return {};
+    const margin = composerMargin(progress.value) + inset;
+    return { marginLeft: margin, marginRight: margin };
+  }, [wide, inset]);
+  return wide ? [{ marginLeft: EXPANDED.margin + inset, marginRight: EXPANDED.margin + inset }, animated] : animated;
 }
 
 type Props = {
@@ -96,8 +146,15 @@ type Props = {
   keyboardVisible: boolean;
   /** The dock is out of view, so its overlays should be closed too. */
   hidden: boolean;
-  /** Shown when the selected model takes an effort level. */
-  effort?: { levels: string[]; level: string; onPress: () => void };
+  /** Shown when the selected model takes an effort level. On a desktop it opens a card on the
+   *  composer to pick the level with (onChange); on a phone onPress opens the dock's slider. */
+  effort?: { levels: string[]; level: string; defaultLevel?: string; onPress?: () => void; onChange?: (level: string) => void };
+  /** The desktop app: the effort button names its level and opens its card on the box. */
+  desktop?: boolean;
+  /** Chips under the box for a new chat on a desktop: start it in a project, mention a file, use a plugin. */
+  tray?: boolean;
+  /** The desktop app: the model button, which names the effort level too and picks both in a card. */
+  model?: ComposerModel;
   /** Shown beside the effort gauge while expanded, when context usage is turned on. */
   context?: ContextUsage | null;
   /** Shown beside the context gauge while expanded, when the model runs on a subscription. */
@@ -132,6 +189,9 @@ export function Composer({
   progress,
   conversationId = null,
   remote = false,
+  desktop = false,
+  tray = false,
+  model,
 }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -148,10 +208,30 @@ export function Composer({
   // A zero-impact overlay inside the box that we can measure (Animated.View refs are awkwardly
   // typed); its window position is the box's content top-left.
   const box = useRef<HostInstance>(null);
+  useWebAutoGrow(input, text);
 
   // Popovers: the attach menu hangs off the box's top-left corner and the context breakdown off
   // its top-right, measured at open time so they track the box wherever the keyboard pushed it.
-  const [popover, setPopover] = useState<'attach' | 'context' | 'quota' | 'browse' | null>(null);
+  const [popover, setPopover] = useState<'attach' | 'context' | 'quota' | 'browse' | 'effort' | 'model' | null>(null);
+  // The model card lines up with its button, dropping below it when there's room (a new chat's box
+  // partway down the window) and popping up above it otherwise.
+  const modelButton = useRef<HostInstance>(null);
+  const [modelAnchor, setModelAnchor] = useState<{ right: number; top?: number; bottom?: number; hostWidth: number }>({
+    right: 12,
+    bottom: 96,
+    hostWidth: Dimensions.get('window').width,
+  });
+  const openModelMenu = () => {
+    measureInOverlay(modelButton.current, ({ x, y, width, height, hostWidth, hostHeight }) => {
+      const below = hostHeight - (y + height);
+      setModelAnchor({
+        right: hostWidth - x - width,
+        hostWidth,
+        ...(below > 440 ? { top: y + height + 8 } : { bottom: hostHeight - y + 8 }),
+      });
+      setPopover('model');
+    });
+  };
   const [anchor, setAnchor] = useState({
     x: TOOLBAR_PAD + 8,
     right: COLLAPSED.margin,
@@ -180,8 +260,8 @@ export function Composer({
     return () => subs.forEach((s) => s.remove());
   }, [input]);
 
+  const boxMargins = useComposerMargins(progress);
   const boxStyle = useAnimatedStyle(() => ({
-    marginHorizontal: composerMargin(progress.value),
     paddingBottom: COLLAPSED.padBottom + composerGrowth(progress.value),
   }));
   const inputStyle = useAnimatedStyle(() => ({
@@ -189,16 +269,19 @@ export function Composer({
     paddingRight: interpolate(progress.value, [0, 1], [collapsedPadRight, EXPANDED.padRight]),
   }));
   // Toolbar: attach and the quota bar on the left; the context meter, effort gauge, then Stop
-  // and/or Send on the right. The meters' padding is set by what they sit beside, so every icon
+  // and/or Send on the right. A desktop moves the context ring to the left, beside attach. The meters' padding is set by what they sit beside, so every icon
   // ends up ICON_SPACING from the next.
-  const meterPadRight = roomBeside(effort ? EFFORT_INSET : bothButtons ? STOP_INSET : 0);
-  const meterWidth = CONTEXT_METER_WIDTH + meterPadRight;
-  const quotaGap = Math.max(0, ICON_SPACING - ATTACH_INSET);
+  // A desktop shows a ring instead of the bar.
+  const meterPadRight = desktop ? 0 : roomBeside(effort ? EFFORT_INSET : bothButtons ? STOP_INSET : 0);
+  const meterWidth = desktop ? CONTEXT_RING_SIZE + 2 * RING_PAD : CONTEXT_METER_WIDTH + meterPadRight;
+  // The quota bar follows the plus, or on a desktop the context ring when there is one.
+  const quotaGap = Math.max(0, ICON_SPACING - (desktop && context ? RING_PAD : ATTACH_INSET));
 
   // The meters grow in with the expanded toolbar; collapsed, they take no room (their gap included).
   const meterStyle = useAnimatedStyle(() => ({
     width: interpolate(progress.value, [0, 1], [0, meterWidth]),
-    marginRight: interpolate(progress.value, [0, 1], [-TOOLBAR_GAP, 0]),
+    // On a phone it sits in the gapped trailing row, so collapsed it gives back its gap too.
+    marginRight: desktop ? 0 : interpolate(progress.value, [0, 1], [-TOOLBAR_GAP, 0]),
     opacity: progress.value,
   }));
   const quotaStyle = useAnimatedStyle(() => ({
@@ -209,7 +292,7 @@ export function Composer({
 
   const attach = async (source: AttachAction) => {
     setPopover(null);
-    // The Plugins row lists everything "/" offers: commands, skills and plugins.
+    // The Plugins row lists plugins, skills and commands.
     if (source === 'plugins') {
       openPopover('browse');
       return;
@@ -251,12 +334,12 @@ export function Composer({
       then?.();
     });
   }, []);
-  const openPopover = (which: 'attach' | 'context' | 'quota' | 'browse') => {
+  const openPopover = (which: 'attach' | 'context' | 'quota' | 'browse' | 'effort') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     measureBox(() => setPopover(which));
   };
 
-  // ---- mentions: "@" for files, folders and chats; "/" for commands, skills and plugins ----
+  // ---- mentions: "@" for plugins, skills, files, folders and chats; "/" for commands ----
   // The cursor, to find the "@" or "/" being typed before it.
   const [selection, setSelection] = useState({ start: text.length, end: text.length });
   const cursor = Math.min(selection.end, text.length);
@@ -271,29 +354,32 @@ export function Composer({
   // What a trigger can offer is gathered once, when it's typed; typing after it only filters.
   const triggerChar = trigger?.char;
   const triggerStart = trigger?.start;
-  const commandsHere = triggerStart !== undefined && atStart(text, triggerStart);
+  // Commands are offered wherever "/" is typed; picked, one goes to the front (placeCommand).
   const pool = useMemo(() => {
     if (triggerChar === '@') return atSections(conversationId, remote);
-    if (triggerChar === '/') return slashSections(commandsHere);
+    if (triggerChar === '/') return slashSections(true);
     return null;
     // Keyed by the trigger's position too, so a new "@" gathers afresh (files may have changed).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerChar, triggerStart, commandsHere, conversationId, remote]);
-  // Opened from the plus menu: everything "/" offers, gathered as it opens.
+  }, [triggerChar, triggerStart, conversationId, remote]);
+  // Opened from the plus menu: plugins, skills and commands, gathered as it opens.
   const browsing = popover === 'browse';
-  const browsed = useMemo(() => (browsing ? slashSections(true) : []), [browsing]);
+  const browsed = useMemo(() => (browsing ? browseSections() : []), [browsing]);
   const query = trigger?.query;
   const sections = useMemo(
     () => (browsing ? browsed : query !== undefined && pool ? filterSections(pool, query) : []),
     [browsing, browsed, query, pool]
   );
   const typedOpen = !browsing && !!trigger && sections.length > 0;
-  // The list shows once the box has been measured for this mention, never at a stale spot.
-  const [measuredFor, setMeasuredFor] = useState<number | null>(null);
+  // The list shows once the box has been measured for this mention, never at a stale spot. The
+  // box moves without changing size when a desktop chat switches between the new-chat layout and
+  // the foot of the window, so a measurement holds only for the chat and layout it was taken in.
+  const measureKey = triggerStart === undefined ? null : `${triggerStart}:${tray}:${conversationId}`;
+  const [measuredFor, setMeasuredFor] = useState<string | null>(null);
   useEffect(() => {
-    if (typedOpen && triggerStart !== undefined) measureBox(() => setMeasuredFor(triggerStart));
-  }, [typedOpen, triggerStart, measureBox]);
-  const mentionOpen = browsing || (typedOpen && measuredFor === triggerStart);
+    if (typedOpen && measureKey !== null) measureBox(() => setMeasuredFor(measureKey));
+  }, [typedOpen, measureKey, measureBox]);
+  const mentionOpen = browsing || (typedOpen && measuredFor === measureKey);
 
   // What mentions can name, for coloring them in the text. Gathered when the text first gets an
   // "@" or "/", and again after each pick (whatever was picked is then sure to be among them).
@@ -306,6 +392,10 @@ export function Composer({
     [hasMarks, conversationId, remote, picks]
   );
   const spans = useMemo(() => (labels ? mentionSpans(text, labels) : null), [labels, text]);
+  const hasMentions = !!spans?.some((s) => s.mention);
+  // The web's textarea can't color its runs, so there a copy behind it does (MentionBackdrop).
+  const coloredMentions = Platform.OS !== 'web' && hasMentions;
+  const backdropMentions = Platform.OS === 'web' && hasMentions;
 
   const attachLibrary = async (item: LibraryItem) => {
     setImporting(true);
@@ -322,31 +412,40 @@ export function Composer({
   /** Writes the picked option into the text as "@label " or "/label ", in place of what was typed for it. */
   const pickMention = (option: MentionOption) => {
     Haptics.selectionAsync();
-    const token = `${SLASH_KINDS.includes(option.kind) ? '/' : '@'}${option.label} `;
     let start: number;
     let end: number;
     if (browsing) {
-      // Commands only work at the start of a message; the rest go in at the cursor.
-      start = end = option.kind === 'command' ? 0 : cursor;
+      start = end = cursor;
       setPopover(null);
     } else if (trigger) {
       start = trigger.start;
       end = cursor;
     } else return;
-    const before = text.slice(0, start);
-    const lead = before && !/\s$/.test(before) ? ' ' : '';
-    const next = `${before}${lead}${token}${text.slice(end).replace(/^ +/, '')}`;
-    const at = before.length + lead.length + token.length;
+    let next: string;
+    let at: number;
+    if (option.kind === 'command') {
+      // Commands only work at the start of a message: wherever it was picked, it goes there.
+      ({ text: next, cursor: at } = placeCommand(text, start, end, option.label));
+      setDismissed(0);
+    } else {
+      const token = `${SLASH_KINDS.includes(option.kind) ? '/' : '@'}${option.label} `;
+      const before = text.slice(0, start);
+      const lead = before && !/\s$/.test(before) ? ' ' : '';
+      next = `${before}${lead}${token}${text.slice(end).replace(/^ +/, '')}`;
+      at = before.length + lead.length + token.length;
+      // Picked, its list stays shut while the cursor sits just after it.
+      setDismissed(before.length + lead.length);
+    }
     onChangeText(next);
     setSelection({ start: at, end: at });
-    // Picked, its list stays shut while the cursor sits just after it.
-    setDismissed(before.length + lead.length);
     setPicks((n) => n + 1);
     if (option.item) void attachLibrary(option.item);
     // Once the new text has reached the input, the cursor goes after what was picked.
     requestAnimationFrame(() => {
       input.current?.focus();
-      input.current?.setSelection(at, at);
+      // On the web the ref is the page's textarea, which has no setSelection.
+      if (Platform.OS === 'web') (input.current as unknown as HTMLTextAreaElement | null)?.setSelectionRange(at, at);
+      else input.current?.setSelection(at, at);
     });
   };
 
@@ -374,6 +473,38 @@ export function Composer({
         }
       }, 0)
     );
+  };
+
+  // The tray's chips (desktop, new chat). Project starts the chat in a project; Files types an "@"
+  // so the mention list offers files; Plugins opens the plugins, skills and commands.
+  const projects = useProjects((s) => s.projects);
+  const projectList = useMemo(() => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
+  const [projectMenu, setProjectMenu] = useState<MenuAnchor | null>(null);
+  // The chat about to start goes in this project (on the main screen, without leaving it).
+  const chosenProjectId = useUI((s) => s.newChatProjectId);
+  const chosenProject = chosenProjectId ? projects[chosenProjectId] : undefined;
+  const projectItems = [
+    ...projectList.map((p) => ({
+      label: p.name,
+      selected: p.id === chosenProjectId,
+      icon: { feather: 'folder' as const },
+      onPress: () => useUI.getState().openNewInProject(p.id),
+    })),
+    {
+      label: 'New project',
+      icon: { feather: 'folder-plus' as const },
+      separated: projectList.length > 0,
+      onPress: () => void promptNewProject((id) => useUI.getState().openNewInProject(id)),
+    },
+    ...(chosenProject
+      ? [{ label: 'No project', icon: { feather: 'x-circle' as const }, onPress: () => useUI.getState().open(null) }]
+      : []),
+  ];
+  const mentionFile = () => {
+    const next = text && !/\s$/.test(text) ? `${text} @` : `${text}@`;
+    onChangeText(next);
+    setSelection({ start: next.length, end: next.length });
+    input.current?.focus();
   };
 
   const send = () => {
@@ -417,6 +548,36 @@ export function Composer({
     afterPaint(() => onContinue?.());
   };
 
+  // The context meter: a bar beside the buttons on the right on a phone; on a desktop, a ring
+  // just right of the attach button (its card then hangs from the box's left corner).
+  const contextMeter = context ? (
+    <Animated.View style={[styles.meterSlot, meterStyle]} pointerEvents={keyboardVisible ? 'auto' : 'none'}>
+      <Pressable
+        onPress={() => openPopover('context')}
+        // Kept narrow on the side of the button it sits against (attach on a desktop, the next
+        // button on a phone) so it doesn't reach over it.
+        hitSlop={desktop ? { top: 8, bottom: 8, left: 2, right: 10 } : { top: 8, bottom: 8, left: 10, right: 2 }}
+        style={({ pressed }) => [
+          styles.meterButton,
+          { width: meterWidth, paddingRight: meterPadRight },
+          pressed && { opacity: 0.5 },
+        ]}
+        accessibilityLabel={`Context: ${Math.round(
+          ((context.system + context.tools + context.messages) / context.budget) * 100
+        )}% used`}
+        {...(desktop
+          ? {
+              title: `${Math.round(
+                ((context.system + context.tools + context.messages) / context.budget) * 100
+              )}% of context used`,
+            }
+          : {})}
+      >
+        {desktop ? <ContextRing usage={context} /> : <ContextMeter usage={context} />}
+      </Pressable>
+    </Animated.View>
+  ) : null;
+
   return (
     <>
       <AttachmentMenu
@@ -443,7 +604,7 @@ export function Composer({
         <ContextPopover
           visible={!hidden && popover === 'context'}
           usage={context}
-          right={anchor.right}
+          {...(desktop ? { left: anchor.x - TOOLBAR_PAD } : { right: anchor.right })}
           bottom={anchor.bottom}
           maxWidth={anchor.hostWidth}
           onClose={() => setPopover(null)}
@@ -459,11 +620,40 @@ export function Composer({
           onClose={() => setPopover(null)}
         />
       )}
+      {desktop && effort?.onChange && (
+        <ComposerPopover
+          visible={!hidden && popover === 'effort'}
+          right={anchor.right}
+          bottom={anchor.bottom}
+          maxWidth={anchor.hostWidth}
+          onClose={() => setPopover(null)}
+          closeLabel="Close effort"
+        >
+          <View style={styles.effortCard}>
+            <EffortSlider levels={effort.levels} value={effort.level} onChange={effort.onChange} />
+          </View>
+        </ComposerPopover>
+      )}
+      {tray && <ContextMenu anchor={projectMenu} items={projectItems} onClose={() => setProjectMenu(null)} />}
+      {model && (
+        <ModelMenu
+          visible={!hidden && popover === 'model'}
+          right={modelAnchor.right}
+          top={modelAnchor.top}
+          bottom={modelAnchor.bottom}
+          maxWidth={modelAnchor.hostWidth}
+          conversationId={conversationId}
+          modelTitle={model.title}
+          effort={effort?.onChange ? { levels: effort.levels, level: effort.level, defaultLevel: effort.defaultLevel, onChange: effort.onChange } : undefined}
+          onMore={model.onPress}
+          onClose={() => setPopover(null)}
+        />
+      )}
       <Animated.View
         ref={box}
         // The box grows as lines are added; the list above it moves up with it.
         onLayout={typedOpen ? () => measureBox() : undefined}
-        style={[styles.box, { backgroundColor: colors.composer }, boxStyle]}
+        style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle]}
       >
         {(attachments.length > 0 || quotes.length > 0 || importing) && (
           <HorizontalScroll contentContainerStyle={styles.thumbs}>
@@ -519,18 +709,43 @@ export function Composer({
         )}
 
       <Animated.View style={inputStyle}>
+        <View>
+        {backdropMentions && spans && (
+          <MentionBackdrop input={input} spans={spans} textStyle={styles.inputText} color={colors.text} mentionColor={colors.accentText} />
+        )}
         <TextInput
           ref={input}
           // With mentions in it, the text goes in as styled runs so they show in color; otherwise as is.
-          value={spans?.some((s) => s.mention) ? undefined : text}
+          // The web's textarea can't show runs (it ignores children), so there the text always goes in
+          // as is; left without a value, it would keep showing the "@" after a mention is picked.
+          value={coloredMentions ? undefined : text}
           onChangeText={onChangeText}
           onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
           placeholder={placeholder}
           placeholderTextColor={colors.textTertiary}
           multiline
-          style={[styles.input, { color: colors.text }]}
+          // On web (the desktop app) this is a <textarea>, which defaults to two rows: start at one
+          // and let useWebAutoGrow size it to its text, as the native input does by itself.
+          rows={Platform.OS === 'web' ? 1 : undefined}
+          // With a hardware keyboard (the desktop app), Enter sends and Shift+Enter starts a new
+          // line, as in other chat apps. On a phone the return key keeps adding lines.
+          onKeyPress={Platform.OS === 'web' ? (e) => {
+            const key = e.nativeEvent as unknown as KeyboardEvent;
+            if (key.key !== 'Enter' || key.shiftKey || key.ctrlKey || key.altKey || key.metaKey || key.isComposing) return;
+            if (mentionOpen) return;
+            e.preventDefault();
+            send();
+          } : undefined}
+          // The browser's focus ring would box the text in; the composer itself shows it's active.
+          style={[
+            styles.input,
+            { color: colors.text },
+            Platform.OS === 'web' && styles.noOutline,
+            // The copy behind shows the text; the textarea keeps only its caret and selection.
+            backdropMentions && ({ color: 'transparent', caretColor: colors.text } as TextStyle),
+          ]}
         >
-          {spans?.some((s) => s.mention) ? (
+          {coloredMentions && spans ? (
             <Text>
               {spans.map((s, i) =>
                 s.mention ? (
@@ -544,6 +759,7 @@ export function Composer({
             </Text>
           ) : null}
         </TextInput>
+        </View>
       </Animated.View>
 
       {/* Pinned to the bottom row: beside the text when collapsed, below it when expanded. */}
@@ -557,6 +773,7 @@ export function Composer({
           >
             <Feather name="plus" size={24} color={colors.text} />
           </Pressable>
+          {desktop && contextMeter}
           {quota && (
             <Animated.View style={[styles.meterSlot, quotaStyle]} pointerEvents={keyboardVisible ? 'auto' : 'none'}>
               <Pressable
@@ -577,26 +794,53 @@ export function Composer({
         </View>
 
         <View style={styles.trailing}>
-          {context && (
-            <Animated.View style={[styles.meterSlot, meterStyle]} pointerEvents={keyboardVisible ? 'auto' : 'none'}>
-              <Pressable
-                onPress={() => openPopover('context')}
-                // Kept narrow at the sides so it doesn't reach over the buttons beside it.
-                hitSlop={{ top: 8, bottom: 8, left: 10, right: 2 }}
-                style={({ pressed }) => [
-                  styles.meterButton,
-                  { width: meterWidth, paddingRight: meterPadRight },
-                  pressed && { opacity: 0.5 },
-                ]}
-                accessibilityLabel={`Context: ${Math.round(
-                  ((context.system + context.tools + context.messages) / context.budget) * 100
-                )}% used`}
-              >
-                <ContextMeter usage={context} />
-              </Pressable>
-            </Animated.View>
+          {!desktop && contextMeter}
+          {model && (
+            // One button for the model and its effort level ("Opus 5.5 High"), as in ChatGPT.
+            <Pressable
+              ref={modelButton}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                openModelMenu();
+              }}
+              style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                styles.modelPill,
+                // Bare text at rest; the pill appears on hover, press, or while its menu is open.
+                (pressed || hovered || popover === 'model') && { backgroundColor: colors.surfaceHover },
+              ]}
+              accessibilityLabel={`${model.backend ? `${model.title} on ${model.backend}` : model.title}${effort ? `, ${describeEffort(effort.level)[0]} effort` : ''}, choose model`}
+              {...({ title: model.backend ? `${model.title} on ${model.backend}` : model.title } as object)}
+            >
+              {model.brand ? (
+                <BrandIcon brand={model.brand} size={15} />
+              ) : (
+                !!model.backend && <Feather name="server" size={14} color={colors.textSecondary} />
+              )}
+              <Text numberOfLines={1} style={[styles.modelText, { color: colors.text }]}>
+                {model.title}
+              </Text>
+              {effort && (
+                <Text numberOfLines={1} style={[styles.modelEffort, { color: colors.textTertiary }]}>
+                  {describeEffort(effort.level)[0]}
+                </Text>
+              )}
+            </Pressable>
           )}
-          {effort && (
+          {model ? null : effort && desktop ? (
+            // Names the level beside the gauge, and picks it in a card on the box.
+            <Pressable
+              onPress={() => openPopover('effort')}
+              hitSlop={6}
+              style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                styles.effortPill,
+                (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+              ]}
+              accessibilityLabel={`Effort: ${effort.level}`}
+            >
+              <EffortMeter levels={effort.levels} level={effort.level} />
+              <Text style={[styles.effortText, { color: colors.textSecondary }]}>{describeEffort(effort.level)[0]}</Text>
+            </Pressable>
+          ) : effort ? (
             <Pressable
               onPress={effort.onPress}
               hitSlop={6}
@@ -605,7 +849,7 @@ export function Composer({
             >
               <EffortMeter levels={effort.levels} level={effort.level} />
             </Pressable>
-          )}
+          ) : null}
           {streaming && (
             <Pressable
               onPress={onStop}
@@ -653,8 +897,68 @@ export function Composer({
         </View>
       </View>
     </Animated.View>
+    {tray && (
+      // A tab tucked under the box, as in ChatGPT's desktop app.
+      <View style={[styles.tray, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
+        {!conversationId && !remote && (
+          <TrayChip
+            icon="folder"
+            label={chosenProject?.name ?? 'Choose project'}
+            onPress={(e) => setProjectMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY + 12 })}
+          />
+        )}
+        <TrayChip icon="file" label="Files" onPress={mentionFile} />
+        {!remote && <TrayChip icon="grid" label="Plugins" onPress={() => openPopover('browse')} />}
+      </View>
+    )}
     </>
   );
+}
+
+/** A chip in the tray under a desktop composer. */
+function TrayChip({ icon, label, onPress }: { icon: keyof typeof Feather.glyphMap; label: string; onPress: (e: GestureResponderEvent) => void }) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        styles.chip,
+        (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+      ]}
+    >
+      <Feather name={icon} size={15} color={colors.textSecondary} />
+      <Text style={[styles.chipText, { color: colors.textSecondary }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+// A web <textarea> keeps the height it was given, so size it to its text: reset to auto, then
+// take the content height (border-box, so padding included; min/max height still clamp it).
+// Rewrapping when the box widens or narrows (expanding, resizing the window) changes it too.
+function fitToText(node: HTMLTextAreaElement | null) {
+  if (!node?.style) return;
+  node.style.height = 'auto';
+  node.style.height = `${node.scrollHeight}px`;
+}
+
+function useWebAutoGrow(input: RefObject<TextInputInstance | null>, text: string) {
+  useLayoutEffect(() => {
+    if (Platform.OS === 'web') fitToText(input.current as unknown as HTMLTextAreaElement | null);
+  }, [input, text]);
+
+  useEffect(() => {
+    const node = input.current as unknown as HTMLTextAreaElement | null;
+    if (Platform.OS !== 'web' || !node || typeof ResizeObserver === 'undefined') return;
+    let width = node.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (node.clientWidth === width) return;
+      width = node.clientWidth;
+      fitToText(node);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [input]);
 }
 
 const styles = StyleSheet.create({
@@ -696,14 +1000,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   input: {
-    fontSize: 17,
-    lineHeight: 22,
+    ...INPUT_TEXT,
     minHeight: ROW,
     maxHeight: 160,
     paddingHorizontal: 0,
-    paddingVertical: (ROW - 22) / 2,
     textAlignVertical: 'top',
   },
+  // What lays the text out, shared with the copy that colors mentions on the web.
+  inputText: INPUT_TEXT,
   toolbar: {
     position: 'absolute',
     left: 0,
@@ -722,5 +1026,27 @@ const styles = StyleSheet.create({
   meterButton: { height: BUTTON, alignItems: 'center', justifyContent: 'center' },
   circle: { width: BUTTON, height: BUTTON, borderRadius: BUTTON / 2, alignItems: 'center', justifyContent: 'center' },
   continueIcon: { marginLeft: 2 },
+  // Chromium ignores the width of its "auto" focus ring, so the style has to go (see also init.web).
+  noOutline: { outlineWidth: 0, outlineStyle: 'none' as 'solid' },
+  modelPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, maxWidth: 240, borderRadius: BUTTON / 2, paddingHorizontal: 14, marginRight: 4 },
+  modelText: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
+  // Never shrinks: a long model name gives way (ellipsis) before the level does.
+  modelEffort: { fontSize: 14, fontWeight: '500', flexShrink: 0 },
+  effortPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, borderRadius: BUTTON / 2, paddingLeft: 6, paddingRight: 12 },
+  effortText: { fontSize: 14, fontWeight: '500' },
+  effortCard: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
+  tray: {
+    flexDirection: 'row',
+    gap: 4,
+    marginHorizontal: EXPANDED.margin + 16,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderBottomLeftRadius: 18,
+    borderBottomRightRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: 0,
+  },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, borderRadius: 16, paddingHorizontal: 12 },
+  chipText: { fontSize: 14, fontWeight: '500' },
   stop: { width: 12, height: 12, borderRadius: 2 },
 });

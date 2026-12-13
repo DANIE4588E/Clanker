@@ -1,4 +1,5 @@
 import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
+import { decorativeSvg } from './decorativeSvg';
 import { BRAND_PATHS, BRAND_VIEWBOX } from '@/lib/brandPaths';
 import type { BrandId } from '@/lib/modelNames';
 import { useTheme } from '@/lib/theme';
@@ -104,7 +105,9 @@ export function BrandIcon({ brand, size }: { brand: BrandId; size: number }) {
   }
 
   return (
-    <Svg width={size} height={size} viewBox={box} accessibilityElementsHidden importantForAccessibility="no">
+    // flexShrink 0: on web a DOM <svg> in a flex row shrinks by default, so a long model name
+    // beside it (the composer's capped-width pill) squeezed the mark below its size.
+    <Svg width={size} height={size} viewBox={box} style={{ flexShrink: 0 }} {...decorativeSvg}>
       {body}
     </Svg>
   );

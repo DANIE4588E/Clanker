@@ -1,6 +1,6 @@
 import { router, useFocusEffect } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, AppState, StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -14,6 +14,7 @@ import { FindBar } from '@/components/FindBar';
 import { composerGrowth } from '@/components/Composer';
 import { COMPOSER_FADE, ComposerDock } from '@/components/ComposerDock';
 import { EdgeFade } from '@/components/EdgeFade';
+import { DesktopHome } from '@/components/desktop/DesktopHome';
 import { EmptyState } from '@/components/EmptyState';
 import { MessageList } from '@/components/MessageList';
 import { ModelPicker } from '@/components/ModelPicker';
@@ -28,6 +29,7 @@ import { messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
+import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
 import { useBackends } from '@/store/backends';
 import { refreshRemoteBackend, resumeRemoteChat } from '@/lib/remote/chat';
 import { addAskListener } from '../../modules/clanker-selection';
@@ -54,6 +56,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
 
   const currentId = useUI((s) => s.currentId);
   const open = useUI((s) => s.open);
+  const wide = useWideLayout();
   useFocusEffect(useCallback(() => {
     if (!currentId || sidebarOpen || useUI.getState().currentId !== currentId) return;
     useUI.setState({ visibleChatId: currentId });
@@ -76,6 +79,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       if (!c) return undefined;
       const last = c.messages[c.messages.length - 1];
       return {
+        title: c.title,
         memory: c.memory,
         backendId: c.backendId ?? 'local',
         model: c.model,
@@ -139,6 +143,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   // frame re-rendered the whole screen per frame and tanked the animation.
   const [headerHeight, setHeaderHeight] = useState(insets.top + 60 + HEADER_FADE);
   const [composerBase, setComposerBase] = useState(0);
+  // The chat column's height, for placing a desktop new chat's composer partway down it.
+  const [columnHeight, setColumnHeight] = useState(0);
   const composerProgress = useSharedValue(0);
   const composerSlide = useSharedValue(0);
   const topInset = headerHeight - HEADER_FADE;
@@ -342,6 +348,12 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const title = friendly && rawTitle !== 'Clanker' && rawTitle !== backendName ? friendlyModelName(rawTitle) || rawTitle : rawTitle;
   const titleBrand = friendly ? (remote ? (backendKind ? brandOfBackendKind(backendKind) : undefined) : active ? brandOfModel(active.model) : undefined) : undefined;
 
+  // A new chat in a desktop window: heading, composer and suggestions gathered partway down the
+  // column (DesktopHome), rather than the phone's composer at the bottom.
+  const hasMessages = !!(currentId && conversation && !conversation.empty);
+  const hero = wide && !hasMessages && (remote ? !!remoteModel : hasEndpoint) && columnHeight > 0;
+  const heroTop = Math.max(topInset + 140, Math.round(columnHeight * 0.4));
+
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* With KeyboardProvider mounted the Android window no longer resizes for the keyboard,
@@ -349,8 +361,13 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       <KeyboardAvoidingView style={styles.container} behavior="padding">
         {/* An unpadded box, so the composer's absolute position isn't thrown off by the
             avoiding view's keyboard padding. */}
-        <View style={styles.container}>
-          {currentId && conversation && !conversation.empty ? (
+        {/* On a desktop the list spans the window, so its scrollbar sits at the far right, and
+            centres its messages itself; the rest keeps to the reading column. */}
+        <View
+          style={styles.container}
+          onLayout={wide ? (e) => setColumnHeight(e.nativeEvent.layout.height) : undefined}
+        >
+          {hasMessages && currentId ? (
             <MessageList
               conversationId={currentId}
               onRegenerate={remote ? undefined : onRegenerate}
@@ -361,9 +378,21 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
               bottomInset={bottomInset}
               find={finding ? find : null}
               onPullNewChat={streaming || finding ? undefined : pullNewChat}
+              contentMaxWidth={wide ? CHAT_COLUMN_MAX : undefined}
             />
+          ) : hero ? (
+            <View style={[styles.container, styles.column]}>
+            <DesktopHome
+              top={heroTop}
+              dockHeight={composerBase ? composerBase + composerGrowth(1) : 0}
+              project={projectName}
+              remote={remote ? backendName : undefined}
+              memoryOff={memoryOff}
+              onSuggestion={setDraft}
+            />
+            </View>
           ) : (
-            <Animated.View style={[styles.container, { paddingTop: topInset }, emptyInsetStyle]}>
+            <Animated.View style={[styles.container, { paddingTop: topInset }, emptyInsetStyle, wide && styles.column]}>
               <EmptyState
                 hasEndpoint={remote ? !!remoteModel : hasEndpoint}
                 remote={remote ? backendName : undefined}
@@ -378,6 +407,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
               />
             </Animated.View>
           )}
+          <ColumnOverlay wide={wide}>
           <ComposerDock
             conversationId={currentId}
             draft={draft}
@@ -399,7 +429,11 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             // Text dialogs and Find take over before their input gets the keyboard.
             hidden={finding || promptOpen}
             focusKey={composerFocus}
+            heroTop={hero ? heroTop : undefined}
+            // On a desktop the model is picked in the composer, as in ChatGPT's desktop app.
+            model={wide ? { title, brand: titleBrand, backend: remote ? backendName : undefined, onPress: () => setPickerOpen(true) } : undefined}
           />
+          </ColumnOverlay>
         </View>
       </KeyboardAvoidingView>
 
@@ -429,6 +463,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
                 : undefined
             }
             memoryOff={memoryOff}
+            desktop={wide}
+            chatTitle={hasMessages ? conversation?.title : undefined}
             onToggleMemory={
               !currentId && memorySetting && !remote ? () => useUI.getState().setNewChatMemoryOff(!newChatMemoryOff) : undefined
             }
@@ -443,7 +479,20 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   );
 }
 
+/** On a desktop, the reading column laid over the window: the composer keeps to it. */
+function ColumnOverlay({ wide, children }: { wide: boolean; children: ReactNode }) {
+  if (!wide) return children;
+  return (
+    <View pointerEvents="box-none" style={styles.columnOverlay}>
+      {children}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  column: { width: '100%', maxWidth: CHAT_COLUMN_MAX, alignSelf: 'center' },
+  // Absolute and centred by auto margins, as the browser does for a box pinned to both sides.
+  columnOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, maxWidth: CHAT_COLUMN_MAX, marginHorizontal: 'auto' },
   headerArea: { position: 'absolute', top: 0, left: 0, right: 0, paddingBottom: HEADER_FADE },
 });

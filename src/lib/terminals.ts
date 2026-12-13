@@ -1,0 +1,66 @@
+import { localFetch, localJson } from '@/platform/desktop';
+
+/**
+ * The desktop host's interactive terminals (desktop/host/src/terminal.rs): a shell in a
+ * pseudo-console that outlives the view showing it, so a view can come back to it with its history.
+ */
+
+export type ShellInfo = { id: string; name: string; available: boolean };
+export type TerminalSession = { id: string; shell: string; cwd: string; exited?: boolean };
+
+let shells: Promise<ShellInfo[]> | null = null;
+
+/** The shells this computer has, in menu order (fetched once). */
+export function terminalShells() {
+  shells ??= localJson<{ shells: ShellInfo[] }>('/local/term/shells', undefined, 'GET')
+    .then((r) => r.shells)
+    .catch((e) => {
+      shells = null;
+      throw e;
+    });
+  return shells;
+}
+
+export const shellName = (id: string | undefined) =>
+  ({ powershell: 'PowerShell', cmd: 'Command Prompt', bash: 'Bash', zsh: 'zsh', sh: 'sh' })[id ?? ''] ?? 'Terminal';
+
+export async function openTerminal(shell: string, cwd: string, cols: number, rows: number) {
+  return localJson<TerminalSession>('/local/term/open', { shell, cwd, cols, rows });
+}
+
+export async function terminalSessions() {
+  return (await localJson<{ terminals: TerminalSession[] }>('/local/term/list', undefined, 'GET')).terminals;
+}
+
+/** The terminal's output from the start, then as it comes, until it exits or `signal` aborts. */
+export async function streamTerminal(id: string, onData: (bytes: Uint8Array) => void, signal: AbortSignal) {
+  const res = await localFetch(`/local/term/${id}/stream`, { signal });
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('The terminal sent nothing back.');
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    if (value?.length) onData(value);
+  }
+}
+
+/** Sends keystrokes, one request after another so they arrive in order. */
+export function terminalInput(id: string) {
+  let chain = Promise.resolve();
+  return (data: string) => {
+    chain = chain
+      .then(() => localFetch(`/local/term/${id}/input`, { method: 'POST', body: new TextEncoder().encode(data) }))
+      .then(
+        () => {},
+        () => {}
+      );
+  };
+}
+
+export function resizeTerminal(id: string, cols: number, rows: number) {
+  return localJson(`/local/term/${id}/resize`, { cols, rows }).catch(() => {});
+}
+
+export function closeTerminal(id: string) {
+  return localJson(`/local/term/${id}/close`, {}).catch(() => {});
+}

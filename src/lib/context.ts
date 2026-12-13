@@ -16,6 +16,8 @@ export type Unit = {
   message: Message;
   text: string;
   calls: ToolPart[];
+  /** On a step: the model's reasoning before its calls, sent back with them where the API takes it. */
+  reasoning?: { field: string; text: string };
   tokens: number;
 };
 
@@ -76,8 +78,8 @@ function callTokens(c: ToolPart) {
   return n;
 }
 
-function stepTokens(text: string, calls: ToolPart[]) {
-  let n = tokensOf(text);
+function stepTokens(text: string, calls: ToolPart[], reasoning: string) {
+  let n = tokensOf(text) + tokensOf(reasoning);
   for (const c of calls) n += callTokens(c);
   return n;
 }
@@ -92,19 +94,31 @@ export function unitsOf(messages: Message[]): Unit[] {
     }
     let text = '';
     let calls: ToolPart[] = [];
+    let thoughts: string[] = [];
     let texts = 0;
     const end = () => {
       if (calls.length) {
         const key = `${m.id}:${calls[0].step ?? calls[0].id}`;
-        units.push({ key, ref: ++ref, kind: 'step', message: m, text, calls, tokens: stepTokens(text, calls) });
+        // Only reasoning that came in a message field goes back, and in that field.
+        const field = calls[0].reasoningField;
+        const reasoning = field ? thoughts.join('\n') : '';
+        units.push({
+          key, ref: ++ref, kind: 'step', message: m, text, calls,
+          ...(field && reasoning ? { reasoning: { field, text: reasoning } } : {}),
+          tokens: stepTokens(text, calls, reasoning),
+        });
       } else if (text) {
         units.push({ key: `${m.id}:t${texts++}`, ref: null, kind: 'text', message: m, text, calls: [], tokens: tokensOf(text) });
       }
       text = '';
       calls = [];
+      thoughts = [];
     };
     for (const part of m.content) {
-      if (part.type === 'text') {
+      if (part.type === 'thought') {
+        if (calls.length) end();
+        if (part.text.trim()) thoughts.push(part.text);
+      } else if (part.type === 'text') {
         if (calls.length) end();
         text += part.text;
       } else if (part.type === 'tool') {
@@ -261,6 +275,7 @@ async function stepToWire(unit: Unit, opts: WireOptions): Promise<WireMessage[]>
       images: [],
       toolCalls: calls.map((c) => ({ id: c.id, name: c.name, input: c.input, signature: c.signature })),
       thinking: calls[0].thinking,
+      reasoning: unit.reasoning,
     },
     { role: 'tool', text: '', images: [], results },
   ];

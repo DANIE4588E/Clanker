@@ -28,6 +28,17 @@ export function readAttachmentBase64(file: string) {
   return new File(dir, file).base64();
 }
 
+export function attachmentExists(file: string) {
+  return new File(dir, file).exists;
+}
+
+/** Stores an attachment that came from another device (chat sync), under the name it has there. */
+export function writeAttachmentBase64(file: string, base64: string) {
+  if (!/^[\w.-]+$/.test(file)) throw new Error(`Bad attachment name: ${file}`);
+  ensureDir();
+  new File(dir, file).writeSync(base64, { encoding: 'base64' });
+}
+
 export function deleteAttachment(file: string) {
   const f = new File(dir, file);
   if (f.exists) f.delete();

@@ -1,7 +1,7 @@
 import type Feather from '@expo/vector-icons/Feather';
 import type { ComponentProps } from 'react';
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { messageCount, messageText, useChatList, useChats, type Conversation } from '@/store/chats';
 import { useProjects, type Project } from '@/store/projects';
 import { resolveTaskModel, useSettings } from '@/store/settings';
@@ -10,6 +10,8 @@ import { useUI } from '@/store/ui';
 import { useBackends } from '@/store/backends';
 import { getAdapter, type Endpoint } from './providers';
 import { apiKeys } from './storage';
+
+const SUGGESTION_COUNT = Platform.OS === 'web' ? 2 : 4;
 
 const SUGGESTION_ICONS = [
   'message-circle', 'book-open', 'edit-3', 'mail', 'map', 'map-pin', 'compass', 'globe',
@@ -86,7 +88,7 @@ export async function generateSuggestions(
       role: 'user',
       images: [],
       text:
-        'Generate 4 varied, concrete conversation starters for a new chat. Choose fresh ideas each time. ' +
+        `Generate ${SUGGESTION_COUNT} varied, concrete conversation starters for a new chat. Choose fresh ideas each time. ` +
         (project ? `Make them relevant to a project named ${JSON.stringify(project)}. ` : '') +
         'Each has a summary: a short 2-5 word label (at most 48 characters), and a prompt: ' +
         'the full ready-to-send user request in 1-3 sentences (at most 1500 characters). ' +
@@ -118,7 +120,7 @@ export async function generateSuggestions(
     prompts.add(prompt.toLowerCase());
     const icon = SUGGESTION_ICONS.find((name) => name === item.icon) ?? 'message-circle';
     suggestions.push({ summary, prompt, icon });
-    if (suggestions.length === 4) break;
+    if (suggestions.length === SUGGESTION_COUNT) break;
   }
   if (!suggestions.length) throw new Error('No usable suggestions returned.');
   return suggestions;
@@ -186,7 +188,7 @@ export function useSuggestions(project?: string, memoryOff?: boolean) {
   }, [enabled, endpoint, model, project, scope, currentId, projectId, historyEnabled, lastAttemptAt, refreshMode]);
 
   return {
-    suggestions: enabled && cacheVisible ? cached.suggestions : [],
+    suggestions: enabled && cacheVisible ? cached.suggestions.slice(0, SUGGESTION_COUNT) : [],
     loading: enabled && running === scope,
     error: enabled && failed === scope,
   };

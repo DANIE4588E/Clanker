@@ -3,6 +3,8 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useEffect, useRef, useState } from 'react';
 import { Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { DesktopCard } from '@/components/desktop/DesktopDialog';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 
 type Props = {
@@ -17,6 +19,7 @@ type Props = {
 export function QrScanner({ visible, onClose, onScan, hint }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const wide = useWideLayout();
   const [permission, requestPermission] = useCameraPermissions();
   const [rejected, setRejected] = useState(false);
   // Each opening starts without the last one's complaint.
@@ -41,51 +44,54 @@ export function QrScanner({ visible, onClose, onScan, hint }: Props) {
   }, [visible, permission, requestPermission]);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-      <View style={[styles.fill, { backgroundColor: '#000' }]}>
-        {/* Only one camera preview can run at a time, so it exists only while the scanner shows. */}
-        {visible && permission?.granted && (
-          <CameraView
-            style={StyleSheet.absoluteFill}
-            facing="back"
-            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-            onBarcodeScanned={({ data }) => {
-              if (data === last.current) return;
-              last.current = data;
-              if (onScan(data)) onClose();
-              else setRejected(true);
-            }}
-          />
-        )}
+    <Modal visible={visible} transparent={wide} animationType={wide ? 'fade' : 'slide'} onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+      {/* On a desktop, a card over the dimmed window rather than the whole of it. */}
+      <DesktopCard onClose={onClose} closeLabel="Close scanner" width={520} height={640}>
+        <View style={[styles.fill, { backgroundColor: '#000' }]}>
+          {/* Only one camera preview can run at a time, so it exists only while the scanner shows. */}
+          {visible && permission?.granted && (
+            <CameraView
+              style={StyleSheet.absoluteFill}
+              facing="back"
+              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+              onBarcodeScanned={({ data }) => {
+                if (data === last.current) return;
+                last.current = data;
+                if (onScan(data)) onClose();
+                else setRejected(true);
+              }}
+            />
+          )}
 
-        <View style={[styles.top, { paddingTop: insets.top + 8 }]}>
-          <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Close scanner" style={styles.close}>
-            <Feather name="x" size={22} color="#fff" />
-          </Pressable>
+          <View style={[styles.top, { paddingTop: insets.top + 8 }]}>
+            <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Close scanner" style={styles.close}>
+              <Feather name="x" size={22} color="#fff" />
+            </Pressable>
+          </View>
+
+          {permission?.granted ? (
+            <View style={styles.frame} pointerEvents="none" />
+          ) : (
+            permission && (
+              <View style={styles.permission}>
+                <Text style={styles.text}>Clanker needs the camera to scan the pairing code.</Text>
+                <Pressable
+                  onPress={() => (permission.canAskAgain ? void requestPermission() : void Linking.openSettings())}
+                  style={({ pressed }) => [styles.button, { backgroundColor: colors.sendBg }, pressed && { opacity: 0.7 }]}
+                >
+                  <Text style={{ color: colors.sendFg, fontSize: 16, fontWeight: '600' }}>
+                    {permission.canAskAgain ? 'Allow camera' : 'Open settings'}
+                  </Text>
+                </Pressable>
+              </View>
+            )
+          )}
+
+          <View style={[styles.bottom, { paddingBottom: insets.bottom + 24 }]} accessibilityLiveRegion="polite">
+            <Text style={styles.text}>{rejected ? 'That isn’t a Clanker pairing code. Scan the one on the host’s pairing page.' : hint}</Text>
+          </View>
         </View>
-
-        {permission?.granted ? (
-          <View style={styles.frame} pointerEvents="none" />
-        ) : (
-          permission && (
-            <View style={styles.permission}>
-              <Text style={styles.text}>Clanker needs the camera to scan the pairing code.</Text>
-              <Pressable
-                onPress={() => (permission.canAskAgain ? void requestPermission() : void Linking.openSettings())}
-                style={({ pressed }) => [styles.button, { backgroundColor: colors.sendBg }, pressed && { opacity: 0.7 }]}
-              >
-                <Text style={{ color: colors.sendFg, fontSize: 16, fontWeight: '600' }}>
-                  {permission.canAskAgain ? 'Allow camera' : 'Open settings'}
-                </Text>
-              </Pressable>
-            </View>
-          )
-        )}
-
-        <View style={[styles.bottom, { paddingBottom: insets.bottom + 24 }]} accessibilityLiveRegion="polite">
-          <Text style={styles.text}>{rejected ? 'That isn’t a Clanker pairing code. Scan the one on the host’s pairing page.' : hint}</Text>
-        </View>
-      </View>
+      </DesktopCard>
     </Modal>
   );
 }

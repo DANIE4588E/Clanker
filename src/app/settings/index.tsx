@@ -7,6 +7,8 @@ import { useTheme } from '@/lib/theme';
 import { countToolsOn } from '@/lib/tools/summary';
 import { updatesSupported } from '@/lib/updates';
 import { useBackends } from '@/store/backends';
+import { useDevices } from '@/store/devices';
+import { isDesktop } from '@/platform/desktop';
 import { useSettings, type ThemePreference } from '@/store/settings';
 import { useUpdates, type UpdatePhase } from '@/store/updates';
 
@@ -54,6 +56,7 @@ export default function SettingsScreen() {
   const web = useSettings((s) => s.web);
   const disabledTools = useSettings((s) => s.disabledTools);
   const updateStatus = useUpdates((s) => s.status);
+  const devices = useDevices((s) => s.devices.length);
 
   return (
     <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
@@ -75,6 +78,18 @@ export default function SettingsScreen() {
           title="Agent"
           detail={agentDetail(tools, web, disabledTools)}
           onPress={() => router.push('/settings/agent')}
+        />
+        <Row
+          icon="monitor"
+          title="Devices"
+          detail={
+            devices
+              ? `${plural(devices, 'paired computer')}${isDesktop() ? ' · sharing settings' : ''}`
+              : isDesktop()
+                ? 'Share this computer, pair other devices'
+                : 'Let the agent use your computers'
+          }
+          onPress={() => router.push('/settings/devices')}
         />
         <Row
           icon="eye"

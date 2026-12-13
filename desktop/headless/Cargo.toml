@@ -1,0 +1,16 @@
+[package]
+name = "clanker-host-headless"
+description = "Runs Clanker's device host without the desktop app, e.g. on a server or for development."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "clanker-host"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clanker-host = { path = "../host" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }

@@ -308,7 +308,8 @@ export function allMessages(c: Pick<Conversation, 'messages' | 'forks'>): Messag
   return [...c.messages, ...Object.values(c.forks ?? {}).flatMap((f) => f.versions.flat())];
 }
 
-function imagesOf(messages: Pick<Message, 'content'>[]) {
+/** The attachment files messages use: images, files, and images tools returned. */
+export function imagesOf(messages: Pick<Message, 'content'>[]) {
   return messages.flatMap((m) =>
     m.content.flatMap((p) =>
       p.type === 'tool'

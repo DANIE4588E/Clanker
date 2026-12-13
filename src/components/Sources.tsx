@@ -7,6 +7,7 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from '
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { faviconUrl, siteName, type Site, type SourceEntry } from '@/lib/sources';
+import { useSheetInset } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 
 // Chips shown before "N more"; a lone extra chip is shown rather than hidden behind "1 more".
@@ -160,6 +161,7 @@ function SourceRow({ source }: { source: SourceEntry }) {
 function SourcesSheet({ sources, visible, onClose }: { sources: SourceEntry[]; visible: boolean; onClose: () => void }) {
   const { colors, scheme } = useTheme();
   const insets = useSafeAreaInsets();
+  const side = useSheetInset();
   const { height } = useWindowDimensions();
   // Stay mounted through the exit animation.
   const [mounted, setMounted] = useState(visible);
@@ -206,7 +208,7 @@ function SourcesSheet({ sources, visible, onClose }: { sources: SourceEntry[]; v
         </Animated.View>
         <Animated.View
           pointerEvents={visible ? 'auto' : 'none'}
-          style={[styles.sheet, { backgroundColor: background, maxHeight: height * 0.88, paddingBottom: insets.bottom }, sheetStyle]}
+          style={[styles.sheet, { left: side, right: side, backgroundColor: background, maxHeight: height * 0.88, paddingBottom: insets.bottom }, sheetStyle]}
         >
           <GestureDetector gesture={pan}>
             <View>

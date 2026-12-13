@@ -12,12 +12,15 @@ const using = new Set<string>();
 const KEEP_ALIVE_TASK = 'ClankerPhoneKeepAlive';
 let releases: (() => void)[] = [];
 
-AppRegistry.registerHeadlessTask(KEEP_ALIVE_TASK, () => () =>
-  new Promise<void>((resolve) => {
-    if (using.size) releases.push(resolve);
-    else resolve();
-  })
-);
+// Headless tasks exist only on Android (the desktop app's web build has none).
+if (Platform.OS === 'android') {
+  AppRegistry.registerHeadlessTask(KEEP_ALIVE_TASK, () => () =>
+    new Promise<void>((resolve) => {
+      if (using.size) releases.push(resolve);
+      else resolve();
+    })
+  );
+}
 
 /** Whether this build can control the phone at all (Android, with the native module). */
 export const phoneSupported = () => Platform.OS === 'android' && !!ClankerPhone;
