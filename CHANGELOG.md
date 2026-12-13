@@ -1,3 +1,25 @@
+# Clanker 1.3.0-beta.13
+
+## Clanker on Windows
+- **There's a desktop app now.** The same Clanker on your PC: the same chats, models and settings in a real window, with an icon rail for Chats, Library, Plugins & skills, Usage and Settings. New chats open with the composer mid-window and a couple of starter prompts; chats sit in a sidebar under Projects, Pinned and Recents; replies stay in a comfortable reading column. Closing the window keeps Clanker in the tray so paired devices can still reach the computer. It needs the WebView2 runtime, which Windows 11 already has. Local (on-device) models and push notifications aren't on desktop yet.
+- **A workbench beside the chat** (**Ctrl+Alt+B**): **Files** for the folder of what's on screen, with text editing, conflict notices and live HTML preview; **Browser** — any site, signed in as you, so links and pages from the chat open right there; **Terminal** — real PowerShell, cmd or bash tabs that start in the chat's folder and keep running while you hide them (**Ctrl+\`** for a new one).
+- **Projects are real folders.** Starting a project picks a folder; the chats' files move into it, shell commands start in it, and Files shows it. Deleting a project never deletes your folder.
+- **It behaves like a desktop app**: dialogs open as centred cards instead of full-screen sheets, the composer's model pill opens models and reasoning effort in one card, the @-menu works with the arrow keys, and the mouse wheel scrolls the chat the right way (and tables and code sideways) again.
+
+## Paired computers
+- **Settings → Devices** pairs your phone and computers. A computer opts in ("Let paired devices use this computer"), shares the folders you pick, and hands out a one-use QR code or link that's valid for 30 minutes. Each paired device gets a permission: **Read only**, **Ask first** or **Full access**.
+- **The agent works across your computers.** Paths written `pc:C:/notes.txt` work in the file tools, shell commands can run on a paired machine, and a new **transfer_file** tool copies between any two places. Read-only devices refuse writes; "Ask first" asks you before each change, with an option to allow the rest of the chat.
+- **Sync chats** (opt-in per device): chats, attachments and projects move between paired devices peer-to-peer — no cloud. A conflict keeps both copies; a deletion propagates unless you edited that chat meanwhile.
+- **Run replies on another computer**: a chat menu's **Run on…** hands the reply to a paired computer, which writes it with its own models, keys, files and tools while this device shows it arriving live. Works from the phone.
+
+## Better replies
+- **Working notes.** Step-by-step chatter ("let me check the config first…") is wrapped in notes that fold away with the tool steps and show dimmed only when you expand them — the reply itself is just the answer. Notification previews skip the notes.
+- **The model can test its own pages** with the new **check_page** tool (on the phone, with the Script runtime on): it runs its HTML page or game in a hidden phone-sized web view, taps and types in it, and reads back errors, console output and screenshots — so interactive things arrive working.
+- **@ now covers plugins and skills**, which used to live under **/**. **/** is for commands only, and picking a command always puts it at the start of the message. Messages that still use the old `/skillname` or `/pluginname` form no longer resolve — mention them with `@name` instead.
+- Multi-step replies keep their thinking between tool calls on OpenAI-compatible and Ollama endpoints, so each step no longer starts its reasoning from scratch.
+
+---
+
 # Clanker 1.3.0-beta.12
 
 - **Interactive widgets in replies.** A model can now build a small live page right in the chat: a mock-exam answer sheet whose **Submit for marking** button sends your answers back for marking, a revision checklist that remembers what you ticked, a concept you can manipulate — a threshold slider, a confusion matrix, a draggable diagram. Widgets match the app's colours and theme, typeset maths, and keep their state across restarts. They're sandboxed: they load scripts only from well-known CDNs, and can send a message or copy text only right after you tap something in them.
