@@ -1,7 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert, AppState, StyleSheet, View } from 'react-native';
+import { Alert, AppState, Platform, StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -369,6 +369,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         >
           {hasMessages && currentId ? (
             <MessageList
+              key={Platform.OS === 'web' ? currentId : undefined}
               conversationId={currentId}
               onRegenerate={remote ? undefined : onRegenerate}
               onEdit={remote ? undefined : onEdit}

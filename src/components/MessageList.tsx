@@ -47,7 +47,6 @@ import { FindContext, type FindTarget } from './FindHighlight';
 import { MessageBubble } from './MessageBubble';
 import { ChatListGestures } from './chatGestures';
 import { ChatScrollContext, useJsScrollRelay, type ChatScrollHandle } from './NestedScroll';
-import { attachInvertedWheel } from './invertedWheel';
 import { PULL_MAX, PULL_RESISTANCE, PULL_THRESHOLD, PullNewChat } from './PullNewChat';
 
 const NO_MESSAGES: Message[] = [];
@@ -74,6 +73,8 @@ const GLIDE_MARGIN = 200;
 // Screens of messages kept rendered (half each way); each one rendered is laid out again as a reply
 // grows above it. The default of 21 kept far more than scrolling needs.
 const WINDOW_SIZE = 9;
+const INITIAL_BATCH = 10;
+const WEB_ORIGIN = { x: 0, y: 0 };
 // The desktop app (web): no glides, no snap-backs, and the browser's own scroll anchoring.
 const IS_WEB = Platform.OS === 'web';
 
@@ -164,11 +165,14 @@ export const MessageList = memo(function MessageList({
   const [scrollState, setScrollState] = useState({ id: conversationId, pinned: true, showJump: false });
   const pinnedToBottom = scrollState.id === conversationId ? scrollState.pinned : true;
   const showJump = scrollState.id === conversationId ? scrollState.showJump : false;
-  // Inverted list: index 0 is the newest message and offset 0 is the bottom.
-  const data = useMemo(() => [...messages].reverse(), [messages]);
-  const lastAssistantId = data.find((m) => m.role === 'assistant')?.id;
+  // WebView2 scrolls across iframe boundaries natively. Keep its list upright so
+  // the same wheel direction works over messages, embedded cards and the scrollbar.
+  const data = useMemo(() => IS_WEB ? messages : [...messages].reverse(), [messages]);
+  const [startIndex] = useState(() => IS_WEB ? Math.max(0, messages.length - INITIAL_BATCH) : undefined);
+  const lastAssistantId = messages.findLast((m) => m.role === 'assistant')?.id;
 
-  const isStreaming = data[0]?.role === 'assistant' && data[0]?.status === 'streaming';
+  const latest = messages.at(-1);
+  const isStreaming = latest?.role === 'assistant' && latest.status === 'streaming';
   const reduceMotion = useReducedMotion();
   const pinnedSV = useSharedValue(true);
   // At the newest end of the list (offset 0, inverted), where pulling further up starts a new chat.
@@ -293,7 +297,7 @@ export const MessageList = memo(function MessageList({
           outerOffsetY.set(contentOffset.y);
         }
       }
-      const y = contentOffset.y;
+      const y = IS_WEB ? Math.max(0, contentSize.height - layoutMeasurement.height - contentOffset.y) : contentOffset.y;
       atEndSV.set(y <= 1);
       const prevY = lastOffsetRef.current;
       lastOffsetRef.current = y;
@@ -371,19 +375,20 @@ export const MessageList = memo(function MessageList({
     [outerContentH],
   );
 
-  // Chromium keeps a node on screen still as content above it changes size. Inverted, the reply
-  // streaming in sits above everything in the page, so at the bottom that pulled the view up off the
-  // reply at every token. Scrolled up, the same anchoring keeps what's being read from drifting.
+  // Follow changes to the reply, composer or window only while reading the latest
+  // message. Above it, leave the browser's normal scroll anchoring alone.
   useEffect(() => {
     if (!IS_WEB) return;
-    const node = (listRef.current?.getScrollableNode() ?? null) as HTMLElement | null;
-    if (node?.style) node.style.overflowAnchor = pinnedToBottom ? 'none' : 'auto';
-  }, [pinnedToBottom]);
-  // The wheel, with tables and code scrolling sideways and the list the right way up (invertedWheel.ts).
-  useEffect(() => {
-    if (!IS_WEB) return;
-    const node = (listRef.current?.getScrollableNode() ?? null) as HTMLElement | null;
-    return node?.addEventListener ? attachInvertedWheel(node) : undefined;
+    const node = listRef.current?.getScrollableNode() as HTMLElement | undefined;
+    if (!node) return;
+    const follow = () => {
+      if (pinnedRef.current) node.scrollTop = node.scrollHeight;
+    };
+    const observer = new ResizeObserver(follow);
+    observer.observe(node);
+    if (node.firstElementChild) observer.observe(node.firstElementChild);
+    follow();
+    return () => observer.disconnect();
   }, []);
   // Centred messages would sit half a scrollbar left of the composer: keep its room on both sides.
   useEffect(() => {
@@ -409,7 +414,10 @@ export const MessageList = memo(function MessageList({
       outerFlingToken.set(outerFlingToken.get() + 1);
       outerDriving.set(false);
     }
-    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    if (IS_WEB) {
+      const node = listRef.current?.getScrollableNode() as HTMLElement | undefined;
+      if (node) listRef.current?.scrollToOffset({ offset: node.scrollHeight, animated: true });
+    } else listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, [conversationId, outerDriving, outerFlingToken, pinnedSV]);
 
   // Find in chat: the found message's top is brought to just under the header. Inverted, the
@@ -417,7 +425,7 @@ export const MessageList = memo(function MessageList({
   const focusRetries = useRef(0);
   const scrollToFocus = useCallback(
     (index: number, animated: boolean) => {
-      listRef.current?.scrollToIndex({ index, viewPosition: 1, viewOffset: -(topInset + 8), animated });
+      listRef.current?.scrollToIndex({ index, viewPosition: IS_WEB ? 0 : 1, viewOffset: (IS_WEB ? 1 : -1) * (topInset + 8), animated });
     },
     [topInset],
   );
@@ -517,11 +525,12 @@ export const MessageList = memo(function MessageList({
 
   const spacerStyle = useAnimatedStyle(() => ({ height: bottomInset.value }));
   const jumpStyle = useAnimatedStyle(() => ({ transform: [{ translateY: -bottomInset.value }] }));
-  const listHeader = useMemo(() => <Animated.View style={spacerStyle} />, [spacerStyle]);
+  const composerSpacer = useMemo(() => <Animated.View style={spacerStyle} />, [spacerStyle]);
   const contentContainerStyle = useMemo(
     () => ({
-      paddingTop: LIST_PADDING_TOP,
-      paddingBottom: 12 + topInset,
+      paddingTop: IS_WEB ? 12 + topInset : LIST_PADDING_TOP,
+      paddingBottom: IS_WEB ? LIST_PADDING_TOP : 12 + topInset,
+      ...(IS_WEB ? { flexGrow: 1, justifyContent: 'flex-end' as const } : null),
       ...(contentMaxWidth ? { width: '100%' as const, maxWidth: contentMaxWidth, alignSelf: 'center' as const } : null),
     }),
     [topInset, contentMaxWidth],
@@ -554,22 +563,26 @@ export const MessageList = memo(function MessageList({
           <GestureDetector gesture={listGesture}>
           <FlatList
             ref={listRef}
-            inverted
+            inverted={!IS_WEB}
+            // Mount the newest batch first. A contentOffset keeps RN Web from
+            // jumping to the first row of that batch after we align the bottom.
+            initialNumToRender={INITIAL_BATCH}
+            initialScrollIndex={startIndex}
+            contentOffset={IS_WEB ? WEB_ORIGIN : undefined}
             data={data}
             keyExtractor={(m) => m.id}
             renderItem={renderItem}
             CellRendererComponent={SmoothCell}
-            // Inverted flips the content, so its top padding and header show at the bottom and vice
-            // versa. The header is the composer's room, sized without re-rendering the list.
-            ListHeaderComponent={listHeader}
-            ListFooterComponent={LIST_FOOTER}
+            // The composer sits at the visual bottom, which is the header on native.
+            ListHeaderComponent={IS_WEB ? LIST_FOOTER : composerSpacer}
+            ListFooterComponent={IS_WEB ? composerSpacer : LIST_FOOTER}
             contentContainerStyle={contentContainerStyle}
             // FlatList defaults removeClippedSubviews=true on Android, which detaches off-screen
             // siblings from contentView and leaves MaintainVisibleScrollPositionHelper with no
             // anchor above a streaming message taller than one viewport.
             removeClippedSubviews={false}
             windowSize={WINDOW_SIZE}
-            maintainVisibleContentPosition={pinnedToBottom ? MAINTAIN_AT_BOTTOM : MAINTAIN_SCROLLED_UP}
+            maintainVisibleContentPosition={IS_WEB ? undefined : pinnedToBottom ? MAINTAIN_AT_BOTTOM : MAINTAIN_SCROLLED_UP}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
             // Selectable text takes focus when tapped or held, and on Android the list then scrolls

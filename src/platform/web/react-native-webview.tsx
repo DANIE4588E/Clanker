@@ -47,8 +47,11 @@ let nextId = 0;
 /** Pages the app itself wrote, which may run same-origin. */
 const TRUSTED = (source: Source | undefined) => !!source?.baseUrl && /^https:\/\/runtime\.clanker\.local\//.test(source.baseUrl);
 
+// Let wheel events chain naturally from inner controls to the upright desktop chat.
+const NO_SCROLL = '<style>html{overflow:hidden!important}</style>';
+
 /** Script put first in every HTML page: the bridge, and links handed to the app instead of followed. */
-function prelude(id: string) {
+function prelude(id: string, noScroll: boolean) {
   return `<script>(function(){
 var ID=${JSON.stringify(id)};
 window.ReactNativeWebView={postMessage:function(d){parent.postMessage({__clankerWebView:ID,data:String(d)},'*')}};
@@ -57,12 +60,12 @@ if(typeof m.inject==='string'){try{(0,eval)(m.inject)}catch(err){console.error(e
 else if(typeof m.post==='string'){var ev=new MessageEvent('message',{data:m.post});document.dispatchEvent(ev);}});
 document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(!a)return;var h=a.getAttribute('href');
 if(!h||h.charAt(0)==='#'||/^javascript:/i.test(h))return;e.preventDefault();parent.postMessage({__clankerWebView:ID,navigate:a.href},'*');},true);
-})();</script>`;
+})();</script>${noScroll ? NO_SCROLL : ''}`;
 }
 
-function withPrelude(html: string, id: string, baseUrl?: string) {
+function withPrelude(html: string, id: string, baseUrl: string | undefined, noScroll: boolean) {
   const base = baseUrl && !/\.local\//.test(baseUrl) ? `<base href="${baseUrl.replace(/"/g, '&quot;')}">` : '';
-  const head = base + prelude(id);
+  const head = base + prelude(id, noScroll);
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + head);
   if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${head}</head>`);
   return head + html;
@@ -70,6 +73,7 @@ function withPrelude(html: string, id: string, baseUrl?: string) {
 
 export const WebView = forwardRef<WebViewHandle, WebViewProps>(function WebView(props, ref) {
   const { source, style, onMessage, onLoadStart, onLoadEnd, onLoad, onShouldStartLoadWithRequest, accessibilityLabel } = props;
+  const noScroll = props.scrollEnabled === false;
   const id = useMemo(() => `wv${++nextId}`, []);
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [generation, setGeneration] = useState(0);
@@ -86,7 +90,10 @@ export const WebView = forwardRef<WebViewHandle, WebViewProps>(function WebView(
     if (/^file:/i.test(uri)) return folderUrl(uri) ?? displayUrl(uri);
     return uri;
   }, [html, uri]);
-  const srcDoc = useMemo(() => (html != null ? withPrelude(html, id, source?.baseUrl) : undefined), [html, id, source?.baseUrl]);
+  const srcDoc = useMemo(
+    () => (html != null ? withPrelude(html, id, source?.baseUrl, noScroll) : undefined),
+    [html, id, source?.baseUrl, noScroll]
+  );
 
   const send = useCallback((message: object) => {
     frame.current?.contentWindow?.postMessage({ __clankerWebView: id, ...message }, '*');
