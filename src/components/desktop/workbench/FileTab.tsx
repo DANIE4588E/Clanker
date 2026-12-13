@@ -258,15 +258,31 @@ function read(uri: string): { text: string; loadedAt: number } | { error: string
 }
 
 /**
+ * Unsaved edits by file, while the app runs: a tab built again (another chat shown, then this one
+ * again) keeps them. `base` is when the file was read as the edits began.
+ */
+const drafts = new Map<string, { text: string; base: number }>();
+
+/**
  * Text and code: a plain editor. Ctrl+S saves. When the file changes on disk (the agent edited it)
  * and there are no unsaved changes here, it reloads; with unsaved changes, it asks.
  */
 function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
   const { colors } = useTheme();
   const [state, setState] = useState(() => read(uri));
-  const [draft, setDraft] = useState<string | null>(null);
-  const [conflict, setConflict] = useState(false);
+  const [draft, setDraftShown] = useState<string | null>(() => drafts.get(uri)?.text ?? null);
+  // Edits kept from before, on a file that has changed on disk since they began.
+  const [conflict, setConflict] = useState(() => {
+    const kept = drafts.get(uri);
+    return !!kept && 'text' in state && kept.base !== state.loadedAt;
+  });
   const area = useRef<HTMLTextAreaElement | null>(null);
+
+  const setDraft = (text: string | null) => {
+    if (text === null) drafts.delete(uri);
+    else if ('text' in state) drafts.set(uri, { text, base: drafts.get(uri)?.base ?? state.loadedAt });
+    setDraftShown(text);
+  };
 
   const load = () => {
     setState(read(uri));
@@ -297,6 +313,13 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
     } catch (e) {
       notify(`Couldn't save ${nameOf(uri)}`, e instanceof Error ? e.message : String(e));
     }
+  };
+
+  // The edits stand against the file as it is now: it isn't asked about again.
+  const keepMine = () => {
+    const kept = drafts.get(uri);
+    if (kept) drafts.set(uri, { ...kept, base: mtime });
+    setConflict(false);
   };
 
   if ('error' in state) {
@@ -337,7 +360,7 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
             {conflict ? 'The file changed on disk while you were editing it.' : 'Unsaved changes'}
           </Text>
           {conflict && <SmallButton label="Load theirs" onPress={load} />}
-          <SmallButton label={conflict ? 'Keep mine' : 'Save (Ctrl+S)'} primary onPress={conflict ? () => setConflict(false) : save} />
+          <SmallButton label={conflict ? 'Keep mine' : 'Save (Ctrl+S)'} primary onPress={conflict ? keepMine : save} />
         </View>
       )}
       {createElement('textarea', {

@@ -6,6 +6,7 @@ import { useMemory } from '@/store/memory';
 import { useSettings } from '@/store/settings';
 import { ClankerShell } from '../../../modules/clanker-shell';
 import { importAsset } from '../attachments';
+import { grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, searchContext } from '../context';
 import { describeJob, getJob, jobsOf, killJob, startJob, waitForJob } from '../jobs';
 import { changesThings, PLAN_REFUSAL } from '../commands';
@@ -143,6 +144,15 @@ function changedSince(ws: Workspace, before: Map<string, string>) {
     .map((e) => e.path);
 }
 
+/**
+ * Where a tool that only reads looks: the chat's workspace, or another chat's file or folder the
+ * user mentioned (see lib/grants), given by its place on this device. `shown` writes a path of it
+ * the way the model is to use it.
+ */
+function readPlace(conversationId: string, ws: Workspace, input: string): GrantedPlace {
+  return grantedAt(conversationId, input) ?? { ws, path: ws.normalizePath(input), shown: (p) => p };
+}
+
 function existing(ws: Workspace, path: string) {
   const file = ws.fileAt(path);
   if (!file.exists) {
@@ -169,14 +179,16 @@ const readFile: Tool = {
     },
     required: ['path'],
   },
-  async run(input, { signal, workspace: ws }) {
-    const path = ws.normalizePath(str(input.path, 'path'));
+  async run(input, { conversationId, signal, workspace }) {
+    const place = readPlace(conversationId, workspace, str(input.path, 'path'));
+    const { ws, path } = place;
     const file = existing(ws, path);
     const offset = Math.max(1, Number(input.offset) || 1);
+    const shown = place.shown(path);
 
     if (IMAGE_EXT.test(path)) {
       const image = await importAsset({ uri: file.uri });
-      return { output: `Image ${path} (${formatSize(file.size)}, shown as ${image.width}×${image.height}).`, images: [image] };
+      return { output: `Image ${shown} (${formatSize(file.size)}, shown as ${image.width}×${image.height}).`, images: [image] };
     }
     if (/\.pdf$/i.test(path)) {
       return { output: clip(await readPdf(ws, path, offset, Math.max(1, Number(input.limit) || 30), signal)) };
@@ -186,23 +198,23 @@ const readFile: Tool = {
       try {
         text = extractZipDocument(path, await file.bytes());
       } catch (e) {
-        throw new ToolError(`Could not read ${path} as a document (${e instanceof Error ? e.message : e}). Try run_python.`);
+        throw new ToolError(`Could not read ${shown} as a document (${e instanceof Error ? e.message : e}). Try run_python.`);
       }
       const { body } = numbered(text || '[no text found]', offset, Number(input.limit) || DEFAULT_READ_LINES);
-      return { output: clip(`[Text extracted from ${path}]\n${body}`) };
+      return { output: clip(`[Text extracted from ${shown}]\n${body}`) };
     }
     if (file.size > MAX_TEXT_BYTES) {
-      throw new ToolError(`${path} is ${formatSize(file.size)}, too large to read whole. Use search_files, or a script to read part of it.`);
+      throw new ToolError(`${shown} is ${formatSize(file.size)}, too large to read whole. Use search_files, or a script to read part of it.`);
     }
     const bytes = await file.bytes();
     if (isBinary(bytes)) {
       const hex = Array.from(bytes.subarray(0, 64), (b) => b.toString(16).padStart(2, '0')).join(' ');
       return {
-        output: `${path} is a binary file (${formatSize(file.size)}, ${file.type || 'unknown type'}).\nFirst bytes: ${hex}\nUse run_python or run_javascript to process it.`,
+        output: `${shown} is a binary file (${formatSize(file.size)}, ${file.type || 'unknown type'}).\nFirst bytes: ${hex}\nUse run_python or run_javascript to process it.`,
       };
     }
     const text = new TextDecoder().decode(bytes);
-    if (!text) return { output: `${path} is empty.` };
+    if (!text) return { output: `${shown} is empty.` };
     const { body } = numbered(text, offset, Number(input.limit) || DEFAULT_READ_LINES);
     return { output: clip(body) };
   },
@@ -371,23 +383,27 @@ const listFiles: Tool = {
       pattern: { type: 'string', description: 'Glob to match file paths recursively.' },
     },
   },
-  async run(input, { workspace: ws }) {
-    ws.ensure();
-    const path = ws.normalizePath(typeof input.path === 'string' ? input.path : '');
+  async run(input, { conversationId, workspace }) {
+    workspace.ensure();
+    const place = readPlace(conversationId, workspace, typeof input.path === 'string' ? input.path : '');
+    const { ws, path, shown } = place;
+    const own = ws === workspace;
     const dir = ws.dirAt(path);
-    if (!dir.exists) throw new ToolError(`No such folder: "${path || '/'}".`);
+    if (!dir.exists) throw new ToolError(`No such folder: "${own ? path || '/' : shown(path)}".`);
     if (input.pattern) {
       const re = globToRegex(String(input.pattern));
-      const matches = ws.walk(path).filter((e) => re.test(e.path));
+      // Matched against the path in the folder listed, as for the workspace's own.
+      const base = own || !path ? '' : `${path}/`;
+      const matches = ws.walk(path).filter((e) => re.test(e.path.slice(base.length)));
       if (!matches.length) return { output: `No files match ${input.pattern}.` };
-      return { output: clip(matches.slice(0, 1000).map((e) => `${e.path}  (${formatSize(e.size)})`).join('\n')) };
+      return { output: clip(matches.slice(0, 1000).map((e) => `${shown(e.path)}  (${formatSize(e.size)})`).join('\n')) };
     }
     const entries = dir.list();
-    if (!entries.length) return { output: path ? `${path}/ is empty.` : 'The workspace is empty.' };
+    if (!entries.length) return { output: own && !path ? 'The workspace is empty.' : `${shown(path)}/ is empty.` };
     const lines = entries
       .map((e) => (e instanceof Directory ? `${e.name}/` : `${e.name}  (${formatSize(e.size)})`))
       .sort((a, b) => Number(b.endsWith('/')) - Number(a.endsWith('/')) || a.localeCompare(b));
-    return { output: clip(`${path ? `${path}/` : '(workspace root)'}\n${lines.join('\n')}`) };
+    return { output: clip(`${own && !path ? '(workspace root)' : `${shown(path)}/`}\n${lines.join('\n')}`) };
   },
 };
 
@@ -405,7 +421,7 @@ const searchFiles: Tool = {
     },
     required: ['pattern'],
   },
-  async run(input, { workspace: ws }) {
+  async run(input, { conversationId, workspace }) {
     let re: RegExp;
     try {
       re = new RegExp(str(input.pattern, 'pattern'), input.ignore_case ? 'i' : '');
@@ -413,9 +429,13 @@ const searchFiles: Tool = {
       throw new ToolError(`Invalid regular expression: ${e instanceof Error ? e.message : e}`);
     }
     const only = input.glob ? globToRegex(String(input.glob)) : null;
-    const files: WorkspaceEntry[] = ws.walk(typeof input.path === 'string' ? input.path : '').filter(
-      (e) => e.size <= MAX_TEXT_BYTES && !SKIP_SEARCH_EXT.test(e.path) && (!only || only.test(e.path))
-    );
+    const { ws, path, shown } = readPlace(conversationId, workspace, typeof input.path === 'string' ? input.path : '');
+    // A file mentioned on its own is searched alone.
+    const single = ws !== workspace && ws.kindAt(path) === 'file';
+    const found: WorkspaceEntry[] = single
+      ? [{ path, size: ws.fileAt(path).size, modified: 0 }]
+      : ws.walk(path);
+    const files = found.filter((e) => e.size <= MAX_TEXT_BYTES && !SKIP_SEARCH_EXT.test(e.path) && (!only || only.test(e.path)));
     const out: string[] = [];
     let total = 0;
     for (const e of files) {
@@ -425,7 +445,7 @@ const searchFiles: Tool = {
       for (let i = 0; i < lines.length; i++) {
         if (!re.test(lines[i])) continue;
         total++;
-        if (out.length < 300) out.push(`${e.path}:${i + 1}: ${lines[i].trim().slice(0, 300)}`);
+        if (out.length < 300) out.push(`${shown(e.path)}:${i + 1}: ${lines[i].trim().slice(0, 300)}`);
       }
     }
     if (!total) return { output: `No matches in ${files.length} file${files.length === 1 ? '' : 's'}.` };
@@ -1289,7 +1309,11 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
     // Presenting files only points at them; the model hasn't necessarily seen them as they are.
     if (!outcome.isError && call.name !== presentFiles.name) {
       // What the model has now seen as it is: anything it read, and anything it or its scripts wrote.
-      const read = call.name === 'read_file' && typeof call.input.path === 'string' ? [call.input.path] : [];
+      // Another chat's file it may read isn't the workspace's: there's nothing it could change there.
+      const read =
+        call.name === 'read_file' && typeof call.input.path === 'string' && !grantedAt(ctx.conversationId, call.input.path)
+          ? [call.input.path]
+          : [];
       markObserved(ctx.conversationId, [...read, ...(outcome.files ?? [])]);
     }
     return outcome;

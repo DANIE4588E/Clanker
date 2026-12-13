@@ -145,9 +145,14 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
     const abort = new AbortController();
     const subs: { dispose: () => void }[] = [];
     let ended = false;
+    // Replayed history still being parsed. The emulator answers the queries in it (Windows' console
+    // asks where the cursor is as each shell starts), and those answers must not reach the live
+    // shell: PowerShell takes them for keys it doesn't know, and beeps.
+    let replaying = 0;
 
     (async () => {
       let session = tab.session;
+      const reattached = !!session;
       if (!session) {
         try {
           const opened = await openTerminal(tab.shell ?? 'powershell', tab.cwd ?? '', t.cols, t.rows);
@@ -162,6 +167,7 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
       const send = terminalInput(session);
       subs.push(
         t.onData((data) => {
+          if (replaying > 0) return;
           if (!ended) send(data);
           else {
             // A key after the shell ended starts a new one here.
@@ -171,7 +177,7 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
           }
         }),
         t.onBinary((data) => {
-          if (!ended) send(data);
+          if (!ended && replaying === 0) send(data);
         }),
         t.onResize(({ cols, rows }) => void resizeTerminal(session!, cols, rows))
       );
@@ -179,7 +185,17 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
       // A replay starts from the very beginning, so the screen starts clean.
       t.reset();
       try {
-        await streamTerminal(session, (bytes) => t.write(bytes), abort.signal);
+        await streamTerminal(
+          session,
+          (bytes, replay) => {
+            // A new shell's own first output isn't history: its queries need their answers.
+            if (!replay || !reattached) return t.write(bytes);
+            replaying++;
+            // Called once these bytes are parsed, after any answers they drew.
+            t.write(bytes, () => replaying--);
+          },
+          abort.signal
+        );
         if (abort.signal.aborted) return;
         ended = true;
         t.write('\x1b[2mPress any key to start a new terminal.\x1b[0m');

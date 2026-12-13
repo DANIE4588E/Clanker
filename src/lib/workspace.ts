@@ -82,7 +82,9 @@ export class Workspace {
     const windows = /^\/[A-Za-z]:\//.test(real);
     const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
     if (same(p, real) || same(p.slice(0, real.length + 1), real + '/')) p = p.slice(real.length);
-    else if (/^\/[A-Za-z]:\//.test(p)) throw new Error(`"${input}" is outside the workspace (${real.replace(/^\//, '')}).`);
+    else if (/^\/[A-Za-z]:\//.test(p) || inAppFolder(p)) {
+      throw new Error(`"${input}" is outside the workspace (${real.replace(/^\/(?=[A-Za-z]:\/)/, '')}).`);
+    }
     p = p.replace(/^\/?workspace(?=\/|$)/, '').replace(/^~(?=\/|$)/, '');
     const parts: string[] = [];
     for (const seg of p.split('/')) {
@@ -114,6 +116,19 @@ export class Workspace {
       const dir = new Directory(this.dir, ...parent);
       if (!dir.exists) dir.create({ intermediates: true });
     }
+  }
+
+  /** What's at a workspace path, hidden or not: a file, a folder, or nothing (or a path outside it). */
+  kindAt(path: string): 'file' | 'folder' | null {
+    try {
+      const rel = this.normalizePath(path);
+      if (!rel) return null;
+      if (this.dirAt(rel).exists) return 'folder';
+      if (this.fileAt(rel).exists) return 'file';
+    } catch {
+      // Outside the workspace, or not a path at all.
+    }
+    return null;
   }
 
   /** Every file under `path`, recursively, with workspace-relative paths. */
@@ -208,6 +223,30 @@ export class Workspace {
     if (this.external) return;
     if (this.dir.exists) this.dir.delete();
   }
+}
+
+/**
+ * Whether an absolute path is in the app's own folder (where other chats' workspaces are): such a
+ * path, written by the model, means that place rather than a folder of that name in the workspace.
+ */
+function inAppFolder(p: string) {
+  if (!p.startsWith('/')) return false;
+  let root: string;
+  try {
+    root = decodeURIComponent(Paths.document.uri.replace(/^file:\/\//, '')).replace(/\/+$/, '');
+  } catch {
+    return false;
+  }
+  return !!root && (p === root || p.startsWith(`${root}/`));
+}
+
+/**
+ * Where a file or folder of a workspace is on this device, as a model is told to write it: with
+ * forward slashes, and a Windows drive letter at the start.
+ */
+export function absolutePath(workspace: string, path: string) {
+  const root = new Workspace(workspace).path().replace(/^\/(?=[A-Za-z]:\/)/, '');
+  return path ? `${root}/${path}` : root;
 }
 
 let filesVersion = 0;

@@ -215,6 +215,7 @@ fn cors() -> CorsLayer {
             HeaderName::from_static("x-clanker-size"),
             HeaderName::from_static("x-clanker-mtime"),
             HeaderName::from_static("x-clanker-proxy-headers"),
+            HeaderName::from_static("x-clanker-replay"),
         ])
         .max_age(std::time::Duration::from_secs(600))
 }

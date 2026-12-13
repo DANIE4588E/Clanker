@@ -28,13 +28,30 @@ function load(file, stubs) {
 // ---- a small world: one chat with a workspace, two earlier chats, a skill and a plugin ----------
 
 const toolsOn = new Set(['read_chat', 'skill_view']);
-const workspace = {
-  key: 'chat:current',
-  entries: () => [
-    { path: 'reports', folder: true, modified: 0 },
-    { path: 'reports/Morning brief.pdf', folder: false, modified: 1 },
-    { path: 'notes.md', folder: false, modified: 2 },
-  ],
+// On disk: what entries() lists, plus a hidden folder it leaves out.
+const onDisk = {
+  reports: 'folder',
+  'reports/Morning brief.pdf': 'file',
+  'notes.md': 'file',
+  doom: 'folder',
+  'doom/.dev': 'folder',
+  'doom/.dev/run config.json': 'file',
+};
+/** A workspace with these files and folders: entries() leaves out hidden ones, as the app's does. */
+const workspaceOf = (key, files) => ({
+  key,
+  entries: () =>
+    Object.entries(files)
+      .filter(([p]) => !p.split('/').some((s) => s.startsWith('.')))
+      .map(([p, kind], i) => ({ path: p, folder: kind === 'folder', modified: i })),
+  kindAt: (path) => files[path] ?? null,
+});
+const workspace = workspaceOf('chat:current', onDisk);
+// Another chat's workspace, which "@Trip ideas/..." looks into.
+const workspaces = {
+  current: workspace,
+  trip: workspaceOf('chat:trip', { plans: 'folder', 'plans/Itinerary.pdf': 'file', 'plans/day 1.md': 'file', 'photo.jpg': 'file' }),
+  standup: workspaceOf('chat:standup', {}),
 };
 const conversations = {
   current: { id: 'current', title: 'Now', messages: [{}], updatedAt: 3 },
@@ -65,15 +82,29 @@ const mentions = load('mentions.ts', {
   './commands': commands,
   './quotes': quotes,
   './library': {
-    KIND_LABEL: { pdf: 'PDF' },
-    libraryItems: () => [{ key: 'u:trip:1', name: 'Itinerary.pdf', kind: 'pdf', chatTitle: 'Trip ideas', workspace: 'chat:trip' }],
+    KIND_LABEL: { pdf: 'PDF', sheet: 'Spreadsheet', image: 'Image' },
+    // Newest first: a file an agent made, an upload whose copy is gone from its workspace, and a
+    // photo whose copy is still there (as photo.jpg).
+    libraryItems: () => [
+      { key: 'f:chat:trip:plans/Itinerary.pdf', name: 'Itinerary.pdf', kind: 'pdf', source: 'agent', chatId: 'trip', chatTitle: 'Trip ideas', workspace: 'chat:trip', path: 'plans/Itinerary.pdf' },
+      { key: 'u:trip:2', name: 'Budget.xlsx', kind: 'sheet', source: 'upload', chatId: 'trip', chatTitle: 'Trip ideas', upload: { part: { path: 'Budget.xlsx' } } },
+      { key: 'u:trip:3', name: 'IMG_1.jpg', kind: 'image', source: 'upload', chatId: 'trip', chatTitle: 'Trip ideas', upload: { part: { path: 'photo.jpg' } } },
+    ],
   },
   './memory': { readChat: (_from, id) => `TRANSCRIPT OF ${id}` },
   './plugins/catalog': catalog,
-  './projects': { memoryPool: () => undefined, projectOf: () => undefined, workspaceFor: () => workspace },
+  './projects': {
+    memoryPool: () => undefined,
+    projectOf: () => undefined,
+    workspaceFor: (id) => workspaces[id] ?? workspaceOf(`chat:${id}`, {}),
+    workspaceKeyOf: (c) => `chat:${c.id}`,
+  },
   './skills': { readSkillMd: (name) => `INSTRUCTIONS FOR ${name}` },
   './tools': { toolOn: (name) => toolsOn.has(name) },
-  './workspace': { projectWorkspace: () => workspace },
+  './workspace': {
+    projectWorkspace: () => workspace,
+    absolutePath: (key, p) => `/app/${key.replace(':', '/')}${p ? `/${p}` : ''}`,
+  },
 });
 
 const titles = (sections) => sections.flatMap((s) => s.data.map((o) => o.title));
@@ -95,19 +126,20 @@ test('ignores email addresses, "and/or", other lines and text past the cursor', 
   assert.equal(mentions.mentionTrigger('hi @there', 2), null);
 });
 
-test('"@" alone shows everything; "@Morn" only what starts with morn, case aside', () => {
+test('"@" alone shows what is right there; "@Morn" whatever starts with morn, case aside', () => {
   const all = mentions.atSections('current', false);
   assert.deepEqual(
     all.map((s) => s.title),
     ['Plugins', 'Skills', 'Workspace', 'Library', 'Chats']
   );
+  // Not what is in folders, nor the Library's files: those are gone into, or typed for.
   assert.deepEqual(titles(mentions.filterSections(all, '')), [
     'Gmail',
     'pdf-tools',
     'reports',
-    'Morning brief.pdf',
     'notes.md',
-    'Itinerary.pdf',
+    'doom',
+    'Library',
     'Morning standup',
     'Trip ideas',
   ]);
@@ -117,10 +149,55 @@ test('"@" alone shows everything; "@Morn" only what starts with morn, case aside
   // A file matches by its name or by its path.
   assert.deepEqual(titles(mentions.filterSections(all, 'reports/m')), ['Morning brief.pdf']);
   assert.deepEqual(mentions.filterSections(all, 'zzz'), []);
+  // A Library file turns up by its name, mentioned as the Library's.
+  const found = mentions.filterSections(all, 'itin').flatMap((s) => s.data);
+  assert.deepEqual(found.map((o) => o.label), ['library/Trip ideas/plans/Itinerary.pdf']);
 });
 
-test('remote chats offer only Library files', () => {
-  assert.deepEqual(mentions.atSections('current', true).map((s) => s.title), ['Library']);
+test('folders, chats and the Library can be gone into', () => {
+  const all = mentions.atSections('current', false).flatMap((s) => s.data);
+  const enter = (title) => all.find((o) => o.title === title)?.enter;
+  assert.equal(enter('reports'), 'reports/');
+  assert.equal(enter('Library'), 'library/');
+  assert.equal(enter('Trip ideas'), 'Trip ideas/');
+  assert.equal(enter('notes.md'), undefined);
+
+  const inside = (scope, query = '') => mentions.filterSections(mentions.atScope('current', false, scope), query).flatMap((s) => s.data);
+  assert.deepEqual(inside('reports/').map((o) => o.label), ['reports/Morning brief.pdf']);
+  // The Library: a folder for each chat its files came from, then those files.
+  assert.deepEqual(inside('library/').map((o) => o.label), ['library/Trip ideas/']);
+  assert.deepEqual(
+    inside('library/trip ideas/').map((o) => o.label),
+    ['library/Trip ideas/plans/', 'library/Trip ideas/Budget.xlsx', 'library/Trip ideas/IMG_1.jpg']
+  );
+  assert.deepEqual(inside('library/Trip ideas/plans/').map((o) => o.title), ['Itinerary.pdf']);
+  // An upload that's no longer in its workspace can't be read there: picked, a copy goes along.
+  const shelf = inside('library/Trip ideas/');
+  assert.equal(shelf.find((o) => o.title === 'Budget.xlsx').attach, true);
+  assert.equal(shelf.find((o) => o.title === 'IMG_1.jpg').attach, undefined);
+  // Another chat's workspace.
+  assert.deepEqual(inside('Trip ideas/').map((o) => o.label), ['Trip ideas/plans/', 'Trip ideas/photo.jpg']);
+  assert.deepEqual(inside('Trip ideas/plans/').map((o) => o.label), ['Trip ideas/plans/Itinerary.pdf', 'Trip ideas/plans/day 1.md']);
+  // Typing inside filters what's there and further in.
+  assert.deepEqual(inside('Trip ideas/', 'day').map((o) => o.label), ['Trip ideas/plans/day 1.md']);
+  assert.deepEqual(inside('library/', 'budget').map((o) => o.label), ['library/Trip ideas/Budget.xlsx']);
+  // What isn't a folder can't be gone into.
+  assert.equal(mentions.atScope('current', false, 'notes.md/'), null);
+  assert.equal(mentions.atScope('current', false, 'nowhere/'), null);
+  assert.equal(mentions.atScope('current', false, 'Trip ideas/photo.jpg/'), null);
+  assert.equal(mentions.atScope('current', true, 'library/'), null);
+  assert.deepEqual(mentions.splitQuery('Trip ideas/pl'), { scope: 'Trip ideas/', leaf: 'pl' });
+  assert.deepEqual(mentions.splitQuery('Trip'), { scope: '', leaf: 'Trip' });
+});
+
+test('remote chats offer only Library files, which go along as copies', () => {
+  const sections = mentions.atSections('current', true);
+  assert.deepEqual(sections.map((s) => s.title), ['Library']);
+  assert.deepEqual(sections[0].data.map((o) => [o.label, o.attach]), [
+    ['Itinerary.pdf', true],
+    ['Budget.xlsx', true],
+    ['IMG_1.jpg', true],
+  ]);
 });
 
 test('a command picked anywhere goes to the front, the cursor staying where the typing was', () => {
@@ -219,6 +296,85 @@ test('cuts text into plain runs and mentions', () => {
     mentions.mentionSpans('/goal fix @notes.md', mentions.sentLabels(['@notes.md', '/goal'])).filter((s) => s.mention).map((s) => s.text).join('|'),
     '/goal|@notes.md'
   );
+});
+
+test('a file or folder from the Files tab is mentioned by its place', () => {
+  const at = (workspace, path, folder = false) => mentions.mentionFor('current', { workspace, path, folder });
+  assert.equal(at('chat:current', 'reports', true), 'reports/');
+  assert.equal(at('chat:current', 'notes.md'), 'notes.md');
+  assert.equal(at('chat:trip', 'plans', true), 'Trip ideas/plans/');
+  assert.equal(at('chat:trip', 'plans/Itinerary.pdf'), 'Trip ideas/plans/Itinerary.pdf');
+  // A chat this one can't read (temporary): none.
+  assert.equal(at('chat:temp', 'x.md'), null);
+});
+
+test('another chat\'s files and the Library\'s can be read, not changed', () => {
+  const read = (text, attached) => mentions.resolveMentions('current', text, attached);
+  const file = read('compare @Trip ideas/plans/Itinerary.pdf with @notes.md');
+  assert.deepEqual(file.mentions, ['@Trip ideas/plans/Itinerary.pdf', '@notes.md']);
+  assert.match(
+    file.context,
+    /@Trip ideas\/plans\/Itinerary\.pdf: the file "plans\/Itinerary\.pdf" in the workspace of the chat "Trip ideas"\. You may read it, but not change it, at "\/app\/chat\/trip\/plans\/Itinerary\.pdf"\./
+  );
+  assert.deepEqual(file.grants, [{ workspace: 'chat:trip', path: 'plans/Itinerary.pdf', folder: false }]);
+
+  const folder = read('what is in @Trip ideas/plans/ and @Trip ideas/?');
+  assert.deepEqual(folder.mentions, ['@Trip ideas/plans/', '@Trip ideas/']);
+  assert.match(folder.context, /under "\/app\/chat\/trip\/plans\/"/);
+  assert.match(folder.context, /@Trip ideas\/: the workspace of the chat "Trip ideas"\. You may read what is in it/);
+  assert.deepEqual(folder.grants, [
+    { workspace: 'chat:trip', path: 'plans', folder: true },
+    { workspace: 'chat:trip', path: '', folder: true },
+  ]);
+
+  // A chat on its own is still the chat, read with read_chat.
+  assert.deepEqual(read('see @Trip ideas').grants, []);
+
+  const library = read('use @library/Trip ideas/plans/Itinerary.pdf');
+  assert.match(library.context, /the file "plans\/Itinerary\.pdf" from the Library \(from the chat "Trip ideas"\)\. You may read it, but not change it, at "\/app\/chat\/trip\/plans\/Itinerary\.pdf"/);
+  assert.deepEqual(library.grants, [{ workspace: 'chat:trip', path: 'plans/Itinerary.pdf', folder: false }]);
+  // An upload read where its chat keeps its copy; one with no copy left came attached.
+  assert.deepEqual(read('@library/Trip ideas/IMG_1.jpg').grants, [{ workspace: 'chat:trip', path: 'photo.jpg', folder: false }]);
+  const sent = read('@library/Trip ideas/Budget.xlsx', ['Budget.xlsx']);
+  assert.match(sent.context, /"Budget\.xlsx", attached to this message/);
+  assert.deepEqual(sent.grants, []);
+
+  const shelf = read('look through @library/Trip ideas/ please');
+  assert.deepEqual(shelf.mentions, ['@library/Trip ideas/']);
+  assert.match(shelf.context, /the files in the Library from the chat "Trip ideas"\. You may read these, but not change them:\n {2}- "\/app\/chat\/trip\/plans\/Itinerary\.pdf"/);
+  assert.equal(shelf.grants.length, 2);
+});
+
+test('colors other chats\' and the Library\'s files as mentions', () => {
+  const labels = mentions.mentionLabels('current', false);
+  const spans = (text) => mentions.mentionSpans(text, labels).map((s) => (s.mention ? `[${s.text}]` : s.text)).join('');
+  assert.equal(spans('@Trip ideas/plans/day 1.md please'), '[@Trip ideas/plans/day 1.md] please');
+  assert.equal(spans('@trip ideas/plans/, then'), '[@trip ideas/plans/], then');
+  assert.equal(spans('@library/Trip ideas/plans/ ok'), '[@library/Trip ideas/plans/] ok');
+  assert.equal(spans('@library/ and @library'), '[@library/] and [@library]');
+  assert.equal(spans('@Trip ideas/nothing'), '@Trip ideas/nothing');
+});
+
+test('a path the "@" list leaves out still counts when it is there on disk', () => {
+  const labels = mentions.mentionLabels('current', false);
+  const spans = (text) => mentions.mentionSpans(text, labels).map((s) => (s.mention ? `[${s.text}]` : s.text)).join('');
+  // The whole of it, not just the listed folder it starts with.
+  assert.equal(spans('@doom/.dev/ '), '[@doom/.dev/] ');
+  assert.equal(spans('look in @doom/.dev, then'), 'look in [@doom/.dev], then');
+  assert.equal(spans('@doom/.dev/run config.json please'), '[@doom/.dev/run config.json] please');
+  // A long message after it doesn't hide it; what isn't there stays plain.
+  assert.equal(spans(`@notes.md ${'and more words '.repeat(30)}`).startsWith('[@notes.md] and'), true);
+  // Only as far as what's there (a "." may end a mention, as at the end of a sentence).
+  assert.equal(spans('@doom/.devx'), '[@doom/].devx');
+  assert.equal(spans('@doom/.nothing/'), '[@doom/].nothing/');
+  assert.equal(spans('@nowhere/.dev/'), '@nowhere/.dev/');
+  // A file isn't a folder.
+  assert.equal(spans('@notes.md/'), '@notes.md/');
+  // And the model is told what it is.
+  const sent = mentions.resolveMentions('current', 'check @doom/.dev/ and @doom/.dev/run config.json');
+  assert.deepEqual(sent.mentions, ['@doom/.dev/', '@doom/.dev/run config.json']);
+  assert.match(sent.context, /@doom\/\.dev\/: the folder "doom\/\.dev\/" in the workspace/);
+  assert.match(sent.context, /the file "doom\/\.dev\/run config\.json" in the workspace/);
 });
 
 test('adds the /plan and /goal instructions', () => {

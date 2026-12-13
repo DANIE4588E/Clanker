@@ -15,13 +15,20 @@ import { panesOf, useWorkbench, type WorkbenchTab } from '@/store/workbench';
  * The workspace of what's on screen: the open chat's, or on a project page or a new chat in a
  * project, the project's. Null for a new chat outside a project, which has no files yet.
  */
-export function useScreenWorkspace(): { workspace: Workspace; label: string; projectId?: string } | null {
+export function useScreenWorkspace(): ShownWorkspace | null {
   const currentId = useUI((s) => s.currentId);
   const newProject = useUI((s) => s.newChatProjectId);
   const key = useChats((s) => {
     const c = currentId ? s.conversations[currentId] : undefined;
     return c ? workspaceKeyOf(c) : newProject ? `project:${newProject}` : null;
   });
+  return useWorkspace(key);
+}
+
+export type ShownWorkspace = { workspace: Workspace; label: string; projectId?: string };
+
+/** A workspace by its key ("chat:<id>", "project:<id>", see Workspace), with what to call it. */
+export function useWorkspace(key: string | null): ShownWorkspace | null {
   const [kind, id] = key?.split(':') ?? [];
   const label = useChats((s) => (kind === 'chat' ? s.conversations[id]?.title : undefined));
   const projectName = useProjects((s) => (kind === 'project' ? s.projects[id]?.name : undefined));

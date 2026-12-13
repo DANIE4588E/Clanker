@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, usePathname } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type HostInstance, type ViewStyle } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { notify } from '@/components/Dialogs';
@@ -11,7 +11,12 @@ import { useTheme } from '@/lib/theme';
 import { closeTerminal, shellName, terminalSessions, terminalShells, type ShellInfo } from '@/lib/terminals';
 import { isDesktop } from '@/platform/desktop';
 import { hasNativeBrowser, invoke } from '@/platform/tauri';
+import { useChats } from '@/store/chats';
+import { useProjects } from '@/store/projects';
+import { useUI } from '@/store/ui';
 import {
+  allWorkbenchTabs,
+  paneOfTab,
   panesOf,
   useWorkbench,
   WORKBENCH_MAX,
@@ -61,14 +66,22 @@ async function defaultShell() {
 
 /**
  * The desktop app's sidebar on the right (DesktopShell mounts it in the desktop app only): the files of what's on screen, files opened from them,
- * browsers and terminals, in panes that split. Folded away by default (its toggle is in the chat's
- * top bar, or Ctrl+Alt+B). Its contents stay alive while it's folded: terminals keep running.
+ * browsers and terminals, in panes that split. Each chat has its own, folded away until opened
+ * there (its toggle is in the chat's top bar, or Ctrl+Alt+B); pinned tabs show in every chat's.
+ * Terminals keep running while their chat's workbench is folded or another chat is on screen.
  */
 export function Workbench({ max }: { max: number }) {
   const { colors } = useTheme();
-  const open = useWorkbench((s) => s.open);
+  const path = usePathname();
+  // Only beside a chat or a project: elsewhere (settings, library...) it steps aside, still open
+  // for when a chat is back. A page shown as a dialog keeps what's under it.
+  const [besideChat, setBesideChat] = useState(() => isWorkbenchPath(path));
+  if (!isDialogPath(path) && isWorkbenchPath(path) !== besideChat) setBesideChat(isWorkbenchPath(path));
+  useBoardForScreen(path);
+  const open = useWorkbench((s) => s.open) && besideChat;
   const dragged = useWorkbench((s) => s.width);
   const root = useWorkbench((s) => s.root);
+  const board = useWorkbench((s) => s.key);
   const width = clamp(dragged ?? WORKBENCH_WIDTH, WORKBENCH_MIN, Math.max(WORKBENCH_MIN, Math.min(WORKBENCH_MAX, max)));
   // Built the first time it opens, then kept.
   const [mounted, setMounted] = useState(open);
@@ -76,7 +89,6 @@ export function Workbench({ max }: { max: number }) {
   const [resizing, setResizing] = useState(false);
   const slide = !resizing && !reduceMotion();
   const cwd = useTerminalCwd();
-  const path = usePathname();
 
   useWorkbenchShortcuts(cwd);
   useCleanup();
@@ -97,7 +109,8 @@ export function Workbench({ max }: { max: number }) {
             <>
               <Header cwd={cwd} />
               <View style={styles.flex}>
-                <Layout node={root} shown={open} />
+                {/* Built afresh for each chat's: terminals reattach and browsers come back as they were. */}
+                <Layout key={board} node={root} shown={open} />
               </View>
             </>
           )}
@@ -114,6 +127,39 @@ export function Workbench({ max }: { max: number }) {
       )}
     </View>
   );
+}
+
+/** The screens the workbench shows beside: the chat (new or open) and a project's page and chats. */
+const isWorkbenchPath = (path: string) => path === '/' || /^\/projects\/(?!(edit|instructions)$)[^/]+$/.test(path);
+
+/**
+ * Which chat's workbench belongs beside the screen: an open chat's own; a project page's own; and
+ * for a chat not yet started, one for new chats (in that project, or outside any).
+ */
+function boardKey(path: string, currentId: string | null, projectId: string | null) {
+  if (currentId) return `chat:${currentId}`;
+  if (projectId) return path === '/projects/chat' ? `new:project:${projectId}` : `project:${projectId}`;
+  return 'new';
+}
+
+/** How soon after it was made a chat counts as the new chat that was on screen, getting its workbench. */
+const JUST_STARTED_MS = 30_000;
+
+/** Shows the workbench of the chat on screen, once the screen is a chat's or a project's. */
+function useBoardForScreen(path: string) {
+  const currentId = useUI((s) => s.currentId);
+  const projectId = useUI((s) => s.newChatProjectId);
+  const key = boardKey(path, currentId, projectId);
+  const onScreen = isWorkbenchPath(path) && !isDialogPath(path);
+  // Before paint, so the last chat's tabs never flash beside the next one.
+  useLayoutEffect(() => {
+    if (!onScreen) return;
+    const wb = useWorkbench.getState();
+    if (wb.key === key) return;
+    // A new chat that just got its id (its first message sent) keeps what was opened for it.
+    const born = currentId ? useChats.getState().conversations[currentId]?.createdAt : undefined;
+    wb.show(key, wb.key.startsWith('new') && born !== undefined && Date.now() - born < JUST_STARTED_MS);
+  }, [key, onScreen, currentId]);
 }
 
 /** Ctrl+Alt+B shows or hides the workbench; Ctrl+` goes to a terminal, opening one if there's none. */
@@ -149,7 +195,7 @@ function useWorkbenchShortcuts(cwd: () => string) {
 function useCleanup() {
   useEffect(() => {
     if (!isDesktop()) return;
-    const tabs = panesOf(useWorkbench.getState().root).flatMap((p) => p.tabs);
+    const tabs = allWorkbenchTabs();
     const sessions = new Set(tabs.map((t) => t.session).filter(Boolean));
     void terminalSessions()
       .then((all) => all.filter((s) => !sessions.has(s.id)).forEach((s) => void closeTerminal(s.id)))
@@ -347,10 +393,53 @@ function Split({ node, shown }: { node: SplitNode; shown: boolean }) {
   );
 }
 
+/** The chat a pinned tab was pinned in, as its workbench's key. */
+const originOf = (tab: WorkbenchTab) => useWorkbench.getState().pinned.find((t) => t.id === tab.id)?.origin ?? tab.origin;
+
+/** What to call a chat by its workbench's key (see boardKey), and whether it's gone. */
+function board(key: string): { name: string; gone: boolean } {
+  const [kind, a, b] = key.split(':');
+  const chat = kind === 'chat' ? useChats.getState().conversations[a] : undefined;
+  const project = useProjects.getState().projects[kind === 'project' ? a : kind === 'new' && a === 'project' ? b : ''];
+  if (kind === 'chat') return { name: chat?.title ?? 'a deleted chat', gone: !chat };
+  if (kind === 'project') return { name: project?.name ?? 'a deleted project', gone: !project };
+  if (kind === 'new' && a === 'project') return { name: `a new chat in ${project?.name ?? 'a deleted project'}`, gone: !project };
+  return { name: 'a new chat', gone: false };
+}
+
+/** Where unpinning a tab here sends it: nowhere (it stays), or back to the chat it was pinned in. */
+function unpinsTo(tab: WorkbenchTab) {
+  const origin = originOf(tab);
+  return origin && origin !== useWorkbench.getState().key ? origin : null;
+}
+
+/** Pins or unpins a tab. One whose own chat was deleted has nowhere to go back to: it closes. */
+function setTabPinned(tab: WorkbenchTab, on: boolean, screen: string | null) {
+  const home = on ? null : unpinsTo(tab);
+  if (home && board(home).gone) return closeTab(tab);
+  useWorkbench.getState().setPinned(tab.id, on, screen);
+}
+
+/** What unpinning does, said on its button and menu item. */
+function unpinLabel(tab: WorkbenchTab) {
+  const home = unpinsTo(tab);
+  if (!home) return 'Unpin';
+  const { name, gone } = board(home);
+  return gone ? 'Unpin and close (its chat was deleted)' : `Unpin: back to “${name}” only`;
+}
+
+/** What to call a workspace by its key: its chat's title or its project's name. */
+function workspaceName(key: string) {
+  const [kind, id] = key.split(':');
+  if (kind === 'chat') return useChats.getState().conversations[id]?.title ?? 'A deleted chat';
+  if (kind === 'project') return useProjects.getState().projects[id]?.name ?? 'A deleted project';
+  return 'Older chats';
+}
+
 function tabTitle(tab: WorkbenchTab) {
   switch (tab.kind) {
     case 'files':
-      return 'Files';
+      return tab.workspace ? `Files · ${workspaceName(tab.workspace)}` : 'Files';
     case 'file':
       return nameOf(tab.uri ?? '');
     case 'browser': {
@@ -365,6 +454,8 @@ function tabTitle(tab: WorkbenchTab) {
       const folder = tab.cwd ? nameOf(tab.cwd) : '';
       return folder ? `${shellName(tab.shell)} · ${folder}` : shellName(tab.shell);
     }
+    case 'new':
+      return 'New tab';
   }
 }
 
@@ -376,7 +467,7 @@ function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
   if (tab.kind === 'terminal') {
     return <MaterialCommunityIcons name={tab.shell === 'powershell' ? 'powershell' : tab.shell === 'cmd' ? 'console-line' : 'bash'} size={15} color={color} />;
   }
-  return <Feather name={tab.kind === 'files' ? 'folder' : 'globe'} size={13} color={color} />;
+  return <Feather name={tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : 'globe'} size={13} color={color} />;
 }
 
 function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
@@ -385,15 +476,27 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
   const split = useWorkbench((s) => s.root.type === 'split');
   const covered = useCovered();
   const cwd = useTerminalCwd();
-  const [menu, setMenu] = useState<MenuAnchor | null>(null);
-  useCover(!!menu);
+  const [tabMenu, setTabMenu] = useState<{ anchor: MenuAnchor; tab: WorkbenchTab } | null>(null);
+  useCover(!!tabMenu);
+  // What a pinned Files tab pins: the files of the chat or project on screen.
+  const screen = useScreenWorkspace()?.workspace.key ?? null;
+  // Named after the chat or project they show, so renamed with it.
+  useChats((s) => pane.tabs.map((t) => (t.workspace ? s.conversations[t.workspace.split(':')[1]]?.title : '')).join('\n'));
+  useProjects((s) => pane.tabs.map((t) => (t.workspace ? s.projects[t.workspace.split(':')[1]]?.name : '')).join('\n'));
   // The current tab stands up off the strip: the page's colour in a light theme, a raised grey in a dark one.
   const chip = scheme === 'dark' ? colors.surface : colors.background;
   // A hovered tab only hints at that, never brighter than the current one.
   const hover = scheme === 'dark' ? colors.chrome : colors.surfaceHover;
 
+  // From an empty tab these fill it in place (see openTab).
   const open = {
-    files: () => useWorkbench.getState().openTab({ kind: 'files' }, pane.id),
+    files: () => {
+      const wb = useWorkbench.getState();
+      const empty = pane.tabs.find((t) => t.id === pane.active && t.kind === 'new');
+      const shown = wb.openTab({ kind: 'files' }, pane.id);
+      // The Files tab was already open elsewhere and is shown there: the empty tab has no use left.
+      if (empty && shown !== empty.id && paneOfTab(useWorkbench.getState().root, empty.id)) wb.removeTab(empty.id);
+    },
     browser: () => newBrowser(pane.id),
     terminal: () => void defaultShell().then((s) => newTerminal(s, cwd(), pane.id)),
   };
@@ -416,6 +519,10 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
                   onAuxClick: (e: MouseEvent) => {
                     if (e.button === 1) closeTab(tab);
                   },
+                  onContextMenu: (e: MouseEvent) => {
+                    e.preventDefault();
+                    setTabMenu({ anchor: { x: e.clientX, y: e.clientY }, tab });
+                  },
                 } as object)}
                 style={({ hovered }: { hovered?: boolean }) => [
                   styles.tab,
@@ -430,6 +537,26 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
                     <Text numberOfLines={1} style={[styles.tabText, { color: active ? colors.text : colors.textSecondary }, active && styles.tabTextActive]}>
                       {tabTitle(tab)}
                     </Text>
+                    {/* A pinned tab always shows its pin (a click unpins it); others offer one like the close button. */}
+                    {pinnable(tab, screen) && (
+                      <Pressable
+                        onPress={() => setTabPinned(tab, !tab.pinned, screen)}
+                        accessibilityLabel={tab.pinned ? `${unpinLabel(tab)}: ${tabTitle(tab)}` : `Pin ${tabTitle(tab)} to every chat`}
+                        hitSlop={4}
+                        {...({ title: tab.pinned ? unpinLabel(tab) : 'Pin: keep this tab in every chat' } as object)}
+                        style={({ hovered: over }: { hovered?: boolean }) => [
+                          styles.tabClose,
+                          !(tab.pinned || active || hovered) && styles.invisible,
+                          over && { backgroundColor: colors.surfaceHover },
+                        ]}
+                      >
+                        <MaterialCommunityIcons
+                          name={tab.pinned ? 'pin' : 'pin-outline'}
+                          size={13}
+                          color={tab.pinned ? colors.text : colors.textSecondary}
+                        />
+                      </Pressable>
+                    )}
                     {/* Only on the current tab and the one under the pointer; the others keep its room so nothing shifts. */}
                     <Pressable
                       onPress={() => closeTab(tab)}
@@ -452,23 +579,25 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
           })}
         </ScrollView>
         {/* Outside the scrolling tabs, so it stays in reach however many there are. */}
-        <IconButton icon="plus" label="Open a new tab here" size={14} onPress={(e) => setMenu(below(e))} />
+        <IconButton icon="plus" label="New tab" size={14} onPress={() => useWorkbench.getState().openTab({ kind: 'new' }, pane.id)} />
         {split && <IconButton icon="x" label="Close this pane" size={14} onPress={() => closePane(pane.id)} />}
       </View>
       <View style={styles.flex}>
-        {pane.tabs.length === 0 && <Launcher open={open} />}
+        {pane.tabs.length === 0 && <Launcher open={open} title="Open in this pane" />}
         {pane.tabs.map((tab) => {
           const active = tab.id === pane.active;
           const visible = shown && active;
           return (
-            // Every tab stays mounted, so terminals keep their screen and pages their state.
+            // Every tab of this chat's stays mounted, so terminals keep their screen and pages their state.
             <View key={tab.id} style={[StyleSheet.absoluteFill, !active && styles.hidden]}>
               {tab.kind === 'files' ? (
-                <FilesTab paneId={pane.id} visible={visible} />
+                <FilesTab paneId={pane.id} visible={visible} workspace={tab.workspace} />
               ) : tab.kind === 'file' ? (
                 <FileTab tabId={tab.id} uri={tab.uri ?? ''} visible={visible} />
               ) : tab.kind === 'browser' ? (
                 <BrowserTab tab={tab} visible={visible && !covered} />
+              ) : tab.kind === 'new' ? (
+                <Launcher open={open} title="Open in this tab" />
               ) : (
                 <TerminalTab tab={tab} visible={visible} />
               )}
@@ -477,20 +606,37 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
         })}
       </View>
       <ContextMenu
-        anchor={menu}
-        items={[
-          { label: 'Files', icon: { feather: 'folder' }, onPress: open.files },
-          { label: 'Browser', icon: { feather: 'globe' }, onPress: open.browser },
-          { label: 'Terminal', icon: { feather: 'terminal' }, onPress: open.terminal },
-        ]}
-        onClose={() => setMenu(null)}
+        anchor={tabMenu?.anchor ?? null}
+        items={tabMenu ? tabMenuItems(tabMenu.tab, screen) : []}
+        onClose={() => setTabMenu(null)}
       />
     </View>
   );
 }
 
-/** An empty pane: what it can show, each a click away, with the keys that open it from anywhere. */
-function Launcher({ open }: { open: Record<'files' | 'browser' | 'terminal', () => void> }) {
+/**
+ * An empty tab has nothing to keep. Files pins the files of the chat or project on screen, so needs
+ * one (a new chat outside a project has none yet).
+ */
+const pinnable = (tab: WorkbenchTab, screen: string | null) => tab.kind !== 'new' && (tab.kind !== 'files' || !!tab.workspace || !!screen);
+
+/** A tab's right-click menu. `screen`: the workspace on screen (see setPinned). */
+function tabMenuItems(tab: WorkbenchTab, screen: string | null): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (pinnable(tab, screen)) {
+    const pin = (on: boolean) => () => setTabPinned(tab, on, screen);
+    items.push(
+      tab.pinned
+        ? { label: unpinLabel(tab), icon: { mci: 'pin-off-outline' }, onPress: pin(false) }
+        : { label: tab.kind === 'files' ? 'Pin these files to every chat' : 'Pin tab to every chat', icon: { mci: 'pin-outline' }, onPress: pin(true) }
+    );
+  }
+  items.push({ label: tab.pinned ? 'Close tab in every chat' : 'Close tab', icon: { feather: 'x' }, onPress: () => closeTab(tab) });
+  return items;
+}
+
+/** An empty pane or tab: what it can show, each a click away, with the keys that open it from anywhere. */
+function Launcher({ open, title }: { open: Record<'files' | 'browser' | 'terminal', () => void>; title: string }) {
   const { colors } = useTheme();
   const rows = [
     { key: 'files', icon: 'folder', label: 'Files', detail: 'The folder of what’s on screen' },
@@ -500,7 +646,7 @@ function Launcher({ open }: { open: Record<'files' | 'browser' | 'terminal', () 
   return (
     <View style={styles.launcher}>
       <View style={styles.launchList}>
-        <Text style={[styles.launcherTitle, { color: colors.textSecondary }]}>Open in this pane</Text>
+        <Text style={[styles.launcherTitle, { color: colors.textSecondary }]}>{title}</Text>
         {rows.map((row) => (
           <Pressable
             key={row.key}

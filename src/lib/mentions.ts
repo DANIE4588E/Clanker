@@ -6,18 +6,20 @@ import { availableCommands, goalCommand, planCommand, studyCommand } from './com
 import { KIND_LABEL, libraryItems, type LibraryItem } from './library';
 import { readChat } from './memory';
 import { PLUGINS, pluginReady, type PluginId } from './plugins/catalog';
-import { memoryPool, projectOf, workspaceFor } from './projects';
+import { memoryPool, projectOf, workspaceFor, workspaceKeyOf } from './projects';
 import { readSkillMd } from './skills';
 import { toolOn } from './tools';
+import type { ReadGrant } from './providers/types';
 import { splitQuotes } from './quotes';
-import { projectWorkspace, type Workspace } from './workspace';
+import { absolutePath, projectWorkspace, type Workspace } from './workspace';
 
 /**
- * Mentions in the composer: "@" points the model at a plugin, a skill, a file or folder in the
- * chat's workspace, a file in the Library or an earlier chat; "/" at the start of a message starts
- * a command. Picking one only writes "@label" or "/label" into the message, so typing it by hand
- * works the same. When a
- * message is sent, resolveMentions works out what each one names, for the model.
+ * Mentions in the composer: "@" points the model at a plugin, a skill, an earlier chat, or a file
+ * or folder: "@notes.md" and "@reports/" in the chat's workspace, "@Trip ideas/plans/map.pdf" in
+ * another chat's, "@library/Trip ideas/map.pdf" among a chat's files in the Library. "/" at the
+ * start of a message starts a command. Picking one only writes "@label" or "/label" into the
+ * message, so typing it by hand works the same. When a message is sent, resolveMentions works out
+ * what each one names, for the model, which may then read (not change) other chats' files it names.
  */
 export type MentionKind = 'folder' | 'file' | 'library' | 'chat' | 'command' | 'skill' | 'plugin';
 
@@ -32,8 +34,14 @@ export type MentionOption = {
   /** Lowercased names that typing filters on: an option shows when one starts with the query. */
   match: string[];
   icon?: keyof typeof Feather.glyphMap;
-  /** A Library file, attached to the message when picked. */
+  /** A Library file, shown with its picture. */
   item?: LibraryItem;
+  /** A Library file nothing can read where it is: a copy is attached to the message when picked. */
+  attach?: boolean;
+  /** A folder, a chat or the Library: what goes after the "@" to go into it and list what's there. */
+  enter?: string;
+  /** Further in than the list shows at first: offered once something is typed to look for it. */
+  nested?: boolean;
   plugin?: PluginId;
 };
 
@@ -43,8 +51,10 @@ export type MentionTrigger = { char: '@' | '/'; start: number; query: string };
 
 export const SLASH_KINDS: MentionKind[] = ['command'];
 
-// Past this, what follows the "@" or "/" is taken for ordinary text.
-const MAX_QUERY = 80;
+// Past this, what follows the "@" or "/" is taken for ordinary text (a path can be long).
+const MAX_QUERY = 240;
+// What mentions of the Library's files start with.
+const LIBRARY = 'library/';
 // Rows a section shows at most; typing narrows the rest down.
 const MAX_ROWS = 200;
 // How much of a chat or skill goes into the message when there's no tool to read it with.
@@ -94,7 +104,7 @@ export function placeCommand(text: string, start: number, end: number, name: str
 }
 
 /** The folder the chat's tools work in; for a chat not yet started, its project's, if any. */
-function workspaceOfChat(conversationId: string | null): Workspace | null {
+export function workspaceOfChat(conversationId: string | null): Workspace | null {
   if (conversationId) return workspaceFor(conversationId);
   const project = projectOf(null);
   return project ? projectWorkspace(project.id) : null;
@@ -105,6 +115,8 @@ const mentionablePlugins = () => PLUGINS.filter((p) => p.id !== 'study' && plugi
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const baseName = (path: string) => path.split('/').pop() ?? path;
+/** A chat's name in mentions. */
+const chatName = (title: string) => oneLine(title) || 'Untitled chat';
 
 /** Chats another chat may read, newest first: not itself, not temporary, and not walled off by a project. */
 function readableChats(fromId: string | null): Conversation[] {
@@ -112,6 +124,233 @@ function readableChats(fromId: string | null): Conversation[] {
   return Object.values(useChats.getState().conversations)
     .filter((c) => c.id !== fromId && c.memory !== false && messageCount(c) > 0 && memoryPool(c.id) === pool)
     .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** A chat whose files are on this device (not one working on another computer). */
+const localChat = (c: Conversation) => !c.backendId || c.backendId === 'local';
+
+// ---- trees: where "@" can name files and folders ---------------------------------------------
+
+/** A file or folder "@" can name in a tree; for a Library file, where it is to be read. */
+type Node = { path: string; folder: boolean; item?: LibraryItem; at?: ReadGrant };
+
+/**
+ * Somewhere "@" can go into: the chat's own workspace (named by their paths), another chat's
+ * ("Trip ideas/" before them) or a chat's files in the Library ("library/Trip ideas/").
+ */
+type Tree = {
+  prefix: string;
+  /** The heading its files are listed under. */
+  title: string;
+  nodes: () => Node[];
+  kindAt: (path: string) => 'file' | 'folder' | null;
+  /** The workspace it is, for one on disk. */
+  ws?: Workspace;
+  /** The chat it is (the name it's mentioned by), but for the chat's own workspace. */
+  chat?: string;
+};
+
+function workspaceTree(ws: Workspace, prefix = '', title = 'Workspace', chat?: string): Tree {
+  let nodes: Node[] | null = null;
+  // Looked up as the text changes, so each path is checked on disk once per tree.
+  const seen = new Map<string, 'file' | 'folder' | null>();
+  return {
+    prefix,
+    title,
+    ws,
+    chat,
+    nodes: () => {
+      if (!nodes) {
+        try {
+          nodes = ws.entries().map((e) => ({ path: e.path, folder: e.folder }));
+        } catch {
+          // An unreadable workspace just has nothing to offer.
+          nodes = [];
+        }
+      }
+      return nodes;
+    },
+    kindAt: (p) => {
+      if (!seen.has(p)) seen.set(p, ws.kindAt(p));
+      return seen.get(p)!;
+    },
+  };
+}
+
+/** Other chats whose workspaces "@" can go into ("@Trip ideas/plans/"), newest first. */
+function chatTrees(fromId: string | null): Tree[] {
+  return readableChats(fromId)
+    .filter(localChat)
+    .map((c) => {
+      const name = chatName(c.title);
+      return workspaceTree(workspaceFor(c.id), `${name}/`, name, name);
+    });
+}
+
+/** The Library's files, but those deleted from it. */
+function listedLibrary(): LibraryItem[] {
+  const { deleted, purged } = useLibrary.getState();
+  try {
+    return libraryItems(useChats.getState().conversations).filter((i) => !deleted[i.key] && !purged[i.key]);
+  } catch {
+    // The Library is a convenience here; without it the rest still shows.
+    return [];
+  }
+}
+
+/** Where a Library file can be read: in a workspace on this device, or nowhere (an upload kept only as sent). */
+function locationOf(item: LibraryItem, conversations: Record<string, Conversation>): ReadGrant | undefined {
+  if (item.source === 'agent') return item.workspace && item.path ? { workspace: item.workspace, path: item.path, folder: false } : undefined;
+  const c = conversations[item.chatId];
+  const path = item.upload?.part.path;
+  if (!c || !path || !localChat(c)) return undefined;
+  try {
+    // The copy put in its chat's workspace, while it's still there.
+    return workspaceFor(c.id).kindAt(path) === 'file' ? { workspace: workspaceKeyOf(c), path, folder: false } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The Library's files, a tree for each chat they came from: "library/<chat>/<path>". */
+function libraryTrees(): Tree[] {
+  const conversations = useChats.getState().conversations;
+  const shelves = new Map<string, { name: string; nodes: Map<string, Node> }>();
+  for (const item of listedLibrary()) {
+    const name = chatName(item.chatTitle);
+    let shelf = shelves.get(name.toLowerCase());
+    if (!shelf) shelves.set(name.toLowerCase(), (shelf = { name, nodes: new Map() }));
+    // An agent's file keeps its folders; an upload goes by the name the Library shows.
+    const path = item.source === 'agent' && item.path ? item.path : item.name;
+    if (shelf.nodes.has(path.toLowerCase())) continue;
+    const parts = path.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const folder = parts.slice(0, i).join('/');
+      if (!shelf.nodes.has(folder.toLowerCase())) shelf.nodes.set(folder.toLowerCase(), { path: folder, folder: true });
+    }
+    shelf.nodes.set(path.toLowerCase(), { path, folder: false, item, at: locationOf(item, conversations) });
+  }
+  return [...shelves.values()].map(({ name, nodes }) => {
+    // Folders first, by name; then files, newest first.
+    const list = [...nodes.values()].sort((a, b) => Number(b.folder) - Number(a.folder) || (a.folder ? a.path.localeCompare(b.path) : 0));
+    return {
+      prefix: `${LIBRARY}${name}/`,
+      title: `Library · ${name}`,
+      chat: name,
+      nodes: () => list,
+      kindAt: (p: string) => {
+        const n = nodes.get(p.toLowerCase());
+        return n ? (n.folder ? 'folder' : 'file') : null;
+      },
+    };
+  });
+}
+
+/**
+ * What "@" offers in `tree` under its folder `sub` ("" for all of it): what is right in the folder,
+ * and, once something is typed, what is further in.
+ */
+function treeOptions(tree: Tree, sub: string): MentionOption[] {
+  const base = sub ? `${sub}/` : '';
+  const out: MentionOption[] = [];
+  for (const n of tree.nodes()) {
+    if (n.path.length <= base.length || n.path.slice(0, base.length).toLowerCase() !== base.toLowerCase()) continue;
+    const rel = n.path.slice(base.length);
+    const label = `${tree.prefix}${n.path}${n.folder ? '/' : ''}`;
+    const name = baseName(n.path);
+    const inner = rel.includes('/');
+    out.push({
+      key: `t:${label}`,
+      kind: n.folder ? 'folder' : 'file',
+      label,
+      title: name,
+      subtitle: inner ? rel.slice(0, rel.lastIndexOf('/') + 1) : n.item ? KIND_LABEL[n.item.kind] : undefined,
+      match: [name.toLowerCase(), rel.toLowerCase()],
+      ...(n.folder ? { enter: label } : {}),
+      ...(inner ? { nested: true } : {}),
+      ...(n.item ? { item: n.item, ...(n.at ? {} : { attach: true }) } : {}),
+    });
+  }
+  return out;
+}
+
+/** The Library as "@" first offers it: one entry to go into. */
+const libraryRoot = (): MentionOption => ({
+  key: 'L',
+  kind: 'folder',
+  label: LIBRARY,
+  title: 'Library',
+  subtitle: 'Files from your chats',
+  match: ['library'],
+  icon: 'book-open',
+  enter: LIBRARY,
+});
+
+/** The Library's files under each chat's name, offered once something is typed to look for them. */
+function libraryFiles(trees: Tree[]): MentionOption[] {
+  return trees.flatMap((t) =>
+    treeOptions(t, '')
+      .filter((o) => o.kind === 'file')
+      .map((o) => ({ ...o, nested: true, subtitle: o.label.slice(0, o.label.lastIndexOf('/') + 1) }))
+  );
+}
+
+/**
+ * What "@" offers inside `scope`, a folder written out with its slash ("reports/",
+ * "Trip ideas/plans/", "library/", "library/Trip ideas/"): null when it isn't one.
+ */
+export function atScope(conversationId: string | null, remote: boolean, scope: string): MentionSection[] | null {
+  if (remote || !scope.endsWith('/')) return null;
+  const ws = workspaceOfChat(conversationId);
+  const folder = scope.slice(0, -1);
+  if (ws && ws.kindAt(folder) === 'folder') {
+    const data = treeOptions(workspaceTree(ws), folder);
+    return [{ title: 'Workspace', data }];
+  }
+  if (scope.toLowerCase() === LIBRARY) {
+    const trees = libraryTrees();
+    const shelves = trees.map(
+      (t): MentionOption => ({
+        key: `L:${t.prefix}`,
+        kind: 'folder',
+        label: t.prefix,
+        title: t.chat!,
+        subtitle: `${t.nodes().filter((n) => !n.folder).length} files`,
+        match: [t.chat!.toLowerCase()],
+        icon: 'message-square',
+        enter: t.prefix,
+      })
+    );
+    return [{ title: 'Library', data: [...shelves, ...libraryFiles(trees)] }];
+  }
+  // A chat's files in the Library, or in its workspace: the longest name the scope starts with.
+  const lower = scope.toLowerCase();
+  let best: { tree: Tree; sub: string } | null = null;
+  for (const tree of [...libraryTrees(), ...chatTrees(conversationId)]) {
+    if (best && best.tree.prefix.length >= tree.prefix.length) continue;
+    if (!lower.startsWith(tree.prefix.toLowerCase())) continue;
+    const sub = scope.slice(tree.prefix.length, -1);
+    if (!sub || tree.kindAt(sub) === 'folder') best = { tree, sub };
+  }
+  return best ? [{ title: best.tree.title, data: treeOptions(best.tree, best.sub) }] : null;
+}
+
+/**
+ * How a file or folder in a workspace on this device is mentioned in this chat (from the Files
+ * tab, say): by its path in the chat's own workspace, after another chat's name in that chat's, or
+ * as a Library file. Null when it can't be: a chat this one can't read, a folder of one.
+ */
+export function mentionFor(conversationId: string | null, m: { workspace: string; path: string; folder: boolean }): string | null {
+  const tail = `${m.path}${m.folder && m.path ? '/' : ''}`;
+  if (workspaceOfChat(conversationId)?.key === m.workspace) return m.path ? tail : null;
+  const chat = readableChats(conversationId).find((c) => localChat(c) && workspaceKeyOf(c) === m.workspace);
+  if (chat) return `${chatName(chat.title)}/${tail}`;
+  if (m.folder) return null;
+  for (const tree of libraryTrees()) {
+    const node = tree.nodes().find((n) => n.at?.workspace === m.workspace && n.at.path === m.path);
+    if (node) return `${tree.prefix}${node.path}`;
+  }
+  return null;
 }
 
 function whenLabel(ms: number) {
@@ -157,78 +396,58 @@ function skillSection(): MentionSection | null {
 }
 
 /**
- * What "@" offers, in sections: the connected plugins, the skills, the workspace's folders and
- * files, the Library's files, and earlier chats. A remote chat works on another machine, so it gets
- * only Library files, which go along as attachments.
+ * A Library file as "@" offers it to a chat working on another computer, which can't read files
+ * here: picked, it's mentioned by name and a copy is attached.
+ */
+function attachedLibraryOption(i: LibraryItem): MentionOption {
+  return {
+    key: `l:${i.key}`,
+    kind: 'library',
+    label: i.name,
+    title: i.name,
+    subtitle: i.chatTitle ? `${KIND_LABEL[i.kind]} · ${oneLine(i.chatTitle)}` : KIND_LABEL[i.kind],
+    match: [i.name.toLowerCase()],
+    item: i,
+    attach: true,
+  };
+}
+
+/**
+ * What "@" offers, in sections: the connected plugins, the skills, what is in the workspace, the
+ * Library and earlier chats. The Library, folders and chats with files here can be gone into (see
+ * atScope); what is further in is offered once something is typed. A remote chat works on another
+ * machine, so it gets only Library files, which go along as attachments.
  */
 export function atSections(conversationId: string | null, remote: boolean): MentionSection[] {
+  if (remote) {
+    const data = listedLibrary().map(attachedLibraryOption);
+    return data.length ? [{ title: 'Library', data }] : [];
+  }
   const sections: MentionSection[] = [];
-  const ws = remote ? null : workspaceOfChat(conversationId);
+  for (const section of [pluginSection(), skillSection()]) if (section) sections.push(section);
 
-  if (!remote) {
-    for (const section of [pluginSection(), skillSection()]) if (section) sections.push(section);
-  }
+  const ws = workspaceOfChat(conversationId);
+  const data = ws ? treeOptions(workspaceTree(ws), '') : [];
+  if (data.length) sections.push({ title: 'Workspace', data });
 
-  if (ws) {
-    let entries: ReturnType<Workspace['entries']> = [];
-    try {
-      entries = ws.entries();
-    } catch {
-      // An unreadable workspace just has nothing to offer.
-    }
-    const data = entries.map(
-      (e): MentionOption => ({
-        key: `w:${e.path}`,
-        kind: e.folder ? 'folder' : 'file',
-        label: e.folder ? `${e.path}/` : e.path,
-        title: baseName(e.path),
-        subtitle: e.path.includes('/') ? e.path.slice(0, e.path.lastIndexOf('/') + 1) : undefined,
-        match: [baseName(e.path).toLowerCase(), e.path.toLowerCase()],
-      })
-    );
-    if (data.length) sections.push({ title: 'Workspace', data });
-  }
+  const library = libraryTrees();
+  if (library.length) sections.push({ title: 'Library', data: [libraryRoot(), ...libraryFiles(library)] });
 
-  const { deleted, purged } = useLibrary.getState();
-  let items: LibraryItem[] = [];
-  try {
-    items = libraryItems(useChats.getState().conversations);
-  } catch {
-    // The Library is a convenience here; without it the other sections still show.
-  }
-  const library = items
-    // Agent files in this chat's own workspace are listed under Workspace already.
-    .filter((i) => !deleted[i.key] && !purged[i.key] && !(ws && i.workspace === ws.key))
-    .map(
-      (i): MentionOption => ({
-        key: `l:${i.key}`,
-        kind: 'library',
-        label: i.name,
-        title: i.name,
-        subtitle: i.chatTitle ? `${KIND_LABEL[i.kind]} · ${oneLine(i.chatTitle)}` : KIND_LABEL[i.kind],
-        match: [i.name.toLowerCase()],
-        item: i,
-      })
-    );
-  if (library.length) sections.push({ title: 'Library', data: library });
-
-  if (!remote) {
-    const chats = readableChats(conversationId).map(
-      (c): MentionOption => {
-        const title = oneLine(c.title) || 'Untitled chat';
-        return {
-          key: `c:${c.id}`,
-          kind: 'chat',
-          label: title,
-          title,
-          subtitle: whenLabel(c.updatedAt),
-          match: [title.toLowerCase()],
-          icon: 'message-square',
-        };
-      }
-    );
-    if (chats.length) sections.push({ title: 'Chats', data: chats });
-  }
+  const chats = readableChats(conversationId).map((c): MentionOption => {
+    const title = chatName(c.title);
+    return {
+      key: `c:${c.id}`,
+      kind: 'chat',
+      label: title,
+      title,
+      subtitle: whenLabel(c.updatedAt),
+      match: [title.toLowerCase()],
+      icon: 'message-square',
+      // Its workspace can be gone into, when it's on this device.
+      ...(localChat(c) ? { enter: `${title}/` } : {}),
+    };
+  });
+  if (chats.length) sections.push({ title: 'Chats', data: chats });
   return sections;
 }
 
@@ -256,12 +475,28 @@ export function browseSections(): MentionSection[] {
   return [pluginSection(), skillSection(), ...slashSections(true)].filter((s): s is MentionSection => !!s);
 }
 
-/** The options a name starts with the query in (case aside), sections that keep none dropped. */
+/**
+ * The options a name starts with the query in (case aside), sections that keep none dropped. With
+ * nothing typed, only what's right there: not what is further in.
+ */
 export function filterSections(sections: MentionSection[], query: string): MentionSection[] {
   const q = query.toLowerCase();
   return sections
-    .map((s) => ({ ...s, data: (q ? s.data.filter((o) => o.match.some((m) => m.startsWith(q))) : s.data).slice(0, MAX_ROWS) }))
+    .map((s) => ({
+      ...s,
+      data: (q ? s.data.filter((o) => o.match.some((m) => m.startsWith(q))) : s.data.filter((o) => !o.nested)).slice(0, MAX_ROWS),
+    }))
     .filter((s) => s.data.length > 0);
+}
+
+/**
+ * Where what's typed after an "@" looks: inside the folder it names so far (see atScope), with the
+ * rest of it to filter on, or everything "@" offers when it names none. `scope` is what goes
+ * before the filter ("" for none).
+ */
+export function splitQuery(query: string): { scope: string; leaf: string } {
+  const slash = query.lastIndexOf('/');
+  return { scope: query.slice(0, slash + 1), leaf: query.slice(slash + 1) };
 }
 
 // ---- resolving a sent message ----------------------------------------------------------------
@@ -298,8 +533,153 @@ function longestAt<T>(rest: string, items: Iterable<T>, labelOf: (item: T) => st
   return best;
 }
 
+// How far after an "@" a path on disk is looked for: characters, and spaces in it.
+const MAX_PATH = 260;
+const MAX_PATH_SPACES = 5;
+
+/**
+ * A file or folder of a tree named at the start of `rest`, looked up with `kindAt` (on disk, for a
+ * workspace): what the "@" list leaves out (hidden ones like ".dev", ones git ignores, ones past how
+ * many it lists) can still be mentioned, from the Files tab or by hand. The longest such path,
+ * ending where a mention may end; a folder with or without its slash.
+ */
+function pathAt(rest: string, kindAt: (path: string) => 'file' | 'folder' | null) {
+  // Where it could end, within its first few words; tried longest first.
+  const ends: number[] = [];
+  let spaces = 0;
+  for (let i = 1; i <= Math.min(rest.length, MAX_PATH); i++) {
+    if (/\s/.test(rest[i - 1])) {
+      if (rest[i - 1] === '\n' || ++spaces > MAX_PATH_SPACES) break;
+      continue;
+    }
+    if (BOUNDARY.test(rest.slice(i))) ends.push(i);
+  }
+  for (const end of ends.reverse()) {
+    const label = rest.slice(0, end);
+    const kind = kindAt(label.replace(/\/$/, ''));
+    if (kind === 'folder' || (kind === 'file' && !label.endsWith('/'))) return { label, folder: kind === 'folder' };
+  }
+  return null;
+}
+
+/** A file or folder named after an "@": in which tree, at what path in it ("" for all of it). No tree: the whole Library. */
+type Place = { label: string; tree?: Tree; path: string; folder: boolean };
+
+/**
+ * Finds the file or folder named at the start of what follows an "@", the longest it can be: a
+ * path in the chat's workspace, "library/…" or "<chat>/…". What it looks up is kept, so make a new
+ * one when files may have changed.
+ */
+function placeFinder(conversationId: string | null) {
+  const ws = workspaceOfChat(conversationId);
+  const own = ws ? workspaceTree(ws) : null;
+  let others: Tree[] | null = null;
+  return (rest: string): Place | null => {
+    const found: { best: Place | null } = { best: null };
+    const offer = (p: Place) => {
+      if (!found.best || p.label.length > found.best.label.length) found.best = p;
+    };
+    if (own) {
+      const at = pathAt(rest, own.kindAt);
+      if (at) offer({ label: at.label, tree: own, path: at.label.replace(/\/$/, ''), folder: at.folder });
+    }
+    const head = rest.slice(0, MAX_PATH).toLowerCase();
+    const root = [LIBRARY, LIBRARY.slice(0, -1)].find((l) => namedAt(rest, l));
+    if (root) offer({ label: rest.slice(0, root.length), path: '', folder: true });
+    // Only what could be another chat's or the Library's has those looked through.
+    if (!head.includes('/')) return found.best;
+    others ??= [...libraryTrees(), ...chatTrees(conversationId)];
+    for (const tree of others) {
+      const prefix = tree.prefix;
+      if (!head.startsWith(prefix.slice(0, -1).toLowerCase())) continue;
+      // All of it: "Trip ideas/"; a Library shelf with or without its slash.
+      const whole = (tree.ws ? [prefix] : [prefix, prefix.slice(0, -1)]).find((l) => namedAt(rest, l));
+      if (whole) offer({ label: rest.slice(0, whole.length), tree, path: '', folder: true });
+      if (!head.startsWith(prefix.toLowerCase())) continue;
+      const at = pathAt(rest.slice(prefix.length), tree.kindAt);
+      if (at) offer({ label: rest.slice(0, prefix.length) + at.label, tree, path: at.label.replace(/\/$/, ''), folder: at.folder });
+    }
+    return found.best;
+  };
+}
+
+// How many of a Library folder's files the model is told of by name.
+const MAX_LISTED_FILES = 100;
+
+/** What the model is told a place is, and what of other chats' it may read from then on. */
+function describePlace(place: Place, ownKey: string | undefined, attached: string[]): Pick<Target, 'describe'> & { grants: ReadGrant[] } {
+  const { tree, path, folder } = place;
+  const slash = folder && path ? '/' : '';
+  if (tree?.ws) {
+    const what = folder ? 'folder' : 'file';
+    if (tree.ws.key === ownKey) {
+      // Another chat's in the same project shares this chat's workspace.
+      return { grants: [], describe: (w) => (path ? `- ${w}: the ${what} "${path}${slash}" in the workspace.` : `- ${w}: the whole workspace.`) };
+    }
+    const grant: ReadGrant = { workspace: tree.ws.key, path, folder };
+    const where = absolutePath(grant.workspace, path);
+    const named = path ? `the ${what} "${path}${slash}" in the workspace of the chat "${tree.chat}"` : `the workspace of the chat "${tree.chat}"`;
+    return {
+      grants: [grant],
+      describe: (w) =>
+        folder
+          ? `- ${w}: ${named}. You may read what is in it, but not change it, under "${where}/".`
+          : `- ${w}: ${named}. You may read it, but not change it, at "${where}".`,
+    };
+  }
+
+  // In the Library: one file, or every file in a folder of it.
+  const files = (tree ? [tree] : libraryTrees()).flatMap((t) =>
+    t
+      .nodes()
+      .filter((n) => !n.folder && (folder ? !path || n.path.toLowerCase().startsWith(`${path.toLowerCase()}/`) : n.path.toLowerCase() === path.toLowerCase()))
+      .map((node) => ({ tree: t, node }))
+  );
+  const grants: ReadGrant[] = [];
+  const whereIs = (n: Node) => {
+    const name = n.item?.name ?? baseName(n.path);
+    if (!n.at) return attached.includes(name) ? `"${name}", attached to this message` : `"${name}", which can't be read from here`;
+    if (n.at.workspace === ownKey) return `"${n.at.path}" in the workspace`;
+    grants.push(n.at);
+    return `"${absolutePath(n.at.workspace, n.at.path)}"`;
+  };
+  if (!folder) {
+    const hit = files[0];
+    if (!hit) return { grants, describe: (w) => `- ${w}: a file from the Library that is no longer there.` };
+    const where = whereIs(hit.node);
+    const from = `the file "${hit.node.path}" from the Library (from the chat "${hit.tree.chat}")`;
+    return {
+      grants,
+      describe: (w) =>
+        hit.node.at && hit.node.at.workspace !== ownKey
+          ? `- ${w}: ${from}. You may read it, but not change it, at ${where}.`
+          : `- ${w}: ${from}: ${where}.`,
+    };
+  }
+  const lines = files.slice(0, MAX_LISTED_FILES).map(({ node }) => `  - ${whereIs(node)}`);
+  if (files.length > MAX_LISTED_FILES) lines.push(`  - and ${files.length - MAX_LISTED_FILES} more not listed here`);
+  const named = !tree
+    ? 'the Library: the files from the user’s chats'
+    : path
+      ? `the folder "${path}${slash}" in the Library (files from the chat "${tree.chat}")`
+      : `the files in the Library from the chat "${tree.chat}"`;
+  return {
+    grants,
+    describe: (w) =>
+      files.length
+        ? `- ${w}: ${named}. You may read these, but not change them:\n${lines.join('\n')}`
+        : `- ${w}: ${named}, which has no files now.`,
+  };
+}
+
 /** The names "@", "/" and, at the start of a message, commands can be followed by. */
-export type MentionLabels = { at: string[]; slash: string[]; commands: string[] };
+export type MentionLabels = {
+  at: string[];
+  slash: string[];
+  commands: string[];
+  /** A file or folder at the start of what follows an "@", on disk or in the Library (see placeFinder), as written. */
+  path?: (rest: string) => string | null;
+};
 
 export type MentionSpan = { text: string; mention: boolean };
 
@@ -311,7 +691,9 @@ export function mentionSpans(text: string, labels: MentionLabels): MentionSpan[]
     if (at < last) continue;
     const rest = text.slice(at + 1);
     const names = char === '@' ? labels.at : atStart(text, at) ? [...labels.slash, ...labels.commands] : labels.slash;
-    const label = longestAt(rest, names, (l) => l);
+    const listed = longestAt(rest, names, (l) => l);
+    const onDisk = char === '@' ? labels.path?.(rest) : null;
+    const label = onDisk && onDisk.length > (listed?.length ?? 0) ? onDisk : listed;
     if (!label) continue;
     if (at > last) spans.push({ text: text.slice(last, at), mention: false });
     last = at + 1 + label.length;
@@ -327,7 +709,14 @@ export function mentionLabels(conversationId: string | null, remote: boolean): M
   const at = atSections(conversationId, remote).flatMap((s) =>
     s.data.flatMap((o) => (o.kind === 'folder' ? [o.label, o.label.slice(0, -1)] : [o.label]))
   );
-  return { at, slash: [], commands: remote ? [] : availableCommands().map((c) => c.name) };
+  // Looked up as the text changes; each path is checked on disk once per gathering.
+  const find = remote ? null : placeFinder(conversationId);
+  return {
+    at,
+    slash: [],
+    commands: remote ? [] : availableCommands().map((c) => c.name),
+    path: find ? (rest) => find(rest)?.label ?? null : undefined,
+  };
 }
 
 /** The labels for the mentions a sent message was found to have (see resolveMentions). */
@@ -370,16 +759,18 @@ function skillTarget(fromId: string, name: string): Target {
  * What the @mentions and /commands in a message the user is sending refer to: `context` tells the
  * model (undefined when there is nothing to tell), and `mentions` lists them as written, for the chat
  * to show them apart. `attached` names the files sent with the message, which "@" can name too (a
- * Library file picked from the list comes along as one). Kept with the message as it was sent, so
- * the note stays the same in later requests.
+ * Library file that can't be read where it is comes along as one). `grants` are the other chats'
+ * files and folders it named, which the chat may read from then on (see lib/grants). Kept with the
+ * message as it was sent, so the note stays the same in later requests.
  */
 export function resolveMentions(
   conversationId: string,
   text: string,
   attached: string[] = []
-): { context?: string; mentions: string[] } {
+): { context?: string; mentions: string[]; grants: ReadGrant[] } {
   const notes: string[] = [];
   const mentions: string[] = [];
+  const grants: ReadGrant[] = [];
   const marks = marksIn(text);
 
   if (marks.length) {
@@ -407,19 +798,44 @@ export function resolveMentions(
       return at;
     };
 
+    let find: ReturnType<typeof placeFinder> | null = null;
+    let ownKey: string | undefined;
+    try {
+      ownKey = workspaceFor(conversationId).key;
+    } catch {
+      // No workspace of its own: everything named is someone else's.
+    }
+
     const seen = new Set<string>();
     const lines: string[] = [];
     for (const { char, at: index } of marks) {
       // "/" starts only commands, which are read below.
       if (char !== '@') continue;
       const rest = text.slice(index + 1);
-      const target = longestAt(rest, atTargets(), (t) => t.label);
+      let target = longestAt(rest, atTargets(), (t) => t.label);
+      let granted: ReadGrant[] = [];
+      // A file or folder by its path: one the listing left out (hidden, ignored, past its limit)
+      // that's there on disk, another chat's, or the Library's.
+      let place: Place | null = null;
+      try {
+        place = (find ??= placeFinder(conversationId))(rest);
+      } catch {
+        // Nowhere to look.
+      }
+      if (place && place.label.length > (target?.label.length ?? 0)) {
+        const { describe, grants: more } = describePlace(place, ownKey, attached);
+        target = { label: place.label, describe };
+        granted = more;
+      }
       if (!target) continue;
       const written = `${char}${rest.slice(0, target.label.length)}`;
       if (seen.has(written.toLowerCase())) continue;
       seen.add(written.toLowerCase());
       mentions.push(written);
       lines.push(target.describe(written));
+      for (const g of granted) {
+        if (!grants.some((h) => h.workspace === g.workspace && h.path === g.path && h.folder === g.folder)) grants.push(g);
+      }
     }
     if (lines.length) notes.push(`[What the user's @mentions in this message refer to:\n${lines.join('\n')}]`);
   }
@@ -447,5 +863,5 @@ export function resolveMentions(
   // The command too, as written at the start of the message's own text.
   const command = /^\/(plan|goal|study)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
   if (command && (planning || studying || (goal && 'goal' in goal))) mentions.push(command);
-  return { context: notes.length ? notes.join('\n\n') : undefined, mentions };
+  return { context: notes.length ? notes.join('\n\n') : undefined, mentions, grants };
 }

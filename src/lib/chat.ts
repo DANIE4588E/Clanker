@@ -147,24 +147,32 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
 
   // What the message's @mentions and /commands point at, worked out now (after attachments are
   // saved, so they resolve too) and kept with it: the note for the model, the mentions to color.
-  let resolved: { context?: string; mentions: string[] } = { mentions: [] };
+  let resolved: ReturnType<typeof resolveMentions> = { mentions: [], grants: [] };
   try {
     const attached = parts.flatMap((p) => (p.type === 'file' ? [p.name] : []));
     resolved =
       auto === 'goal' && goal
-        ? { context: goalNudgeContext(goal, useChats.getState().conversations[id]?.todos, goalMaxTurns()), mentions: [] }
+        ? { context: goalNudgeContext(goal, useChats.getState().conversations[id]?.todos, goalMaxTurns()), mentions: [], grants: [] }
         : resolveMentions(id, text, attached);
   } catch {
     // The message goes as typed.
   }
-  const { context, mentions } = resolved;
+  const { context, mentions, grants } = resolved;
 
   const message = {
     role: 'user' as const,
     content: [
       ...parts,
       ...(text
-        ? [{ type: 'text' as const, text, ...(context ? { context } : {}), ...(mentions.length ? { mentions } : {}) }]
+        ? [
+            {
+              type: 'text' as const,
+              text,
+              ...(context ? { context } : {}),
+              ...(mentions.length ? { mentions } : {}),
+              ...(grants.length ? { grants } : {}),
+            },
+          ]
         : []),
     ],
     status: 'done' as const,

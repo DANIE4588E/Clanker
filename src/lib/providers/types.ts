@@ -123,7 +123,15 @@ export type TextPart = {
   context?: string;
   /** On a user's message: its @mentions and /commands as written, which the chat shows in color. */
   mentions?: string[];
+  /**
+   * On a user's message: files and folders of other chats' workspaces it mentioned, which the
+   * chat's tools may read from then on (and never change).
+   */
+  grants?: ReadGrant[];
 };
+
+/** A file or folder in a workspace (by its key, see Workspace) that a chat may read. */
+export type ReadGrant = { workspace: string; path: string; folder: boolean };
 
 export type ContentPart = TextPart | ImagePart | FilePart | ToolPart | ThoughtPart;
 

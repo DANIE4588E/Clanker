@@ -6,12 +6,13 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { confirm, notify, prompt } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
+import { mentionInComposer } from '@/lib/composerMention';
 import { useTheme } from '@/lib/theme';
 import { workspaceFilesChanged, workspaceFilesVersion, type Workspace } from '@/lib/workspace';
 import { openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
 import { chooseFolderFor } from '../ProjectFolder';
-import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace } from './shared';
+import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace, useWorkspace } from './shared';
 
 type Entry = { name: string; uri: string; dir: boolean };
 
@@ -54,11 +55,14 @@ function openFile(uri: string, fromPane: string) {
 
 /**
  * The files of the chat or project on screen, as a tree: click a file to open it in the workbench,
- * right-click for more. It follows the screen, and refreshes as the agent changes files.
+ * right-click for more. It follows the screen, or with `workspace` (a pinned one) shows that chat's
+ * or project's wherever it's shown. It refreshes as the agent changes files.
  */
-export function FilesTab({ paneId, visible }: { paneId: string; visible: boolean }) {
+export function FilesTab({ paneId, visible, workspace }: { paneId: string; visible: boolean; workspace?: string }) {
   const { colors } = useTheme();
-  const screen = useScreenWorkspace();
+  const onScreen = useScreenWorkspace();
+  const fixed = useWorkspace(workspace ?? null);
+  const screen = workspace ? fixed : onScreen;
 
   if (!screen) {
     return (
@@ -81,15 +85,44 @@ export function FilesTab({ paneId, visible }: { paneId: string; visible: boolean
       </View>
     );
   }
-  return <Tree key={screen.workspace.dir.uri} workspace={screen.workspace} paneId={paneId} visible={visible} />;
+  return (
+    <Tree
+      key={screen.workspace.dir.uri}
+      workspace={screen.workspace}
+      paneId={paneId}
+      visible={visible}
+      owner={workspace ? screen.label : undefined}
+    />
+  );
 }
 
-function Tree({ workspace, paneId, visible }: { workspace: Workspace; paneId: string; visible: boolean }) {
+/** Mentions a file or folder in the message box on screen, or says why it couldn't. */
+function mention(workspace: Workspace, root: string, entry: Entry) {
+  const path = entry.uri
+    .slice(root.length)
+    .split('/')
+    .filter(Boolean)
+    .map((part) => decodeURIComponent(part))
+    .join('/');
+  const result = entry.uri.startsWith(`${root}/`) && path
+    ? mentionInComposer({ workspace: workspace.key, path, folder: entry.dir, uri: entry.uri })
+    : { ok: false as const, reason: 'It isn’t inside this folder.' };
+  if (!result.ok) notify(`Couldn't mention "${entry.name}"`, result.reason);
+}
+
+/**
+ * `owner`: the chat or project a pinned tab shows, named since it may not be the one on screen.
+ * Its files and folders can be mentioned in the message box on screen: another chat's by that
+ * chat's name ("@Trip ideas/plans/"), which lets the model read them.
+ */
+function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; paneId: string; visible: boolean; owner?: string }) {
+  const mentionHint = (entry: Entry) => `Mention ${entry.dir ? 'this folder' : 'this file'} in the message`;
   const { colors } = useTheme();
   const root = workspace.dir.uri.replace(/\/+$/, '');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [listings, setListings] = useState<Record<string, Entry[]>>(() => readAll(root, new Set()));
   const [selected, setSelected] = useState<string | null>(null);
+  const [hoveredRow, setHoveredRow] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; entry: Entry | null } | null>(null);
   useCover(!!menu);
 
@@ -228,6 +261,15 @@ function Tree({ workspace, paneId, visible }: { workspace: Workspace; paneId: st
         separated: true,
         onPress: () => void openExternal(entry ? target : root, !!entry).catch(report("Couldn't open the folder")),
       },
+      ...(entry
+        ? [
+            {
+              label: 'Mention in message',
+              icon: { feather: 'at-sign' as const },
+              onPress: () => mention(workspace, root, entry),
+            },
+          ]
+        : []),
       {
         label: 'Copy path',
         icon: { feather: 'copy' },
@@ -262,7 +304,7 @@ function Tree({ workspace, paneId, visible }: { workspace: Workspace; paneId: st
         <View style={styles.headTexts} {...({ title: displayPath(root) } as object)}>
           <Feather name={workspace.external ? 'folder' : 'hard-drive'} size={13} color={colors.textTertiary} />
           <Text numberOfLines={1} style={[styles.headTitle, { color: colors.textSecondary }]}>
-            {workspace.external ? nameOf(root) : 'Stored in the app'}
+            {owner ? `${owner} · ${workspace.external ? nameOf(root) : 'stored in the app'}` : workspace.external ? nameOf(root) : 'Stored in the app'}
           </Text>
         </View>
         <IconButton icon="file-plus" label="New file" onPress={() => create('file', null)} />
@@ -284,36 +326,65 @@ function Tree({ workspace, paneId, visible }: { workspace: Workspace; paneId: st
         {rows.map(({ entry, depth }) => {
           const open = entry.dir && expanded.has(trim(entry.uri));
           const kind = fileKind(entry.name);
+          const isSelected = selected === entry.uri;
+          const isHovered = hoveredRow === entry.uri;
           return (
-            <Pressable
+            // The hover is the whole row's, Mention button included: the pointer can reach it without
+            // the row letting go (a pointer on the button is still in the row).
+            <View
               key={entry.uri}
-              onPress={() => {
-                setSelected(entry.uri);
-                if (entry.dir) toggle(trim(entry.uri));
-                else openFile(entry.uri, paneId);
-              }}
-              {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, entry), title: entry.name } as object)}
-              style={({ hovered }: { hovered?: boolean }) => [
-                styles.row,
-                { paddingLeft: 8 + depth * INDENT },
-                selected === entry.uri ? { backgroundColor: colors.surfaceHover } : hovered && { backgroundColor: colors.surface },
-              ]}
+              onPointerEnter={() => setHoveredRow(entry.uri)}
+              onPointerLeave={() => setHoveredRow((h) => (h === entry.uri ? null : h))}
             >
-              {entry.dir ? (
-                <>
-                  <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={colors.textTertiary} />
-                  <Feather name="folder" size={15} color={colors.textSecondary} />
-                </>
-              ) : (
-                <>
-                  <View style={styles.chevronSpace} />
-                  <MaterialCommunityIcons name={kind.icon} size={16} color={kind.color} />
-                </>
+              <Pressable
+                onPress={() => {
+                  setSelected(entry.uri);
+                  if (entry.dir) toggle(trim(entry.uri));
+                  else openFile(entry.uri, paneId);
+                }}
+                {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, entry), title: entry.name } as object)}
+                style={[
+                  styles.row,
+                  { paddingLeft: 8 + depth * INDENT },
+                  isSelected ? { backgroundColor: colors.surfaceHover } : isHovered && { backgroundColor: colors.surface },
+                ]}
+              >
+                {entry.dir ? (
+                  <>
+                    <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={colors.textTertiary} />
+                    <Feather name="folder" size={15} color={colors.textSecondary} />
+                  </>
+                ) : (
+                  <>
+                    <View style={styles.chevronSpace} />
+                    <MaterialCommunityIcons name={kind.icon} size={16} color={kind.color} />
+                  </>
+                )}
+                <Text numberOfLines={1} style={[styles.name, { color: entry.name.startsWith('.') ? colors.textTertiary : colors.text }]}>
+                  {entry.name}
+                </Text>
+              </Pressable>
+              {/* Over the end of the row under the pointer and the selected one, so rows keep their width. */}
+              {(isHovered || isSelected) && (
+                <Pressable
+                  onPress={() => mention(workspace, root, entry)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Mention ${entry.name} in the message`}
+                  {...({ title: mentionHint(entry) } as object)}
+                  style={({ hovered: over, pressed }: { hovered?: boolean; pressed: boolean }) => [
+                    styles.mention,
+                    { backgroundColor: over || pressed ? colors.surfaceHover : colors.background, borderColor: colors.border },
+                  ]}
+                >
+                  {({ hovered: over }: { hovered?: boolean }) => (
+                    <>
+                      <Feather name="at-sign" size={12} color={over ? colors.text : colors.textSecondary} />
+                      <Text style={[styles.mentionText, { color: over ? colors.text : colors.textSecondary }]}>Mention</Text>
+                    </>
+                  )}
+                </Pressable>
               )}
-              <Text numberOfLines={1} style={[styles.name, { color: entry.name.startsWith('.') ? colors.textTertiary : colors.text }]}>
-                {entry.name}
-              </Text>
-            </Pressable>
+            </View>
           );
         })}
       </ScrollView>
@@ -394,6 +465,19 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 6, height: ROW, paddingRight: 8, marginHorizontal: 6, borderRadius: 6 },
   chevronSpace: { width: 14 },
   name: { flex: 1, fontSize: 13 },
+  mention: {
+    position: 'absolute',
+    right: 10,
+    top: (ROW - 20) / 2,
+    height: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  mentionText: { fontSize: 11.5, fontWeight: '500' },
   icon: { width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   small: { height: 30, borderRadius: 15, paddingHorizontal: 14, justifyContent: 'center' },
   smallText: { fontSize: 13, fontWeight: '500' },

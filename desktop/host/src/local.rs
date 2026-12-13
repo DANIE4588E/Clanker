@@ -361,9 +361,12 @@ async fn term_open(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body
 async fn term_stream(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Response> {
     check(&s, &headers, &uri)?;
     let term = s.terminals.get(&id)?;
-    let mut res = axum::body::Body::from_stream(crate::terminal::stream(&term)).into_response();
+    let (replayed, stream) = crate::terminal::stream(&term);
+    let mut res = axum::body::Body::from_stream(stream).into_response();
     let h = res.headers_mut();
     h.insert("content-type", axum::http::HeaderValue::from_static("application/octet-stream"));
+    // How many of the first bytes are history rather than new output.
+    h.insert("x-clanker-replay", axum::http::HeaderValue::from(replayed));
     h.insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
     Ok(res)
 }

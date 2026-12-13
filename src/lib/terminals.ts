@@ -32,15 +32,26 @@ export async function terminalSessions() {
   return (await localJson<{ terminals: TerminalSession[] }>('/local/term/list', undefined, 'GET')).terminals;
 }
 
-/** The terminal's output from the start, then as it comes, until it exits or `signal` aborts. */
-export async function streamTerminal(id: string, onData: (bytes: Uint8Array) => void, signal: AbortSignal) {
+/**
+ * The terminal's output from the start, then as it comes, until it exits or `signal` aborts.
+ * `replay` marks the history, sent first: what it had written before this attached.
+ */
+export async function streamTerminal(id: string, onData: (bytes: Uint8Array, replay: boolean) => void, signal: AbortSignal) {
   const res = await localFetch(`/local/term/${id}/stream`, { signal });
   const reader = res.body?.getReader();
   if (!reader) throw new Error('The terminal sent nothing back.');
+  // A host from before it said so counts nothing as history.
+  let history = Number(res.headers.get('x-clanker-replay')) || 0;
   for (;;) {
     const { value, done } = await reader.read();
     if (done) return;
-    if (value?.length) onData(value);
+    if (!value?.length) continue;
+    if (history > 0) {
+      const old = value.subarray(0, Math.min(history, value.length));
+      history -= old.length;
+      onData(old, true);
+      if (old.length < value.length) onData(value.subarray(old.length), false);
+    } else onData(value, false);
   }
 }
 

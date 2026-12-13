@@ -36,6 +36,8 @@ type Props = {
   /** Opened from the plus menu rather than by typing: a tap outside closes it. */
   modal?: boolean;
   onPick: (option: MentionOption) => void;
+  /** Goes into a folder, chat or the Library (an option with `enter`), to pick from what's in it. */
+  onEnter?: (option: MentionOption) => void;
   onClose: () => void;
 };
 
@@ -44,7 +46,7 @@ type Props = {
  * lives in the root in-window overlay host like the composer's other popovers, so the keyboard
  * stays up. Typed, it takes no touches outside itself, so the text can still be tapped into.
  */
-export function MentionMenu({ visible, sections, query, left, width, bottom, maxHeight, modal = false, onPick, onClose }: Props) {
+export function MentionMenu({ visible, sections, query, left, width, bottom, maxHeight, modal = false, onPick, onEnter, onClose }: Props) {
   const { colors } = useTheme();
   const wide = useWideLayout();
   const reduceMotion = useReducedMotion();
@@ -67,7 +69,8 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
   }, [visible, onClose]);
 
   // With a mouse and keyboard one row is always marked: the top one to begin with, then the one
-  // under the pointer or moved to with the arrow keys. Tab or Enter picks it.
+  // under the pointer or moved to with the arrow keys. Enter picks it; Tab goes into it when it's a
+  // folder, a chat or the Library, and otherwise picks it too.
   const options = useMemo(() => shown.sections.flatMap((s) => s.data), [shown.sections]);
   const order = useMemo(() => new Map(options.map((o, i) => [o.key, i])), [options]);
   const [mark, setMark] = useState({ options, index: 0, byKey: false });
@@ -88,7 +91,8 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
         setMark({ options, index: (marked + step + options.length) % options.length, byKey: true });
       } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
         const option = options[marked];
-        if (option) onPick(option);
+        if (option && e.key === 'Tab' && option.enter && onEnter) onEnter(option);
+        else if (option) onPick(option);
       } else if (e.key === 'Escape') {
         onClose();
       } else return;
@@ -97,7 +101,7 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [visible, options, marked, onPick, onClose]);
+  }, [visible, options, marked, onPick, onEnter, onClose]);
 
   const hover = (index: number) => {
     if (keyHold.current) return;
@@ -180,6 +184,7 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
                   reveal={active && mark.byKey}
                   onHover={WEB ? () => hover(index) : undefined}
                   onPress={() => onPick(item)}
+                  onEnter={item.enter && onEnter ? () => onEnter(item) : undefined}
                 />
               );
             }}
@@ -200,9 +205,11 @@ type RowProps = {
   reveal: boolean;
   onHover?: () => void;
   onPress: () => void;
+  /** For a folder, chat or the Library: goes into it. */
+  onEnter?: () => void;
 };
 
-function Row({ option, query, colors, active, reveal, onHover, onPress }: RowProps) {
+function Row({ option, query, colors, active, reveal, onHover, onPress, onEnter }: RowProps) {
   const slash = SLASH_KINDS.includes(option.kind);
   // The part of the name that was typed shows bold, the way it was matched.
   const name = slash ? option.title.slice(1) : option.title;
@@ -212,37 +219,61 @@ function Row({ option, query, colors, active, reveal, onHover, onPress }: RowPro
     // On the web the row is a DOM element; just enough scrolling to show it whole.
     if (reveal) (ref.current as unknown as HTMLElement | null)?.scrollIntoView?.({ block: 'nearest' });
   }, [reveal]);
+  // The row's highlight covers its open button too, so it's kept here rather than by the pick button.
+  const [pressed, setPressed] = useState(false);
+  // Side by side, not one in the other: a button can't hold another on the web.
   return (
-    <Pressable
-      ref={ref}
-      onPress={onPress}
-      onHoverIn={onHover}
-      style={({ pressed }) => [styles.row, WEB && styles.rowWeb, (pressed || active) && { backgroundColor: colors.surfaceHover }]}
-      accessibilityRole="button"
-      accessibilityLabel={`${option.title}${option.subtitle ? `, ${option.subtitle}` : ''}`}
-    >
-      <OptionIcon option={option} colors={colors} />
-      <View style={styles.texts}>
-        <Text numberOfLines={1} style={[styles.title, { color: colors.text }]}>
-          {slash && '/'}
-          {typed > 0 && <Text style={styles.typed}>{name.slice(0, typed)}</Text>}
-          {name.slice(typed)}
-        </Text>
-        {!!option.subtitle && (
-          <Text numberOfLines={1} style={[styles.subtitle, { color: colors.textSecondary }]}>
-            {option.subtitle}
+    <View ref={ref} style={[styles.row, WEB && styles.rowWeb, (pressed || active) && { backgroundColor: colors.surfaceHover }]}>
+      <Pressable
+        onPress={onPress}
+        onPressIn={() => setPressed(true)}
+        onPressOut={() => setPressed(false)}
+        onHoverIn={onHover}
+        style={styles.pick}
+        accessibilityRole="button"
+        accessibilityLabel={`${option.title}${option.subtitle ? `, ${option.subtitle}` : ''}`}
+      >
+        <OptionIcon option={option} colors={colors} />
+        <View style={styles.texts}>
+          <Text numberOfLines={1} style={[styles.title, { color: colors.text }]}>
+            {slash && '/'}
+            {typed > 0 && <Text style={styles.typed}>{name.slice(0, typed)}</Text>}
+            {name.slice(typed)}
           </Text>
-        )}
-      </View>
-    </Pressable>
+          {!!option.subtitle && (
+            <Text numberOfLines={1} style={[styles.subtitle, { color: colors.textSecondary }]}>
+              {option.subtitle}
+            </Text>
+          )}
+        </View>
+      </Pressable>
+      {onEnter && (
+        <Pressable
+          onPress={onEnter}
+          onHoverIn={onHover}
+          hitSlop={6}
+          style={({ pressed: down, hovered }: { pressed: boolean; hovered?: boolean }) => [
+            styles.enter,
+            (down || hovered) && { backgroundColor: colors.border },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${option.title}`}
+          {...(WEB ? { title: 'Show what’s in it (Tab)' } : {})}
+        >
+          {WEB && active && <Text style={[styles.enterKey, { color: colors.textTertiary }]}>Tab</Text>}
+          <Feather name="chevron-right" size={18} color={colors.textSecondary} />
+        </Pressable>
+      )}
+    </View>
   );
 }
 
 function OptionIcon({ option, colors }: { option: MentionOption; colors: Colors }) {
   if (option.kind === 'plugin' && option.plugin) return <PluginTile id={option.plugin} size={ICON} />;
+  // A Library file shows its picture.
+  if (option.item) return <FileIcon name={option.item.name} uri={itemUri(option.item)} size={ICON} />;
   if (option.kind === 'file') return <FileIcon name={option.label} size={ICON} />;
-  if (option.kind === 'library' && option.item) return <FileIcon name={option.item.name} uri={itemUri(option.item)} size={ICON} />;
-  const icon = option.kind === 'folder' ? 'folder' : (option.icon ?? 'hash');
+  const icon = option.icon ?? (option.kind === 'folder' ? 'folder' : 'hash');
   return (
     <View style={[styles.tile, { backgroundColor: colors.surfaceHover }]}>
       <Feather name={icon} size={16} color={colors.text} />
@@ -266,11 +297,16 @@ const styles = StyleSheet.create({
   cardWide: { borderRadius: popupRadius.menu + 2, borderWidth: 1 },
   content: {},
   section: { fontSize: 12, fontWeight: '600', letterSpacing: 0.3, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 7, marginHorizontal: 4, borderRadius: 14 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingRight: 12, marginHorizontal: 4, borderRadius: 14 },
+  // The padding is the pick button's, so all of the row but its open button picks.
+  pick: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 12, paddingVertical: 7 },
   // Nested in the desktop card's tighter curve.
   rowWeb: { borderRadius: 10 },
   tile: { width: ICON, height: ICON, borderRadius: ICON / 4, alignItems: 'center', justifyContent: 'center' },
   texts: { flex: 1, minWidth: 0 },
   title: { fontSize: 15 },
   typed: { fontWeight: '700' },
-  subtitle: { fontSize: 13, marginTop: 1 },});
+  subtitle: { fontSize: 13, marginTop: 1 },
+  enter: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 8, marginLeft: 6, marginRight: -6 },
+  enterKey: { fontSize: 11, fontWeight: '600' },
+});

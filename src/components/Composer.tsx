@@ -1,6 +1,8 @@
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
+import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
+import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { ActivityIndicator, Alert, Dimensions, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type GestureResponderEvent, type HostInstance, type TextInputInstance, type TextStyle } from 'react-native';
 import Animated, { Easing, interpolate, useAnimatedStyle, withTiming, type SharedValue } from 'react-native-reanimated';
@@ -10,22 +12,26 @@ import { BrandIcon, type BrandId } from '@/components/BrandIcon';
 import { showGoalDetails } from '@/components/GoalSheet';
 import { MentionBackdrop } from '@/components/MentionBackdrop';
 import { MentionMenu } from '@/components/MentionMenu';
-import { attachmentUri, deleteAttachment, pickFiles, pickImages } from '@/lib/attachments';
+import { attachmentUri, deleteAttachment, importFile, pickFiles, pickImages } from '@/lib/attachments';
 import { canCompact } from '@/lib/chat';
 import { compactCommand, goalCommand } from '@/lib/commands';
 import { attachmentFor, type LibraryItem } from '@/lib/library';
 import {
+  atScope,
   atSections,
   browseSections,
   filterSections,
+  mentionFor,
   mentionLabels,
   mentionSpans,
   mentionTrigger,
   placeCommand,
   SLASH_KINDS,
   slashSections,
+  splitQuery,
   type MentionOption,
 } from '@/lib/mentions';
+import { onFileMention } from '@/lib/composerMention';
 import {
   CONTEXT_METER_WIDTH,
   CONTEXT_RING_SIZE,
@@ -57,6 +63,8 @@ import type { SubscriptionQuota } from '@/lib/useSubscriptionQuota';
 // toolbar below) while the keyboard is available to it. One progress value drives every dimension
 // between the two. A toolbar button can briefly blur the input while keeping the box expanded.
 const ROW = 52;
+// A file's name that says it's an image, for when the system can't say what type it is.
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp|heic|avif)$/i;
 const BUTTON = 36;
 const TOOLBAR_PAD = 8;
 const COLLAPSED = { margin: 36, padLeft: TOOLBAR_PAD + BUTTON + 2, padRight: TOOLBAR_PAD + BUTTON + 8, padBottom: 0 };
@@ -366,9 +374,27 @@ export function Composer({
   const browsing = popover === 'browse';
   const browsed = useMemo(() => (browsing ? browseSections() : []), [browsing]);
   const query = trigger?.query;
+  // Typed up to a slash, an "@" looks inside the folder, chat or Library named so far (gathered
+  // once for each), and what follows filters what's there.
+  const { scope, leaf } = splitQuery(query ?? '');
+  const scoped = useMemo(
+    () => (triggerChar === '@' && scope ? atScope(conversationId, remote, scope) : null),
+    // Keyed by the trigger's position too, as the pool is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [triggerChar, triggerStart, scope, conversationId, remote]
+  );
   const sections = useMemo(
-    () => (browsing ? browsed : query !== undefined && pool ? filterSections(pool, query) : []),
-    [browsing, browsed, query, pool]
+    () =>
+      browsing
+        ? browsed
+        : query === undefined
+          ? []
+          : scoped
+            ? filterSections(scoped, leaf)
+            : pool
+              ? filterSections(pool, query)
+              : [],
+    [browsing, browsed, query, scoped, leaf, pool]
   );
   const typedOpen = !browsing && !!trigger && sections.length > 0;
   // The list shows once the box has been measured for this mention, never at a stale spot. The
@@ -385,17 +411,37 @@ export function Composer({
   // "@" or "/", and again after each pick (whatever was picked is then sure to be among them).
   const [picks, setPicks] = useState(0);
   const hasMarks = /(^|\s)[@/]\S/.test(text);
+  // Files attached to the message can be named too (one sent from another chat's Files, say).
+  const attachedNames = attachments.flatMap((a) => (a.type === 'file' ? [a.name] : [])).join('\n');
   const labels = useMemo(
-    () => (hasMarks ? mentionLabels(conversationId, remote) : null),
+    () => {
+      if (!hasMarks) return null;
+      const base = mentionLabels(conversationId, remote);
+      return attachedNames ? { ...base, at: [...base.at, ...attachedNames.split('\n')] } : base;
+    },
     // `picks` only asks for a fresh gathering.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [hasMarks, conversationId, remote, picks]
+    [hasMarks, conversationId, remote, picks, attachedNames]
   );
   const spans = useMemo(() => (labels ? mentionSpans(text, labels) : null), [labels, text]);
   const hasMentions = !!spans?.some((s) => s.mention);
   // The web's textarea can't color its runs, so there a copy behind it does (MentionBackdrop).
   const coloredMentions = Platform.OS !== 'web' && hasMentions;
   const backdropMentions = Platform.OS === 'web' && hasMentions;
+
+  /** Attaches a copy of a file on this computer (another chat's, mentioned from the Files tab). */
+  const attachCopy = async (uri: string, name: string, mimeType?: string) => {
+    setImporting(true);
+    try {
+      const size = new File(uri).size;
+      const part = await importFile({ uri, name, mimeType, size });
+      setAttachments((prev) => [...prev, part]);
+    } catch (e) {
+      Alert.alert(`Could not attach ${name}`, e instanceof Error ? e.message : String(e));
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const attachLibrary = async (item: LibraryItem) => {
     setImporting(true);
@@ -421,26 +467,39 @@ export function Composer({
       start = trigger.start;
       end = cursor;
     } else return;
-    let next: string;
-    let at: number;
     if (option.kind === 'command') {
       // Commands only work at the start of a message: wherever it was picked, it goes there.
-      ({ text: next, cursor: at } = placeCommand(text, start, end, option.label));
+      const { text: next, cursor: at } = placeCommand(text, start, end, option.label);
       setDismissed(0);
-    } else {
-      const token = `${SLASH_KINDS.includes(option.kind) ? '/' : '@'}${option.label} `;
-      const before = text.slice(0, start);
-      const lead = before && !/\s$/.test(before) ? ' ' : '';
-      next = `${before}${lead}${token}${text.slice(end).replace(/^ +/, '')}`;
-      at = before.length + lead.length + token.length;
-      // Picked, its list stays shut while the cursor sits just after it.
-      setDismissed(before.length + lead.length);
-    }
+      writeText(next, at);
+    } else writeMention(start, end, `${SLASH_KINDS.includes(option.kind) ? '/' : '@'}${option.label}`);
+    if (option.item && option.attach) void attachLibrary(option.item);
+  };
+
+  /** Goes into a folder, chat or the Library: "@" and its name go in the text, and the list shows what's in it. */
+  const enterMention = (option: MentionOption) => {
+    if (!option.enter || !trigger) return;
+    Haptics.selectionAsync();
+    const token = `@${option.enter}`;
+    writeText(`${text.slice(0, trigger.start)}${token}${text.slice(cursor)}`, trigger.start + token.length);
+  };
+
+  /** Writes a mention ("@label") in place of `text[start, end)`, spaced from what's around it. */
+  const writeMention = (start: number, end: number, mention: string) => {
+    const token = `${mention} `;
+    const before = text.slice(0, start);
+    const lead = before && !/\s$/.test(before) ? ' ' : '';
+    // Written, its list stays shut while the cursor sits just after it.
+    setDismissed(before.length + lead.length);
+    writeText(`${before}${lead}${token}${text.slice(end).replace(/^ +/, '')}`, before.length + lead.length + token.length);
+  };
+
+  /** Puts `next` in the box with the cursor at `at`, and the box in focus. */
+  const writeText = (next: string, at: number) => {
     onChangeText(next);
     setSelection({ start: at, end: at });
     setPicks((n) => n + 1);
-    if (option.item) void attachLibrary(option.item);
-    // Once the new text has reached the input, the cursor goes after what was picked.
+    // Once the new text has reached the input, the cursor goes after what was written.
     requestAnimationFrame(() => {
       input.current?.focus();
       // On the web the ref is the page's textarea, which has no setSelection.
@@ -448,6 +507,49 @@ export function Composer({
       else input.current?.setSelection(at, at);
     });
   };
+
+  // A file or folder mentioned from elsewhere on screen (the workbench's Files tab), at the cursor:
+  // by its path in this chat's workspace, or another chat's ("@Trip ideas/plans/"), which the
+  // model may then read.
+  const takeFileMention = useRef<Parameters<typeof onFileMention>[0] | null>(null);
+  useEffect(() => {
+    takeFileMention.current = (m) => {
+      const label = remote ? null : mentionFor(conversationId, m);
+      if (label) {
+        writeMention(cursor, cursor, `@${label}`);
+        return { ok: true };
+      }
+      // One the chat can't name (it works on another computer, or can't read that chat): a copy
+      // goes along, attached.
+      if (m.folder) {
+        return {
+          ok: false,
+          reason: remote
+            ? 'This chat works on another computer, so it can’t see this folder. Mention files one at a time to send copies.'
+            : 'This chat can’t read that chat’s files, and only files can be sent along as copies. Mention the files in it instead.',
+        };
+      }
+      const name = m.path.split('/').pop() || m.path;
+      let mimeType: string | undefined;
+      try {
+        mimeType = new File(m.uri).type || undefined;
+      } catch {
+        // Typed by its name instead.
+      }
+      const ext = IMAGE_NAME.exec(name)?.[1].toLowerCase();
+      if (!mimeType && ext) mimeType = `image/${ext === 'jpg' ? 'jpeg' : ext}`;
+      const image = !!mimeType?.startsWith('image/');
+      void attachCopy(m.uri, name, mimeType);
+      // A file is named, so the model knows which one is meant; an image goes along without a name.
+      if (!image) writeMention(cursor, cursor, `@${name}`);
+      return { ok: true };
+    };
+  });
+  const screenFocused = useIsFocused();
+  useEffect(() => {
+    if (!screenFocused) return;
+    return onFileMention((m) => takeFileMention.current?.(m) ?? { ok: false, reason: 'The message box isn’t ready yet.' });
+  }, [screenFocused]);
 
   const closeMention = () => {
     if (popover === 'browse') setPopover(null);
@@ -591,13 +693,14 @@ export function Composer({
       <MentionMenu
         visible={!hidden && mentionOpen}
         sections={sections}
-        query={browsing ? '' : (trigger?.query ?? '')}
+        query={browsing ? '' : scoped ? leaf : (trigger?.query ?? '')}
         left={anchor.left}
         width={anchor.width}
         bottom={anchor.bottom}
         maxHeight={Math.min(MENTION_MAX_HEIGHT, anchor.top - insets.top - MENTION_TOP_ROOM)}
         modal={browsing}
         onPick={pickMention}
+        onEnter={browsing ? undefined : enterMention}
         onClose={closeMention}
       />
       {context && (

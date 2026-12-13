@@ -330,9 +330,13 @@ impl Terminals {
 }
 
 /// A terminal's output as a byte stream: its history first, then what it writes until it exits.
-pub fn stream(term: &Terminal) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+/// Also the history's length, so the page can tell the replay from what's new: replayed queries
+/// (where's the cursor, what terminal is this) mustn't be answered again into the live shell.
+pub fn stream(term: &Terminal) -> (usize, impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static) {
     let (replay, rx) = term.attach();
-    futures_util::stream::unfold((Some(replay), rx), |(replay, rx)| async move {
+    let len = replay.len();
+    let replay = (len > 0).then_some(replay);
+    (len, futures_util::stream::unfold((replay, rx), |(replay, rx)| async move {
         if let Some(r) = replay {
             return Some((Ok(r), (None, rx)));
         }
@@ -345,7 +349,7 @@ pub fn stream(term: &Terminal) -> impl futures_util::Stream<Item = Result<Bytes,
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
             }
         }
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -359,7 +363,7 @@ mod tests {
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
         let t = terms.open(&OpenRequest { shell: shell.into(), cols: Some(80), rows: Some(24) }, &std::env::temp_dir()).unwrap();
         let mut all = Vec::new();
-        let mut s = Box::pin(stream(&t));
+        let mut s = Box::pin(stream(&t).1);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut sent = false;
         loop {
@@ -386,6 +390,8 @@ mod tests {
         let (replay, rx) = t.attach();
         assert!(String::from_utf8_lossy(&replay).contains("clanker-term-test"));
         assert!(rx.is_none());
+        // And is told how much of what it's sent is that history.
+        assert_eq!(stream(&t).0, replay.len());
         assert!(terms.close(&t.id));
     }
 }
