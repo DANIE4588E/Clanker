@@ -1,3 +1,21 @@
+# Clanker 1.3.0-beta.14
+
+## A workbench per chat
+- **Every chat keeps its own workbench.** Which tabs are open, how they're sized and whether the panel is showing belong to the chat you're in, and come back exactly as you left them. The panel hides itself when no chat or project is open, and each pane's **+** opens an empty tab to choose from.
+- **Pin a tab to every chat.** A pinned tab follows you into all chats, keeps its size and place, and remembers the chat it came from — unpin it in another chat and it goes home. Another chat's Files tab can be pinned, so two chats' folders can sit side by side. Unsaved edits in a file tab survive switching chats, and attaching to a running terminal no longer types a stray code into the shell (PowerShell used to beep).
+
+## Mention files from other chats
+- **@ now reaches other chats and the Library.** Mention a file or folder in another chat's workspace as **@chat-name/path**, or one the Library saved as **@library/chat-name/path** — the Library's files are listed grouped by the chat they came from. The **Mention** button on a Files row drops the path in for you, and Tab or a row's arrow walks into folders, chats and the Library.
+- **Files from elsewhere are read-only.** A chat can read, list and search anything you mention from another chat, but writes and shell commands stay inside its own workspace.
+
+## Desktop
+- **The mouse wheel works the normal way in desktop chats.** The chat no longer scrolls upside down: the wheel, the scrollbar and two-finger swipes move the way the page looks, and pages embedded in a chat — widgets, previews, cards — scroll themselves first and hand the rest to the chat.
+- **Pick the model before the chat starts.** On a project screen, the composer shows a model pill naming the model that will answer, and opens the picker, just like in a chat.
+- **Bold and italic written as HTML tags** (`<b>`, `<strong>`, `<i>`, `<em>`) in a reply now render as bold and italic instead of showing the tags.
+- Widgets sit better in the wider desktop window: cards get more room to breathe, and a single card no longer doubles its margins.
+
+---
+
 # Clanker 1.3.0-beta.13
 
 ## Clanker on Windows
