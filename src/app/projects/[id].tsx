@@ -11,8 +11,11 @@ import { ComposerDock } from '@/components/ComposerDock';
 import { chooseFolderFor } from '@/components/desktop/ProjectFolder';
 import { WorkbenchToggle } from '@/components/desktop/workbench';
 import { FileList } from '@/components/FileList';
+import { ModelPicker } from '@/components/ModelPicker';
 import { openProjectChat, useProjectMenu } from '@/components/ProjectMenu';
 import { sendMessage } from '@/lib/chat';
+import { useWideLayout } from '@/lib/layout';
+import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { addSources, SOURCES_DIR } from '@/lib/projects';
 import type { AttachmentPart } from '@/lib/providers';
 import { useTheme } from '@/lib/theme';
@@ -61,6 +64,15 @@ export default function ProjectScreen() {
   // The keyboard's height, negative while it's up.
   const { height: keyboardHeight } = useReanimatedKeyboardAnimation();
   const keyboardPad = useAnimatedStyle(() => ({ paddingBottom: -keyboardHeight.value }));
+  // On a desktop the model is picked in the composer, as on the chat screen. A project's chats
+  // start on this device, so the button names the active local model.
+  const wide = useWideLayout();
+  const active = useSettings((s) => s.active);
+  const friendly = useSettings((s) => s.friendlyModelNames);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const rawModel = active?.model ?? 'Clanker';
+  const modelTitle = friendly && active ? friendlyModelName(rawModel) || rawModel : rawModel;
+  const modelBrand = friendly && active ? brandOfModel(active.model) : undefined;
 
   // Starts the chat here and shows it streaming, over this page.
   const send = useCallback(
@@ -229,12 +241,14 @@ export default function ProjectScreen() {
             usage={usage}
             progress={composerProgress}
             onBaseHeight={setComposerBase}
+            model={wide ? { title: modelTitle, brand: modelBrand, onPress: () => setPickerOpen(true) } : undefined}
           />
         </View>
       </Animated.View>
 
       {menu}
       {chatMenu}
+      <ModelPicker visible={pickerOpen} onClose={() => setPickerOpen(false)} conversationId={null} />
     </View>
   );
 }
