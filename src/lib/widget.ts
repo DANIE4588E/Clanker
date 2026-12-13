@@ -91,7 +91,8 @@ const BASE_CSS = `
 *{box-sizing:border-box}
 html{height:auto;-webkit-text-size-adjust:100%}
 html,body{margin:0;padding:0;background:transparent;color:var(--text);font:15px/1.5 -apple-system,system-ui,Roboto,"Segoe UI",sans-serif;-webkit-tap-highlight-color:transparent;overflow-wrap:break-word}
-#root{display:flow-root;padding:1px}
+/* The widget can use .card or .stack on the mount itself, or supply its own #root. */
+:where(body > #root){display:flow-root;padding:1px}
 h1,h2,h3,h4{margin:.6em 0 .35em;line-height:1.25;font-weight:650}
 h1{font-size:22px}h2{font-size:19px}h3{font-size:17px}h4{font-size:15px}
 p{margin:.5em 0}
@@ -129,6 +130,10 @@ input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;ba
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
 label{display:flex;align-items:center;gap:10px}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:16px;margin:10px 0}
+@media (min-width:600px) and (pointer:fine){
+  .card{padding:clamp(20px,3vw,28px)}
+  :where(body > #root) > .card:only-child{margin-block:0}
+}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .stack{display:flex;flex-direction:column;gap:10px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
@@ -357,7 +362,7 @@ export function widgetPage(source: string, opts: { dark: boolean; state: string 
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${CSP}">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<style>:root{color-scheme:${opts.dark ? 'dark' : 'light'};${cssVars(opts.dark ? DARK : LIGHT)}}${BASE_CSS}</style>
+<style>:root{${cssVars(opts.dark ? DARK : LIGHT)}}body{color-scheme:${opts.dark ? 'dark' : 'light'}}${BASE_CSS}</style>
 <script>window.__clankerBoot=${scriptJson(boot)};${BRIDGE}</script>
 ${head}
 </head><body><div id="root">${body}</div></body></html>`;
