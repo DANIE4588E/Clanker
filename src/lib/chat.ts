@@ -782,7 +782,7 @@ async function runCompletion(
     if (!steers.length) return false;
     const chats = useChats.getState();
     chats.setQueue(id, queue.filter((m) => !m.steer));
-    chats.updateMessage(id, replyId, { status: 'done', answerNow: undefined });
+    chats.updateMessage(id, replyId, { status: 'done', answerNow: undefined, steered: true });
     postUserMessage(
       id,
       steers.map((m) => m.text).filter(Boolean).join('\n\n'),

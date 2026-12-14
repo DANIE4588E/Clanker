@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from '@/lib/haptics';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { Fragment, memo, useEffect, useMemo, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { attachmentUri } from '@/lib/attachments';
@@ -20,7 +20,7 @@ import { useActivityLabel } from '@/lib/local/useActivityLabel';
 import { useWorkspace } from '@/lib/useWorkspace';
 import { messageText, useChats, type Message } from '@/store/chats';
 import { LOCAL_ENDPOINT_ID } from '@/store/localModels';
-import { describeCall } from '@/lib/tools/describe';
+import { describeCall, summarizeCalls } from '@/lib/tools/describe';
 import { useSettings } from '@/store/settings';
 import { BrandIcon } from './BrandIcon';
 import { CompactionMarker } from './CompactionMarker';
@@ -371,9 +371,12 @@ function WorkHeader({
   since,
   ms,
   content,
+  foldSites,
 }: {
   open: boolean;
   onToggle: () => void;
+  /** Start the "Searched N websites" chips hidden. */
+  foldSites: boolean;
   /** Whether the work is still under way: the reply streams and no answer has come yet. */
   working: boolean;
   /** When the reply started, for the running time. */
@@ -408,7 +411,60 @@ function WorkHeader({
           style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
         />
       </Pressable>
-      <SiteChips sites={sites} searched={searched} />
+      <SiteChips sites={sites} searched={searched} folded={foldSites} />
+    </>
+  );
+}
+
+/**
+ * Steps that came between two stretches of text, under one line that sums them up ("Ran commands,
+ * read files"); tapping it shows or hides them. `children` renders the steps, told whether they show.
+ */
+function StepGroup({
+  segs,
+  live,
+  defaultOpen,
+  children,
+}: {
+  segs: Segment[];
+  /** Whether the model is still thinking at the end of the group. */
+  live: boolean;
+  defaultOpen: boolean;
+  children: (open: boolean) => ReactNode;
+}) {
+  const { colors } = useTheme();
+  // The user's own tap, kept over the detail level's default.
+  const [openOverride, setOpen] = useState<boolean | null>(null);
+  const open = openOverride ?? defaultOpen;
+  const tools = segs.flatMap((s) => (s.kind === 'tool' ? [s.part] : []));
+  const label = summarizeCalls(tools) || 'Thought';
+  const running =
+    live || tools.some((p) => p.status === 'writing' || p.status === 'running' || p.background?.status === 'running');
+  const failed = tools.filter((p) => p.status === 'error' || p.background?.status === 'error').length;
+  return (
+    <>
+      <Pressable
+        onPress={() => setOpen(!open)}
+        hitSlop={4}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}${failed ? `, ${failed} failed` : ''}, ${open ? 'hide' : 'show'} steps`}
+        accessibilityState={{ expanded: open }}
+        style={({ pressed }) => [styles.group, pressed && { opacity: 0.6 }]}
+      >
+        <Feather name={tools[0] ? toolIcon(tools[0].name, tools[0].input) : 'activity'} size={14} color={colors.textSecondary} />
+        <Text numberOfLines={1} style={[styles.groupLabel, { color: colors.textSecondary }]}>
+          {label}
+        </Text>
+        {!!failed && <Text style={[styles.groupMeta, { color: colors.danger }]}>{failed} failed</Text>}
+        {running && <ActivityIndicator size="small" color={colors.textTertiary} style={styles.stepSpinner} />}
+        <Feather
+          name="chevron-down"
+          size={14}
+          color={colors.textTertiary}
+          style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
+        />
+      </Pressable>
+      {children(open)}
     </>
   );
 }
@@ -518,8 +574,11 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   const friendly = useSettings((s) => s.friendlyModelNames);
   const detail = useSettings((s) => s.chatDetail);
   const ws = useWorkspace();
-  // The user's own choice to show or hide the work, kept over what the detail level would do.
-  const [workOverride, setWorkOverride] = useState<boolean | null>(null);
+  // A steer folds even manually expanded work. Taps after the steer still take effect.
+  const steered = !!message.steered;
+  const [workChoice, setWorkChoice] = useState<{ steered: boolean; open: boolean } | null>(null);
+  const workOverride = workChoice?.steered === steered ? workChoice.open : undefined;
+  const setWorkOverride = (open: boolean) => setWorkChoice({ steered, open });
   // A reply from an on-device model first waits on the model loading and the prompt being read.
   const localModel = useChats((s) => {
     const c = s.conversations[conversationId];
@@ -655,7 +714,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   const answered = !!split?.chars && (!streaming || split.chars > ANSWER_CHARS);
   const working = streaming && !answered;
   // Compact and normal start folded; detailed shows the work until the answer comes; verbose keeps it.
-  const workOpen = workOverride ?? (detail === 'verbose' || (detail === 'detailed' && working));
+  const workOpen = workOverride ?? (!steered && (detail === 'verbose' || (detail === 'detailed' && working)));
   const showSteps = !split || workOpen;
   // Folded work that's still under way shows its current step in one line, except when compact.
   const workStep =
@@ -690,7 +749,24 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   }
   const guessedNote = (i: number) => !tagged && !!split && !workOpen && i < split.end && i !== leadIn;
 
-  const render = (seg: Segment, i: number) => {
+  // The reply in order: a stretch of text by its index, or the steps between two stretches as a
+  // list of theirs. Blank text doesn't split steps, and questions and plans shown under the work
+  // aren't among them.
+  const blocks: (number | number[])[] = [];
+  let run: number[] | null = null;
+  segments.forEach((seg, i) => {
+    if (seg.kind === 'text') {
+      if (!seg.text.trim()) return;
+      run = null;
+      blocks.push(i);
+    } else if (seg.kind !== 'tool' || !(asking.includes(seg.part) || planning.includes(seg.part))) {
+      if (!run) blocks.push((run = []));
+      run.push(i);
+    }
+  });
+
+  // `steps`: whether this step shows, or only what stays when the work is folded (images it read).
+  const render = (seg: Segment, i: number, steps = showSteps) => {
     if (seg.kind === 'text') {
       if (guessedNote(i)) return null;
       const pieces = splitNotes(seg.text);
@@ -708,7 +784,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
       );
     }
     if (seg.kind === 'thought') {
-      return showSteps && (
+      return steps && (
         <Thoughts
           key={`r${i}`}
           text={seg.text}
@@ -721,12 +797,12 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
 
     const part = seg.part;
     if (asking.includes(part) || planning.includes(part)) return null;
-    if (part.name === 'exit_plan_mode') return showSteps && <PlanCard key={part.id} part={part} />;
+    if (part.name === 'exit_plan_mode') return steps && <PlanCard key={part.id} part={part} />;
     const path = readPreviews?.get(part);
-    if (!showSteps && !path) return null;
+    if (!steps && !path) return null;
     return (
       <Fragment key={`tool-${part.id}`}>
-        {showSteps && <ToolCall part={part} showImages={!readPreviews || !isImageRead(part)} />}
+        {steps && <ToolCall part={part} showImages={!readPreviews || !isImageRead(part)} />}
         {path && part.images?.map((img) => (
           <ChatImage key={img.file} src={attachmentUri(img.file)} alt={path.split('/').pop()} link={path} fit="contain" />
         ))}
@@ -744,9 +820,25 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
           since={message.createdAt}
           ms={workedMs}
           content={message.content}
+          foldSites={brief}
         />
       )}
-      {segments.map(render)}
+      {blocks.map((b) => {
+        if (typeof b === 'number') return render(segments[b], b);
+        // A lone step, or folded work, shows as it would without groups.
+        if (!showSteps || b.length === 1) return b.map((i) => render(segments[i], i));
+        const end = b[b.length - 1];
+        return (
+          <StepGroup
+            key={`g${b[0]}`}
+            segs={b.map((i) => segments[i])}
+            live={streaming && end === segments.length - 1 && lastSeg.kind === 'thought' && lastSeg.ms == null}
+            defaultOpen={detail === 'detailed' || detail === 'verbose'}
+          >
+            {(open) => b.map((i) => render(segments[i], i, open))}
+          </StepGroup>
+        );
+      })}
       {workStep}
       {asking.map((part) => (
         <QuestionCard key={part.id} part={part} />
@@ -971,6 +1063,10 @@ const styles = StyleSheet.create({
   // A working note: set back from the answer around it.
   note: { opacity: 0.6 },
   stepSpinner: { transform: [{ scale: 0.7 }], marginVertical: -4 },
+  // Lined up with the steps' own rows (ToolCall).
+  group: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, marginVertical: 2, alignSelf: 'flex-start', maxWidth: '100%' },
+  groupLabel: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
+  groupMeta: { fontSize: 12 },
   workLabel: { fontSize: 15, fontWeight: '500' },
   error: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 10, marginTop: 4 },
   reasonRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },

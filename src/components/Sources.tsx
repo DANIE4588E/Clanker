@@ -39,10 +39,15 @@ export function Favicon({ host, size = 18 }: { host: string; size?: number }) {
   );
 }
 
-/** "Searched 28 websites" over a chip per site; tapping the line hides the chips, "N more" shows the rest. */
-function SiteChipsInner({ sites, searched }: { sites: Site[]; searched: boolean }) {
+/**
+ * "Searched 28 websites" over a chip per site; tapping the line shows or hides the chips, "N more" shows the rest.
+ * `folded` starts with the chips hidden.
+ */
+function SiteChipsInner({ sites, searched, folded = false }: { sites: Site[]; searched: boolean; folded?: boolean }) {
   const { colors } = useTheme();
-  const [shown, setShown] = useState(true);
+  // The user's tap wins over the starting state.
+  const [shownOverride, setShown] = useState<boolean | null>(null);
+  const shown = shownOverride ?? !folded;
   const [all, setAll] = useState(false);
   if (!sites.length) return null;
   const visible = all || sites.length <= FIRST_CHIPS + 1 ? sites : sites.slice(0, FIRST_CHIPS);
@@ -55,6 +60,7 @@ function SiteChipsInner({ sites, searched }: { sites: Site[]; searched: boolean 
         hitSlop={6}
         accessibilityRole="button"
         accessibilityLabel={`${label}, ${shown ? 'hide' : 'show'} sites`}
+        accessibilityState={{ expanded: shown }}
         style={({ pressed }) => [styles.siteHeader, pressed && { opacity: 0.6 }]}
       >
         <Favicon host={sites[0].host} size={20} />

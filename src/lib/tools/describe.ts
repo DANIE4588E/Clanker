@@ -175,6 +175,68 @@ function pluginToolLabel(name: string) {
 
 const toolTitle = (name: string) => pluginToolLabel(name) ?? name;
 
+// What a run of calls did, by tool: [said of one call, said of more].
+const DID: Record<string, [string, string]> = {
+  ask_user: ['asked a question', 'asked questions'],
+  read_file: ['read a file', 'read files'],
+  write_file: ['wrote a file', 'wrote files'],
+  edit_file: ['edited a file', 'edited files'],
+  delete_path: ['deleted a file', 'deleted files'],
+  move_path: ['moved a file', 'moved files'],
+  present_files: ['presented files', 'presented files'],
+  list_files: ['listed files', 'listed files'],
+  search_files: ['searched files', 'searched files'],
+  check_page: ['checked a page', 'checked pages'],
+  run_python: ['ran code', 'ran code'],
+  run_javascript: ['ran code', 'ran code'],
+  run_shell: ['ran a command', 'ran commands'],
+  job_output: ['checked a job', 'checked jobs'],
+  job_kill: ['stopped a job', 'stopped jobs'],
+  web_search: ['searched the web', 'searched the web'],
+  web_fetch: ['fetched a page', 'fetched pages'],
+  compress: ['managed context', 'managed context'],
+  decompress: ['managed context', 'managed context'],
+  search_context: ['managed context', 'managed context'],
+  context_status: ['managed context', 'managed context'],
+  memory_save: ['updated memory', 'updated memory'],
+  memory_update: ['updated memory', 'updated memory'],
+  memory_forget: ['updated memory', 'updated memory'],
+  search_chats: ['looked through chats', 'looked through chats'],
+  read_chat: ['looked through chats', 'looked through chats'],
+  goal_start: ['updated the goal', 'updated the goal'],
+  goal_edit: ['updated the goal', 'updated the goal'],
+  goal_delete: ['updated the goal', 'updated the goal'],
+  goal_done: ['updated the goal', 'updated the goal'],
+  exit_plan_mode: ['made a plan', 'made a plan'],
+  todo_write: ['updated the todo list', 'updated the todo list'],
+  skill_view: ['used a skill', 'used skills'],
+  skill_manage: ['changed a skill', 'changed skills'],
+  [TOOL_SEARCH]: ['looked up tools', 'looked up tools'],
+  [TOOL_DESCRIBE]: ['looked up tools', 'looked up tools'],
+};
+
+/** One line for a run of calls, e.g. "Ran commands, read a file, searched files"; empty for none. */
+export function summarizeCalls(calls: { name: string; input: Record<string, unknown> }[]): string {
+  // Each kind of work, in the order it first came, with how many calls did it.
+  const kinds = new Map<string, { did: [string, string]; count: number }>();
+  for (const call of calls) {
+    const tool = callTool(call.name, call.input);
+    const plugin = pluginOfTool(tool);
+    const did: [string, string] =
+      DID[tool] ??
+      (tool.startsWith('phone_')
+        ? ['used the phone', 'used the phone']
+        : plugin
+          ? [`used ${plugin.title}`, `used ${plugin.title}`]
+          : ['called a tool', 'called tools']);
+    const kind = kinds.get(did[1]);
+    if (kind) kind.count++;
+    else kinds.set(did[1], { did, count: 1 });
+  }
+  const text = [...kinds.values()].map((k) => k.did[k.count === 1 ? 0 : 1]).join(', ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /** The tool a call runs: the one a tool_call call names, or else its own. */
 export function callTool(name: string, input: Record<string, unknown>) {
   if (name !== TOOL_CALL) return name;

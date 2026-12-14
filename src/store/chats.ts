@@ -33,6 +33,8 @@ export interface Message {
   autoResumed?: true;
   /** Set while a running reply wraps up to answer from what it has (see answerNow in lib/chat). */
   answerNow?: true;
+  /** The reply continued in a new message after a mid-task steer. */
+  steered?: true;
   model?: string;
   /** Thinking from replies saved before thoughts became `thought` content parts. */
   reasoning?: string;
