@@ -55,8 +55,14 @@ export function texToSvg(tex: string, display: boolean): MathSvg | null {
       const width = parseFloat(box[3]) / 1000;
       const height = parseFloat(box[4]) / 1000;
       out = {
-        // Sized by the component instead; react-native-svg doesn't know ex units.
-        xml: markup.replace(/ style="[^"]*"/, '').replace(/ width="[^"]*"/, '').replace(/ height="[^"]*"/, ''),
+        // Sized by the component instead; react-native-svg doesn't know ex units. The data-*
+        // attributes MathJax tags each node and glyph with go too: SvgXml camel-cases them into
+        // props (dataMmlNode, dataC) that React DOM rejects on web, and nothing reads them.
+        xml: markup
+          .replace(/ style="[^"]*"/, '')
+          .replace(/ width="[^"]*"/, '')
+          .replace(/ height="[^"]*"/, '')
+          .replace(/ data-[\w-]+="[^"]*"/g, ''),
         width,
         height,
         depth: heightEx > 0 ? (-alignEx / heightEx) * height : 0,
