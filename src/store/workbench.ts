@@ -9,8 +9,11 @@ import { uid } from '@/lib/storage';
  * rather than the synced settings.
  */
 
-/** new: an empty tab offering what to open, which becomes what's chosen. */
-export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'new';
+/**
+ * new: an empty tab offering what to open, which becomes what's chosen. side: the side chat, for
+ * asking about the chat on screen without adding to it (one per chat).
+ */
+export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'new';
 
 export type WorkbenchTab = {
   id: string;
@@ -54,8 +57,23 @@ export type SplitNode = {
 };
 export type LayoutNode = PaneNode | SplitNode;
 
-/** One chat's workbench. */
-type Board = { open: boolean; root: LayoutNode };
+/** Where a pane sits, as fractions of the workbench's width and height. */
+type Spot = Omit<Dock, 'group'>;
+
+/**
+ * A pane taken out of the sidebar, floating over the window: where it sits, in pixels from the
+ * window's top left, and where it was in the sidebar, to dock it back there.
+ */
+export type FloatPane = { id: string; pane: PaneNode; x: number; y: number; w: number; h: number; dock?: Spot };
+export type FloatRect = Pick<FloatPane, 'x' | 'y' | 'w' | 'h'>;
+/** Where a floating window dropped on a pane of the sidebar goes: beside it on that side, or in it, its tabs joining the pane's. */
+export type DockZone = 'left' | 'right' | 'top' | 'bottom' | 'center';
+
+/** One chat's workbench. Floats, last on top: none in saves from before they could float. */
+type Board = { open: boolean; root: LayoutNode; floats?: FloatPane[] };
+
+/** A chat's panes: the sidebar's layout and the floating ones. */
+type Panes = { root: LayoutNode; floats: FloatPane[] };
 
 export const WORKBENCH_WIDTH = 520;
 export const WORKBENCH_MIN = 320;
@@ -96,6 +114,22 @@ export function panesOf(node: LayoutNode): PaneNode[] {
   return node.type === 'pane' ? [node] : [...panesOf(node.a), ...panesOf(node.b)];
 }
 
+/** Every pane of a chat's: the sidebar's, then the floating ones. */
+export function everyPane({ root, floats }: Panes): PaneNode[] {
+  return [...panesOf(root), ...floats.map((f) => f.pane)];
+}
+
+/** The pane holding a tab, in the sidebar or floating. */
+export function paneWithTab(panes: Panes, tabId: string) {
+  return everyPane(panes).find((p) => p.tabs.some((t) => t.id === tabId));
+}
+
+/** The floating window a pane is in, if it floats. */
+export const floatOf = (floats: FloatPane[], paneId: string) => floats.find((f) => f.pane.id === paneId);
+
+/** The sidebar with nothing in it: one pane, empty. */
+const emptyRoot = (root: LayoutNode) => root.type === 'pane' && root.tabs.length === 0;
+
 /** The node with a pane replaced (or, with null, taken out and its split closed up). */
 function replacePane(node: LayoutNode, id: string, next: LayoutNode | null): LayoutNode | null {
   if (node.type === 'pane') return node.id === id ? next : node;
@@ -111,6 +145,28 @@ function mapPanes(node: LayoutNode, fn: (p: PaneNode) => PaneNode): LayoutNode {
   const a = mapPanes(node.a, fn);
   const b = mapPanes(node.b, fn);
   return a === node.a && b === node.b ? node : { ...node, a, b };
+}
+
+/** mapPanes over the sidebar and the floating panes both. */
+function mapEvery({ root, floats }: Panes, fn: (p: PaneNode) => PaneNode): Panes {
+  let changed = false;
+  const next = floats.map((f) => {
+    const pane = fn(f.pane);
+    if (pane === f.pane) return f;
+    changed = true;
+    return { ...f, pane };
+  });
+  return { root: mapPanes(root, fn), floats: changed ? next : floats };
+}
+
+/**
+ * A pane replaced, or with null taken out: a floating one's window closes; in the sidebar its split
+ * closes up, and the last pane left becomes an empty one.
+ */
+function replaceEvery({ root, floats }: Panes, id: string, next: PaneNode | null): Panes {
+  const float = floatOf(floats, id);
+  if (float) return { root, floats: next ? floats.map((f) => (f === float ? { ...f, pane: next } : f)) : floats.filter((f) => f !== float) };
+  return { root: replacePane(root, id, next) ?? newPane(), floats };
 }
 
 function setRatioIn(node: LayoutNode, id: string, ratio: number): LayoutNode {
@@ -147,6 +203,15 @@ function rectsOf(node: LayoutNode, r: Omit<Dock, 'group'> = { x: 0, y: 0, w: 1, 
 
 /** Nearly all of the workbench: a pane that size shares the first pane rather than splitting one off. */
 const WHOLE = 0.98;
+
+/** A pane split off the layout, along the side `spot` is narrower on, at its size, where its edge was. */
+function splitOff(root: LayoutNode, own: PaneNode, spot: Spot): LayoutNode {
+  const row = spot.w < WHOLE;
+  const size = row ? spot.w : spot.h;
+  const after = row ? spot.x > 0.001 : spot.y > 0.001;
+  const ratio = Math.min(0.9, Math.max(0.1, after ? 1 - size : size));
+  return { type: 'split', id: uid(), dir: row ? 'row' : 'column', ratio, a: after ? root : own, b: after ? own : root };
+}
 
 /** The pinned tabs with their panes as they are in `root`: where each sits, and which share one. */
 function docked(root: LayoutNode, pinned: WorkbenchTab[]) {
@@ -208,25 +273,36 @@ function withPinned(root: LayoutNode, pinned: WorkbenchTab[]): LayoutNode {
     const beside = group ? panesOf(next).find((p) => p.tabs.some((t) => t.pinned && t.dock?.group === group)) : undefined;
     if (!group || !dock) addTo(panesOf(next)[0].id, tabs);
     else if (beside) addTo(beside.id, tabs);
-    else {
-      // Split along the side it's narrower on, the pane where its edge was.
-      const row = dock.w < WHOLE;
-      const size = row ? dock.w : dock.h;
-      const after = row ? dock.x > 0.001 : dock.y > 0.001;
-      const own = newPane(tabs);
-      const ratio = Math.min(0.9, Math.max(0.1, after ? 1 - size : size));
-      next = { type: 'split', id: uid(), dir: row ? 'row' : 'column', ratio, a: after ? next : own, b: after ? own : next };
-    }
+    else next = splitOff(next, newPane(tabs), dock);
   }
   return next;
+}
+
+/**
+ * withPinned for a chat's floating panes too: ones holding only tabs since unpinned or closed
+ * elsewhere close, and pinned tabs already floating aren't added to the sidebar again.
+ */
+function withPinnedEvery({ root, floats }: Panes, pinned: WorkbenchTab[]): Panes {
+  const byId = new Map(pinned.map((t) => [t.id, t]));
+  const pinnedFile = (t: WorkbenchTab) => t.kind === 'file' && pinned.some((p) => p.kind === 'file' && p.uri === t.uri);
+  const floating = floats
+    .map((f) => {
+      const tabs = f.pane.tabs.filter((t) => (t.pinned ? byId.has(t.id) : !pinnedFile(t))).map((t) => byId.get(t.id) ?? t);
+      if (tabs.length === f.pane.tabs.length && tabs.every((t, i) => t === f.pane.tabs[i])) return f;
+      const active = tabs.some((t) => t.id === f.pane.active) ? f.pane.active : (tabs[0]?.id ?? null);
+      return { ...f, pane: { ...f.pane, tabs, active } };
+    })
+    .filter((f) => f.pane.tabs.length > 0);
+  const afloat = new Set(floating.flatMap((f) => f.pane.tabs.map((t) => t.id)));
+  return { root: withPinned(root, pinned.filter((t) => !afloat.has(t.id))), floats: floating };
 }
 
 /**
  * A closed workbench with nothing but the Files tab (and tabs pinned elsewhere): what a chat gets
  * anyway, so not saved. Tabs pinned in `key` itself are its own: they come back to it when unpinned.
  */
-function isBlank({ open, root }: Board, key: string) {
-  if (open || root.type !== 'pane') return false;
+function isBlank({ open, root, floats }: Board, key: string) {
+  if (open || floats?.length || root.type !== 'pane') return false;
   const own = root.tabs.filter((t) => !t.pinned || t.origin === key);
   return own.length === 0 || (own.length === 1 && own[0].kind === 'files' && !own[0].workspace);
 }
@@ -237,13 +313,15 @@ interface WorkbenchState {
   /** The workbench on screen: shown or folded away, and its layout. */
   open: boolean;
   root: LayoutNode;
+  /** Its panes floating over the window, last on top. They show whether the sidebar is open or not. */
+  floats: FloatPane[];
   /** Every other chat's workbench, by key. */
   boards: Record<string, Board>;
   /** The pinned tabs, as they are now: every chat's workbench shows them. */
   pinned: WorkbenchTab[];
   /** As dragged, or null for the default. Shared by every chat. */
   width: number | null;
-  /** The pane last clicked in: new tabs go there. */
+  /** The pane last clicked in (in the sidebar or floating): new tabs go there. */
   focused: string | null;
   /** Panes in the order they were last focused, latest first, for "open beside". */
   recent: string[];
@@ -262,8 +340,8 @@ interface WorkbenchState {
   setWidth: (width: number | null, save?: boolean) => void;
   focus: (paneId: string) => void;
   /**
-   * Opens a tab and shows the sidebar. In `pane` if given, else the focused pane. A Files tab, or a
-   * file already open, is shown where it is instead of opened twice. An empty tab showing in that
+   * Opens a tab and shows the sidebar. In `pane` if given, else the focused pane. A Files tab, the
+   * side chat, or a file already open, is shown where it is instead of opened twice. An empty tab showing in that
    * pane is filled rather than another opened beside it.
    */
   openTab: (tab: Omit<WorkbenchTab, 'id'>, pane?: string) => string;
@@ -283,17 +361,32 @@ interface WorkbenchState {
   /** Closes a pane in a split; callers end its terminals and browsers first. */
   removePane: (paneId: string) => void;
   setRatio: (splitId: string, ratio: number, save?: boolean) => void;
+  /**
+   * Takes a pane out of the sidebar into a window floating over the app, at `rect`. The sidebar
+   * stays as it is, open or folded.
+   */
+  detachPane: (paneId: string, rect: FloatRect) => void;
+  /** Takes a tab out of its pane into a floating window of its own, at `rect`. */
+  detachTab: (tabId: string, rect: FloatRect) => void;
+  /** Puts a floating pane back in the sidebar, where it was taken from (or below what's there), and opens it. */
+  dockFloat: (floatId: string) => void;
+  /** Puts a floating pane back in the sidebar at a pane of it: split off on `zone`'s side, or joining it. */
+  dockFloatAt: (floatId: string, paneId: string, zone: DockZone) => void;
+  /** Moves a tab, floating, back into the sidebar's last focused pane. */
+  dockTab: (tabId: string) => void;
+  /** Moves or resizes a floating window. */
+  placeFloat: (floatId: string, rect: FloatRect, save?: boolean) => void;
   cover: () => () => void;
 }
 
 export const useWorkbench = create<WorkbenchState>()((set, get) => {
   const saved = load();
   const save = () => {
-    const { key, open, width, root, boards, pinned } = get();
+    const { key, open, width, root, floats, boards, pinned } = get();
     const all = { ...boards };
     if (key) {
-      if (isBlank({ open, root }, key)) delete all[key];
-      else all[key] = { open, root };
+      if (isBlank({ open, root, floats }, key)) delete all[key];
+      else all[key] = { open, root, floats };
     }
     try {
       storage()?.setItem(KEY, JSON.stringify({ width, boards: all, pinned } satisfies Saved));
@@ -327,29 +420,43 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
     if (home.kind === 'files') delete home.workspace;
     const boards = { ...get().boards };
     const board = boards[origin] ?? { open: false, root: defaultRoot() };
-    let root = board.root;
-    const there = paneOfTab(root, tab.id);
-    const ownFiles = home.kind === 'files' && panesOf(root).some((p) => p.tabs.some((t) => t.id !== tab.id && t.kind === 'files' && !t.workspace));
+    let panes: Panes = { root: board.root, floats: board.floats ?? [] };
+    const there = paneWithTab(panes, tab.id);
+    const ownFiles = home.kind === 'files' && everyPane(panes).some((p) => p.tabs.some((t) => t.id !== tab.id && t.kind === 'files' && !t.workspace));
     if (ownFiles) {
       if (there) {
         const tabs = there.tabs.filter((t) => t.id !== tab.id);
         const next: PaneNode = { ...there, tabs, active: there.active === tab.id ? (tabs[0]?.id ?? null) : there.active };
-        root = replacePane(root, there.id, !tabs.length && root.type === 'split' ? null : next) ?? root;
+        const closes = !tabs.length && (panes.root.type === 'split' || !!floatOf(panes.floats, there.id));
+        panes = replaceEvery(panes, there.id, closes ? null : next);
       }
     } else if (there) {
-      root = mapPanes(root, (p) => (p.id === there.id ? { ...p, tabs: p.tabs.map((t) => (t.id === tab.id ? home : t)) } : p));
+      panes = mapEvery(panes, (p) => (p.id === there.id ? { ...p, tabs: p.tabs.map((t) => (t.id === tab.id ? home : t)) } : p));
     } else {
-      const first = panesOf(root)[0].id;
-      root = mapPanes(root, (p) => (p.id === first ? { ...p, tabs: [...p.tabs, home], active: p.active ?? home.id } : p));
+      const first = panesOf(panes.root)[0].id;
+      panes = mapEvery(panes, (p) => (p.id === first ? { ...p, tabs: [...p.tabs, home], active: p.active ?? home.id } : p));
     }
-    boards[origin] = { ...board, root };
+    boards[origin] = { ...board, ...panes };
     commit({ boards, pinned: get().pinned.filter((t) => t.id !== tab.id) });
     // Hidden here, not closed: what it runs carries on in its own chat.
     get().removeTab(tab.id);
   };
   const targetPane = (pane?: string) => {
-    const panes = panesOf(get().root);
+    const panes = everyPane(get());
     return panes.find((p) => p.id === pane) ?? panes.find((p) => p.id === get().focused) ?? panes[0];
+  };
+  /** The sidebar's pane last focused, for what goes in the sidebar. */
+  const dockedPane = () => {
+    const panes = panesOf(get().root);
+    const ids = [get().focused, ...get().recent];
+    return ids.map((id) => panes.find((p) => p.id === id)).find(Boolean) ?? panes[0];
+  };
+  /** A floating window brought to the top, if it isn't already. */
+  const raise = (floatId: string) => {
+    const { floats } = get();
+    const at = floats.findIndex((f) => f.id === floatId);
+    if (at < 0 || at === floats.length - 1) return;
+    set({ floats: [...floats.slice(0, at), ...floats.slice(at + 1), floats[at]] });
   };
   /** The pinned tabs with one changed (or, with null, taken away), if it's one of them. */
   const pinnedWith = (tabId: string, next: ((t: WorkbenchTab) => WorkbenchTab) | null) => {
@@ -363,6 +470,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
     key: '',
     open: false,
     root,
+    floats: [],
     boards: saved.boards,
     pinned: saved.pinned,
     width: saved.width,
@@ -375,11 +483,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       const boards = { ...s.boards };
       let pinned = s.pinned;
       if (s.key) {
-        const leaving: Board = { open: s.open, root: s.root };
+        const leaving: Board = { open: s.open, root: s.root, floats: s.floats };
         if (carry && !boards[key]) {
           // Tabs pinned in the new chat now belong to the chat it became.
           const rehome = (t: WorkbenchTab) => (t.origin === s.key ? { ...t, origin: key } : t);
-          boards[key] = { ...leaving, root: mapPanes(leaving.root, (p) => ({ ...p, tabs: p.tabs.map(rehome) })) };
+          boards[key] = { open: s.open, ...mapEvery({ root: s.root, floats: s.floats }, (p) => ({ ...p, tabs: p.tabs.map(rehome) })) };
           pinned = pinned.map(rehome);
         } else if (!isBlank(leaving, s.key)) boards[s.key] = leaving;
         else delete boards[s.key];
@@ -389,8 +497,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       legacy = null;
       delete boards[key];
       const next = board ?? { open: false, root: defaultRoot() };
-      const root = withPinned(next.root, pinned);
-      commit({ key, open: next.open, root, boards, pinned, focused: panesOf(root)[0]?.id ?? null, recent: [] });
+      const { root, floats } = withPinnedEvery({ root: next.root, floats: next.floats ?? [] }, pinned);
+      commit({ key, open: next.open, root, floats, boards, pinned, focused: panesOf(root)[0]?.id ?? null, recent: [] });
     },
     toggle: () => commit({ open: !get().open }),
     setOpen: (open) => {
@@ -398,21 +506,26 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
     },
     setWidth: (width, persist) => commit({ width }, !!persist),
     focus: (paneId) => {
+      const float = floatOf(get().floats, paneId);
+      if (float) raise(float.id);
       if (get().focused === paneId) return;
       set({ focused: paneId, recent: [paneId, ...get().recent.filter((p) => p !== paneId)].slice(0, 8) });
     },
     openTab: (tab, pane) => {
-      const root = get().root;
-      const existing = panesOf(root)
+      const { root, floats } = get();
+      const existing = everyPane({ root, floats })
         .flatMap((p) => p.tabs.map((t) => ({ p, t })))
         .find(
           ({ t }) =>
             // The Files that follows the screen: a pinned one showing another chat's is another thing.
             (tab.kind === 'files' && t.kind === 'files' && !t.workspace && !tab.workspace) ||
+            (tab.kind === 'side' && t.kind === 'side') ||
             (tab.kind === 'file' && t.kind === 'file' && t.uri === tab.uri)
         );
+      // The sidebar opens for what's in it; a floating window shows anyway.
+      const opens = (paneId: string) => get().open || !floatOf(floats, paneId);
       if (existing) {
-        commit({ open: true, root: mapPanes(root, (p) => (p.id === existing.p.id ? { ...p, active: existing.t.id } : p)) });
+        commit({ open: opens(existing.p.id), ...mapEvery({ root, floats }, (p) => (p.id === existing.p.id ? { ...p, active: existing.t.id } : p)) });
         get().focus(existing.p.id);
         return existing.t.id;
       }
@@ -420,8 +533,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       const id = uid();
       const created = { ...tab, id };
       commit({
-        open: true,
-        root: mapPanes(root, (p) => {
+        open: opens(target.id),
+        ...mapEvery({ root, floats }, (p) => {
           if (p.id !== target.id) return p;
           // Beside the active tab, as browsers open a new tab; in its place when it's an empty one.
           // Never among the pinned tabs, which keep the front.
@@ -437,33 +550,35 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       return id;
     },
     activate: (paneId, tabId) => {
-      commit({ root: mapPanes(get().root, (p) => (p.id === paneId ? { ...p, active: tabId } : p)) });
+      commit(mapEvery(get(), (p) => (p.id === paneId ? { ...p, active: tabId } : p)));
       get().focus(paneId);
     },
     removeTab: (tabId) => {
-      const root = get().root;
-      const pane = paneOfTab(root, tabId);
+      const { root, floats } = get();
+      const pane = paneWithTab({ root, floats }, tabId);
       if (!pane) return;
+      const floating = !!floatOf(floats, pane.id);
       const at = pane.tabs.findIndex((t) => t.id === tabId);
       const tabs = pane.tabs.filter((t) => t.id !== tabId);
       const active = pane.active === tabId ? (tabs[Math.min(at, tabs.length - 1)]?.id ?? null) : pane.active;
       const next: PaneNode = { ...pane, tabs, active };
-      // An emptied pane in a split goes; the last pane stays, empty, offering what to open.
-      const closes = !tabs.length && root.type === 'split';
+      // An emptied pane in a split goes, and a floating one's window closes; the last pane in the
+      // sidebar stays, empty, offering what to open.
+      const closes = !tabs.length && (floating || root.type === 'split');
       // A pinned tab closed here is closed everywhere: other chats drop it when shown next.
-      commit({ root: replacePane(root, pane.id, closes ? null : next) ?? defaultRoot(), pinned: pinnedWith(tabId, null) });
+      commit({ ...replaceEvery({ root, floats }, pane.id, closes ? null : next), pinned: pinnedWith(tabId, null) });
       if (closes && get().focused === pane.id) set({ focused: panesOf(get().root)[0]?.id ?? null });
-      if (closes) redock();
+      if (closes && !floating) redock();
     },
     updateTab: (tabId, patch) => {
-      const root = mapPanes(get().root, (p) =>
+      const panes = mapEvery(get(), (p) =>
         p.tabs.some((t) => t.id === tabId) ? { ...p, tabs: p.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)) } : p
       );
-      commit({ root, pinned: pinnedWith(tabId, (t) => ({ ...t, ...patch })) });
+      commit({ ...panes, pinned: pinnedWith(tabId, (t) => ({ ...t, ...patch })) });
     },
     setPinned: (tabId, pinned, screen) => {
-      const root = get().root;
-      const pane = paneOfTab(root, tabId);
+      const { root, floats } = get();
+      const pane = paneWithTab({ root, floats }, tabId);
       const tab = pane?.tabs.find((t) => t.id === tabId);
       if (!pane || !tab || !!tab.pinned === pinned) return;
       // An empty tab has nothing to keep; Files needs a chat or project whose files to keep showing.
@@ -484,7 +599,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
         // left over beside a chat that already has its own goes.
         if (!pinned && (origin === get().key || tab.workspace === screen)) {
           delete changed.workspace;
-          const another = panesOf(root).some((p) => p.tabs.some((t) => t.id !== tabId && t.kind === 'files' && !t.workspace));
+          const another = everyPane({ root, floats }).some((p) => p.tabs.some((t) => t.id !== tabId && t.kind === 'files' && !t.workspace));
           if (another) return get().removeTab(tabId);
         }
       }
@@ -492,14 +607,15 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       // Pinning puts it last among the pinned; unpinning, first after them.
       tabs.splice(pinnedEnd(tabs), 0, changed);
       commit({
-        root: mapPanes(root, (p) => (p.id === pane.id ? { ...p, tabs } : p)),
+        ...mapEvery({ root, floats }, (p) => (p.id === pane.id ? { ...p, tabs } : p)),
         // Unpinned, it stays in this chat only: the others drop it when shown next.
         pinned: pinned ? [...get().pinned, changed] : pinnedWith(tabId, null),
       });
       redock();
     },
     split: (paneId, dir, tab) => {
-      const pane = panesOf(get().root).find((p) => p.id === paneId);
+      // Floating windows hold one pane: splitting one splits the sidebar's instead.
+      const pane = panesOf(get().root).find((p) => p.id === paneId) ?? dockedPane();
       if (!pane) return paneId;
       const fresh = newPane(tab ? [{ ...tab, id: uid() }] : []);
       const node: SplitNode = { type: 'split', id: uid(), dir, ratio: 0.5, a: pane, b: fresh };
@@ -509,7 +625,14 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       return fresh.id;
     },
     removePane: (paneId) => {
-      const root = get().root;
+      const { root, floats } = get();
+      const float = floatOf(floats, paneId);
+      if (float) {
+        const gone = new Set(float.pane.tabs.map((t) => t.id));
+        commit({ floats: floats.filter((f) => f !== float), pinned: get().pinned.filter((t) => !gone.has(t.id)) });
+        if (get().focused === paneId) set({ focused: panesOf(root)[0]?.id ?? null });
+        return;
+      }
       if (root.type === 'pane') return;
       const gone = new Set(panesOf(root).find((p) => p.id === paneId)?.tabs.map((t) => t.id) ?? []);
       commit({ root: replacePane(root, paneId, null) ?? defaultRoot(), pinned: get().pinned.filter((t) => !gone.has(t.id)) });
@@ -520,6 +643,106 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       commit({ root: setRatioIn(get().root, splitId, Math.min(0.9, Math.max(0.1, ratio))) }, !!persist);
       // Once the drag ends.
       if (persist) redock();
+    },
+    detachPane: (paneId, rect) => {
+      const { root, floats } = get();
+      const pane = panesOf(root).find((p) => p.id === paneId);
+      if (!pane) return;
+      const dock = rectsOf(root).get(paneId);
+      // The last pane taken out leaves the sidebar an empty one, offering what to open; it stays open.
+      const rest = replacePane(root, paneId, null) ?? newPane();
+      commit({ root: rest, floats: [...floats, { id: uid(), pane, ...rect, dock }] });
+      get().focus(pane.id);
+      redock();
+    },
+    detachTab: (tabId, rect) => {
+      const { root, floats } = get();
+      const pane = paneWithTab({ root, floats }, tabId);
+      const tab = pane?.tabs.find((t) => t.id === tabId);
+      if (!pane || !tab) return;
+      const floating = !!floatOf(floats, pane.id);
+      // Alone in its pane, the pane is what floats; alone in a floating window, it already does.
+      if (pane.tabs.length === 1) {
+        if (!floating) get().detachPane(pane.id, rect);
+        return;
+      }
+      const at = pane.tabs.findIndex((t) => t.id === tabId);
+      const tabs = pane.tabs.filter((t) => t.id !== tabId);
+      const active = pane.active === tabId ? (tabs[Math.min(at, tabs.length - 1)]?.id ?? null) : pane.active;
+      const rest = replaceEvery({ root, floats }, pane.id, { ...pane, tabs, active });
+      const own = newPane([tab]);
+      const dock = floating ? undefined : rectsOf(root).get(pane.id);
+      commit({ ...rest, floats: [...rest.floats, { id: uid(), pane: own, ...rect, dock }] });
+      get().focus(own.id);
+    },
+    dockFloat: (floatId) => {
+      const { root, floats } = get();
+      const float = floats.find((f) => f.id === floatId);
+      if (!float) return;
+      // Into an empty sidebar it's the whole of it; otherwise it goes back where it was, or below.
+      const spot = float.dock && (float.dock.w < WHOLE || float.dock.h < WHOLE) ? float.dock : { x: 0, y: 0.5, w: 1, h: 0.5 };
+      const next = emptyRoot(root) ? float.pane : splitOff(root, float.pane, spot);
+      commit({ root: next, floats: floats.filter((f) => f !== float), open: true });
+      get().focus(float.pane.id);
+      redock();
+    },
+    dockFloatAt: (floatId, paneId, zone) => {
+      const { root, floats } = get();
+      const float = floats.find((f) => f.id === floatId);
+      const target = panesOf(root).find((p) => p.id === paneId);
+      if (!float || !target) return get().dockFloat(floatId);
+      let next: LayoutNode;
+      let focus = float.pane.id;
+      if (emptyRoot(root)) next = float.pane;
+      else if (zone === 'center') {
+        // Its pinned tabs join the pinned at the front, the rest go last; what it showed stays shown.
+        const pinned = float.pane.tabs.filter((t) => t.pinned);
+        const rest = float.pane.tabs.filter((t) => !t.pinned);
+        const tabs = [...target.tabs];
+        tabs.splice(pinnedEnd(tabs), 0, ...pinned);
+        tabs.push(...rest);
+        next = replacePane(root, target.id, { ...target, tabs, active: float.pane.active ?? target.active }) ?? root;
+        focus = target.id;
+      } else {
+        const first = zone === 'left' || zone === 'top';
+        const node: SplitNode = {
+          type: 'split',
+          id: uid(),
+          dir: zone === 'left' || zone === 'right' ? 'row' : 'column',
+          ratio: 0.5,
+          a: first ? float.pane : target,
+          b: first ? target : float.pane,
+        };
+        next = replacePane(root, target.id, node) ?? node;
+      }
+      commit({ root: next, floats: floats.filter((f) => f !== float), open: true });
+      get().focus(focus);
+      redock();
+    },
+    dockTab: (tabId) => {
+      const { floats } = get();
+      const float = floats.find((f) => f.pane.tabs.some((t) => t.id === tabId));
+      const tab = float?.pane.tabs.find((t) => t.id === tabId);
+      if (!float || !tab) return;
+      if (float.pane.tabs.length === 1) return get().dockFloat(float.id);
+      const target = dockedPane();
+      const panes = mapEvery(get(), (p) => {
+        if (p.id === float.pane.id) {
+          const tabs = p.tabs.filter((t) => t.id !== tabId);
+          return { ...p, tabs, active: p.active === tabId ? (tabs[0]?.id ?? null) : p.active };
+        }
+        if (p.id !== target.id) return p;
+        const tabs = [...p.tabs];
+        // Pinned, it joins the pinned at the front; otherwise it goes last.
+        tabs.splice(tab.pinned ? pinnedEnd(tabs) : tabs.length, 0, tab);
+        return { ...p, tabs, active: tabId };
+      });
+      commit({ ...panes, open: true });
+      get().focus(target.id);
+      redock();
+    },
+    placeFloat: (floatId, rect, persist) => {
+      commit({ floats: get().floats.map((f) => (f.id === floatId ? { ...f, ...rect } : f)) }, !!persist);
     },
     cover: () => {
       set({ covers: get().covers + 1 });
@@ -535,9 +758,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
 
 /** Every tab of every chat's workbench, the one on screen included, and the pinned ones. */
 export function allWorkbenchTabs(): WorkbenchTab[] {
-  const { root, boards, pinned } = useWorkbench.getState();
-  const roots = [root, ...Object.values(boards).map((b) => b.root), ...(legacy ? [legacy.root] : [])];
+  const { root, floats, boards, pinned } = useWorkbench.getState();
+  const all: Panes[] = [{ root, floats }, ...Object.values(boards).map((b) => ({ root: b.root, floats: b.floats ?? [] })), ...(legacy ? [{ root: legacy.root, floats: [] }] : [])];
   const seen = new Map<string, WorkbenchTab>();
-  for (const tab of [...roots.flatMap((r) => panesOf(r).flatMap((p) => p.tabs)), ...pinned]) seen.set(tab.id, tab);
+  for (const tab of [...all.flatMap((p) => everyPane(p).flatMap((pane) => pane.tabs)), ...pinned]) seen.set(tab.id, tab);
   return [...seen.values()];
 }

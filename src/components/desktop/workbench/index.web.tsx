@@ -1,1 +1,1 @@
-export { Workbench, WorkbenchToggle } from './Workbench';
+export { Workbench, WorkbenchFloats, WorkbenchToggle } from './Workbench';

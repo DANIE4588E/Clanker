@@ -6,6 +6,10 @@ export function Workbench(_props: { max: number }) {
   return null;
 }
 
+export function WorkbenchFloats() {
+  return null;
+}
+
 export function WorkbenchToggle() {
   return null;
 }

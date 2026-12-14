@@ -1,0 +1,253 @@
+import * as Clipboard from 'expo-clipboard';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View, type HostInstance, type ViewStyle } from 'react-native';
+import { MenuGlyph, type MenuIcon } from '@/components/ContextMenu';
+import { askAbout } from '@/lib/ask';
+import { useWideLayout } from '@/lib/layout';
+import { popupRadius, useTheme } from '@/lib/theme';
+import { isDesktop } from '@/platform/desktop';
+import { useSideChatId, useSideChats } from '@/store/sideChats';
+import { useWorkbench } from '@/store/workbench';
+
+/**
+ * Text selected in the chat (or the side chat) gets a small toolbar over it in the desktop app, as
+ * on a phone: Copy, Select all, Ask Clanker (quotes it in the chat's box) and Ask in side chat
+ * (quotes it in the side chat's). Areas that offer it are marked with data-ask-scope, and the
+ * messages in them with data-ask-message (see MessageList and SideChatTab).
+ */
+export function SelectionMenu() {
+  if (!isDesktop()) return null;
+  return <Toolbar />;
+}
+
+type Shown = {
+  /** Where the toolbar points: the middle of the selection, above or below it. */
+  x: number;
+  top: number;
+  bottom: number;
+  /** The visible part of the area the selection is in, to keep the toolbar over it. */
+  area: { top: number; bottom: number };
+  scope: 'chat' | 'side';
+};
+
+const GAP = 8;
+const MARGIN = 8;
+
+const elementOf = (node: Node | null) => (node ? (node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element)) : null);
+
+/** The selection when it's text inside one area marked for the toolbar, with where it shows. */
+function readSelection(): Shown | null {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount || !sel.toString().trim()) return null;
+  const area = elementOf(sel.anchorNode)?.closest<HTMLElement>('[data-ask-scope]');
+  const focus = elementOf(sel.focusNode);
+  if (!area || !focus || !area.contains(focus)) return null;
+  // The area's part on screen: inside a scroller, the scroller's box.
+  let box = area.getBoundingClientRect();
+  for (let el = area.parentElement; el; el = el.parentElement) {
+    const overflow = getComputedStyle(el).overflowY;
+    if (overflow === 'auto' || overflow === 'scroll') {
+      box = el.getBoundingClientRect();
+      break;
+    }
+  }
+  const rect = sel.getRangeAt(0).getBoundingClientRect();
+  const top = Math.max(rect.top, box.top);
+  const bottom = Math.min(rect.bottom, box.bottom);
+  // Scrolled out of sight.
+  if (bottom < top) return null;
+  const left = Math.max(rect.left, box.left);
+  const right = Math.min(rect.right, box.right);
+  return {
+    x: (left + right) / 2,
+    top,
+    bottom,
+    area: { top: box.top, bottom: box.bottom },
+    scope: area.dataset.askScope === 'side' ? 'side' : 'chat',
+  };
+}
+
+function Toolbar() {
+  const { colors } = useTheme();
+  const wide = useWideLayout();
+  const sideChatId = useSideChatId();
+  const [shown, setShown] = useState<Shown | null>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const box = useRef<HostInstance>(null);
+  // For the listeners, which are added once.
+  const shownRef = useRef(shown);
+  useLayoutEffect(() => {
+    shownRef.current = shown;
+  }, [shown]);
+
+  useEffect(() => {
+    const el = () => box.current as unknown as HTMLElement | null;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setShown(readSelection()));
+    };
+    const hide = () => setShown(null);
+    const onMouseDown = (e: MouseEvent) => {
+      // A press on the toolbar keeps the selection it acts on; anywhere else starts afresh.
+      if (el()?.contains(e.target as Node)) e.preventDefault();
+      else hide();
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (!el()?.contains(e.target as Node)) update();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      // Extended with Shift and the arrows, or chosen with the keyboard after a click.
+      if (e.shiftKey || e.key === 'Shift') update();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && shownRef.current) hide();
+    };
+    const onSelectionChange = () => {
+      if (shownRef.current && window.getSelection()?.isCollapsed) hide();
+    };
+    // The selection moves with the chat; the toolbar follows it.
+    const onScroll = () => {
+      if (shownRef.current) update();
+    };
+    document.addEventListener('mousedown', onMouseDown, true);
+    document.addEventListener('mouseup', onMouseUp, true);
+    document.addEventListener('keyup', onKeyUp, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', hide);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('mousedown', onMouseDown, true);
+      document.removeEventListener('mouseup', onMouseUp, true);
+      document.removeEventListener('keyup', onKeyUp, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', hide);
+    };
+  }, []);
+
+  if (!shown) return null;
+
+  const text = () => window.getSelection()?.toString().trim() ?? '';
+  const done = () => {
+    window.getSelection()?.removeAllRanges();
+    setShown(null);
+  };
+  const items: { label: string; icon: MenuIcon; onPress: () => void }[] = [
+    {
+      label: 'Copy',
+      icon: { feather: 'copy' },
+      onPress: () => {
+        void Clipboard.setStringAsync(window.getSelection()?.toString() ?? '');
+        done();
+      },
+    },
+    {
+      label: 'Select all',
+      icon: { mci: 'select-all' },
+      onPress: () => {
+        const sel = window.getSelection();
+        const start = elementOf(sel?.anchorNode ?? null);
+        const area = start?.closest('[data-ask-scope]');
+        const message = start?.closest('[data-ask-message]');
+        if (!sel || !area) return;
+        // The whole message first; again, everything in the chat that's shown.
+        const range = document.createRange();
+        range.selectNodeContents(message ?? area);
+        if (message && range.toString().trim() === sel.toString().trim()) range.selectNodeContents(area);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        setShown(readSelection());
+      },
+    },
+    {
+      label: 'Ask Clanker',
+      icon: { feather: 'corner-down-right' },
+      onPress: () => {
+        const quote = text();
+        done();
+        if (quote) askAbout(quote);
+      },
+    },
+  ];
+  // The side chat is in the workbench, beside a chat in a wide window.
+  if (wide && sideChatId) {
+    items.push({
+      label: shown.scope === 'side' ? 'Ask again here' : 'Ask in side chat',
+      icon: { feather: 'message-circle' },
+      onPress: () => {
+        const quote = text();
+        done();
+        if (!quote) return;
+        useWorkbench.getState().openTab({ kind: 'side' });
+        useSideChats.getState().addQuote(sideChatId, quote);
+      },
+    });
+  }
+
+  // Above the selection where there's room in the area, else below it, else over its top.
+  const above = shown.top - GAP - size.h;
+  const below = shown.bottom + GAP;
+  const top =
+    above >= shown.area.top + MARGIN ? above : below + size.h <= shown.area.bottom - MARGIN ? below : shown.top + MARGIN;
+  const left = Math.min(Math.max(MARGIN, shown.x - size.w / 2), window.innerWidth - size.w - MARGIN);
+
+  return (
+    <View
+      ref={box}
+      onLayout={(e) => {
+        const { width: w, height: h } = e.nativeEvent.layout;
+        if (w !== size.w || h !== size.h) setSize({ w, h });
+      }}
+      accessibilityRole="toolbar"
+      style={[
+        styles.bar,
+        { position: 'fixed', left, top, backgroundColor: colors.popover, borderColor: colors.popoverBorder } as unknown as ViewStyle,
+        // Placed once measured.
+        !size.w && styles.measuring,
+      ]}
+    >
+      {items.map((item, i) => (
+        <View key={item.label} style={styles.item}>
+          {i > 0 && <View style={[styles.divider, { backgroundColor: colors.border }]} />}
+          <Pressable
+            onPress={item.onPress}
+            accessibilityRole="button"
+            style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [
+              styles.button,
+              (hovered || pressed) && { backgroundColor: colors.popoverHover },
+            ]}
+          >
+            <MenuGlyph icon={item.icon} size={14} color={colors.textSecondary} />
+            <Text selectable={false} numberOfLines={1} style={[styles.label, { color: colors.text }]}>
+              {item.label}
+            </Text>
+          </Pressable>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  bar: {
+    zIndex: 1000,
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 3,
+    borderRadius: popupRadius.menu,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  measuring: { opacity: 0 },
+  item: { flexDirection: 'row', alignItems: 'center' },
+  divider: { width: StyleSheet.hairlineWidth, height: 16, marginHorizontal: 2 },
+  button: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 9, borderRadius: popupRadius.row },
+  label: { fontSize: 13, fontWeight: '500' },
+});

@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { File } from 'expo-file-system';
 import { createElement, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, TextInput, View, type HostInstance } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TextInput, View, type HostInstance } from 'react-native';
 import { useTheme } from '@/lib/theme';
 import { folderUrl, openExternal } from '@/platform/desktop';
 import { hasNativeBrowser, invoke, type PageState } from '@/platform/tauri';
@@ -31,6 +31,20 @@ export function toAddress(input: string): string | null {
   return `https://www.google.com/search?q=${encodeURIComponent(t)}`;
 }
 
+/**
+ * Whether a floating window above this browser's place overlaps it (see WorkbenchFloats). The
+ * browser is a native view drawn over the whole page, so it would hide that window instead.
+ * `layer`: the browser's own floating window's place among them, or undefined in the sidebar.
+ */
+function underFloat(r: DOMRect, layer: number | undefined) {
+  for (const el of document.querySelectorAll<HTMLElement>('[data-wb-float]')) {
+    if (Number(el.dataset.wbFloat) <= (layer ?? -1)) continue;
+    const f = el.getBoundingClientRect();
+    if (f.width > 0 && f.left < r.right && f.right > r.left && f.top < r.bottom && f.bottom > r.top) return true;
+  }
+  return false;
+}
+
 /** What the address bar shows: the page's address, or nothing for a blank tab. */
 const shown = (url: string | undefined) => (!url || url === 'about:blank' ? '' : url);
 
@@ -39,7 +53,7 @@ const shown = (url: string | undefined) => (!url || url === 'about:blank' ? '' :
  * its sign-ins kept), laid over this tab's place in the window and following it as panes move. In
  * a plain browser it's an iframe, which most sites refuse.
  */
-export function BrowserTab({ tab, visible }: { tab: WorkbenchTab; visible: boolean }) {
+export function BrowserTab({ tab, visible, layer }: { tab: WorkbenchTab; visible: boolean; layer?: number }) {
   const { colors } = useTheme();
   const native = hasNativeBrowser();
   const label = browserLabel(tab.id);
@@ -50,6 +64,8 @@ export function BrowserTab({ tab, visible }: { tab: WorkbenchTab; visible: boole
   const address = typed ?? shown(page.url);
   const [frameSrc, setFrameSrc] = useState(tab.url ?? 'about:blank');
   const slot = useRef<HostInstance>(null);
+  // Stepped aside for a floating window over it.
+  const [under, setUnder] = useState(false);
 
   // Keeps the view over the slot: placed each frame it moved, hidden while the tab doesn't show.
   useEffect(() => {
@@ -62,7 +78,9 @@ export function BrowserTab({ tab, visible }: { tab: WorkbenchTab; visible: boole
       if (!alive) return;
       const el = slot.current as unknown as HTMLElement | null;
       const r = el?.getBoundingClientRect();
-      const show = visible && !!r && r.width > 4 && r.height > 4;
+      const covered = visible && !!r && underFloat(r, layer);
+      setUnder(covered);
+      const show = visible && !covered && !!r && r.width > 4 && r.height > 4;
       const key = show && r ? `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}` : 'hidden';
       if (key !== last) {
         last = key;
@@ -90,7 +108,7 @@ export function BrowserTab({ tab, visible }: { tab: WorkbenchTab; visible: boole
     };
     // The address is only the first page; later ones are the view's own navigation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, visible, label]);
+  }, [native, visible, label, layer]);
 
   // The page's address and title, while it shows.
   useEffect(() => {
@@ -181,6 +199,11 @@ export function BrowserTab({ tab, visible }: { tab: WorkbenchTab; visible: boole
             style: { flex: 1, width: '100%', height: '100%', border: 'none', backgroundColor: '#fff' },
             sandbox: 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads',
           })}
+        {native && under && (
+          <View style={styles.under}>
+            <Text style={[styles.underText, { color: colors.textTertiary }]}>Hidden while a floating window is over it</Text>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -191,4 +214,6 @@ const styles = StyleSheet.create({
   bar: { flexDirection: 'row', alignItems: 'center', gap: 1, paddingHorizontal: 4, height: TOOLBAR, borderBottomWidth: StyleSheet.hairlineWidth },
   address: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, height: 26, borderRadius: 13, paddingHorizontal: 10, marginHorizontal: 4, borderWidth: 1 },
   addressInput: { flex: 1, fontSize: 13, paddingVertical: 0, outlineStyle: 'none' } as object,
+  under: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 },
+  underText: { fontSize: 12.5, textAlign: 'center' },
 });

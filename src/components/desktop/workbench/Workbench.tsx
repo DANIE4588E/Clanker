@@ -1,8 +1,8 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, usePathname } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type HostInstance, type ViewStyle } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewStyle } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { notify } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
@@ -16,12 +16,15 @@ import { useProjects } from '@/store/projects';
 import { useUI } from '@/store/ui';
 import {
   allWorkbenchTabs,
-  paneOfTab,
   panesOf,
+  paneWithTab,
   useWorkbench,
   WORKBENCH_MAX,
   WORKBENCH_MIN,
   WORKBENCH_WIDTH,
+  type DockZone,
+  type FloatPane,
+  type FloatRect,
   type LayoutNode,
   type PaneNode,
   type SplitNode,
@@ -30,6 +33,7 @@ import {
 import { BrowserTab } from './BrowserTab';
 import { FilesTab, IconButton } from './FilesTab';
 import { FileTab } from './FileTab';
+import { SideChatTab } from './SideChatTab';
 import { browserLabel, closePane, closeTab, displayPath, nameOf, useCover, useCovered, useScreenWorkspace } from './shared';
 import { TerminalTab } from './TerminalTab';
 
@@ -73,10 +77,7 @@ async function defaultShell() {
 export function Workbench({ max }: { max: number }) {
   const { colors } = useTheme();
   const path = usePathname();
-  // Only beside a chat or a project: elsewhere (settings, library...) it steps aside, still open
-  // for when a chat is back. A page shown as a dialog keeps what's under it.
-  const [besideChat, setBesideChat] = useState(() => isWorkbenchPath(path));
-  if (!isDialogPath(path) && isWorkbenchPath(path) !== besideChat) setBesideChat(isWorkbenchPath(path));
+  const besideChat = useBesideChat(path);
   useBoardForScreen(path);
   const open = useWorkbench((s) => s.open) && besideChat;
   const dragged = useWorkbench((s) => s.width);
@@ -104,7 +105,10 @@ export function Workbench({ max }: { max: number }) {
       ]}
     >
       <View style={styles.clip}>
-        <View style={[styles.panel, { width, backgroundColor: colors.background, borderLeftColor: colors.border }]}>
+        <View
+          {...({ dataSet: { wbSidebar: '' } } as object)}
+          style={[styles.panel, { width, backgroundColor: colors.background, borderLeftColor: colors.border }]}
+        >
           {mounted && (
             <>
               <Header cwd={cwd} />
@@ -127,6 +131,17 @@ export function Workbench({ max }: { max: number }) {
       )}
     </View>
   );
+}
+
+/**
+ * Whether the workbench belongs on screen: only beside a chat or a project. Elsewhere (settings,
+ * library...) it steps aside, still open for when a chat is back. A page shown as a dialog keeps
+ * what's under it.
+ */
+function useBesideChat(path: string) {
+  const [besideChat, setBesideChat] = useState(() => isWorkbenchPath(path));
+  if (!isDialogPath(path) && isWorkbenchPath(path) !== besideChat) setBesideChat(isWorkbenchPath(path));
+  return besideChat;
 }
 
 /** The screens the workbench shows beside: the chat (new or open) and a project's page and chats. */
@@ -207,10 +222,16 @@ function useCleanup() {
   }, []);
 }
 
+/** The sidebar's pane last focused: what the sidebar's own buttons open in, never a floating one. */
+function dockedFocus() {
+  const wb = useWorkbench.getState();
+  const panes = panesOf(wb.root);
+  return [wb.focused, ...wb.recent].map((id) => panes.find((p) => p.id === id)).find(Boolean) ?? panes[0];
+}
+
 function Header({ cwd }: { cwd: () => string }) {
   const { colors } = useTheme();
   const screen = useScreenWorkspace();
-  const focused = useWorkbench((s) => s.focused);
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: MenuItem[] } | null>(null);
   useCover(!!menu);
 
@@ -233,20 +254,14 @@ function Header({ cwd }: { cwd: () => string }) {
             notify(`${s.name} isn't installed`, s.id === 'bash' ? 'Install Git for Windows (git-scm.com) for Git Bash, or WSL for a Linux bash.' : undefined);
             return;
           }
-          if (split) {
-            const wb = useWorkbench.getState();
-            wb.split(wb.focused ?? panesOf(wb.root)[0].id, split, { kind: 'terminal', shell: s.id, cwd: at });
-          } else newTerminal(s.id, at);
+          if (split) useWorkbench.getState().split(dockedFocus().id, split, { kind: 'terminal', shell: s.id, cwd: at });
+          else newTerminal(s.id, at, dockedFocus().id);
         },
       })),
     });
   };
 
-  const splitFocused = (dir: 'row' | 'column') => {
-    const wb = useWorkbench.getState();
-    const pane = panesOf(wb.root).find((p) => p.id === wb.focused) ?? panesOf(wb.root)[0];
-    wb.split(pane.id, dir);
-  };
+  const splitFocused = (dir: 'row' | 'column') => useWorkbench.getState().split(dockedFocus().id, dir);
 
   // Where the files of what's on screen live: its own folder on this computer, or the app's storage.
   let where = 'Files, browsers and terminals';
@@ -275,11 +290,16 @@ function Header({ cwd }: { cwd: () => string }) {
       </View>
       {/* What can be opened, then where it goes, then the sidebar itself, each its own group. */}
       <View style={styles.group}>
-        <IconButton icon="folder" label="Files" onPress={() => useWorkbench.getState().openTab({ kind: 'files' }, focused ?? undefined)} />
-        <IconButton icon="globe" label="New browser tab" onPress={() => newBrowser()} />
+        <IconButton icon="folder" label="Files" onPress={() => useWorkbench.getState().openTab({ kind: 'files' }, dockedFocus().id)} />
+        <IconButton icon="globe" label="New browser tab" onPress={() => newBrowser(dockedFocus().id)} />
+        <IconButton
+          icon="message-circle"
+          label="Side chat: ask about this chat"
+          onPress={() => useWorkbench.getState().openTab({ kind: 'side' }, dockedFocus().id)}
+        />
         <View style={styles.split}>
           <Pressable
-            onPress={() => void defaultShell().then((s) => newTerminal(s, cwd()))}
+            onPress={() => void defaultShell().then((s) => newTerminal(s, cwd(), dockedFocus().id))}
             accessibilityLabel="New terminal (Ctrl+`)"
             {...({
               title: 'New terminal (Ctrl+`)',
@@ -454,6 +474,8 @@ function tabTitle(tab: WorkbenchTab) {
       const folder = tab.cwd ? nameOf(tab.cwd) : '';
       return folder ? `${shellName(tab.shell)} · ${folder}` : shellName(tab.shell);
     }
+    case 'side':
+      return 'Side chat';
     case 'new':
       return 'New tab';
   }
@@ -467,16 +489,25 @@ function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
   if (tab.kind === 'terminal') {
     return <MaterialCommunityIcons name={tab.shell === 'powershell' ? 'powershell' : tab.shell === 'cmd' ? 'console-line' : 'bash'} size={15} color={color} />;
   }
-  return <Feather name={tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : 'globe'} size={13} color={color} />;
+  const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : 'globe';
+  return <Feather name={icon} size={13} color={color} />;
 }
 
-function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
+/**
+ * A pane of tabs, in the sidebar or, with `float` (its window's id), floating. `layer`: its
+ * window's place among the floating ones, bottom first, for the browsers to know what's over them.
+ */
+function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; float?: string; layer?: number }) {
   const { colors, scheme } = useTheme();
+  const box = useRef<HostInstance>(null);
   const focused = useWorkbench((s) => s.focused === pane.id);
   const split = useWorkbench((s) => s.root.type === 'split');
+  // More than one pane on screen: the focused one shows it.
+  const many = useWorkbench((s) => s.root.type === 'split' || s.floats.length > 0);
   const covered = useCovered();
   const cwd = useTerminalCwd();
-  const [tabMenu, setTabMenu] = useState<{ anchor: MenuAnchor; tab: WorkbenchTab } | null>(null);
+  // With where a window taken out of the pane would open, as it was when the menu opened.
+  const [tabMenu, setTabMenu] = useState<{ anchor: MenuAnchor; tab: WorkbenchTab; spot: FloatRect } | null>(null);
   useCover(!!tabMenu);
   // What a pinned Files tab pins: the files of the chat or project on screen.
   const screen = useScreenWorkspace()?.workspace.key ?? null;
@@ -489,20 +520,32 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
   const hover = scheme === 'dark' ? colors.chrome : colors.surfaceHover;
 
   // From an empty tab these fill it in place (see openTab).
+  // Files and the side chat open once per chat.
+  const openOnce = (kind: 'files' | 'side') => () => {
+    const wb = useWorkbench.getState();
+    const empty = pane.tabs.find((t) => t.id === pane.active && t.kind === 'new');
+    const shown = wb.openTab({ kind }, pane.id);
+    // It was already open elsewhere and is shown there: the empty tab has no use left.
+    if (empty && shown !== empty.id && paneWithTab(useWorkbench.getState(), empty.id)) wb.removeTab(empty.id);
+  };
   const open = {
-    files: () => {
-      const wb = useWorkbench.getState();
-      const empty = pane.tabs.find((t) => t.id === pane.active && t.kind === 'new');
-      const shown = wb.openTab({ kind: 'files' }, pane.id);
-      // The Files tab was already open elsewhere and is shown there: the empty tab has no use left.
-      if (empty && shown !== empty.id && paneOfTab(useWorkbench.getState().root, empty.id)) wb.removeTab(empty.id);
-    },
+    files: openOnce('files'),
+    side: openOnce('side'),
     browser: () => newBrowser(pane.id),
     terminal: () => void defaultShell().then((s) => newTerminal(s, cwd(), pane.id)),
   };
 
+  // Where a window taken out of this pane opens.
+  const spot = () => floatSpot(box.current as unknown as HTMLElement | null);
+
   return (
-    <View style={styles.flex} onPointerDown={() => useWorkbench.getState().focus(pane.id)}>
+    <View
+      ref={box}
+      // The sidebar's panes are where a floating window can be dropped (see dockTargetAt).
+      {...(float ? {} : ({ dataSet: { wbPane: pane.id } } as object))}
+      style={styles.flex}
+      onPointerDown={() => useWorkbench.getState().focus(pane.id)}
+    >
       <View style={[styles.strip, { backgroundColor: colors.sidebar, borderBottomColor: colors.border }]}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.flex} contentContainerStyle={styles.tabs}>
           {pane.tabs.map((tab) => {
@@ -521,7 +564,7 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
                   },
                   onContextMenu: (e: MouseEvent) => {
                     e.preventDefault();
-                    setTabMenu({ anchor: { x: e.clientX, y: e.clientY }, tab });
+                    setTabMenu({ anchor: { x: e.clientX, y: e.clientY }, tab, spot: spot() });
                   },
                 } as object)}
                 style={({ hovered }: { hovered?: boolean }) => [
@@ -571,7 +614,7 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
                       <Feather name="x" size={12} color={colors.textSecondary} />
                     </Pressable>
                     {/* In a split, the pane taking the keyboard shows it under its current tab. */}
-                    {active && split && focused && <View style={[styles.focusMark, { backgroundColor: colors.accent }]} />}
+                    {active && many && focused && <View style={[styles.focusMark, { backgroundColor: colors.accent }]} />}
                   </>
                 )}
               </Pressable>
@@ -580,7 +623,16 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
         </ScrollView>
         {/* Outside the scrolling tabs, so it stays in reach however many there are. */}
         <IconButton icon="plus" label="New tab" size={14} onPress={() => useWorkbench.getState().openTab({ kind: 'new' }, pane.id)} />
-        {split && <IconButton icon="x" label="Close this pane" size={14} onPress={() => closePane(pane.id)} />}
+        {/* A floating window's own title bar docks it; closing its last tab closes it. */}
+        {!float && (
+          <IconButton
+            mci="dock-window"
+            label="Float this pane in its own window"
+            size={14}
+            onPress={() => useWorkbench.getState().detachPane(pane.id, spot())}
+          />
+        )}
+        {split && !float && <IconButton icon="x" label="Close this pane" size={14} onPress={() => closePane(pane.id)} />}
       </View>
       <View style={styles.flex}>
         {pane.tabs.length === 0 && <Launcher open={open} title="Open in this pane" />}
@@ -595,7 +647,9 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
               ) : tab.kind === 'file' ? (
                 <FileTab tabId={tab.id} uri={tab.uri ?? ''} visible={visible} />
               ) : tab.kind === 'browser' ? (
-                <BrowserTab tab={tab} visible={visible && !covered} />
+                <BrowserTab tab={tab} visible={visible && !covered} layer={layer} />
+              ) : tab.kind === 'side' ? (
+                <SideChatTab visible={visible} />
               ) : tab.kind === 'new' ? (
                 <Launcher open={open} title="Open in this tab" />
               ) : (
@@ -607,7 +661,7 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
       </View>
       <ContextMenu
         anchor={tabMenu?.anchor ?? null}
-        items={tabMenu ? tabMenuItems(tabMenu.tab, screen) : []}
+        items={tabMenu ? tabMenuItems(tabMenu.tab, screen, { float: !!float, alone: pane.tabs.length === 1, spot: tabMenu.spot }) : []}
         onClose={() => setTabMenu(null)}
       />
     </View>
@@ -620,9 +674,17 @@ function Pane({ pane, shown }: { pane: PaneNode; shown: boolean }) {
  */
 const pinnable = (tab: WorkbenchTab, screen: string | null) => tab.kind !== 'new' && (tab.kind !== 'files' || !!tab.workspace || !!screen);
 
-/** A tab's right-click menu. `screen`: the workspace on screen (see setPinned). */
-function tabMenuItems(tab: WorkbenchTab, screen: string | null): MenuItem[] {
+/**
+ * A tab's right-click menu. `screen`: the workspace on screen (see setPinned). `where`: whether its
+ * pane floats, whether it's alone there, and where a window taken out of it opens.
+ */
+function tabMenuItems(tab: WorkbenchTab, screen: string | null, where: { float: boolean; alone: boolean; spot: FloatRect }): MenuItem[] {
   const items: MenuItem[] = [];
+  const wb = useWorkbench.getState();
+  if (where.float) items.push({ label: 'Move to the sidebar', icon: { mci: 'dock-right' }, onPress: () => wb.dockTab(tab.id) });
+  if (!(where.float && where.alone)) {
+    items.push({ label: 'Move to a floating window', icon: { mci: 'dock-window' }, onPress: () => wb.detachTab(tab.id, where.spot) });
+  }
   if (pinnable(tab, screen)) {
     const pin = (on: boolean) => () => setTabPinned(tab, on, screen);
     items.push(
@@ -636,10 +698,11 @@ function tabMenuItems(tab: WorkbenchTab, screen: string | null): MenuItem[] {
 }
 
 /** An empty pane or tab: what it can show, each a click away, with the keys that open it from anywhere. */
-function Launcher({ open, title }: { open: Record<'files' | 'browser' | 'terminal', () => void>; title: string }) {
+function Launcher({ open, title }: { open: Record<'files' | 'side' | 'browser' | 'terminal', () => void>; title: string }) {
   const { colors } = useTheme();
   const rows = [
     { key: 'files', icon: 'folder', label: 'Files', detail: 'The folder of what’s on screen' },
+    { key: 'side', icon: 'message-circle', label: 'Side chat', detail: 'Ask about this chat without adding to it' },
     { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you' },
     { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: 'Ctrl+`' },
   ] as const;
@@ -673,6 +736,288 @@ function Launcher({ open, title }: { open: Record<'files' | 'browser' | 'termina
         ))}
       </View>
     </View>
+  );
+}
+
+const FLOAT_MIN_W = 300;
+const FLOAT_MIN_H = 200;
+const FLOAT_BAR = 30;
+/** How much of a window's title bar stays in the window however far it's dragged. */
+const FLOAT_KEEP = 90;
+
+/**
+ * Where a window taken out of a pane opens: about the pane's size, over the chat beside the
+ * sidebar, each one more a step down and along so they don't hide each other.
+ */
+function floatSpot(from: HTMLElement | null): FloatRect {
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const r = from?.getBoundingClientRect();
+  const w = clamp(r?.width ?? 480, Math.min(FLOAT_MIN_W, W), Math.min(620, W - 32));
+  const h = clamp((r?.height ?? 420) + FLOAT_BAR, Math.min(FLOAT_MIN_H, H), Math.min(560, H - 32));
+  const step = 28 * (useWorkbench.getState().floats.length % 6);
+  return { x: clamp((r?.left ?? W) - w - 24 + step, 16, Math.max(16, W - w - 16)), y: clamp((r?.top ?? 60) + 24 + step, 16, Math.max(16, H - h - 16)), w, h };
+}
+
+/** A window's place kept in the app's window as it is now: at least its minimum size, its title bar in reach. */
+function fitFloat({ x, y, w, h }: FloatRect, W: number, H: number): FloatRect {
+  const fw = clamp(w, Math.min(FLOAT_MIN_W, W), Math.max(FLOAT_MIN_W, W));
+  const fh = clamp(h, Math.min(FLOAT_MIN_H, H), Math.max(FLOAT_MIN_H, H));
+  return { x: clamp(x, FLOAT_KEEP - fw, W - FLOAT_KEEP), y: clamp(y, 0, H - FLOAT_BAR), w: fw, h: fh };
+}
+
+/** Follows the pointer from `down` until it's let go, with `cursor` all the way. */
+function trackPointer(down: PointerEvent, cursor: string, move: (dx: number, dy: number) => void, end: () => void) {
+  const body = document.body.style;
+  const before = { cursor: body.cursor, userSelect: body.userSelect };
+  body.cursor = cursor;
+  body.userSelect = 'none';
+  // Iframes would swallow the pointer as it crosses them.
+  const shield = document.createElement('div');
+  Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '9999', cursor });
+  document.body.appendChild(shield);
+  const onMove = (m: PointerEvent) => move(m.clientX - down.clientX, m.clientY - down.clientY);
+  const onEnd = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onEnd);
+    window.removeEventListener('pointercancel', onEnd);
+    shield.remove();
+    body.cursor = before.cursor;
+    body.userSelect = before.userSelect;
+    end();
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onEnd);
+  window.addEventListener('pointercancel', onEnd);
+}
+
+/**
+ * The panes taken out of the sidebar, each in a window floating over the app: drag its title bar
+ * to move it, its edges to resize it, or its button to dock it back in the sidebar. It closes with
+ * its last tab. They
+ * belong to the chat on screen, like the sidebar's, and show whether the sidebar is open or not.
+ * DesktopShell mounts them over the whole window.
+ */
+export function WorkbenchFloats() {
+  const path = usePathname();
+  const besideChat = useBesideChat(path);
+  const floats = useWorkbench((s) => s.floats);
+  const board = useWorkbench((s) => s.key);
+  // Out of the way of a page shown as a dialog, which they'd otherwise cover.
+  const shown = besideChat && !isDialogPath(path);
+  if (!floats.length) return null;
+  return (
+    <View
+      pointerEvents="box-none"
+      {...({ inert: shown ? undefined : true } as object)}
+      aria-hidden={!shown}
+      style={[StyleSheet.absoluteFill, styles.floats, !shown && styles.hidden]}
+    >
+      {floats.map((f, i) => (
+        // Built afresh for each chat's, as the sidebar's panes are.
+        <FloatWindow key={`${board}:${f.id}`} float={f} layer={i} shown={shown} />
+      ))}
+    </View>
+  );
+}
+
+/** How near a pane's edge, as a share of its size, a dropped window splits it rather than joining it. */
+const DOCK_EDGE = 0.28;
+/** How near the window's right edge a window dragged docks with the sidebar folded away. */
+const DOCK_RIGHT = 56;
+
+/** Where a floating window let go would dock, and the room it would take there. Without `pane`, as the dock button docks it. */
+type DockTarget = { pane?: string; zone: DockZone; rect: FloatRect };
+
+/**
+ * Where a floating window dragged with the pointer at (px, py) would dock: over a pane of the open
+ * sidebar, beside it on the side the pointer is near, or joining it in the middle; with the sidebar
+ * folded, at the window's right edge, opening it. Null anywhere else.
+ */
+function dockTargetAt(px: number, py: number): DockTarget | null {
+  const wb = useWorkbench.getState();
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  if (!wb.open) {
+    if (px < W - DOCK_RIGHT) return null;
+    const w = clamp(wb.width ?? WORKBENCH_WIDTH, Math.min(WORKBENCH_MIN, W / 2), W / 2);
+    return { zone: 'center', rect: { x: W - w, y: 0, w, h: H } };
+  }
+  const side = document.querySelector('[data-wb-sidebar]')?.getBoundingClientRect();
+  if (!side || px < side.left || px > side.right || py < side.top || py > side.bottom) return null;
+  // The pane under the pointer, or over the sidebar's header, the nearest.
+  const distance = (r: DOMRect) => Math.hypot(Math.max(r.left - px, 0, px - r.right), Math.max(r.top - py, 0, py - r.bottom));
+  const panes = [...document.querySelectorAll<HTMLElement>('[data-wb-pane]')]
+    .map((el) => ({ id: el.dataset.wbPane ?? '', r: el.getBoundingClientRect() }))
+    .filter((p) => p.id && p.r.width > 0 && p.r.height > 0)
+    .sort((a, b) => distance(a.r) - distance(b.r));
+  const near = panes[0];
+  if (!near) return null;
+  const { r } = near;
+  const whole = { x: r.left, y: r.top, w: r.width, h: r.height };
+  // An empty sidebar is filled whole.
+  if (wb.root.type === 'pane' && wb.root.tabs.length === 0) return { pane: near.id, zone: 'center', rect: whole };
+  const fx = clamp((px - r.left) / r.width, 0, 1);
+  const fy = clamp((py - r.top) / r.height, 0, 1);
+  const [zone, d] = (
+    [
+      ['left', fx],
+      ['right', 1 - fx],
+      ['top', fy],
+      ['bottom', 1 - fy],
+    ] as const
+  ).reduce((a, b) => (b[1] < a[1] ? b : a));
+  if (d > DOCK_EDGE) return { pane: near.id, zone: 'center', rect: whole };
+  const half = {
+    left: { ...whole, w: r.width / 2 },
+    right: { ...whole, x: r.left + r.width / 2, w: r.width / 2 },
+    top: { ...whole, h: r.height / 2 },
+    bottom: { ...whole, y: r.top + r.height / 2, h: r.height / 2 },
+  }[zone];
+  return { pane: near.id, zone, rect: half };
+}
+
+const sameTarget = (a: DockTarget | null, b: DockTarget | null) =>
+  a === b ||
+  (!!a && !!b && a.pane === b.pane && a.zone === b.zone && a.rect.x === b.rect.x && a.rect.y === b.rect.y && a.rect.w === b.rect.w && a.rect.h === b.rect.h);
+
+/** Where a window dragged would dock if let go: the room it would take, tinted. */
+function DockPreview({ rect }: { rect: FloatRect }) {
+  const { colors } = useTheme();
+  return (
+    <View
+      pointerEvents="none"
+      // Counted as a floating window, the topmost, so the browsers under it step aside.
+      {...({ dataSet: { wbFloat: '9999' } } as object)}
+      style={[
+        styles.preview,
+        { left: rect.x + 4, top: rect.y + 4, width: Math.max(0, rect.w - 8), height: Math.max(0, rect.h - 8), borderColor: colors.accent },
+        !reduceMotion() &&
+          ({ transitionProperty: 'left, top, width, height', transitionDuration: '120ms', transitionTimingFunction: 'ease-out' } as unknown as ViewStyle),
+      ]}
+    >
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.accent, opacity: 0.16 }]} />
+    </View>
+  );
+}
+
+type Edges = { l?: boolean; t?: boolean; r?: boolean; b?: boolean };
+const EDGES: { edges: Edges; style: ViewStyle; cursor: string }[] = [
+  { edges: { l: true }, style: { left: -3, top: 8, bottom: 8, width: 6 }, cursor: 'ew-resize' },
+  { edges: { r: true }, style: { right: -3, top: 8, bottom: 8, width: 6 }, cursor: 'ew-resize' },
+  { edges: { t: true }, style: { top: -3, left: 8, right: 8, height: 6 }, cursor: 'ns-resize' },
+  { edges: { b: true }, style: { bottom: -3, left: 8, right: 8, height: 6 }, cursor: 'ns-resize' },
+  { edges: { l: true, t: true }, style: { left: -3, top: -3, width: 12, height: 12 }, cursor: 'nwse-resize' },
+  { edges: { r: true, t: true }, style: { right: -3, top: -3, width: 12, height: 12 }, cursor: 'nesw-resize' },
+  { edges: { l: true, b: true }, style: { left: -3, bottom: -3, width: 12, height: 12 }, cursor: 'nesw-resize' },
+  { edges: { r: true, b: true }, style: { right: -3, bottom: -3, width: 12, height: 12 }, cursor: 'nwse-resize' },
+];
+
+function FloatWindow({ float, layer, shown }: { float: FloatPane; layer: number; shown: boolean }) {
+  const { colors } = useTheme();
+  const { width: W, height: H } = useWindowDimensions();
+  // Where it's being dragged to; saved once let go.
+  const [live, setLive] = useState<FloatRect | null>(null);
+  // Where it would dock if let go now, while its title bar is dragged over the sidebar.
+  const [target, setTarget] = useState<DockTarget | null>(null);
+  const rect = fitFloat(live ?? float, W, H);
+  const focused = useWorkbench((s) => s.focused === float.pane.id);
+  const active = float.pane.tabs.find((t) => t.id === float.pane.active) ?? float.pane.tabs[0];
+  // The same element while it moves, so a drag doesn't re-render its tabs.
+  const content = useMemo(() => <Pane pane={float.pane} shown={shown} float={float.id} layer={layer} />, [float.pane, float.id, shown, layer]);
+
+  /** With `docks`, the window can be let go over the sidebar to dock there (a move, not a resize). */
+  const drag = (e: { nativeEvent: unknown }, cursor: string, place: (start: FloatRect, dx: number, dy: number) => FloatRect, docks = false) => {
+    const down = e.nativeEvent as PointerEvent;
+    if (down.button !== 0) return;
+    down.preventDefault();
+    useWorkbench.getState().focus(float.pane.id);
+    const start = rect;
+    let latest = start;
+    let dock: DockTarget | null = null;
+    trackPointer(
+      down,
+      cursor,
+      (dx, dy) => {
+        latest = fitFloat(place(start, dx, dy), window.innerWidth, window.innerHeight);
+        setLive(latest);
+        if (docks) {
+          const next = dockTargetAt(down.clientX + dx, down.clientY + dy);
+          if (!sameTarget(next, dock)) setTarget((dock = next));
+        }
+      },
+      () => {
+        const wb = useWorkbench.getState();
+        if (dock?.pane) wb.dockFloatAt(float.id, dock.pane, dock.zone);
+        else if (dock) wb.dockFloat(float.id);
+        else if (latest !== start) wb.placeFloat(float.id, latest, true);
+        setLive(null);
+        setTarget(null);
+      }
+    );
+  };
+
+  const onBarDown = (e: { nativeEvent: unknown }) => {
+    // Its buttons are pressed, not dragged.
+    if ((e.nativeEvent as PointerEvent).target instanceof Element && ((e.nativeEvent as PointerEvent).target as Element).closest('[role="button"]')) return;
+    drag(e, 'grabbing', (s, dx, dy) => ({ ...s, x: s.x + dx, y: s.y + dy }), true);
+  };
+
+  const resize = (edges: Edges, cursor: string) => (e: { nativeEvent: unknown }) =>
+    drag(e, cursor, (s, dx, dy) => {
+      let { x, y, w, h } = s;
+      if (edges.r) w = Math.max(FLOAT_MIN_W, s.w + dx);
+      if (edges.b) h = Math.max(FLOAT_MIN_H, s.h + dy);
+      if (edges.l) {
+        w = Math.max(FLOAT_MIN_W, s.w - dx);
+        x = s.x + s.w - w;
+      }
+      if (edges.t) {
+        h = Math.max(FLOAT_MIN_H, s.h - dy);
+        y = s.y + s.h - h;
+      }
+      return { x, y, w, h };
+    });
+
+  return (
+    <>
+      {target && <DockPreview rect={target.rect} />}
+      <View
+        role="dialog"
+        aria-label={active ? `Floating window: ${tabTitle(active)}` : 'Floating window'}
+        {...({ dataSet: { wbFloat: String(layer) } } as object)}
+        onPointerDown={() => useWorkbench.getState().focus(float.pane.id)}
+        style={[
+          styles.float,
+          {
+            left: rect.x,
+            top: rect.y,
+            width: rect.w,
+            height: rect.h,
+            backgroundColor: colors.background,
+            borderColor: focused ? colors.popoverBorder : colors.border,
+          },
+          // See-through over where it would dock, so the preview shows.
+          target && styles.floatDocking,
+        ]}
+      >
+        <View
+          onPointerDown={onBarDown}
+          {...({ title: 'Drag to move' } as object)}
+          style={[styles.floatBar, { backgroundColor: colors.sidebar, borderBottomColor: colors.border, cursor: 'grab' } as ViewStyle]}
+        >
+          {active && <TabIcon tab={active} color={colors.textSecondary} />}
+          <Text numberOfLines={1} style={[styles.floatTitle, { color: focused ? colors.text : colors.textSecondary }]}>
+            {active ? tabTitle(active) : 'Empty pane'}
+          </Text>
+          <IconButton mci="dock-right" label="Dock in the sidebar" size={14} onPress={() => useWorkbench.getState().dockFloat(float.id)} />
+        </View>
+        <View style={styles.flex}>{content}</View>
+        {EDGES.map(({ edges, style, cursor }) => (
+          <View key={cursor + Object.keys(edges).join('')} onPointerDown={resize(edges, cursor)} style={[styles.floatEdge, style, { cursor } as ViewStyle]} />
+        ))}
+      </View>
+    </>
   );
 }
 
@@ -818,6 +1163,31 @@ const styles = StyleSheet.create({
   launchDetail: { fontSize: 12, marginTop: 1 },
   keys: { fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, borderWidth: 1, fontVariant: ['tabular-nums'] },
   toggle: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  // Over the screens and the sidebar, under the dimming of a page shown as a dialog.
+  floats: { zIndex: 15 },
+  float: {
+    position: 'absolute',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  floatBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: FLOAT_BAR,
+    paddingLeft: 10,
+    paddingRight: 3,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  floatTitle: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: '500' },
+  floatEdge: { position: 'absolute', zIndex: 10 },
+  floatDocking: { opacity: 0.55 },
+  preview: { position: 'absolute', borderWidth: 2, borderRadius: 8, overflow: 'hidden' },
   mirrored: { transform: [{ scaleX: -1 }] },
   rotated: { transform: [{ rotate: '90deg' }] },
 });

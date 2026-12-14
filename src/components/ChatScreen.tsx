@@ -32,7 +32,7 @@ import { useUI } from '@/store/ui';
 import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
 import { useBackends } from '@/store/backends';
 import { refreshRemoteBackend, resumeRemoteChat } from '@/lib/remote/chat';
-import { addAskListener } from '../../modules/clanker-selection';
+import { onAsk } from '@/lib/ask';
 
 // How far the header fade reaches past its controls into the conversation.
 const HEADER_FADE = 16;
@@ -122,7 +122,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   } | null>(null);
   const addQuote = useCallback((text: string) => setQuotes((prev) => (prev.includes(text) ? prev : [...prev, text])), []);
   // Only the screen in front takes them, with a project chat open over the main one.
-  useFocusEffect(useCallback(() => addAskListener(addQuote), [addQuote]));
+  useFocusEffect(useCallback(() => onAsk(addQuote), [addQuote]));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
   // Bumped to put the cursor in the box, with the keyboard up, for a chat started by pulling.

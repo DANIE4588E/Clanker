@@ -16,6 +16,7 @@ import { PageCheckHost } from '@/components/PageCheckHost';
 import { ScriptRuntime } from '@/components/ScriptRuntime';
 import { RouteDialog } from '@/components/desktop/DesktopDialog';
 import { DesktopShell } from '@/components/desktop/DesktopShell';
+import { SelectionMenu } from '@/components/desktop/SelectionMenu';
 import { MermaidHost } from '@/components/study/mermaid';
 import { UpdateCheck } from '@/components/Updates';
 import { resumeInterruptedReplies } from '@/lib/chat';
@@ -190,6 +191,8 @@ export default function RootLayout() {
             {runtimeOn && Platform.OS !== 'web' && <PageCheckHost />}
             {/* Draws Mermaid diagrams for every chat, unseen; nothing until one needs drawing. */}
             <MermaidHost />
+            {/* Copy, Ask Clanker and Ask in side chat over text selected in the chat (the desktop app only). */}
+            <SelectionMenu />
           </ThemeProvider>
         </SafeAreaProvider>
       </KeyboardProvider>

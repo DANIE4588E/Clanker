@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { PluginTile } from '@/components/PluginIcon';
 import { Sidebar } from '@/components/Sidebar';
-import { Workbench } from '@/components/desktop/workbench';
+import { Workbench, WorkbenchFloats } from '@/components/desktop/workbench';
 import { PLUGINS } from '@/lib/plugins/catalog';
 import { isDialogPath, MAIN_MIN, openSection, PANEL_MAX, PANEL_MIN, PANEL_WIDTH, RAIL_WIDTH, useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
@@ -122,6 +122,8 @@ export function DesktopShell({ children }: { children: ReactNode }) {
       <View style={[styles.main, { backgroundColor: colors.background }]}>{children}</View>
       {/* Files, browsers and terminals, on the right (the desktop app only). */}
       {wide && isDesktop() && <Workbench max={windowWidth - RAIL_WIDTH - (collapsed ? 0 : panelWidth) - MAIN_MIN} />}
+      {/* Panes taken out of it, floating over the window. */}
+      {wide && isDesktop() && <WorkbenchFloats />}
       {/* A page open as a dialog dims the screens behind it (see RouteDialog); this dims the rail and
           panel to match, and like the rest of the dimming, closes it when clicked. */}
       {wide && isDialogPath(path) && (

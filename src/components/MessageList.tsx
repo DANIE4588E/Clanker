@@ -87,8 +87,17 @@ const CellLayoutContext = createContext<LayoutAnimationFunction | null>(null);
  */
 type SmoothCellProps = ComponentProps<NonNullable<FlatListProps<Message>['CellRendererComponent']>>;
 
-function SmoothCell({ style, onLayout, onFocusCapture, children }: SmoothCellProps) {
+function SmoothCell({ style, onLayout, onFocusCapture, children, item }: SmoothCellProps) {
   const cellLayout = useContext(CellLayoutContext);
+  // The web has no glides. Its cells say which message they hold, for the desktop selection menu's
+  // Select all (components/desktop/SelectionMenu).
+  if (IS_WEB) {
+    return (
+      <View style={style} onLayout={onLayout} onFocusCapture={onFocusCapture} {...({ dataSet: { askMessage: item.id } } as object)}>
+        {children}
+      </View>
+    );
+  }
   return (
     <Animated.View
       layout={cellLayout ?? undefined}
@@ -558,7 +567,8 @@ export const MessageList = memo(function MessageList({
       {/* The glides are Fabric's: on the web they only shook the list. */}
       <CellLayoutContext.Provider value={IS_WEB ? null : cellLayout}>
       <ChatListGestures.Provider value={listGestures}>
-        <View style={styles.container}>
+        {/* Text selected in here gets the desktop selection menu (components/desktop/SelectionMenu). */}
+        <View style={styles.container} {...(IS_WEB ? ({ dataSet: { askScope: 'chat' } } as object) : null)}>
           <Animated.View style={[styles.container, pullStyle]}>
           <GestureDetector gesture={listGesture}>
           <FlatList
