@@ -103,7 +103,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const closeDrawer = useCallback(() => navigation?.closeDrawer(), [navigation]);
   const conversations = useChatList();
   const currentId = useUI((s) => s.currentId);
-  const open = useUI((s) => s.open);
+  const openMain = useUI((s) => s.openMain);
   const projects = useProjects((s) => s.projects);
   const showArchived = useSettings((s) => s.showArchived);
   const projectsFolded = useUI((s) => s.projectsFolded);
@@ -211,9 +211,10 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       // A project's chats open over its page, with a back button to it.
       const projectId = id ? conversations[id]?.projectId : undefined;
       if (id && projectId) openProjectChat(projectId, id);
-      else open(id);
+      // Not `open`: the project screens being dismissed would put back the chat from before them.
+      else openMain(id);
     },
-    [closeDrawer, desktop, conversations, open]
+    [closeDrawer, desktop, conversations, openMain]
   );
 
   const goTo = useCallback(

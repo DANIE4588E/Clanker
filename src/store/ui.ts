@@ -47,6 +47,12 @@ interface UIState extends ChatView {
   /** Starts a new chat on the main screen with `seed` in the box (or sent). */
   startWith: (seed: ComposerSeed) => void;
   open: (id: string | null) => void;
+  /**
+   * Opens `id` (null: a new chat outside any project) on the main chat screen while the screens
+   * over it are being dismissed: it's also the view their layers put back as they unmount, which
+   * would otherwise be whatever the main screen showed before they opened.
+   */
+  openMain: (id: string | null) => void;
   /** Shows the "new chat" state for a chat in the project. */
   openNewInProject: (projectId: string) => void;
   setEffortOpen: (open: boolean) => void;
@@ -141,6 +147,15 @@ export const useUI = create<UIState>()((set, get) => ({
     }),
   startWith: (seed) => set({ currentId: null, effortOpen: false, newChatMemoryOff: false, newChatProjectId: null, seed }),
   open: (currentId) => set({ currentId, effortOpen: false, newChatMemoryOff: false, newChatProjectId: null }),
+  openMain: (currentId) => {
+    const view: ChatView = { currentId, newChatMemoryOff: false, newChatProjectId: null };
+    // The bottom layer's view beneath is the one left once every layer is popped, in any order.
+    set(({ layers }) => ({
+      ...view,
+      effortOpen: false,
+      layers: layers.length ? [{ ...layers[0], beneath: view }, ...layers.slice(1)] : layers,
+    }));
+  },
   openNewInProject: (newChatProjectId) =>
     set({ currentId: null, effortOpen: false, newChatMemoryOff: false, newChatProjectId }),
   setEffortOpen: (effortOpen) => set({ effortOpen }),
