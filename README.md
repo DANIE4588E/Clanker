@@ -54,6 +54,7 @@ With **Settings → File & code tools** on (the default), models get tools that 
 | `write_file`, `edit_file`, `move_path`, `delete_path` | Create, edit, move, copy and delete files |
 | `run_python` | Python 3 via Pyodide (WebAssembly). Imports install themselves: python-docx, openpyxl, python-pptx, pypdf, fpdf2, pandas, matplotlib, Pillow, ... |
 | `run_javascript` | JS in a Web Worker with an `fs` API over the workspace; npm libraries via `import("https://esm.sh/...")` |
+| `check_page` | Run a workspace page in a hidden mobile WebView at the requested size (default 400 ? 760) and inspect errors, actions and screenshots |
 | `run_shell` | Android only: `/system/bin/sh` in the workspace (the phone's built-in utilities) |
 | `job_output`, `job_kill` | Collect or stop background jobs (`background: true` on the three run tools) |
 | `compress`, `decompress`, `search_context`, `context_status` | Let the model manage its own context window (below) |
@@ -72,9 +73,13 @@ Background jobs run in their own worker (or shell process) while the model keeps
 
 For formats with no built-in reader, the model is told to write a script that handles the file. Attached files are copied into the workspace. Files the agent writes show up as chips under its reply (tap to open, long-press to share), and in **Settings → Workspace files**, which lists every workspace.
 
+When you steer a running reply, the work above your message folds automatically, even in Verbose mode. Tap **Worked for…** to reopen it.
+
 Reply text and inline visuals stay visible when **Worked for…** is collapsed. If the agent reads a workspace image without embedding it elsewhere in the reply, a preview appears where it read the image. Files handed over by the agent can be opened below the reply.
 
-The Python and JavaScript runtimes run in a hidden WebView and load Pyodide from jsDelivr on first use (cached afterwards). The shell is a local Expo module ([modules/clanker-shell](modules/clanker-shell)), so it needs a development build; it isn't in Expo Go, and iOS can't spawn processes at all.
+For canvas tests, use `await fs.writeCanvas("frame.png", canvas)` in `run_javascript` to encode an OffscreenCanvas as PNG before sending it to the workspace. Set `input_files` to the workspace paths a script reads, or `[]` to skip workspace scanning entirely. Omit it to include the workspace. JavaScript decodes files on first read. Sequential background jobs reuse unchanged inputs in the WebView while running in separate workers. The script timeout covers worker startup and execution together. For long simulations, use `background: true` and collect the result with `job_output`. This frees the agent to continue working. The phone can still suspend the app or stop its WebView.
+
+The Python and JavaScript runtimes run in a hidden WebView. Python loads Pyodide from jsDelivr on first use (cached afterwards). The shell is a local Expo module ([modules/clanker-shell](modules/clanker-shell)), so it needs a development build; it isn't in Expo Go, and iOS can't spawn processes at all.
 
 ## Plugins
 

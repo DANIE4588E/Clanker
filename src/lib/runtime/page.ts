@@ -29,12 +29,14 @@ const PY_ALIASES: Record<string, string> = {
 
 const SHARED = String.raw`
 function b64ToBytes(b64) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(b64);
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
 function bytesToB64(bytes) {
+  if (bytes.toBase64) return bytes.toBase64();
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(s);
@@ -84,14 +86,54 @@ os.chdir('/workspace')
 os.environ['HOME'] = '/workspace'
 os.environ['MPLBACKEND'] = 'Agg'
 
+import ast
+
+def _local(path):
+    p = os.path.normpath(os.path.join('/workspace', path))
+    return p if p.startswith('/workspace/') and os.path.isfile(p) else None
+
+# The script plus the workspace .py files it names (exec(open('x.py').read()), runpy) or imports,
+# followed transitively, so their imports get installed too. No backslashes here: this code sits
+# inside a JS template literal.
+def _sources(code):
+    out, todo, seen = [], [code], set()
+    while todo and len(out) < 40:
+        src = todo.pop()
+        out.append(src)
+        names = []
+        try:
+            for node in ast.walk(ast.parse(src)):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith('.py'):
+                    names.append(node.value)
+        except Exception:
+            pass
+        try:
+            names += [m.replace('.', '/') + '.py' for m in find_imports(src)]
+        except Exception:
+            pass
+        for n in names:
+            p = _local(n)
+            if p and p not in seen:
+                seen.add(p)
+                try:
+                    with open(p, encoding='utf-8', errors='replace') as f:
+                        todo.append(f.read())
+                except Exception:
+                    pass
+    return out
+
 async def _install(code, extra):
     names = list(extra)
-    try:
-        mods = find_imports(code)
-    except Exception:
-        mods = []
-    for mod in mods:
+    mods = []
+    for src in _sources(code):
+        try:
+            mods += find_imports(src)
+        except Exception:
+            pass
+    for mod in dict.fromkeys(mods):
         top = mod.split('.')[0]
+        if _local(top + '.py') or os.path.isdir(os.path.join('/workspace', top)):
+            continue
         if importlib.util.find_spec(top) is None:
             names.append(_aliases.get(top, top))
     failed = []
@@ -176,7 +218,12 @@ listen(async (e) => {
     // Drop Pyodide's own frames so the traceback starts at the script.
     error = (x && x.message ? String(x.message) : String(x))
       .replace(/  File "\/lib\/python[^"]*\/_pyodide\/[^\n]*\n(    [^\n]*\n)*/g, '')
-      .replace(/"<exec>"/g, '"<script>"');
+      .replace(/"<exec>"/g, '"<script>"')
+      // Pyodide suggests micropip / loadPackage calls the model can't make from here.
+      .replace(/You can install it by calling:[\s\S]*?for more details\.?/g, (hint) => {
+        const name = (hint.match(/micropip\.install\("([^"]+)"\)/) || [])[1];
+        return name ? 'Pass packages: ["' + name + '"] to run_python to install it.' : 'Pass it in packages to run_python to install it.';
+      });
   }
   const files = {};
   const deleted = [];
@@ -220,7 +267,12 @@ const fs = {
   readBytes(p) {
     const k = norm(p);
     if (!store.has(k)) throw new Error('No such file: ' + k);
-    return store.get(k);
+    const value = store.get(k);
+    if (value instanceof Uint8Array) return value;
+    // Decode only files the script opens. Blobs are immutable across worker boundaries.
+    const bytes = b64ToBytes(typeof value === 'string' ? value : new FileReaderSync().readAsText(value));
+    store.set(k, bytes);
+    return bytes;
   },
   readText: (p) => dec.decode(fs.readBytes(p)),
   readJSON: (p) => JSON.parse(fs.readText(p)),
@@ -230,6 +282,10 @@ const fs = {
     store.set(k, toBytes(data));
     dirty.add(k);
     removed.delete(k);
+  },
+  async writeCanvas(path, canvas) {
+    const blob = await canvas.convertToBlob({ type: 'image/png' });
+    fs.write(path, await blob.arrayBuffer());
   },
   writeText: (p, s) => fs.write(p, String(s)),
   writeBytes: (p, b) => fs.write(p, b),
@@ -248,12 +304,17 @@ listen(async (e) => {
   const m = e.data;
   if (m.reset) store.clear();
   for (const rel of m.deleted) store.delete(rel);
-  for (const rel in m.files) store.set(rel, b64ToBytes(m.files[rel]));
+  for (const rel in m.files) store.set(rel, m.files[rel]);
+  postMessage({ type: 'started', id: m.id });
   dirty = new Set();
   removed = new Set();
   const out = [];
   const line = (prefix) => (...a) => out.push(prefix + a.map(fmt).join(' '));
   const con = { log: line(''), info: line(''), debug: line(''), warn: line('[warn] '), error: line('[error] '), table: line('') };
+  // The parameter alone misses code the script builds with new Function or eval, which sees the
+  // global console, so the global one is swapped too. A worker runs one script at a time.
+  const realConsole = self.console;
+  self.console = realConsole ? Object.assign(Object.create(realConsole), con) : con;
   let value, error;
   try {
     const fn = new AsyncFunction('fs', 'console', 'print', m.code);
@@ -261,6 +322,8 @@ listen(async (e) => {
     if (result !== undefined) value = fmt(result);
   } catch (x) {
     error = x && x.stack ? String(x.stack) : String(x);
+  } finally {
+    self.console = realConsole;
   }
   const files = {};
   for (const k of dirty) files[k] = bytesToB64(store.get(k));
@@ -275,15 +338,17 @@ export const RUNTIME_HTML = `<!doctype html>
   const SOURCES = { python: ${JSON.stringify(PYTHON_WORKER)}, javascript: ${JSON.stringify(JS_WORKER)} };
   // Keyed by name: one worker per language and workspace for ordinary runs, plus one per background job.
   const workers = {};
+  let snapshot = Object.create(null);
   function worker(key, lang) {
     if (workers[key]) return workers[key];
     const url = URL.createObjectURL(new Blob([SOURCES[lang]], { type: 'text/javascript' }));
     const w = new Worker(url, lang === 'javascript' ? { type: 'module' } : undefined);
-    // Only results pass, stamped with the worker they really came from: what a worker posts is up
+    URL.revokeObjectURL(url);
+    // Only start and result messages pass, stamped with the worker they really came from: what a worker posts is up
     // to the script inside it, which mustn't pose as another worker or as the page.
     w.onmessage = (e) => {
       const d = e.data;
-      if (d && typeof d === 'object' && d.type === 'result') send(Object.assign({}, d, { worker: key }));
+      if (d && typeof d === 'object' && (d.type === 'started' || d.type === 'result')) send(Object.assign({}, d, { worker: key }));
     };
     w.onerror = (e) => {
       e.preventDefault && e.preventDefault();
@@ -294,7 +359,19 @@ export const RUNTIME_HTML = `<!doctype html>
     return (workers[key] = w);
   }
   window.__clanker = {
-    run(m) { worker(m.worker, m.lang).postMessage(m); },
+    run(m) {
+      const target = worker(m.worker, m.lang);
+      if (m.snapshot) {
+        if (m.reset) snapshot = Object.create(null);
+        for (const path of m.deleted) delete snapshot[path];
+        for (const [path, data] of Object.entries(m.files)) {
+          snapshot[path] = data.length > 65536 ? new Blob([data]) : data;
+        }
+        m.files = snapshot;
+        m.reset = true;
+      }
+      target.postMessage(m);
+    },
     kill(key) { if (workers[key]) { workers[key].terminate(); delete workers[key]; } },
   };
   send({ type: 'ready' });

@@ -32,7 +32,7 @@ import {
 } from '../skills';
 import { enabledSkills, useSkills } from '@/store/skills';
 import type { ImagePart, Source, ToolCall, ToolSpec } from '../providers';
-import { releaseWorker, runScript, type ScriptResult } from '../runtime';
+import { forgetSynced, releaseWorker, runScript, type ScriptResult } from '../runtime';
 import { uid } from '../storage';
 import { formatSize, workspaceFilesChanged, type Workspace, type WorkspaceEntry } from '../workspace';
 import { askUser } from './ask';
@@ -415,7 +415,7 @@ const searchFiles: Tool = {
     type: 'object',
     properties: {
       pattern: { type: 'string', description: 'JavaScript regular expression.' },
-      path: { type: 'string', description: 'Folder to search. Default the whole workspace.' },
+      path: { type: 'string', description: 'Folder or file to search. Default the whole workspace.' },
       glob: { type: 'string', description: 'Only search files matching this glob, e.g. "*.ts".' },
       ignore_case: { type: 'boolean' },
     },
@@ -430,8 +430,8 @@ const searchFiles: Tool = {
     }
     const only = input.glob ? globToRegex(String(input.glob)) : null;
     const { ws, path, shown } = readPlace(conversationId, workspace, typeof input.path === 'string' ? input.path : '');
-    // A file mentioned on its own is searched alone.
-    const single = ws !== workspace && ws.kindAt(path) === 'file';
+    // A file given as the path is searched alone (walk() only lists folders, so it would find nothing).
+    const single = ws.kindAt(path) === 'file';
     const found: WorkspaceEntry[] = single
       ? [{ path, size: ws.fileAt(path).size, modified: 0 }]
       : ws.walk(path);
@@ -537,10 +537,15 @@ const runJavaScript: Tool = {
     'Run JavaScript (an async function body, in a browser Web Worker) against an in-memory copy of the workspace. ' +
     'Use `fs`: fs.list(dir?), fs.exists(p), fs.readText(p), fs.readBytes(p) → Uint8Array, fs.readJSON(p), fs.writeText(p, s), fs.writeBytes(p, bytes), fs.writeJSON(p, v), fs.remove(p). ' +
     'Written files are saved to the workspace. console.log/print output and the returned value come back to you. ' +
-    'fetch works, and libraries load with `await import("https://esm.sh/<package>")` (e.g. jszip, pdf-lib, exceljs, docx, papaparse). No DOM; OffscreenCanvas is available.',
+    'fetch works, and libraries load with `await import("https://esm.sh/<package>")` (e.g. jszip, pdf-lib, exceljs, docx, papaparse). No DOM. Save OffscreenCanvas frames with await fs.writeCanvas(\'frame.png\', canvas) to avoid raw RGBA transfers. Use background: true for long simulations.',
   parameters: {
     type: 'object',
     properties: {
+      input_files: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Pass only the workspace file paths the script needs to read. Use [] for no inputs. Omit for the entire workspace.',
+      },
       code: { type: 'string', description: 'Body of an async function; `return` a value to see it.' },
       timeout_seconds: { type: 'number', description: 'Default 60 (600 in the background), max 1800.' },
       background: BACKGROUND_PARAM,
@@ -549,9 +554,14 @@ const runJavaScript: Tool = {
   },
   async run(input, ctx) {
     const code = str(input.code, 'code');
+    const inputs = input.input_files;
+    if (inputs != null && (!Array.isArray(inputs) || inputs.some((p: unknown) => typeof p !== 'string' || !p.trim()))) {
+      throw new ToolError('input_files must be an array of workspace file paths.');
+    }
     const exec = async (signal: AbortSignal, worker?: string): Promise<ToolOutcome> => {
       const r = await runScript({
         lang: 'javascript',
+        inputs: inputs ?? undefined,
         code,
         timeoutMs: seconds(input.timeout_seconds, worker ? 600 : 60, 1800),
         signal,
@@ -1315,6 +1325,10 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
           ? [call.input.path]
           : [];
       markObserved(ctx.conversationId, [...read, ...(outcome.files ?? [])]);
+      // Scripts record what they wrote as in sync; anything else that changed files must be resent.
+      if (outcome.files?.length && call.name !== runPython.name && call.name !== 'run_javascript') {
+        forgetSynced(workspaceFor(ctx.conversationId), outcome.files);
+      }
     }
     return outcome;
   } catch (e) {

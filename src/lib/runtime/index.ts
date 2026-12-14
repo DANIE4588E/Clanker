@@ -30,6 +30,7 @@ type ResultMessage = {
 
 type Pending = {
   worker: string;
+  started: () => void;
   resolve: (r: ResultMessage) => void;
   reject: (e: Error) => void;
 };
@@ -44,9 +45,14 @@ let readyWaiters: (() => void)[] = [];
 const pending = new Map<string, Pending>();
 // Per worker: the workspace it holds a copy of, and the signature (mtime:size) of each file as
 // last copied into it.
-const synced = new Map<string, { workspace: string; files: Map<string, string> }>();
+const synced = new Map<string, { workspace: string; folder?: string; files: Map<string, string> }>();
 // Per worker: the tail of its run queue. A worker runs one script at a time.
 const queues = new Map<string, Promise<unknown>>();
+
+// The host keeps one immutable input snapshot for fresh JS jobs. Concurrent jobs bypass
+// it so neither has to wait for the other or risk applying a delta to the wrong snapshot.
+const JOB_INPUTS = 'javascript-job-inputs';
+let snapshotBusy = false;
 
 /**
  * Ordinary runs get a worker per language and workspace, so code from one chat never shares a
@@ -89,9 +95,10 @@ function touchWarm(lang: ScriptLanguage, key: string) {
  */
 function syncedFor(worker: string, ws: Workspace) {
   const known = synced.get(worker);
-  if (known?.workspace === ws.key) return { files: known.files, reset: false };
+  const folder = ws.folder;
+  if (known?.workspace === ws.key && known.folder === folder) return { files: known.files, reset: false };
   const files = new Map<string, string>();
-  synced.set(worker, { workspace: ws.key, files });
+  synced.set(worker, { workspace: ws.key, folder, files });
   return { files, reset: true };
 }
 
@@ -141,11 +148,12 @@ export function handleRuntimeMessage(data: string) {
     readyWaiters = [];
   } else if (msg.type === 'crash' && msg.worker) {
     failAll(msg.worker, `The script runtime crashed: ${msg.error ?? 'unknown error'}`);
-  } else if (msg.type === 'result' && msg.id) {
+  } else if ((msg.type === 'result' || msg.type === 'started') && msg.id) {
     const p = pending.get(msg.id);
     // The page stamps each result with the worker it came from, so a script can't settle a run
     // that belongs to another worker (another chat's) by posting a result with its id.
     if (!p || msg.worker !== p.worker) return;
+    if (msg.type === 'started') return p.started();
     pending.delete(msg.id);
     p.resolve(msg as ResultMessage);
   }
@@ -172,25 +180,49 @@ export function releaseWorker(worker: string) {
   }
 }
 
+/**
+ * Forgets what the workers hold of `paths` in `ws`, so the next run sends them again. For files the
+ * app changed itself (edit_file, write_file): change detection is by modified time and size, and an
+ * edit that keeps the size inside the clock's resolution would otherwise leave a stale copy, which a
+ * script could then read, patch and write back over the edit.
+ */
+export function forgetSynced(ws: Workspace, paths: string[]) {
+  if (!paths.length) return;
+  const rels = paths.map((p) => ws.normalizePath(p));
+  for (const entry of synced.values()) {
+    if (entry.workspace !== ws.key || entry.folder !== ws.folder) continue;
+    for (const rel of rels) entry.files.delete(rel);
+  }
+}
+
 /** Copies workspace files that changed since the worker's last run into it. */
-async function collectChanges(worker: string, ws: Workspace) {
+async function collectChanges(worker: string, ws: Workspace, inputs?: string[], signal?: AbortSignal) {
   const { files: known, reset } = syncedFor(worker, ws);
-  const entries = ws.walk();
-  const files: Record<string, string> = {};
+  const selected = inputs && new Set(inputs.map((path) => ws.normalizePath(path)));
+  const entries = selected?.size === 0 ? [] : ws.walk();
+  const present = new Set<string>();
+  const files: Record<string, string> = Object.create(null);
   const skipped: string[] = [];
   let total = 0;
   for (const e of entries) {
+    if (signal?.aborted) throw new Error('Stopped.');
+    if (selected && !selected.has(e.path)) continue;
     const sig = `${e.modified}:${e.size}`;
-    if (known.get(e.path) === sig) continue;
+    const unchanged = known.get(e.path) === sig && (worker !== JOB_INPUTS || e.modified > 0);
+    if (unchanged && worker !== JOB_INPUTS) {
+      present.add(e.path);
+      continue;
+    }
     if (e.size > MAX_SYNC_FILE || total + e.size > MAX_SYNC_TOTAL) {
       skipped.push(e.path);
       continue;
     }
-    files[e.path] = await ws.fileAt(e.path).base64();
+    present.add(e.path);
     total += e.size;
+    if (unchanged) continue;
+    files[e.path] = await ws.fileAt(e.path).base64();
     known.set(e.path, sig);
   }
-  const present = new Set(entries.map((e) => e.path));
   const deleted = [...known.keys()].filter((p) => !present.has(p));
   deleted.forEach((p) => known.delete(p));
   return { files, deleted, skipped, reset };
@@ -223,26 +255,42 @@ async function applyChanges(worker: string, ws: Workspace, msg: ResultMessage) {
   return { written, deleted };
 }
 
-/**
- * Runs Python or JavaScript in the sandboxed WebView runtime against a copy of the workspace.
- * `worker` names the worker to use (default: the one for this language and workspace, kept warm
- * for the workspace's next run); a run waits for any earlier run on the same worker, and its
- * timeout starts once it begins.
- */
-export async function runScript(opts: {
+type RunOptions = {
   lang: ScriptLanguage;
   code: string;
   packages?: string[];
   timeoutMs: number;
   signal?: AbortSignal;
   worker?: string;
+  inputs?: string[];
   /** The workspace the script runs in. */
   workspace: Workspace;
-}): Promise<ScriptResult> {
+};
+
+/**
+ * Runs Python or JavaScript in the sandboxed WebView runtime against a copy of the workspace.
+ * `worker` names the worker to use (default: the one for this language and workspace, kept warm
+ * for the workspace's next run); a run waits for any earlier run on the same worker, and its
+ * timeout starts once it begins.
+ */
+export async function runScript(opts: RunOptions): Promise<ScriptResult> {
   const pooled = !opts.worker;
   const worker = opts.worker ?? workerKey(opts.lang, opts.workspace);
   const previous = queues.get(worker) ?? Promise.resolve();
-  const run = previous.catch(() => {}).then(() => execute(worker, opts));
+  const run = previous.catch(() => {}).then(async () => {
+    const snapshot = !pooled && opts.lang === 'javascript' && !snapshotBusy && !opts.inputs;
+    if (snapshot) snapshotBusy = true;
+    const source = snapshot ? JOB_INPUTS : worker;
+    try {
+      return await execute(worker, opts, source);
+    } catch (error) {
+      // A partial read or interrupted dispatch must never count as a completed sync.
+      synced.delete(source);
+      throw error;
+    } finally {
+      if (snapshot) snapshotBusy = false;
+    }
+  });
   queues.set(worker, run);
   // After queueing, so the trim this does counts this worker as busy.
   if (pooled) touchWarm(opts.lang, worker);
@@ -255,15 +303,16 @@ export async function runScript(opts: {
   }
 }
 
-async function execute(
-  worker: string,
-  opts: { lang: ScriptLanguage; code: string; packages?: string[]; timeoutMs: number; signal?: AbortSignal; workspace: Workspace }
-): Promise<ScriptResult> {
+async function execute(worker: string, opts: RunOptions, source: string): Promise<ScriptResult> {
   if (opts.signal?.aborted) throw new Error('Stopped by the user.');
-  // The Python worker downloads Pyodide on its first run, which can take a while on mobile data.
-  await waitReady(15000);
+  await waitReady(15_000);
+  if (opts.signal?.aborted) throw new Error('Stopped.');
   const { lang } = opts;
-  const { files, deleted, skipped, reset } = await collectChanges(worker, opts.workspace);
+  const { files, deleted, skipped, reset } = await collectChanges(source, opts.workspace, opts.inputs, opts.signal);
+  if (opts.signal?.aborted || !ready || !inject || !synced.has(source)) {
+    releaseWorker(worker);
+    throw new Error(opts.signal?.aborted ? 'Stopped.' : 'The runtime restarted during workspace sync.');
+  }
   const id = uid();
 
   const msg = await new Promise<ResultMessage>((resolve, reject) => {
@@ -272,11 +321,16 @@ async function execute(
       opts.signal?.removeEventListener('abort', onAbort);
       fn();
     };
-    const timer = setTimeout(() => {
+    let started = lang !== 'javascript';
+    const timeout = () => {
       pending.delete(id);
       releaseWorker(worker);
-      finish(() => reject(new Error(`Timed out after ${Math.round(opts.timeoutMs / 1000)}s; the ${lang} runtime was restarted.`)));
-    }, opts.timeoutMs);
+      const reason = !started
+        ? `Timed out after ${opts.timeoutMs / 1000}s before the JavaScript worker acknowledged the run (${Object.keys(files).length} files sent).`
+        : `Timed out after ${Math.round(opts.timeoutMs / 1000)}s; the ${lang} worker was restarted.`;
+      finish(() => reject(new Error(reason)));
+    };
+    const timer = setTimeout(timeout, opts.timeoutMs);
     const onAbort = () => {
       pending.delete(id);
       releaseWorker(worker);
@@ -285,10 +339,16 @@ async function execute(
     opts.signal?.addEventListener('abort', onAbort);
     pending.set(id, {
       worker,
+      started: () => {
+        started = true;
+      },
       resolve: (r) => finish(() => resolve(r)),
       reject: (e) => finish(() => reject(e)),
     });
-    const payload = { type: 'run', id, worker, lang, code: opts.code, packages: opts.packages ?? [], files, deleted, reset };
+    const payload = {
+      type: 'run', id, worker, lang, snapshot: source === JOB_INPUTS,
+      code: opts.code, packages: opts.packages ?? [], files, deleted, reset,
+    };
     inject!(`window.__clanker.run(${JSON.stringify(payload)}); true;`);
   });
 

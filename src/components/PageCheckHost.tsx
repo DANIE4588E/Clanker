@@ -13,7 +13,7 @@ const withoutHash = (url: string) => {
 
 /**
  * The unseen WebView check_page runs pages in: phone-sized, so pages lay out as they will for the
- * user, inside a 1px box nobody sees. It exists only while a check runs. Pages get the same
+ * user, in an invisible host. It exists only while a check runs. Pages get the same
  * access as a preview in the chat: files beside them in the workspace, and nothing else on disk.
  */
 export function PageCheckHost() {
@@ -28,7 +28,12 @@ export function PageCheckHost() {
   if (!check) return null;
   const crashed = () => checkCrashed(check.id, 'The page crashed the WebView, most likely by using too much memory.');
   return (
-    <View pointerEvents="none" style={styles.host}>
+    <View
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.host, { width: check.width, height: check.height }]}
+    >
       <WebView<object>
         key={check.id}
         ref={ref}
@@ -49,14 +54,13 @@ export function PageCheckHost() {
         onMessage={(e) => handleCheckMessage(e.nativeEvent.data)}
         onRenderProcessGone={crashed}
         onContentProcessDidTerminate={crashed}
-        style={{ width: check.width, height: check.height, backgroundColor: '#FFFFFF' }}
+        style={{ backgroundColor: '#FFFFFF' }}
       />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  // Like the script runtime's: a 1px box rather than 0, since some Android WebViews stop timers in
-  // zero-size views. The WebView inside keeps its own size; only what shows of it is clipped.
-  host: { position: 'absolute', width: 1, height: 1, opacity: 0, left: 0, top: 0, overflow: 'hidden' },
+  // Both the WebView and its native wrapper flex to fill this host. Size it before page scripts run.
+  host: { position: 'absolute', opacity: 0, left: 0, top: 0, overflow: 'hidden' },
 });

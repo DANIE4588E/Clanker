@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { attachRuntime, handleRuntimeMessage, resetRuntime } from '@/lib/runtime';
@@ -12,6 +12,13 @@ export function ScriptRuntime() {
   // The type argument matters: the default `undefined` intersects the props down to `never`.
   const ref = useRef<WebView<object>>(null);
 
+  const [generation, setGeneration] = useState(0);
+  const restart = () => {
+    resetRuntime('The WebView process stopped. The script runtime is restarting.');
+    // Android cannot reuse a WebView after its renderer dies.
+    setGeneration((value) => value + 1);
+  };
+
   useEffect(() => {
     attachRuntime((js) => ref.current?.injectJavaScript(js));
     return () => attachRuntime(null);
@@ -21,20 +28,15 @@ export function ScriptRuntime() {
     // A 1px box rather than 0: some Android WebViews stop running timers in zero-size views.
     <View pointerEvents="none" style={styles.host}>
       <WebView<object>
+        key={generation}
         ref={ref}
         source={{ html: RUNTIME_HTML, baseUrl: 'https://runtime.clanker.local/' }}
         originWhitelist={['*']}
         javaScriptEnabled
         onMessage={(e) => handleRuntimeMessage(e.nativeEvent.data)}
         onLoadStart={() => resetRuntime('The script runtime reloaded.')}
-        onRenderProcessGone={() => {
-          resetRuntime('The script runtime ran out of memory and was restarted.');
-          ref.current?.reload();
-        }}
-        onContentProcessDidTerminate={() => {
-          resetRuntime('The script runtime ran out of memory and was restarted.');
-          ref.current?.reload();
-        }}
+        onRenderProcessGone={restart}
+        onContentProcessDidTerminate={restart}
         style={styles.webview}
       />
     </View>
