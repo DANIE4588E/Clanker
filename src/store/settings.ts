@@ -83,6 +83,8 @@ interface SettingsState {
   suggestions: boolean;
   /** Whether chat text can be selected by holding it (to copy it or ask about it). */
   textSelection: boolean;
+  /** Whether replies that finish, or stop to ask something, while the app is out of sight are announced (lib/notifications). */
+  notifications: boolean;
   /** The model that names chats, or null for the chat's own model. */
   titleModel: ModelRef | null;
   /** The model that writes prompt suggestions, or null for the selected model. */
@@ -120,6 +122,7 @@ interface SettingsState {
   setTitleGeneration: (on: boolean) => void;
   setSuggestions: (on: boolean) => void;
   setTextSelection: (on: boolean) => void;
+  setNotifications: (on: boolean) => void;
   setTitleModel: (ref: ModelRef | null) => void;
   setSuggestionModel: (ref: ModelRef | null) => void;
   setMemoryModel: (ref: ModelRef | null) => void;
@@ -156,6 +159,7 @@ export const useSettings = create<SettingsState>()(
       titleGeneration: true,
       suggestions: true,
       textSelection: true,
+      notifications: true,
       titleModel: null,
       suggestionModel: null,
       memoryModel: null,
@@ -225,6 +229,7 @@ export const useSettings = create<SettingsState>()(
       setTitleGeneration: (titleGeneration) => set({ titleGeneration }),
       setSuggestions: (suggestions) => set({ suggestions }),
       setTextSelection: (textSelection) => set({ textSelection }),
+      setNotifications: (notifications) => set({ notifications }),
       setTitleModel: (titleModel) => set({ titleModel }),
       setSuggestionModel: (suggestionModel) => set({ suggestionModel }),
       setMemoryModel: (memoryModel) => set({ memoryModel }),

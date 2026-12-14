@@ -2,7 +2,8 @@
 //!
 //! The host (desktop/host) starts first. The window then loads the web build with the host's address
 //! and token injected before any page script runs (`window.__CLANKER_DESKTOP__`), and the web build
-//! does everything native through the host's local API. No Tauri commands are exposed to the page.
+//! does everything native through the host's local API. The only Tauri commands the page uses are
+//! the workbench's browsers (browser.rs) and notifications (notify.rs).
 //!
 //! While other devices may use this one (Settings → Devices → "Let paired devices use this
 //! computer"), closing the window hides it to the tray so the host keeps serving them.
@@ -10,6 +11,7 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod browser;
+mod notify;
 
 use std::sync::Arc;
 
@@ -56,6 +58,7 @@ fn main() {
             browser::browser_close,
             browser::browser_keep,
             browser::browser_hide_all,
+            notify::notify,
         ])
         .setup(|app| {
             let base = app.path().app_data_dir()?;
@@ -97,6 +100,7 @@ fn main() {
             });
             let script = format!("window.__CLANKER_DESKTOP__ = Object.freeze({config});");
             app.manage(HostHandle(host.shared.clone()));
+            notify::register(&data_dir);
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Clanker")

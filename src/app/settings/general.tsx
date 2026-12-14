@@ -3,6 +3,8 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { Row, Section, ToggleRow } from '@/components/Form';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import { friendlyModelName } from '@/lib/modelNames';
+import { setNotificationsEnabled } from '@/lib/notifications';
+import { isDesktop } from '@/platform/desktop';
 import { useTheme } from '@/lib/theme';
 import { useMemory } from '@/store/memory';
 import { resolveTaskModel, useSettings, type FollowUpMode } from '@/store/settings';
@@ -18,6 +20,7 @@ export default function GeneralScreen() {
   const hasCustomInstructions = useSettings((s) => !!s.customInstructions);
   const memory = useSettings((s) => s.memory);
   const setMemory = useSettings((s) => s.setMemory);
+  const notifications = useSettings((s) => s.notifications);
   const showArchived = useSettings((s) => s.showArchived);
   const setShowArchived = useSettings((s) => s.setShowArchived);
   const titleGeneration = useSettings((s) => s.titleGeneration);
@@ -67,6 +70,17 @@ export default function GeneralScreen() {
           value={suggestions}
           onValueChange={setSuggestions}
           onPress={() => router.push({ pathname: '/settings/task-model', params: { task: 'suggestions' } })}
+        />
+        <ToggleRow
+          icon="bell"
+          title="Notifications"
+          detail={
+            isDesktop()
+              ? "Notify when a reply finishes or has a question while Clanker isn't in front"
+              : 'Notify when a reply finishes or has a question while Clanker is in the background'
+          }
+          value={notifications}
+          onValueChange={setNotificationsEnabled}
         />
         <ToggleRow
           icon="archive"

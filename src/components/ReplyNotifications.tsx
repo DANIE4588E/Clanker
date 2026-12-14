@@ -2,6 +2,7 @@ import type { NotificationResponse } from 'expo-notifications';
 import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { Notifications } from '@/lib/expoNotifications';
+import { hasTauri } from '@/platform/tauri';
 import { useChats } from '@/store/chats';
 import { useUI } from '@/store/ui';
 import { openProjectChat } from './ProjectMenu';
@@ -22,8 +23,22 @@ export function openChat(id: string) {
   });
 }
 
+declare global {
+  /** Called by the desktop app when a Windows notification is clicked (desktop/app/src/notify.rs). */
+  var __clankerOpenChat: ((id: string) => void) | undefined;
+}
+
 /** Opens the chat of a tapped reply notification (see lib/notifications). */
 export function ReplyNotifications() {
+  useEffect(() => {
+    if (!hasTauri()) return;
+    globalThis.__clankerOpenChat = (id) => {
+      if (typeof id === 'string') openChat(id);
+    };
+    return () => {
+      globalThis.__clankerOpenChat = undefined;
+    };
+  }, []);
   useEffect(() => {
     const notifications = Notifications;
     if (!notifications) return;

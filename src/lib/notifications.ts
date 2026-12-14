@@ -1,12 +1,19 @@
 import { AppState, Platform } from 'react-native';
 import { Notifications } from '@/lib/expoNotifications';
+import { hasTauri, invoke } from '@/platform/tauri';
 import { messageText, useChats } from '@/store/chats';
+import { useSettings } from '@/store/settings';
 import { withoutNotes } from './notes';
 
 /**
  * A reply that finishes, or stops to ask the user something, while the app is in the background
  * (the user switched away, or the agent is operating other apps) is announced with a notification.
  * Tapping it opens the chat (components/ReplyNotifications).
+ *
+ * The desktop app shows a Windows notification instead (desktop/app/src/notify.rs) whenever its
+ * window isn't the one in front: minimized, hidden in the tray, or behind another app.
+ *
+ * Settings → General → Notifications turns both off.
  */
 
 const CHANNEL = 'replies';
@@ -37,10 +44,7 @@ function setUp(Notifications: typeof import('expo-notifications')) {
 
 let asked = false;
 
-/** Asks for permission to notify, once per launch and only if never answered: on the first reply, when it's clear what for. */
-export async function askToNotify() {
-  if (asked || !Notifications) return;
-  asked = true;
+async function requestPermission(Notifications: typeof import('expo-notifications')) {
   await setUp(Notifications);
   try {
     const { status, canAskAgain } = await Notifications.getPermissionsAsync();
@@ -50,12 +54,40 @@ export async function askToNotify() {
   }
 }
 
+/** Asks for permission to notify, once per launch and only if never answered: on the first reply, when it's clear what for. */
+export async function askToNotify() {
+  if (asked || !Notifications || !useSettings.getState().notifications) return;
+  asked = true;
+  await requestPermission(Notifications);
+}
+
+/** Turns notifications on or off; turning them on asks for permission if it was never answered. */
+export function setNotificationsEnabled(on: boolean) {
+  useSettings.getState().setNotifications(on);
+  if (on && Notifications) {
+    asked = true;
+    void requestPermission(Notifications);
+  }
+}
+
+/** Whether the user can see the app now, so the chat shows the reply itself. */
+function onScreen() {
+  if (hasTauri()) return typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
+  return AppState.currentState === 'active';
+}
+
 function preview(text: string) {
   const line = text.replace(/[*`#>]+/g, '').replace(/\s+/g, ' ').trim();
   return line.length > BODY_MAX ? `${line.slice(0, BODY_MAX).trimEnd()}…` : line;
 }
 
 async function notify(conversationId: string, title: string, body: string) {
+  if (!useSettings.getState().notifications) return;
+  if (hasTauri()) {
+    // Turned off in Windows' settings, or not on Windows: the reply just goes unannounced.
+    await invoke('notify', { title, body, chatId: conversationId }).catch(() => {});
+    return;
+  }
   if (!Notifications) return;
   await setUp(Notifications);
   try {
@@ -72,7 +104,7 @@ async function notify(conversationId: string, title: string, body: string) {
 
 /** Announces the finished reply, unless the app is on screen. */
 export async function notifyReplyFinished(conversationId: string, messageId: string) {
-  if (AppState.currentState === 'active') return;
+  if (onScreen()) return;
   const conversation = useChats.getState().conversations[conversationId];
   const message = conversation?.messages.find((m) => m.id === messageId);
   if (!conversation || !message) return;
@@ -83,7 +115,7 @@ export async function notifyReplyFinished(conversationId: string, messageId: str
 
 /** Announces that a reply is waiting on the user's answer, unless the app is on screen. */
 export async function notifyQuestion(conversationId: string, question: string) {
-  if (AppState.currentState === 'active') return;
+  if (onScreen()) return;
   const conversation = useChats.getState().conversations[conversationId];
   if (conversation) await notify(conversationId, conversation.title, preview(question));
 }
