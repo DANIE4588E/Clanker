@@ -15,6 +15,9 @@
 - **The workbench's top bar is quieter.** The Files, browser, side chat and terminal buttons are gone from above the tabs — the split and sidebar buttons stay. The same things open from a pane's **+** and its launch list, and **Ctrl+\`** still jumps to a terminal or starts one.
 - **A short chat starts at the top.** When a chat is shorter than the window, its first message now sits just under the header with the free space below the last reply, instead of the whole chat hanging off the bottom of the window.
 - **Context meter on by default on desktop.** The composer's context ring shows from the start on a computer — **Settings → Appearance → Context meter** still turns it off; on a phone it stays off by default.
+- **Drag tabs around the workbench.** Grab a tab and drag it to a new place among its pane's tabs, into a half of a split, into another window's tabs, onto the sidebar to dock it there, or onto nothing to open it as a floating window of its own. The place it would land is shown while you drag; letting go early is just a click.
+- **Tabs make room for themselves.** Titles fade out behind the pin and close buttons instead of shifting them, tabs narrow so more fit in a strip, and the strip scrolls to show the open tab when a chat's workbench changes.
+- **A Files tab with no folder can be pinned too.** A pinned explorer without a workspace of its own follows whichever chat or project is on screen.
 
 ## Notifications
 - **Settings → General → Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.

@@ -3,6 +3,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, usePathname } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewStyle } from 'react-native';
+import { create } from 'zustand';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { fileKind } from '@/components/FileIcon';
 import { isDialogPath } from '@/lib/layout';
@@ -426,6 +427,134 @@ function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
  * A pane of tabs, in the sidebar or, with `float` (its window's id), floating. `layer`: its
  * window's place among the floating ones, bottom first, for the browsers to know what's over them.
  */
+/**
+ * A tab in flight while it's dragged (see a pane's startTabDrag): the tab, the pointer, and where
+ * letting go would land it. Transient — nothing here persists. TabDragLayer draws it.
+ */
+type TabDrop = {
+  pane?: string;
+  zone: DockZone;
+  /** Position among the target strip's tabs, when the drop is a place in one. */
+  index?: number;
+  /** Docks into the folded sidebar, as the dock button docks a window. */
+  dock?: boolean;
+  /** Where it would land, tinted; absent when `caret` shows a strip position instead. */
+  rect?: FloatRect;
+  caret?: { x: number; y: number; h: number };
+};
+
+const useTabDrag = create<{
+  tab: WorkbenchTab | null;
+  x: number;
+  y: number;
+  drop: TabDrop | null;
+  /** The pointer moved with `tab` in hand: recompute where letting go would drop it. */
+  move: (tab: WorkbenchTab, x: number, y: number) => void;
+  reset: () => void;
+}>((set) => ({
+  tab: null,
+  x: 0,
+  y: 0,
+  drop: null,
+  move: (tab, x, y) => set({ tab, x, y, drop: tabDropAt(x, y) }),
+  reset: () => set({ tab: null, drop: null }),
+}));
+
+/** The topmost element under (px, py) inside a `sel` match; the drag's tracking shield is skipped. */
+function underPointer(px: number, py: number, sel: string): HTMLElement | null {
+  for (const el of document.elementsFromPoint(px, py)) {
+    if (el instanceof HTMLElement) {
+      const hit = el.closest<HTMLElement>(sel);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** Where a window dragged out at (px, py) opens: a fair size, centred on the pointer. */
+function newFloatRect(px: number, py: number): FloatRect {
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  return fitFloat({ x: px - 280, y: py - 230, w: 560, h: 460 }, W, H);
+}
+
+/**
+ * Where a tab dragged with the pointer at (px, py) would land: a place in the tab strip under it
+ * (of the sidebar or a floating window); in a floating window's body, joining its tabs; otherwise
+ * wherever a dragged window docks (see dockTargetAt), joining or splitting a sidebar pane; over
+ * nothing dockable at all, in a floating window of its own.
+ */
+function tabDropAt(px: number, py: number): TabDrop {
+  const strip = underPointer(px, py, '[data-wb-strip]');
+  if (strip) {
+    const tabs = [...strip.querySelectorAll<HTMLElement>('[data-wb-tab]')];
+    // Before the first tab whose middle the pointer has passed; past the last, at the end.
+    let i = tabs.length;
+    for (let n = 0; n < tabs.length; n++) {
+      const r = tabs[n].getBoundingClientRect();
+      if (px < r.left + r.width / 2) {
+        i = n;
+        break;
+      }
+    }
+    const r = (tabs[Math.min(i, tabs.length - 1)] ?? strip).getBoundingClientRect();
+    return {
+      pane: strip.dataset.wbStrip ?? '',
+      zone: 'center',
+      index: i,
+      caret: { x: i < tabs.length ? r.left : tabs.length ? r.right : r.left + 8, y: r.top, h: r.height },
+    };
+  }
+  const win = underPointer(px, py, '[data-wb-f-pane]');
+  if (win?.dataset.wbFPane) {
+    const r = win.getBoundingClientRect();
+    return { pane: win.dataset.wbFPane, zone: 'center', rect: { x: r.left, y: r.top, w: r.width, h: r.height } };
+  }
+  const dock = dockTargetAt(px, py);
+  if (dock?.pane) return { pane: dock.pane, zone: dock.zone, rect: dock.rect };
+  // The folded sidebar's edge comes back with no pane: dockTab's own place, opening the sidebar.
+  if (dock) return { zone: 'center', rect: dock.rect, dock: true };
+  return { zone: 'center', rect: newFloatRect(px, py) };
+}
+
+/** The ghost of a dragged tab under the pointer, and the place letting go would drop it. */
+function TabDragLayer() {
+  const { colors, scheme } = useTheme();
+  const tab = useTabDrag((s) => s.tab);
+  const x = useTabDrag((s) => s.x);
+  const y = useTabDrag((s) => s.y);
+  const drop = useTabDrag((s) => s.drop);
+  if (!tab || !drop) return null;
+  return (
+    <>
+      {drop.rect && <DockPreview rect={drop.rect} />}
+      {drop.caret && (
+        <View
+          pointerEvents="none"
+          style={[styles.dropCaret, { left: drop.caret.x - 2, top: drop.caret.y, height: drop.caret.h, backgroundColor: colors.accent }]}
+        />
+      )}
+      <View
+        pointerEvents="none"
+        style={[
+          styles.dragChip,
+          {
+            left: Math.min(x + 14, window.innerWidth - 250),
+            top: y + 16,
+            backgroundColor: scheme === 'dark' ? colors.surface : colors.background,
+            borderColor: colors.popoverBorder,
+          },
+        ]}
+      >
+        <TabIcon tab={tab} color={colors.textSecondary} />
+        <Text numberOfLines={1} style={[styles.dragChipText, { color: colors.text }]}>
+          {tabTitle(tab)}
+        </Text>
+      </View>
+    </>
+  );
+}
+
 function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; float?: string; layer?: number }) {
   const { colors, scheme } = useTheme();
   const box = useRef<HostInstance>(null);
@@ -438,7 +567,14 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
   // With where a window taken out of the pane would open, as it was when the menu opened.
   const [tabMenu, setTabMenu] = useState<{ anchor: MenuAnchor; tab: WorkbenchTab; spot: FloatRect } | null>(null);
   useCover(!!tabMenu);
-  // What a pinned Files tab pins: the files of the chat or project on screen.
+  const strip = useRef<HostInstance>(null);
+  const [tabWidth, setTabWidth] = useState(200);
+  useLayoutEffect(() => {
+    const el = strip.current as unknown as HTMLElement | null;
+    el?.querySelector('[data-wb-tab][aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [pane.active, pane.tabs, tabWidth]);
+
+  // With no workspace, pin the explorer itself rather than a specific folder.
   const screen = useScreenWorkspace()?.workspace.key ?? null;
   // Named after the chat or project they show, so renamed with it.
   useChats((s) => pane.tabs.map((t) => (t.workspace ? s.conversations[t.workspace.split(':')[1]]?.title : '')).join('\n'));
@@ -467,16 +603,98 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
   // Where a window taken out of this pane opens.
   const spot = () => floatSpot(box.current as unknown as HTMLElement | null);
 
+  /**
+   * Pressing a tab starts a possible drag: past a small threshold a ghost of it follows the
+   * pointer to where letting go would drop it (see tabDropAt): a new place in some pane's strip,
+   * a new half of a split pane, another window's tabs, or a floating window of its own. Let go
+   * before the threshold and it's just a click, which the strip's own press still handles.
+   */
+  const startTabDrag = (e: unknown, tab: WorkbenchTab) => {
+    // Views get the pointer event wrapped, forwarded props raw: take whichever this is.
+    const down = (e as { nativeEvent?: PointerEvent }).nativeEvent ?? (e as PointerEvent);
+    if (down.button !== 0 || (down.pointerType && down.pointerType !== 'mouse')) return;
+    // The buttons inside a tab are pressed, not dragged.
+    if (down.target instanceof Element && down.target.closest('[role="button"]')) return;
+    const sx = down.clientX;
+    const sy = down.clientY;
+    const body = document.body.style;
+    const before = { cursor: body.cursor, userSelect: body.userSelect };
+    // Everything that would swallow the tab's own press — a shield over the page, the cursor —
+    // starts only when the drag starts, so a plain click (pointerup under the threshold) never
+    // meets any of it. Unlike trackPointer, which takes them from the first press.
+    let shield: HTMLElement | null = null;
+    // Hides the native browsers, so the drop previews show.
+    let release: (() => void) | null = null;
+    // The pointer reports far more often than the screen paints, and each drop recomputes
+    // (which measures the page): keep only the last position and redraw once a frame.
+    let at: { x: number; y: number } | null = null;
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      const m = at!;
+      at = null;
+      if (!shield) {
+        if (Math.hypot(m.x - sx, m.y - sy) < 6) return;
+        shield = document.createElement('div');
+        Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '9999', cursor: 'grabbing' });
+        document.body.appendChild(shield);
+        body.cursor = 'grabbing';
+        body.userSelect = 'none';
+        release = useWorkbench.getState().cover();
+      }
+      useTabDrag.getState().move(tab, m.x, m.y);
+    };
+    const onMove = (m: PointerEvent) => {
+      at = { x: m.clientX, y: m.clientY };
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    const onEnd = (event: PointerEvent | FocusEvent) => {
+      window.removeEventListener('blur', onEnd);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      cancelAnimationFrame(frame);
+      shield?.remove();
+      body.cursor = before.cursor;
+      body.userSelect = before.userSelect;
+      release?.();
+      // Under the threshold it was only a click; the tab's own press still handles it.
+      if (!shield) return;
+      const drop = event.type === 'pointerup' && 'clientX' in event ? tabDropAt(event.clientX, event.clientY) : null;
+      useTabDrag.getState().reset();
+      const wb = useWorkbench.getState();
+      if (drop?.dock) wb.dockTab(tab.id);
+      else if (drop?.pane) wb.moveTab(tab.id, drop.pane, drop.zone, drop.index);
+      else if (drop?.rect) wb.detachTab(tab.id, drop.rect);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('blur', onEnd);
+  };
+
   return (
     <View
       ref={box}
-      // The sidebar's panes are where a floating window can be dropped (see dockTargetAt).
-      {...(float ? {} : ({ dataSet: { wbPane: pane.id } } as object))}
+      // The sidebar's panes are where a floating window can be dropped (see dockTargetAt); a
+      // floating window's own pane is marked for where a dragged tab can land (see tabDropAt).
+      {...(float ? ({ dataSet: { wbFPane: pane.id } } as object) : ({ dataSet: { wbPane: pane.id } } as object))}
       style={styles.flex}
       onPointerDown={() => useWorkbench.getState().focus(pane.id)}
     >
-      <View style={[styles.strip, { backgroundColor: colors.sidebar, borderBottomColor: colors.border }]}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.flex} contentContainerStyle={styles.tabs}>
+      <View
+        ref={strip}
+        style={[styles.strip, { backgroundColor: colors.sidebar, borderBottomColor: colors.border }]}
+        // A pane's strip is where a dragged tab picks its place among the tabs (see tabDropAt).
+        {...({ dataSet: { wbStrip: pane.id } } as object)}
+      >
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.flex}
+          contentContainerStyle={styles.tabs}
+          onLayout={({ nativeEvent }) => setTabWidth(Math.max(80, Math.min(200, nativeEvent.layout.width - 12)))}
+        >
           {pane.tabs.map((tab) => {
             const active = tab.id === pane.active;
             return (
@@ -495,9 +713,13 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
                     e.preventDefault();
                     setTabMenu({ anchor: { x: e.clientX, y: e.clientY }, tab, spot: spot() });
                   },
+                  // Dragging the tab: to another pane or window, or out as a floating window.
+                  onPointerDown: (e: unknown) => startTabDrag(e, tab),
+                  dataSet: { wbTab: tab.id },
                 } as object)}
                 style={({ hovered }: { hovered?: boolean }) => [
                   styles.tab,
+                  { maxWidth: tabWidth },
                   active
                     ? [styles.tabActive, { backgroundColor: chip, borderColor: scheme === 'dark' ? 'transparent' : colors.border }]
                     : hovered && { backgroundColor: hover },
@@ -506,42 +728,49 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
                 {({ hovered }: { hovered?: boolean }) => (
                   <>
                     <TabIcon tab={tab} color={active ? colors.text : colors.textSecondary} />
-                    <Text numberOfLines={1} style={[styles.tabText, { color: active ? colors.text : colors.textSecondary }, active && styles.tabTextActive]}>
+                    <Text numberOfLines={1} style={[
+                      styles.tabText,
+                      { color: active ? colors.text : colors.textSecondary },
+                      (active || hovered) ? (pinnable(tab) ? styles.fadeTwo : styles.fadeOne) : tab.pinned && styles.fadeOne,
+                    ]}>
                       {tabTitle(tab)}
                     </Text>
-                    {/* A pinned tab always shows its pin (a click unpins it); others offer one like the close button. */}
-                    {pinnable(tab, screen) && (
+                    <View style={styles.tabActions}>
+                      {/* A pinned tab always shows its pin (a click unpins it); others offer one like the close button. */}
+                      {pinnable(tab) && (
+                        <Pressable
+                          onPress={() => setTabPinned(tab, !tab.pinned, screen)}
+                          accessibilityLabel={tab.pinned ? `${unpinLabel(tab)}: ${tabTitle(tab)}` : `Pin ${tabTitle(tab)} to every chat`}
+                          accessibilityRole="button"
+                          hitSlop={4}
+                          {...({ title: tab.pinned ? unpinLabel(tab) : 'Pin: keep this tab in every chat' } as object)}
+                          style={({ hovered: over }: { hovered?: boolean }) => [
+                            styles.tabClose,
+                            !(tab.pinned || active || hovered || over) && styles.hidden,
+                            over && { backgroundColor: colors.surfaceHover },
+                          ]}
+                        >
+                          <MaterialCommunityIcons
+                            name={tab.pinned ? 'pin' : 'pin-outline'}
+                            size={13}
+                            color={tab.pinned ? colors.text : colors.textSecondary}
+                          />
+                        </Pressable>
+                      )}
                       <Pressable
-                        onPress={() => setTabPinned(tab, !tab.pinned, screen)}
-                        accessibilityLabel={tab.pinned ? `${unpinLabel(tab)}: ${tabTitle(tab)}` : `Pin ${tabTitle(tab)} to every chat`}
+                        onPress={() => closeTab(tab)}
+                        accessibilityLabel={`Close ${tabTitle(tab)}`}
+                        accessibilityRole="button"
                         hitSlop={4}
-                        {...({ title: tab.pinned ? unpinLabel(tab) : 'Pin: keep this tab in every chat' } as object)}
                         style={({ hovered: over }: { hovered?: boolean }) => [
                           styles.tabClose,
-                          !(tab.pinned || active || hovered) && styles.invisible,
+                          !(active || hovered || over) && styles.hidden,
                           over && { backgroundColor: colors.surfaceHover },
                         ]}
                       >
-                        <MaterialCommunityIcons
-                          name={tab.pinned ? 'pin' : 'pin-outline'}
-                          size={13}
-                          color={tab.pinned ? colors.text : colors.textSecondary}
-                        />
+                        <Feather name="x" size={12} color={colors.textSecondary} />
                       </Pressable>
-                    )}
-                    {/* Only on the current tab and the one under the pointer; the others keep its room so nothing shifts. */}
-                    <Pressable
-                      onPress={() => closeTab(tab)}
-                      accessibilityLabel={`Close ${tabTitle(tab)}`}
-                      hitSlop={4}
-                      style={({ hovered: over }: { hovered?: boolean }) => [
-                        styles.tabClose,
-                        !(active || hovered) && styles.invisible,
-                        over && { backgroundColor: colors.surfaceHover },
-                      ]}
-                    >
-                      <Feather name="x" size={12} color={colors.textSecondary} />
-                    </Pressable>
+                    </View>
                     {/* In a split, the pane taking the keyboard shows it under its current tab. */}
                     {active && many && focused && <View style={[styles.focusMark, { backgroundColor: colors.accent }]} />}
                   </>
@@ -597,11 +826,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
   );
 }
 
-/**
- * An empty tab has nothing to keep. Files pins the files of the chat or project on screen, so needs
- * one (a new chat outside a project has none yet).
- */
-const pinnable = (tab: WorkbenchTab, screen: string | null) => tab.kind !== 'new' && (tab.kind !== 'files' || !!tab.workspace || !!screen);
+const pinnable = (tab: WorkbenchTab) => tab.kind !== 'new';
 
 /**
  * A tab's right-click menu. `screen`: the workspace on screen (see setPinned). `where`: whether its
@@ -614,12 +839,12 @@ function tabMenuItems(tab: WorkbenchTab, screen: string | null, where: { float: 
   if (!(where.float && where.alone)) {
     items.push({ label: 'Move to a floating window', icon: { mci: 'dock-window' }, onPress: () => wb.detachTab(tab.id, where.spot) });
   }
-  if (pinnable(tab, screen)) {
+  if (pinnable(tab)) {
     const pin = (on: boolean) => () => setTabPinned(tab, on, screen);
     items.push(
       tab.pinned
         ? { label: unpinLabel(tab), icon: { mci: 'pin-off-outline' }, onPress: pin(false) }
-        : { label: tab.kind === 'files' ? 'Pin these files to every chat' : 'Pin tab to every chat', icon: { mci: 'pin-outline' }, onPress: pin(true) }
+        : { label: tab.kind === 'files' && (tab.workspace || screen) ? 'Pin these files to every chat' : 'Pin tab to every chat', icon: { mci: 'pin-outline' }, onPress: pin(true) }
     );
   }
   items.push({ label: tab.pinned ? 'Close tab in every chat' : 'Close tab', icon: { feather: 'x' }, onPress: () => closeTab(tab) });
@@ -705,8 +930,25 @@ function trackPointer(down: PointerEvent, cursor: string, move: (dx: number, dy:
   const shield = document.createElement('div');
   Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '9999', cursor });
   document.body.appendChild(shield);
-  const onMove = (m: PointerEvent) => move(m.clientX - down.clientX, m.clientY - down.clientY);
+  // The pointer reports far more often than the screen paints, and each move re-lays the page
+  // out to answer where a drop would land: keep only the latest delta and move once a frame.
+  let at: { dx: number; dy: number } | null = null;
+  let frame = 0;
+  let done = false;
+  const paint = () => {
+    frame = 0;
+    if (done) return;
+    const { dx, dy } = at!;
+    at = null;
+    move(dx, dy);
+  };
+  const onMove = (m: PointerEvent) => {
+    at = { dx: m.clientX - down.clientX, dy: m.clientY - down.clientY };
+    if (!frame) frame = requestAnimationFrame(paint);
+  };
   const onEnd = () => {
+    done = true;
+    cancelAnimationFrame(frame);
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onEnd);
     window.removeEventListener('pointercancel', onEnd);
@@ -734,7 +976,9 @@ export function WorkbenchFloats() {
   const board = useWorkbench((s) => s.key);
   // Out of the way of a page shown as a dialog, which they'd otherwise cover.
   const shown = besideChat && !isDialogPath(path);
-  if (!floats.length) return null;
+  const dragging = useTabDrag((s) => s.tab);
+  // The previews of a dragged tab draw in here too, so this shows while a tab flies even without windows.
+  if (!floats.length && !dragging) return null;
   return (
     <View
       pointerEvents="box-none"
@@ -746,6 +990,7 @@ export function WorkbenchFloats() {
         // Built afresh for each chat's, as the sidebar's panes are.
         <FloatWindow key={`${board}:${f.id}`} float={f} layer={i} shown={shown} />
       ))}
+      <TabDragLayer />
     </View>
   );
 }
@@ -821,8 +1066,6 @@ function DockPreview({ rect }: { rect: FloatRect }) {
       style={[
         styles.preview,
         { left: rect.x + 4, top: rect.y + 4, width: Math.max(0, rect.w - 8), height: Math.max(0, rect.h - 8), borderColor: colors.accent },
-        !reduceMotion() &&
-          ({ transitionProperty: 'left, top, width, height', transitionDuration: '120ms', transitionTimingFunction: 'ease-out' } as unknown as ViewStyle),
       ]}
     >
       <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.accent, opacity: 0.16 }]} />
@@ -1059,20 +1302,22 @@ const styles = StyleSheet.create({
   tab: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    height: 26,
-    maxWidth: 200,
-    paddingLeft: 9,
+    gap: 3,
+    height: 28,
+    minWidth: 86,
+    paddingLeft: 7,
     paddingRight: 3,
     borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'transparent',
   },
   tabActive: { shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
-  tabText: { fontSize: 12.5, flexShrink: 1 },
-  tabTextActive: { fontWeight: '500' },
-  tabClose: { width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
-  invisible: { opacity: 0 },
+  tabText: { fontSize: 12.5, fontWeight: '500', minWidth: 0, marginHorizontal: 2, flexShrink: 1, flexGrow: 1 },
+  // Overlay the controls without changing the label's measured width or moving adjacent tabs.
+  tabActions: { position: 'absolute', right: 3, top: 3, flexDirection: 'row', gap: 3 },
+  fadeOne: { maskImage: 'linear-gradient(to right, black calc(100% - 29px), transparent calc(100% - 19px))' } as ViewStyle,
+  fadeTwo: { maskImage: 'linear-gradient(to right, black calc(100% - 51px), transparent calc(100% - 41px))' } as ViewStyle,
+  tabClose: { width: 19, height: 20, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
   focusMark: { position: 'absolute', left: 9, right: 9, bottom: -1, height: 2, borderRadius: 1 },
   dividerV: { width: 1, zIndex: 5 },
   dividerH: { height: 1, zIndex: 5 },
@@ -1114,6 +1359,25 @@ const styles = StyleSheet.create({
   floatEdge: { position: 'absolute', zIndex: 10 },
   floatDocking: { opacity: 0.55 },
   preview: { position: 'absolute', borderWidth: 2, borderRadius: 8, overflow: 'hidden' },
+  dropCaret: { position: 'absolute', width: 4, borderRadius: 2, zIndex: 30 },
+  dragChip: {
+    position: 'absolute',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: 240,
+    height: 26,
+    paddingLeft: 9,
+    paddingRight: 9,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+    zIndex: 30,
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  dragChipText: { fontSize: 12.5, flexShrink: 1 },
   mirrored: { transform: [{ scaleX: -1 }] },
   rotated: { transform: [{ rotate: '90deg' }] },
 });
