@@ -25,6 +25,20 @@ export type Unit = {
 export const CHARS_PER_TOKEN = 4;
 const IMAGE_TOKENS = 1500;
 
+// APIs reject an image whose long side is over 200 times its short side, and then the whole request
+// fails. Such an image (a sprite strip, a screenshot of a collapsed view) is described in text instead.
+const MAX_ASPECT = 200;
+
+/** Why an image can't be sent, or null when it can (also when its size isn't known). */
+function unsendable(img: { width?: number; height?: number }) {
+  const { width: w, height: h } = img;
+  if (w == null || h == null) return null;
+  if (w < 1 || h < 1 || Math.max(w, h) / Math.min(w, h) > MAX_ASPECT) {
+    return `An image of ${w}×${h} px is not shown: models only take pictures at most ${MAX_ASPECT} times longer than they are wide.`;
+  }
+  return null;
+}
+
 // Providers that take binary non-image attachments inline (PDFs and the like).
 const BINARY_FILE_PROVIDERS: ProviderType[] = ['anthropic', 'gemini', 'claude', 'antigravity'];
 const VIDEO_MIME_BY_EXTENSION = new Map([
@@ -207,7 +221,9 @@ async function userToWire(unit: Unit, opts: WireOptions): Promise<WireMessage> {
 
 ${part.context}`;
     else if (part.type === 'image') {
-      const base64 = opts.mediaInputs?.image === false ? null : await opts.readBase64(part.file);
+      const skip = opts.mediaInputs?.image === false ? null : unsendable(part);
+      if (skip) text += `\n\n[${skip}]`;
+      const base64 = opts.mediaInputs?.image === false || skip ? null : await opts.readBase64(part.file);
       // A missing attachment file sends the text alone rather than failing the request.
       if (base64) images.push({ base64, mimeType: part.mimeType });
       if (part.path) text += `\n\n[Attached image saved in the workspace as "${part.path}".]`;
@@ -255,14 +271,21 @@ async function stepToWire(unit: Unit, opts: WireOptions): Promise<WireMessage[]>
   const results = await Promise.all(
     calls.map(async (c, i) => {
       const images: WireImage[] = [];
+      const skipped: string[] = [];
       for (const img of opts.mediaInputs?.image === false ? [] : c.images ?? []) {
+        const skip = unsendable(img);
+        if (skip) {
+          skipped.push(`[${skip}]`);
+          continue;
+        }
         const base64 = await opts.readBase64(img.file);
         if (base64) images.push({ base64, mimeType: img.mimeType });
       }
+      const output = [c.output ?? '', ...skipped].filter(Boolean).join('\n\n');
       return {
         callId: c.id,
         name: c.name,
-        output: (i === 0 ? tag : '') + (c.output ?? '') + (note && i === calls.length - 1 ? `\n\n${note.text}` : ''),
+        output: (i === 0 ? tag : '') + output + (note && i === calls.length - 1 ? `\n\n${note.text}` : ''),
         isError: c.status === 'error',
         images,
       };
