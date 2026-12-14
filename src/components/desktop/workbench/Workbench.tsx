@@ -4,7 +4,6 @@ import { router, usePathname } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewStyle } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
-import { notify } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
 import { isDialogPath } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
@@ -111,7 +110,7 @@ export function Workbench({ max }: { max: number }) {
         >
           {mounted && (
             <>
-              <Header cwd={cwd} />
+              <Header />
               <View style={styles.flex}>
                 {/* Built afresh for each chat's: terminals reattach and browsers come back as they were. */}
                 <Layout key={board} node={root} shown={open} />
@@ -229,37 +228,9 @@ function dockedFocus() {
   return [wb.focused, ...wb.recent].map((id) => panes.find((p) => p.id === id)).find(Boolean) ?? panes[0];
 }
 
-function Header({ cwd }: { cwd: () => string }) {
+function Header() {
   const { colors } = useTheme();
   const screen = useScreenWorkspace();
-  const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: MenuItem[] } | null>(null);
-  useCover(!!menu);
-
-  const terminalMenu = async (anchor: MenuAnchor, split?: 'row' | 'column') => {
-    let shells: ShellInfo[];
-    try {
-      shells = await terminalShells();
-    } catch (e) {
-      notify("Couldn't list the shells", e instanceof Error ? e.message : String(e));
-      return;
-    }
-    const at = cwd();
-    setMenu({
-      anchor,
-      items: shells.map((s) => ({
-        label: s.available ? s.name : `${s.name} (not installed)`,
-        icon: { mci: s.id === 'powershell' ? 'powershell' : s.id === 'cmd' ? 'console-line' : 'bash' },
-        onPress: () => {
-          if (!s.available) {
-            notify(`${s.name} isn't installed`, s.id === 'bash' ? 'Install Git for Windows (git-scm.com) for Git Bash, or WSL for a Linux bash.' : undefined);
-            return;
-          }
-          if (split) useWorkbench.getState().split(dockedFocus().id, split, { kind: 'terminal', shell: s.id, cwd: at });
-          else newTerminal(s.id, at, dockedFocus().id);
-        },
-      })),
-    });
-  };
 
   const splitFocused = (dir: 'row' | 'column') => useWorkbench.getState().split(dockedFocus().id, dir);
 
@@ -288,41 +259,7 @@ function Header({ cwd }: { cwd: () => string }) {
           </Text>
         )}
       </View>
-      {/* What can be opened, then where it goes, then the sidebar itself, each its own group. */}
-      <View style={styles.group}>
-        <IconButton icon="folder" label="Files" onPress={() => useWorkbench.getState().openTab({ kind: 'files' }, dockedFocus().id)} />
-        <IconButton icon="globe" label="New browser tab" onPress={() => newBrowser(dockedFocus().id)} />
-        <IconButton
-          icon="message-circle"
-          label="Side chat: ask about this chat"
-          onPress={() => useWorkbench.getState().openTab({ kind: 'side' }, dockedFocus().id)}
-        />
-        <View style={styles.split}>
-          <Pressable
-            onPress={() => void defaultShell().then((s) => newTerminal(s, cwd(), dockedFocus().id))}
-            accessibilityLabel="New terminal (Ctrl+`)"
-            {...({
-              title: 'New terminal (Ctrl+`)',
-              onContextMenu: (e: { nativeEvent: MouseEvent }) => {
-                e.nativeEvent.preventDefault();
-                void terminalMenu({ x: e.nativeEvent.clientX, y: e.nativeEvent.clientY });
-              },
-            } as object)}
-            style={({ hovered }: { hovered?: boolean }) => [styles.termButton, hovered && { backgroundColor: colors.surfaceHover }]}
-          >
-            <Feather name="terminal" size={15} color={colors.textSecondary} />
-          </Pressable>
-          <Pressable
-            onPress={(e) => void terminalMenu(below(e))}
-            accessibilityLabel="Choose a shell"
-            {...({ title: 'Choose a shell' } as object)}
-            style={({ hovered }: { hovered?: boolean }) => [styles.chevron, hovered && { backgroundColor: colors.surfaceHover }]}
-          >
-            <Feather name="chevron-down" size={12} color={colors.textTertiary} />
-          </Pressable>
-        </View>
-      </View>
-      <View style={[styles.divider, { backgroundColor: colors.border }]} />
+      {/* Where it goes, then the sidebar itself, each its own group. */}
       <View style={styles.group}>
         <IconButton icon="columns" label="Split right" onPress={() => splitFocused('row')} />
         {/* The same two columns, turned to lie one above the other. */}
@@ -334,16 +271,8 @@ function Header({ cwd }: { cwd: () => string }) {
       <View style={styles.mirrored}>
         <IconButton icon="sidebar" label="Hide sidebar (Ctrl+Alt+B)" onPress={() => useWorkbench.getState().setOpen(false)} />
       </View>
-      <ContextMenu anchor={menu?.anchor ?? null} items={menu?.items ?? []} onClose={() => setMenu(null)} />
     </View>
   );
-}
-
-/** Just under the control pressed, its left edge lined up with the menu's. */
-function below(e: { nativeEvent: unknown }): MenuAnchor {
-  const ev = e.nativeEvent as MouseEvent;
-  const r = (ev.currentTarget as HTMLElement | null)?.getBoundingClientRect?.();
-  return r ? { x: r.left, y: r.bottom + 2 } : { x: ev.clientX, y: ev.clientY };
 }
 
 function Layout({ node, shown }: { node: LayoutNode; shown: boolean }) {
@@ -1124,9 +1053,6 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 13, fontWeight: '600', lineHeight: 17 },
   headerSub: { fontSize: 11.5, lineHeight: 15 },
   group: { flexDirection: 'row', alignItems: 'center', gap: 1 },
-  split: { flexDirection: 'row', alignItems: 'center' },
-  termButton: { width: 26, height: 28, borderTopLeftRadius: 7, borderBottomLeftRadius: 7, alignItems: 'center', justifyContent: 'center' },
-  chevron: { width: 16, height: 28, borderTopRightRadius: 7, borderBottomRightRadius: 7, alignItems: 'center', justifyContent: 'center' },
   divider: { width: StyleSheet.hairlineWidth, height: 16, marginHorizontal: 3 },
   strip: { flexDirection: 'row', alignItems: 'center', gap: 1, height: 36, paddingRight: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   tabs: { alignItems: 'center', gap: 2, height: 36, paddingHorizontal: 6 },

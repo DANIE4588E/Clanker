@@ -7,6 +7,12 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+# No debug info for dependencies in dev builds. On some Windows setups MSVC's cl.exe fails with
+# "D8050 ... failed to get command line into debug records" when cc-rs builds C code (ring,
+# vswhom-sys) with -Z7 under cargo. Our own crates keep full debug info.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

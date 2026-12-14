@@ -12,6 +12,9 @@
 - **Side chat.** The workbench's **Side chat** tab asks the chat's model about the conversation on screen without adding anything to it: the answers come from the chat as it stands, and each chat keeps its own side thread.
 - **Selecting text in a chat raises a toolbar** — Copy, Select all, **Ask Clanker** to quote it in the chat's box, and **Ask in side chat** — as on the phone.
 - **Windows notifications.** A reply that finishes, or stops to ask something, while Clanker's window isn't in front — in the tray, minimised, behind another app — raises a Windows notification; clicking it opens the chat.
+- **The workbench's top bar is quieter.** The Files, browser, side chat and terminal buttons are gone from above the tabs — the split and sidebar buttons stay. The same things open from a pane's **+** and its launch list, and **Ctrl+\`** still jumps to a terminal or starts one.
+- **A short chat starts at the top.** When a chat is shorter than the window, its first message now sits just under the header with the free space below the last reply, instead of the whole chat hanging off the bottom of the window.
+- **Context meter on by default on desktop.** The composer's context ring shows from the start on a computer — **Settings → Appearance → Context meter** still turns it off; on a phone it stays off by default.
 
 ## Notifications
 - **Settings → General → Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.

@@ -539,7 +539,12 @@ export const MessageList = memo(function MessageList({
     () => ({
       paddingTop: IS_WEB ? 12 + topInset : LIST_PADDING_TOP,
       paddingBottom: IS_WEB ? LIST_PADDING_TOP : 12 + topInset,
-      ...(IS_WEB ? { flexGrow: 1, justifyContent: 'flex-end' as const } : null),
+      // A short chat starts under the header, with the free space falling below the last
+      // message. The upright web list does this by itself once the container isn't stretched;
+      // the inverted native list reaches the same visual top by packing the cells to the end
+      // of the flipped container. Past one viewport flex-end stops mattering, and the normal
+      // bottom-anchored streaming takes over without a jump.
+      ...(IS_WEB ? null : { flexGrow: 1, justifyContent: 'flex-end' as const }),
       ...(contentMaxWidth ? { width: '100%' as const, maxWidth: contentMaxWidth, alignSelf: 'center' as const } : null),
     }),
     [topInset, contentMaxWidth],

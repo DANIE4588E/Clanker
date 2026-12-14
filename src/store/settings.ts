@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { defaultEffort, isSubscriptionType, type Endpoint } from '@/lib/providers';
+import { isDesktop } from '@/platform/desktop';
 import { endpointHeaderSecrets, persistedEndpoint } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
 import { subscriptionAuth } from '@/lib/subscriptions/credentials';
@@ -144,7 +145,8 @@ export const useSettings = create<SettingsState>()(
       disabledTools: [],
       maxSteps: null,
       goalMaxTurns: 20,
-      contextUsage: false,
+      // The context ring takes little room in a desktop composer, so it shows by default there; on a phone it stays off.
+      contextUsage: isDesktop(),
       decodeSpeed: false,
       cacheHits: false,
       activityCalendar: true,
@@ -242,7 +244,7 @@ export const useSettings = create<SettingsState>()(
     {
       name: 'settings',
       storage: jsonFileStorage,
-      version: 4,
+      version: 5,
       // Endpoint headers are kept in the keychain (lib/secrets), and left out here once they're there.
       partialize: (s) => ({ ...s, endpoints: s.endpoints.map(persistedEndpoint) }),
       migrate: (persisted, version) => {
@@ -281,6 +283,8 @@ export const useSettings = create<SettingsState>()(
         }
         // v3 had text selection off by default; it's on by default now.
         if (version < 4) state.textSelection = true;
+        // v4 had the context meter off by default everywhere; on a desktop it's on by default now.
+        if (version < 5 && isDesktop()) state.contextUsage = true;
         return state;
       },
     }

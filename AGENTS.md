@@ -55,6 +55,16 @@ The variant is fixed into `android/` when `prebuild` runs. If `APP_VARIANT` wasn
 - **Testing an upgrade or migration** (storage format, secrets moving to SecureStore, and so on): a fresh preview install starts empty. The user first installs an older `clanker-preview-dev-*.apk` from `builds/` the same way and creates the data the migration touches. Then they install the new build over it: same package, same debug key.
 - **Shared links:** both variants share the `clanker://` scheme. With both installed, Android may ask which app opens a bridge pairing link or finishes a sign-in: choose Clanker Preview while testing.
 
+## Desktop app: edits don't show up until the window reloads
+
+`npm run desktop:dev` runs the Tauri window (`clanker-desktop`) against the Expo web dev server on port 8081 (see `desktop/app/tauri.conf.json`, `devUrl`). Its hot-reload socket often doesn't push, so an edit that typechecks fine can be invisible in the open window — the window is running the JS from when it loaded, not old code on disk.
+
+When a change "doesn't show":
+
+1. Check what Metro is actually serving — fetch the dev bundle and grep it for a string you added/removed:
+   `http://localhost:8081/node_modules/expo-router/entry.bundle?platform=web&dev=true&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=src%2Fapp&unstable_transformProfile=hermes-stable` (URL comes from the `src=` in the HTML at `http://localhost:8081/`).
+2. If the bundle is current, just reload the window: focus it and press **Ctrl+R**. The new UI appears. Don't go hunting for a second component rendering the old UI — there usually isn't one.
+
 ## Navigation & Routing
 
 - Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
