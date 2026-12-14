@@ -1,3 +1,31 @@
+# Clanker 1.3.0-beta.15
+
+## Chat
+- **Steering folds the work.** When you steer a running reply, the work above your message folds away — even in Verbose. Tap **Worked for…** to read it again.
+- **Runs of tool steps sit under one line.** The steps between stretches of text tuck under a line saying what they did — "Ran commands, read a file, searched the web" — with a spinner while they run and a count when any failed; tap it to open them. The "Searched N websites" chips start folded too.
+- **Exports keep the work.** A chat's Markdown export now carries the tool calls with what was passed and what came back, sources, background jobs, and the thinking, quoted apart from the reply — not just what was said.
+- **A too-tall image is described, not fatal.** Some APIs reject any image over 200× longer than it is wide (a sprite strip, a collapsed screenshot) and fail the whole request. Such an image is now named to the model instead, and the reply goes on.
+- Opening a chat from the sidebar while a project is open no longer restores the chat that was behind the project.
+
+## Desktop
+- **Workbench panes become windows.** Float a pane out of the sidebar — its title-bar button or a tab's **Move to a floating window** — and it floats over the app: draggable by its title bar, resizable, placed wherever you like. Drop it on a sidebar pane to dock it there, dock it back from its title bar, or send a single tab home with **Move to the sidebar**. A browser tab steps aside, with a note, while a floating window covers it.
+- **Side chat.** The workbench's **Side chat** tab asks the chat's model about the conversation on screen without adding anything to it: the answers come from the chat as it stands, and each chat keeps its own side thread.
+- **Selecting text in a chat raises a toolbar** — Copy, Select all, **Ask Clanker** to quote it in the chat's box, and **Ask in side chat** — as on the phone.
+- **Windows notifications.** A reply that finishes, or stops to ask something, while Clanker's window isn't in front — in the tray, minimised, behind another app — raises a Windows notification; clicking it opens the chat.
+
+## Notifications
+- **Settings → General → Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.
+
+## Scripts
+- **Scripts name their inputs.** `run_python` and `run_javascript` take `input_files` — just the workspace files the script reads, or `[]` for none — instead of copying the whole workspace in. Sequential background JavaScript jobs reuse the files that haven't changed, and a run's timeout now covers the worker starting up too.
+- **Canvas frames save directly**: `await fs.writeCanvas("frame.png", canvas)` encodes an OffscreenCanvas as a PNG in the workspace instead of moving raw pixels out.
+- **Python imports find their packages across files**: a package imported by a workspace `.py` your script loads installs itself, and a missing package now says to pass it in `packages`.
+- **check_page takes a size** (default 400 × 760), so a page is tested at the shape it will actually be seen in.
+- **search_files accepts a file**, searching that one file alone.
+- The script runtime restarts itself when Android stops its WebView — usually for memory — instead of failing every script run until restart.
+
+---
+
 # Clanker 1.3.0-beta.14
 
 ## A workbench per chat
