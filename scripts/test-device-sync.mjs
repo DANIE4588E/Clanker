@@ -1,0 +1,512 @@
+// Keeping paired devices in step (src/lib/devices: sync, sources, files, plan, hosted), with the app's
+// real stores on two or three devices in one process.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeDevice, pair, until, wait } from './devices.mjs';
+
+const store = (d, name) => {
+  const m = d.use(`@/store/${name}`);
+  return m[`use${name[0].toUpperCase()}${name.slice(1)}`].getState();
+};
+const chats = (d) => store(d, 'chats').conversations;
+const idOf = (d) => d.use('@/store/devices').selfDeviceId();
+const sync = (from, to) => from.use('@/lib/devices/sync').syncWith(idOf(to));
+const text = (m) => m.content.map((p) => p.text).join('');
+const said = (c) => c.messages.map(text);
+
+function say(d, id, prompt, reply) {
+  const s = store(d, 'chats');
+  s.addMessage(id, { role: 'user', content: [{ type: 'text', text: prompt }], status: 'done' });
+  if (reply) s.addMessage(id, { role: 'assistant', content: [{ type: 'text', text: reply }], status: 'done', model: 'm' });
+}
+function chat(d, prompt = 'hi', reply = 'hello', opts) {
+  const id = store(d, 'chats').create('ep', 'm', opts);
+  store(d, 'chats').rename(id, prompt);
+  say(d, id, prompt, reply);
+  return id;
+}
+/** Two paired devices. */
+async function two(access = 'full', options = {}) {
+  const [a, b] = [makeDevice('Phone', options.a), makeDevice('PC', options.b)];
+  await pair(a, b, access);
+  return [a, b];
+}
+const workspace = (d, key) => new (d.use('@/lib/workspace').Workspace)(key);
+function write(d, key, path, content) {
+  const ws = workspace(d, key);
+  ws.ensureParent(path);
+  ws.fileAt(path).writeSync(content);
+  d.use('@/lib/workspace').workspaceFilesChanged();
+}
+const read = (d, key, path) => {
+  const f = workspace(d, key).fileAt(path);
+  return f.exists ? f.textSync() : null;
+};
+
+test('a chat, its changes and its deletion go over, either way', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  await sync(a, b);
+  assert.deepEqual(said(chats(b)[id]), ['hi', 'hello']);
+  say(b, id, 'more', 'sure');
+  store(b, 'chats').rename(id, 'New name');
+  await sync(a, b);
+  assert.deepEqual(said(chats(a)[id]), ['hi', 'hello', 'more', 'sure']);
+  assert.equal(chats(a)[id].title, 'New name');
+  store(a, 'chats').remove(id);
+  await sync(b, a);
+  assert.equal(chats(b)[id], undefined);
+  await sync(a, b);
+  assert.deepEqual([chats(a)[id], chats(b)[id]], [undefined, undefined]);
+});
+
+test('a sync with nothing to do moves nothing', async () => {
+  const [a, b] = await two();
+  chat(a);
+  await sync(a, b);
+  await sync(b, a);
+  a.requests.length = 0;
+  await sync(a, b);
+  assert.deepEqual(a.requests.map((r) => r.path.replace('/v1/app/', '')), ['sync.manifest', 'sync.commit']);
+});
+
+test('a chat deleted on one side and changed on the other stays', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  await sync(a, b);
+  store(a, 'chats').remove(id);
+  say(b, id, 'wait', 'ok');
+  await sync(a, b);
+  assert.deepEqual(said(chats(a)[id]), ['hi', 'hello', 'wait', 'ok']);
+});
+
+test('different prompts sent apart become versions at the prompt, the same on both', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  await sync(a, b);
+  say(a, id, 'from the phone', 'reply to the phone');
+  await wait(5);
+  say(b, id, 'from the pc', 'reply to the pc');
+  await sync(a, b);
+  for (const d of [a, b]) {
+    const c = chats(d)[id];
+    assert.deepEqual(said(c), ['hi', 'hello', 'from the pc', 'reply to the pc']);
+    const fork = c.forks[c.messages[2].fork];
+    assert.equal(fork.versions.length, 2);
+    assert.deepEqual(fork.versions.find((v) => v.length).map(text), ['from the phone', 'reply to the phone']);
+  }
+  a.requests.length = 0;
+  await sync(a, b);
+  assert.equal(a.requests.length, 2, 'and then they’re in step');
+});
+
+test('the same prompt sent apart becomes versions of the reply', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  await sync(a, b);
+  say(a, id, 'same', 'one');
+  await wait(5);
+  say(b, id, 'same', 'two');
+  await sync(b, a);
+  for (const d of [a, b]) {
+    const c = chats(d)[id];
+    assert.deepEqual(said(c), ['hi', 'hello', 'same', 'two']);
+    assert.equal(c.messages[2].fork, undefined);
+    assert.equal(c.forks[c.messages[3].fork].versions.length, 2);
+  }
+});
+
+test('three devices settle on the same chat', async () => {
+  const [a, b, c] = [makeDevice('A'), makeDevice('B'), makeDevice('C')];
+  await pair(a, b);
+  await pair(b, c);
+  await pair(a, c);
+  const id = chat(a);
+  await sync(a, b);
+  await sync(b, c);
+  for (const [d, words] of [[a, 'x'], [b, 'y'], [c, 'z']]) {
+    say(d, id, words, words + words);
+    await wait(5);
+  }
+  for (let i = 0; i < 3; i++) {
+    await sync(a, b);
+    await sync(b, c);
+    await sync(c, a);
+  }
+  const plain = (d) => {
+    const { observed: _, ...rest } = chats(d)[id];
+    return JSON.parse(JSON.stringify(rest, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v)));
+  };
+  assert.deepEqual(plain(a), plain(b));
+  assert.deepEqual(plain(b), plain(c));
+  assert.equal(Object.values(chats(a)[id].forks)[0].versions.length, 3);
+  a.requests.length = 0;
+  await sync(a, b);
+  assert.equal(a.requests.filter((r) => r.path.endsWith('sync.put') || r.path.endsWith('sync.get')).length, 0);
+});
+
+test('a chat that stopped syncing stays apart, and is joined when it starts again', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  await sync(a, b);
+  a.use('@/lib/devices/sync').setChatSync(id, false);
+  await sync(a, b);
+  assert.equal(chats(b)[id].sync.off, true, 'the other device hears of it');
+  say(a, id, 'only here', 'yes');
+  await sync(a, b);
+  await sync(b, a);
+  assert.deepEqual(said(chats(b)[id]), ['hi', 'hello']);
+  say(b, id, 'only there', 'yes');
+  // Either device can start it again.
+  await wait(5);
+  b.use('@/lib/devices/sync').setChatSync(id, true);
+  await sync(b, a);
+  await sync(a, b);
+  assert.equal(chats(a)[id].sync.off, false);
+  for (const d of [a, b]) {
+    const c = chats(d)[id];
+    assert.equal(c.messages.length, 4);
+    assert.equal(Object.values(c.forks)[0].versions.length, 2);
+  }
+});
+
+test('deleting a chat that doesn’t sync leaves the other device’s', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  await sync(a, b);
+  a.use('@/lib/devices/sync').setChatSync(id, false);
+  await sync(a, b);
+  store(a, 'chats').remove(id);
+  await sync(a, b);
+  assert.ok(chats(b)[id]);
+});
+
+test('temporary chats and ones being answered wait', async () => {
+  const [a, b] = await two();
+  const temporary = chat(a, 'secret', 'yes', { memory: false });
+  const busy = chat(a);
+  const reply = store(a, 'chats').addMessage(busy, { role: 'assistant', content: [{ type: 'text', text: 'half' }], status: 'streaming', model: 'm' });
+  await sync(a, b);
+  assert.deepEqual(Object.keys(chats(b)), []);
+  store(a, 'chats').updateMessage(busy, reply, { content: [{ type: 'text', text: 'whole' }], status: 'done' });
+  await sync(a, b);
+  assert.deepEqual(Object.keys(chats(b)), [busy]);
+  assert.equal(said(chats(b)[busy]).at(-1), 'whole');
+  assert.ok(chats(a)[temporary]);
+});
+
+test('projects, memories and settings go over; how the app looks doesn’t', async () => {
+  const [a, b] = await two();
+  const p = store(a, 'projects').create('Trip');
+  store(a, 'projects').update(p, { instructions: 'Be brief' });
+  store(a, 'memory').add('Likes tea', 'user');
+  store(b, 'memory').add('likes tea', 'user');
+  const { useSettings } = a.use('@/store/settings');
+  useSettings.setState({ customInstructions: 'Use metric', theme: 'dark' });
+  const inProject = chat(a, 'hi', 'hello', { projectId: p });
+  await sync(b, a);
+  assert.equal(store(b, 'projects').projects[p].instructions, 'Be brief');
+  assert.equal(chats(b)[inProject].projectId, p);
+  assert.equal(store(b, 'settings').customInstructions, 'Use metric');
+  assert.notEqual(store(b, 'settings').theme, 'dark');
+  await sync(a, b);
+  for (const d of [a, b]) assert.equal(store(d, 'memory').memories.length, 1, 'the same memory is kept once');
+  // Deleting the project deletes what's in it on both.
+  b.use('@/lib/projects').deleteProject(p);
+  await sync(a, b);
+  assert.equal(store(a, 'projects').projects[p], undefined);
+  assert.equal(chats(a)[inProject], undefined);
+});
+
+test('a setting back at its usual value is that on the other device too', async () => {
+  const [a, b] = await two();
+  a.use('@/store/settings').useSettings.setState({ customInstructions: 'X' });
+  await sync(a, b);
+  a.use('@/store/settings').useSettings.setState({ customInstructions: a.use('@/store/settings').useSettings.getInitialState().customInstructions });
+  await sync(a, b);
+  assert.equal(store(b, 'settings').customInstructions, store(a, 'settings').customInstructions);
+});
+
+const endpoint = (id, extra = {}) => ({ id, name: id, type: 'openai', baseUrl: 'https://api.example.com/v1', models: ['m1'], headers: {}, ...extra });
+
+test('providers go over with their keys, and a changed key follows', async () => {
+  const [a, b] = await two();
+  const keys = (d) => d.use('@/lib/storage').apiKeys;
+  store(a, 'settings').upsertEndpoint(endpoint('e1'));
+  await keys(a).set('e1', 'sk-1');
+  await sync(a, b);
+  assert.equal(store(b, 'settings').endpoints[0].name, 'e1');
+  assert.equal(await keys(b).get('e1'), 'sk-1');
+  await keys(b).set('e1', 'sk-2');
+  await sync(a, b);
+  assert.equal(await keys(a).get('e1'), 'sk-2');
+  store(a, 'settings').removeEndpoint('e1');
+  await sync(a, b);
+  assert.equal(store(b, 'settings').endpoints.length, 0);
+});
+
+test('the same provider set up on both becomes one, and chats follow it', async () => {
+  const [a, b] = await two();
+  for (const [d, id, models] of [[a, 'zz', ['m1', 'm2']], [b, 'aa', ['m1', 'm3']]]) {
+    store(d, 'settings').upsertEndpoint(endpoint(id, { models }));
+    await d.use('@/lib/storage').apiKeys.set(id, 'sk-same');
+  }
+  const { useSettings } = a.use('@/store/settings');
+  useSettings.getState().setActive({ endpointId: 'zz', model: 'm2' });
+  const id = store(a, 'chats').create('zz', 'm2');
+  say(a, id, 'hi', 'hello');
+  for (let i = 0; i < 2; i++) {
+    await sync(a, b);
+    await sync(b, a);
+  }
+  for (const d of [a, b]) {
+    const { endpoints } = store(d, 'settings');
+    assert.deepEqual(endpoints.map((e) => e.id), ['aa']);
+    assert.deepEqual([...endpoints[0].models].sort(), ['m1', 'm2', 'm3']);
+    assert.equal(chats(d)[id].endpointId, 'aa');
+  }
+  assert.equal(useSettings.getState().active.endpointId, 'aa');
+  a.requests.length = 0;
+  await sync(a, b);
+  assert.equal(a.requests.length, 2);
+});
+
+test('files of chats and projects are brought in step, keeping both versions of one changed on both', async () => {
+  const [a, b] = await two();
+  const p = store(a, 'projects').create('Site');
+  const id = chat(a);
+  write(a, `chat:${id}`, 'notes/a.txt', 'one');
+  write(a, `project:${p}`, 'index.html', '<p>');
+  write(a, `project:${p}`, 'node_modules/x/index.js', 'made');
+  write(a, `project:${p}`, 'big.bin', 'x'.repeat(1_300_000));
+  await sync(a, b);
+  assert.equal(read(b, `chat:${id}`, 'notes/a.txt'), 'one');
+  assert.equal(read(b, `project:${p}`, 'index.html'), '<p>');
+  assert.equal(read(b, `project:${p}`, 'big.bin').length, 1_300_000);
+  assert.equal(read(b, `project:${p}`, 'node_modules/x/index.js'), null);
+  write(b, `project:${p}`, 'index.html', '<p>there');
+  await sync(a, b);
+  assert.equal(read(a, `project:${p}`, 'index.html'), '<p>there');
+  write(a, `project:${p}`, 'index.html', 'phone');
+  await wait(10);
+  write(b, `project:${p}`, 'index.html', 'pc');
+  await sync(a, b);
+  for (const d of [a, b]) {
+    assert.equal(read(d, `project:${p}`, 'index.html'), 'pc');
+    assert.equal(read(d, `project:${p}`, 'index (from Phone).html'), 'phone');
+  }
+  workspace(b, `project:${p}`).fileAt('big.bin').delete();
+  b.use('@/lib/workspace').workspaceFilesChanged();
+  await sync(a, b);
+  assert.equal(read(a, `project:${p}`, 'big.bin'), null);
+});
+
+test('a file goes on from where it was when the connection drops', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  write(a, `chat:${id}`, 'big.bin', 'y'.repeat(2_000_000));
+  let pieces = 0;
+  a.tamper = (request) => {
+    if (request.path.endsWith('files.put') && ++pieces === 3) a.online = false;
+    return null;
+  };
+  await assert.rejects(() => sync(a, b));
+  a.tamper = undefined;
+  a.online = true;
+  a.requests.length = 0;
+  await sync(a, b);
+  assert.equal(read(b, `chat:${id}`, 'big.bin').length, 2_000_000);
+  assert.ok(a.requests.filter((r) => r.path.endsWith('files.put')).length <= 3, 'only the rest is sent');
+});
+
+test('attachments come with their chat', async () => {
+  const [a, b] = await two();
+  const { File, Directory, Paths } = a.storage.module;
+  new Directory(Paths.document, 'attachments').create();
+  new File(Paths.document, 'attachments', 'cat.jpg').writeSync('meow');
+  const id = store(a, 'chats').create('ep', 'm');
+  store(a, 'chats').addMessage(id, { role: 'user', content: [{ type: 'image', file: 'cat.jpg', mimeType: 'image/jpeg', width: 1, height: 1 }], status: 'done' });
+  await sync(a, b);
+  assert.equal(new b.storage.module.File('doc:', 'attachments', 'cat.jpg').textSync(), 'meow');
+});
+
+test('a clock that’s hours off doesn’t decide what’s newer', async () => {
+  const [a, b] = await two('full', { b: { slow: 5 * 3600_000 } });
+  a.use('@/store/settings').useSettings.setState({ customInstructions: 'first' });
+  await sync(a, b);
+  a.use('@/store/settings').useSettings.setState({ customInstructions: 'older' });
+  await wait(30);
+  b.use('@/store/settings').useSettings.setState({ customInstructions: 'newer' });
+  await sync(a, b);
+  for (const d of [a, b]) assert.equal(store(d, 'settings').customInstructions, 'newer');
+});
+
+test('both starting at once end up in step', async () => {
+  const [a, b] = await two();
+  const [x, y] = [chat(a, 'from a'), chat(b, 'from b')];
+  await Promise.all([sync(a, b).catch(() => {}), sync(b, a).catch(() => {})]);
+  await sync(a, b).catch(() => {});
+  await sync(b, a).catch(() => {});
+  for (const d of [a, b]) assert.deepEqual(Object.keys(chats(d)).sort(), [x, y].sort());
+});
+
+test('on its own: after a change, and when a device is back', async () => {
+  const [a, b] = await two();
+  for (const d of [a, b]) {
+    d.use('@/lib/devices/sync').startSync();
+    d.use('@/lib/devices/reach').watchDevices();
+  }
+  const id = chat(a);
+  await until(() => chats(b)[id], 'the chat to arrive');
+  const { useSyncStatus } = a.use('@/lib/devices/sync');
+  await until(() => !useSyncStatus.getState().devices[idOf(b)].running, 'the sync to end');
+  b.online = false;
+  await a.use('@/lib/devices/reach').checkAll();
+  say(a, id, 'while away', 'ok');
+  await wait(1500);
+  assert.equal(chats(b)[id].messages.length, 2);
+  b.online = true;
+  await a.use('@/lib/devices/reach').checkAll();
+  await until(() => chats(b)[id].messages.length === 4, 'the rest to arrive', 15_000);
+});
+
+// ---- Chats that run elsewhere ------------------------------------------------------------------
+
+/** Has `d` answer messages with a fixed reply, written a word at a time, in place of lib/chat. */
+function answers(d, reply) {
+  const { chatActions } = d.use('@/lib/devices/runs');
+  chatActions.set('submitMessage', (id, prompt) => {
+    const s = store(d, 'chats');
+    s.addMessage(id, { role: 'user', content: [{ type: 'text', text: prompt }], status: 'done' });
+    const m = s.addMessage(id, { role: 'assistant', content: [], status: 'streaming', model: 'm' });
+    void (async () => {
+      for (let i = 1; i <= reply.length; i++) {
+        await wait(60);
+        store(d, 'chats').updateMessage(id, m, { content: [{ type: 'text', text: reply.slice(0, i).join(' ') }] });
+      }
+      store(d, 'chats').updateMessage(id, m, { status: 'done' });
+    })();
+  });
+}
+
+test('a chat set to run on the other device is written there and shows here', async () => {
+  const [a, b] = await two();
+  store(b, 'settings').upsertEndpoint(endpoint('theirs'));
+  b.use('@/store/settings').useSettings.getState().setActive({ endpointId: 'theirs', model: 'm1' });
+  answers(b, ['hello', 'from', 'the', 'pc']);
+  await a.use('@/lib/devices/reach').checkAll();
+  const { refreshHostModels, sendThere } = a.use('@/lib/devices/hosted');
+  await refreshHostModels(idOf(b));
+  const { newChatModel, runOf } = a.use('@/lib/devices/runs');
+  assert.deepEqual(newChatModel(idOf(b)), { endpointId: 'theirs', model: 'm1' });
+  const id = store(a, 'chats').create('theirs', 'm1');
+  store(a, 'chats').setRunsOn(id, idOf(b));
+  const { outgoingOf } = a.use('@/lib/devices/sending');
+  // Whether the prompt ever shows twice, or not at all, on its way from the queue to the chat.
+  const counts = new Set();
+  sendThere(id, runOf(chats(a)[id]), 'hi', []);
+  assert.equal(chats(a)[id].queue[0].text, 'hi', 'it’s kept until the other device has it');
+  assert.equal(outgoingOf(chats(a)[id])?.text, 'hi', 'and shows as sent meanwhile');
+  const off = a.use('@/store/chats').useChats.subscribe((s) => {
+    const c = s.conversations[id];
+    counts.add(c.messages.filter((m) => text(m) === 'hi').length + (outgoingOf(c) ? 1 : 0));
+  });
+  const partly = await until(() => said(chats(a)[id]).find((t) => t === 'hello' || t === 'hello from'), 'part of the reply');
+  assert.ok(partly);
+  await until(() => chats(a)[id].messages.at(-1)?.status === 'done', 'the reply');
+  off();
+  assert.deepEqual([...counts], [1]);
+  assert.deepEqual(said(chats(a)[id]), ['hi', 'hello from the pc']);
+  assert.equal(chats(a)[id].queue, undefined);
+  await sync(a, b);
+  assert.deepEqual(said(chats(b)[id]), ['hi', 'hello from the pc']);
+  assert.equal(chats(b)[id].forks, undefined);
+});
+
+test('a message to the other device queues only behind a reply, or when it didn’t get there', async () => {
+  const [a, b] = await two();
+  store(b, 'settings').upsertEndpoint(endpoint('theirs'));
+  await a.use('@/lib/devices/reach').checkAll();
+  const { sendThere } = a.use('@/lib/devices/hosted');
+  const { runOf } = a.use('@/lib/devices/runs');
+  const { outgoingOf } = a.use('@/lib/devices/sending');
+  const start = () => {
+    const id = store(a, 'chats').create('theirs', 'm1');
+    store(a, 'chats').setRunsOn(id, idOf(b));
+    return id;
+  };
+  const send = (id, words) => sendThere(id, runOf(chats(a)[id]), words, []);
+  // Behind a running reply, behind another message on its way, and for a command that sends nothing.
+  const busy = start();
+  store(a, 'chats').addMessage(busy, { role: 'assistant', content: [], status: 'streaming', model: 'm' });
+  send(busy, 'next');
+  assert.equal(outgoingOf(chats(a)[busy]), undefined);
+  const twice = start();
+  send(twice, 'one');
+  send(twice, 'two');
+  assert.equal(outgoingOf(chats(a)[twice])?.text, 'one');
+  const command = start();
+  send(command, '/plan');
+  assert.equal(outgoingOf(chats(a)[command]), undefined);
+  // Cut off on the way: it waits in the queue, to send again.
+  const lost = start();
+  send(lost, 'hi');
+  assert.equal(outgoingOf(chats(a)[lost])?.text, 'hi');
+  b.online = false;
+  await until(() => !outgoingOf(chats(a)[lost]), 'sending to fail', 30_000);
+  assert.deepEqual(chats(a)[lost].queue.map((m) => m.text), ['hi']);
+});
+
+test('a folder project shows while its computer can be reached, and stays readable after', async () => {
+  const [a, b] = await two();
+  const p = store(b, 'projects').create('Code', 'default', { device: idOf(b), path: 'C:/code' });
+  const opened = chat(b, 'opened', 'yes', { projectId: p });
+  const other = chat(b, 'not opened', 'yes', { projectId: p });
+  answers(b, ['done']);
+  await sync(a, b);
+  assert.equal(store(a, 'projects').projects[p], undefined, 'it doesn’t sync');
+  a.use('@/lib/devices/hosted').startHosted();
+  await a.use('@/lib/devices/reach').checkAll();
+  await until(() => chats(a)[other], 'the list');
+  const { hostOfProject, awayHost } = a.use('@/lib/devices/listing');
+  assert.equal(hostOfProject(p).id, idOf(b));
+  assert.equal(chats(a)[opened].snapshot, 0);
+  a.use('@/lib/devices/hosted').lookAtChat(opened);
+  await until(() => chats(a)[opened].messages.length === 2, 'the chat');
+  // Written from here, it runs there.
+  const { runOf } = a.use('@/lib/devices/runs');
+  a.use('@/lib/devices/hosted').sendThere(opened, runOf(chats(a)[opened]), 'go', []);
+  await until(() => chats(a)[opened].messages.at(-1)?.status === 'done' && chats(a)[opened].messages.length === 4, 'the reply');
+  assert.deepEqual(said(chats(b)[opened]), ['opened', 'yes', 'go', 'done']);
+  // Renaming it here renames it there.
+  store(a, 'chats').rename(opened, 'Renamed');
+  await until(() => chats(b)[opened].title === 'Renamed', 'the new name');
+  b.online = false;
+  await a.use('@/lib/devices/reach').checkAll();
+  assert.equal(awayHost(p).id, idOf(b));
+  assert.equal(said(chats(a)[opened]).length, 4);
+  assert.throws(() => a.use('@/lib/devices/hosted').sendThere(opened, runOf(chats(a)[opened]), 'x', []), /can’t be reached/);
+  // Back, with one chat deleted there meanwhile.
+  store(b, 'chats').remove(other);
+  b.online = true;
+  await a.use('@/lib/devices/reach').checkAll();
+  await until(() => !chats(a)[other], 'the deleted chat to go');
+  await sync(a, b);
+  assert.ok(chats(b)[opened]);
+});
+
+test('a synced project given a folder moves to that computer', async () => {
+  const [a, b] = await two();
+  const p = store(a, 'projects').create('Code');
+  const id = chat(a, 'hi', 'hello', { projectId: p });
+  await sync(a, b);
+  store(b, 'projects').setFolder(p, idOf(b), 'C:/code');
+  a.use('@/lib/devices/hosted').startHosted();
+  await sync(a, b);
+  assert.ok(store(a, 'projects').projects[p] && chats(a)[id], 'nothing is deleted by it');
+  await a.use('@/lib/devices/reach').checkAll();
+  const { hostOfProject } = a.use('@/lib/devices/listing');
+  await until(() => hostOfProject(p)?.id === idOf(b), 'the project to be the computer’s');
+  assert.deepEqual(said(chats(b)[id]), ['hi', 'hello']);
+  assert.deepEqual(said(chats(a)[id]), ['hi', 'hello']);
+});

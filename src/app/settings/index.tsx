@@ -83,11 +83,7 @@ export default function SettingsScreen() {
           icon="monitor"
           title="Devices"
           detail={
-            devices
-              ? `${plural(devices, 'paired computer')}${isDesktop() ? ' · sharing settings' : ''}`
-              : isDesktop()
-                ? 'Share this computer, pair other devices'
-                : 'Let the agent use your computers'
+            devices ? plural(devices, 'paired device') : 'Pair your phone and computers to sync chats'
           }
           onPress={() => router.push('/settings/devices')}
         />
@@ -98,6 +94,14 @@ export default function SettingsScreen() {
           value={THEME_LABELS[theme]}
           onPress={() => router.push('/settings/appearance')}
         />
+        {isDesktop() && (
+          <Row
+            icon="layout"
+            title="Desktop"
+            detail="Closing and starting the app, and the web version"
+            onPress={() => router.push('/settings/desktop')}
+          />
+        )}
         {updatesSupported && (
           <Row
             icon="download"

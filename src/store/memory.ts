@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import { jsonFileStorage, uid } from '@/lib/storage';
 
 /** A fact about the user, kept across chats and sent with each one. */
@@ -106,3 +107,5 @@ export const useMemory = create<MemoryState>()(
     { name: 'memory', storage: jsonFileStorage, partialize: (s) => ({ memories: s.memories }) }
   )
 );
+
+mirror('memory', useMemory);

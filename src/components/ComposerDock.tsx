@@ -25,8 +25,8 @@ import { EdgeFade } from './EdgeFade';
 import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
 import { QueuedMessages } from './QueuedMessages';
-import { useHandoff } from '@/lib/devices/handoff';
-import { useDevices } from '@/store/devices';
+import { setChatRun, useRun } from '@/lib/devices/runs';
+import { useOutgoing } from '@/lib/devices/sending';
 import { useWideLayout } from '@/lib/layout';
 
 // Effort panel backdrop: a solid wash of background from just above the label down to the
@@ -127,10 +127,12 @@ export function ComposerDock({
   const input = useRef<TextInputInstance>(null);
   // A desktop window (see lib/layout).
   const wide = useWideLayout();
-  const queue = useChats((s) => (conversationId ? s.conversations[conversationId]?.queue : undefined));
-  // A chat whose replies are written on a paired computer says so (see lib/devices/handoff).
-  const runOnId = useHandoff((s) => (conversationId ? s.runOn[conversationId] : undefined));
-  const runOnName = useDevices((s) => (runOnId ? s.devices.find((d) => d.id === runOnId)?.name : undefined));
+  // One already on its way shows in the chat instead.
+  const outgoing = useOutgoing(conversationId);
+  const queue = useChats((s) => (conversationId ? s.conversations[conversationId]?.queue : undefined))?.filter((m) => m !== outgoing);
+  // A chat whose replies are written on a paired device says so, and waits while that can't be reached.
+  const { run, online, hosted, endpoints, active } = useRun(conversationId ?? null);
+  const blocked = !!run && !online;
   // A message sent while the reply waits on its questions answers them (see lib/chat submitMessage).
   const asking = useChats((s) => {
     const messages = conversationId ? s.conversations[conversationId]?.messages : undefined;
@@ -143,12 +145,11 @@ export function ComposerDock({
   });
   const selectedBackend = useBackends((s) => s.selected);
   const backendId = useChats((s) => conversationId ? s.conversations[conversationId]?.backendId ?? 'local' : selectedBackend);
-  const remote = backendId !== 'local';
+  const remote = !run && backendId !== 'local';
   const followUpSetting = useSettings((s) => s.followUp);
   const followUp = remote ? 'queue' : followUpSetting;
   const insets = useSafeAreaInsets();
-  const active = useSettings((s) => s.active);
-  const localEffort = useSettings(useShallow((s) => remote ? null : resolveEffort(s, s.active)));
+  const localEffort = useSettings(useShallow((s) => remote ? null : resolveEffort({ endpoints, efforts: s.efforts }, active)));
   const backend = useBackends((s) => s.remotes.find((b) => b.id === backendId));
   const remoteChoice = useChats(useShallow((s) => {
     const chat = conversationId ? s.conversations[conversationId] : undefined;
@@ -163,8 +164,8 @@ export function ComposerDock({
     if (conversationId) useChats.getState().setRemote(conversationId, { effort: level });
     else if (backend) useBackends.getState().save({ ...backend, efforts: { ...backend.efforts, [backend.model]: level } });
   };
-  // Remote chats run on the host's models, so the phone's subscription quota doesn't apply.
-  const quota = useSubscriptionQuota(!remote);
+  // Chats that run elsewhere use the models there, so this device's subscription quota doesn't apply.
+  const quota = useSubscriptionQuota(!remote && !run);
   const effortOpen = useUI((s) => s.effortOpen);
   const setEffortOpen = useUI((s) => s.setEffortOpen);
   // Screens under the one on top keep their dock mounted; only the visible one shows the slider.
@@ -186,7 +187,7 @@ export function ComposerDock({
   useLayoutEffect(() => {
     // Native view tags don't exist on web (the desktop app), where there's no keyboard to track.
     inputTag.set(Platform.OS === 'web' ? null : (findNodeHandle(input.current) ?? null));
-  }, [inputTag]);
+  }, [inputTag, blocked]);
 
   useGenericKeyboardHandler({
     onStart: (e) => {
@@ -372,6 +373,27 @@ export function ComposerDock({
               </Pressable>
             </View>
           )}
+          {blocked ? (
+            <View style={[styles.blocked, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <Feather name="wifi-off" size={18} color={colors.textSecondary} />
+              <Text style={[styles.blockedText, { color: colors.textSecondary }]}>
+                {hosted
+                  ? `This ${conversationId ? 'chat' : 'project'} is on ${run.name}, which can’t be reached right now.${conversationId ? ' You’re seeing it as it last was here.' : ''}`
+                  : run.device
+                    ? `${run.name} can’t be reached right now, and this chat runs there.`
+                    : 'This chat runs on a device that isn’t paired with this one.'}
+              </Text>
+              {!hosted && (
+                <Pressable
+                  onPress={() => (conversationId ? setChatRun(conversationId, null) : useBackends.getState().select('local'))}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.blockedButton, { backgroundColor: colors.sendBg, opacity: pressed ? 0.8 : 1 }]}
+                >
+                  <Text style={[styles.blockedButtonText, { color: colors.sendFg }]}>Run here instead</Text>
+                </Pressable>
+              )}
+            </View>
+          ) : (
           <Composer
             text={draft}
             onChangeText={onChangeDraft}
@@ -380,7 +402,7 @@ export function ComposerDock({
             attachments={attachments}
             onChangeAttachments={setAttachments}
             placeholder={
-              editing ? 'Edit message' : asking ? 'Answer the question' : reviewing ? 'Give feedback on the plan' : streaming ? (followUp === 'steer' ? 'Steer the reply' : 'Queue a follow-up') : runOnName ? `Ask anything · runs on ${runOnName}` : 'Ask anything'
+              editing ? 'Edit message' : asking ? 'Answer the question' : reviewing ? 'Give feedback on the plan' : streaming ? (followUp === 'steer' ? 'Steer the reply' : 'Queue a follow-up') : run ? `Ask ${run.name}` : 'Ask anything'
             }
             inputRef={input}
             streaming={streaming}
@@ -402,6 +424,7 @@ export function ComposerDock({
             conversationId={conversationId ?? null}
             remote={remote}
           />
+          )}
         </Animated.View>
       </Animated.View>
 
@@ -470,5 +493,19 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   editingText: { fontSize: 13 },
+  blocked: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 16,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderRadius: 24,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  blockedText: { flex: 1, minWidth: 180, fontSize: 14, lineHeight: 20 },
+  blockedButton: { height: 36, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },
+  blockedButtonText: { fontSize: 14, fontWeight: '500' },
   editingClose: { padding: 2 },
 });

@@ -1,3 +1,4 @@
+import { isWebClient } from '@/platform/desktop';
 import type { Endpoint } from './providers/types';
 import { deleteChunked, getChunked, setChunked } from './subscriptions/credentials';
 
@@ -72,7 +73,8 @@ export class SecretMirror<S> {
 
   /** Starts mirroring the store's secrets, once it has rehydrated. */
   attach(store: PersistedStore<S>) {
-    if (this.attached) return;
+    // In the web version the state comes with its secrets, from the desktop app's page, which keeps them.
+    if (this.attached || isWebClient()) return;
     this.attached = true;
     const start = () => void this.start(store);
     if (store.persist.hasHydrated()) start();

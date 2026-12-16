@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
+import { onePage } from './one-page.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(path.join(root, 'package.json'));
@@ -312,14 +313,15 @@ function launchPluginsStore(disk, items, { failing = false } = {}) {
     },
     deleteItemAsync: async (k) => void items.delete(k),
   };
-  const credentials = load('src/lib/subscriptions/credentials.ts', { 'expo-secure-store': secureStore });
-  const secrets = load('src/lib/secrets.ts', { './subscriptions/credentials': credentials });
+  const credentials = load('src/lib/subscriptions/credentials.ts', { ...onePage, 'expo-secure-store': secureStore });
+  const secrets = load('src/lib/secrets.ts', { ...onePage, './subscriptions/credentials': credentials });
   const jsonFileStorage = {
     getItem: (name) => (disk.has(name) ? JSON.parse(disk.get(name)) : null),
     setItem: (name, value) => void disk.set(name, JSON.stringify(value)),
     removeItem: (name) => void disk.delete(name),
   };
   const { usePlugins, pluginSecretsReady } = load('src/store/plugins.ts', {
+    ...onePage,
     zustand: require('zustand'),
     'zustand/middleware': require('zustand/middleware'),
     '@/lib/secrets': secrets,

@@ -4,7 +4,7 @@
  * the app calls unconditionally.
  */
 import { Appearance, Keyboard, Linking } from 'react-native';
-import { isDesktop, openExternal } from './desktop';
+import { isDesktop, isWebClient, openExternal } from './desktop';
 import { installFetchProxy } from './fetchProxy';
 
 // A PC has no on-screen keyboard: never visible, no height.
@@ -68,11 +68,13 @@ if (isDesktop() && typeof window !== 'undefined') {
   // Other sites are fetched through the host, as a phone would, since many refuse a page's origin.
   installFetchProxy();
 
-  // Links leave for the system browser instead of opening another app window.
+  // Links leave for the system browser instead of opening another app window. The web version is
+  // in a browser already, where they open in a tab; only files go through the host.
+  const web = isWebClient();
   const open = window.open.bind(window);
   window.open = ((url?: string | URL, target?: string, features?: string) => {
     const href = url ? String(url) : '';
-    if (/^(https?|mailto):/i.test(href)) {
+    if (!web && /^(https?|mailto):/i.test(href)) {
       void openExternal(href).catch(() => open(href, target, features));
       return null;
     }
@@ -80,7 +82,7 @@ if (isDesktop() && typeof window !== 'undefined') {
   }) as typeof window.open;
   const openURL = Linking.openURL.bind(Linking);
   Linking.openURL = async (url: string) => {
-    if (/^(https?|mailto|file):/i.test(url)) {
+    if (web ? /^file:/i.test(url) : /^(https?|mailto|file):/i.test(url)) {
       await openExternal(url);
       return;
     }

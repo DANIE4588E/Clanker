@@ -1,0 +1,7 @@
+{
+  "name": "clanker-host",
+  "version": "1.0.0",
+  "description": "Lets paired devices reach Clanker on this phone: a small signed HTTP listener, found over mDNS (Android only).",
+  "main": "index.ts",
+  "private": true
+}

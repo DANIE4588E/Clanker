@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { mirror } from './mirror';
 
 /**
  * /compact: the model summarises the chat so far, and the summary takes the place of that history
@@ -10,6 +11,8 @@ import { create } from 'zustand';
 export type Compaction = { status: 'running'; startedAt: number } | { status: 'error'; error: string };
 
 export const useCompaction = create<Record<string, Compaction | undefined>>(() => ({}));
+
+mirror('compaction', useCompaction);
 
 export function setCompaction(conversationId: string, compaction: Compaction | undefined) {
   useCompaction.setState({ [conversationId]: compaction });

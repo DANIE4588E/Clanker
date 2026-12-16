@@ -4,6 +4,7 @@ import { hasTauri, invoke } from '@/platform/tauri';
 import { messageText, useChats } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { withoutNotes } from './notes';
+import { webInFront } from './presence';
 
 /**
  * A reply that finishes, or stops to ask the user something, while the app is in the background
@@ -11,7 +12,8 @@ import { withoutNotes } from './notes';
  * Tapping it opens the chat (components/ReplyNotifications).
  *
  * The desktop app shows a Windows notification instead (desktop/app/src/notify.rs) whenever its
- * window isn't the one in front: minimized, hidden in the tray, or behind another app.
+ * window isn't the one in front: minimized, hidden in the tray, or behind another app. The web
+ * version in front counts as well (lib/presence).
  *
  * Settings → General → Notifications turns both off.
  */
@@ -72,6 +74,7 @@ export function setNotificationsEnabled(on: boolean) {
 
 /** Whether the user can see the app now, so the chat shows the reply itself. */
 function onScreen() {
+  if (webInFront()) return true;
   if (hasTauri()) return typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
   return AppState.currentState === 'active';
 }

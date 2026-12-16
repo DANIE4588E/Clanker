@@ -20,12 +20,13 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { usePlaces } from '@/lib/devices/listing';
+import { useSyncing, useSyncStatus } from '@/lib/devices/sync';
 import { openSection } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import {
   hydrateChats,
   isWorking,
-  messageCount,
   messageText,
   unloadedSummary,
   useChats,
@@ -33,13 +34,14 @@ import {
   type Conversation,
   type Message,
 } from '@/store/chats';
+import type { PairedDevice } from '@/store/devices';
 import { useProjects, type Project } from '@/store/projects';
 import { useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
 import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag';
-import { useChatMenu } from './ChatMenu';
+import { deviceIcon, useChatMenu } from './ChatMenu';
 import type { MenuAnchor } from './ContextMenu';
-import { pickNewProjectFolder } from './desktop/ProjectFolder';
+import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -106,6 +108,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const openMain = useUI((s) => s.openMain);
   const projects = useProjects((s) => s.projects);
   const showArchived = useSettings((s) => s.showArchived);
+  const { hostOf, awayOf, listed: hasSomething } = usePlaces();
   const projectsFolded = useUI((s) => s.projectsFolded);
   const recentsFolded = useUI((s) => s.recentsFolded);
   const expandedProjects = useUI((s) => s.expandedProjects);
@@ -137,7 +140,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     const matches = (c: Conversation) =>
       !q || c.title.toLowerCase().includes(q) || (!unloadedSummary(c) && c.messages.some((m) => lowerText(m).includes(q)));
     const shown = Object.values(conversations)
-      .filter((c) => messageCount(c) > 0 && (showArchived || !c.archivedAt))
+      .filter((c) => hasSomething(c) && (showArchived || !c.archivedAt))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const chats = q ? shown.filter(matches) : shown;
     const projectMatches = (p: Project) => !q || p.name.toLowerCase().includes(q);
@@ -200,7 +203,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     ];
     // Again as chats are read (chatsRead): their messages can match now.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversations, projects, searched, showArchived, chatsRead, desktop, expandedProjects]);
+  }, [conversations, projects, searched, showArchived, chatsRead, desktop, expandedProjects, hasSomething]);
   const hasChats = sections.some((s) => !s.projects);
 
   const select = useCallback(
@@ -226,7 +229,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         | '/plugins'
         | '/usage'
         | { pathname: '/projects/[id]'; params: { id: string } }
-        | { pathname: '/projects/edit'; params: { folder?: string } }
+        | '/projects/edit'
+        | '/settings/devices'
     ) => {
       closeDrawer();
       if (desktop) openSection(href);
@@ -255,6 +259,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
           current={c.id === currentId}
           desktop={desktop}
           nested={nested}
+          away={!!awayOf(c.projectId)}
           // A chat listed under a project takes drops into that project; pinned ones take none.
           drop={nested ? c.projectId : section.pinned ? '' : undefined}
           dragged={c.id === draggedId}
@@ -272,6 +277,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
               <ProjectRow
                 project={p}
                 expanded={!!item.expanded}
+                host={hostOf(p.id)}
+                away={!!awayOf(p.id)}
                 dropping={dropProjectId === p.id}
                 onPress={openProject}
                 onMenu={showProjectMenu}
@@ -297,7 +304,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
           <Pressable
             onPress={() => openProject(p)}
             onLongPress={(e) => showProjectMenu(p, anchorOf(e))}
-            style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
+            style={({ pressed }) => [styles.item, styles.row, !!awayOf(p.id) && styles.away, pressed && { backgroundColor: colors.surfaceHover }]}
           >
             <Feather name="folder" size={18} color={colors.textSecondary} />
             <Text numberOfLines={1} style={[styles.itemText, styles.grow, { color: colors.text }]}>
@@ -309,7 +316,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       const row = chatRow(item.chat, false);
       return section.recents ? <Collapse open={!recentsShut}>{row}</Collapse> : row;
     },
-    [colors, currentId, projects, select, goTo, openProject, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, recentsShut]
+    [colors, currentId, projects, select, goTo, openProject, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, recentsShut, hostOf, awayOf]
   );
 
   const renderSectionHeader = useCallback(
@@ -321,11 +328,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
           onToggle={() => useUI.getState().toggleProjectsFolded()}
           newLabel="New project"
           newIcon="plus"
-          onNew={() =>
-            void pickNewProjectFolder().then((picked) => {
-              if (picked !== null) goTo({ pathname: '/projects/edit', params: picked ? { folder: picked.path } : {} });
-            })
-          }
+          onNew={() => goTo('/projects/edit')}
         />
       ) : section.recents ? (
         <FoldHeader
@@ -350,7 +353,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     <View style={[styles.container, { backgroundColor: colors.sidebar, paddingTop: insets.top + 8 }]}>
       {desktop && (
         <View style={styles.desktopTop}>
-          <Text style={[styles.desktopTitle, { color: colors.text }]}>Chats</Text>
+          <Text style={[styles.desktopTitle, styles.grow, { color: colors.text }]}>Chats</Text>
+          <Syncing onPress={() => goTo('/settings/devices')} />
           <Pressable
             onPress={() => select(null)}
             hitSlop={8}
@@ -372,6 +376,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
             style={[styles.searchInput, { color: colors.text }, desktop && styles.searchInputDesktop]}
           />
         </View>
+        {!desktop && <Syncing onPress={() => goTo('/settings/devices')} />}
         {!desktop && (
           <Pressable onPress={() => select(null)} hitSlop={8} style={styles.newChatIcon} accessibilityLabel="New chat">
             <Feather name="edit" size={20} color={colors.text} />
@@ -475,6 +480,17 @@ export function Sidebar({ navigation, desktop = false }: Props) {
 
 type Hover = { hovered?: boolean; pressed: boolean };
 
+/** Turns while anything is being brought in step with a paired device; leads to Settings → Devices. */
+function Syncing({ onPress }: { onPress: () => void }) {
+  const { colors } = useTheme();
+  if (!useSyncing()) return null;
+  return (
+    <Pressable onPress={onPress} hitSlop={8} style={styles.desktopIcon} accessibilityRole="button" accessibilityLabel="Syncing. Show devices" {...({ title: 'Syncing' } as object)}>
+      <SyncIcon size={16} color={colors.textSecondary} />
+    </Pressable>
+  );
+}
+
 /**
  * Whether the pointer is over a row, its buttons included. Spread `props` on a view around the
  * row: a Pressable's own hover ends as the pointer reaches a Pressable inside it, which would
@@ -573,6 +589,8 @@ type ChatRowProps = {
   desktop: boolean;
   /** Listed under its project in the desktop's Projects section. */
   nested: boolean;
+  /** On a computer that can't be reached: only there to read. */
+  away: boolean;
   /** What a chat dragged onto it does (see ChatDrag), when not what the list around it says. */
   drop?: string;
   /** Being dragged elsewhere. */
@@ -590,6 +608,7 @@ const ChatRow = memo(function ChatRow({
   current,
   desktop,
   nested,
+  away,
   drop,
   dragged,
   onPress,
@@ -598,7 +617,8 @@ const ChatRow = memo(function ChatRow({
 }: ChatRowProps) {
   const { colors } = useTheme();
   const [hovered, hover] = useRowHover();
-  const working = isWorking(c);
+  const syncing = useSyncStatus((s) => !!s.chats[c.id]);
+  const working = isWorking(c) && !away;
   const showUnread = !working && c.unread;
   const pinned = !!c.pinnedAt;
   return (
@@ -617,6 +637,7 @@ const ChatRow = memo(function ChatRow({
           desktop && styles.itemDesktop,
           nested && styles.nested,
           styles.chatRow,
+          away && styles.away,
           (current || pressed || (desktop && hovered)) && { backgroundColor: colors.surfaceHover },
         ]}
       >
@@ -647,7 +668,12 @@ const ChatRow = memo(function ChatRow({
             </Text>
           )}
         </View>
-        {desktop && hovered && (
+        {syncing ? (
+          <SyncIcon size={13} color={colors.textTertiary} />
+        ) : (
+          !!c.sync?.off && <MaterialCommunityIcons name="sync-off" size={15} color={colors.textTertiary} accessibilityLabel="Not synced" />
+        )}
+        {desktop && hovered && !away && (
           <View style={styles.rowButtons}>
             <RowButton label={pinned ? 'Unpin' : 'Pin'} onPress={() => useChats.getState().setPinned(c.id, !pinned)}>
               <MaterialCommunityIcons name={pinned ? 'pin-off-outline' : 'pin-outline'} size={16} color={colors.textSecondary} />
@@ -665,6 +691,9 @@ const ChatRow = memo(function ChatRow({
 type ProjectRowProps = {
   project: Project;
   expanded: boolean;
+  /** The paired computer whose folder it's in, and whether that can't be reached. */
+  host?: PairedDevice;
+  away: boolean;
   /** A chat being dragged would drop into it. */
   dropping: boolean;
   onPress: (project: Project) => void;
@@ -675,7 +704,7 @@ type ProjectRowProps = {
  * A project in the desktop's Projects section: click it to open it, its folder to list its chats
  * under it or hide them again. Hovering it shows buttons to pin it and open its menu.
  */
-const ProjectRow = memo(function ProjectRow({ project: p, expanded, dropping, onPress, onMenu }: ProjectRowProps) {
+const ProjectRow = memo(function ProjectRow({ project: p, expanded, host, away, dropping, onPress, onMenu }: ProjectRowProps) {
   const { colors } = useTheme();
   const [hovered, hover] = useRowHover();
   const toggle = () => useUI.getState().setProjectExpanded(p.id, !expanded);
@@ -688,6 +717,7 @@ const ProjectRow = memo(function ProjectRow({ project: p, expanded, dropping, on
           styles.item,
           styles.itemDesktop,
           styles.chatRow,
+          away && styles.away,
           (pressed || hovered) && { backgroundColor: colors.surfaceHover },
           // Outlined from inside, so the row keeps its size under the pointer.
           dropping && { backgroundColor: colors.accent + '24', boxShadow: `inset 0 0 0 1px ${colors.accent}` },
@@ -719,7 +749,12 @@ const ProjectRow = memo(function ProjectRow({ project: p, expanded, dropping, on
         <Text numberOfLines={1} style={[styles.itemText, styles.itemTextDesktop, styles.grow, { color: colors.text }]}>
           {p.name}
         </Text>
-        {hovered ? (
+        {host && (
+          <View {...({ title: away ? `On ${host.name}, which can’t be reached` : `On ${host.name}` } as object)}>
+            <Feather name={deviceIcon(host)} size={13} color={colors.textTertiary} accessibilityLabel={`On ${host.name}`} />
+          </View>
+        )}
+        {hovered && !away ? (
           <View style={styles.rowButtons}>
             <RowButton label={p.pinnedAt ? 'Unpin' : 'Pin'} onPress={() => useProjects.getState().setPinned(p.id, !p.pinnedAt)}>
               <MaterialCommunityIcons name={p.pinnedAt ? 'pin-off-outline' : 'pin-outline'} size={16} color={colors.textSecondary} />
@@ -933,6 +968,7 @@ const styles = StyleSheet.create({
   itemProject: { fontSize: 13, marginTop: 2 },
   grow: { flex: 1 },
   dragged: { opacity: 0.45 },
+  away: { opacity: 0.45 },
   empty: { textAlign: 'center', marginTop: 40, fontSize: 14 },
   footer: {
     flexDirection: 'row',

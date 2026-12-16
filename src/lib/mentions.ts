@@ -761,12 +761,14 @@ function skillTarget(fromId: string, name: string): Target {
  * to show them apart. `attached` names the files sent with the message, which "@" can name too (a
  * Library file that can't be read where it is comes along as one). `grants` are the other chats'
  * files and folders it named, which the chat may read from then on (see lib/grants). Kept with the
- * message as it was sent, so the note stays the same in later requests.
+ * message as it was sent, so the note stays the same in later requests. Without `commands` (a side
+ * chat's message), a command in it is only text.
  */
 export function resolveMentions(
   conversationId: string,
   text: string,
-  attached: string[] = []
+  attached: string[] = [],
+  commands = true
 ): { context?: string; mentions: string[]; grants: ReadGrant[] } {
   const notes: string[] = [];
   const mentions: string[] = [];
@@ -840,21 +842,21 @@ export function resolveMentions(
     if (lines.length) notes.push(`[What the user's @mentions in this message refer to:\n${lines.join('\n')}]`);
   }
 
-  const plan = planCommand(text);
+  const plan = commands ? planCommand(text) : null;
   const planning = !!plan && 'start' in plan;
   if (planning) {
     notes.push(
       "[/plan: Plan mode is on for this chat: the user wants a plan they approve before anything is done. Look into whatever you need to (read files, search, look things up), but change nothing: tools that write files, run code, act in apps or otherwise change things are refused. When you have a concrete plan (the steps, what each one touches, anything the user needs to decide), submit it with exit_plan_mode so they can approve it or ask for changes. If you have no such tool, reply with the plan and ask whether to go ahead.]"
     );
   }
-  const study = studyCommand(text);
+  const study = commands ? studyCommand(text) : null;
   const studying = !!study && 'start' in study;
   if (studying) {
     notes.push(
       '[/study: Study mode is on for this chat: the user wants to learn, so tutor them rather than hand over answers. Guide them step by step with hints and questions, test one question at a time, help them find their own mistakes, and adapt to how they are doing. The full rules come with the instructions for this chat.]'
     );
   }
-  const goal = goalCommand(text);
+  const goal = commands ? goalCommand(text) : null;
   if (goal && 'goal' in goal) {
     notes.push(
       `[/goal: The user set a goal for this chat: "${goal.goal}". Work toward it on your own, step by step, until it is fully achieved; don't stop to ask permission for steps the goal already covers. When it is achieved, call goal_done with a short summary and tell the user the outcome. If it can't be achieved, or only the user can unblock it, call goal_done with achieved: false and explain why. Until goal_done is called, the app keeps the work going with automatic messages.]`

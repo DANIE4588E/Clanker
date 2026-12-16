@@ -335,14 +335,17 @@ const SETTINGS: { icon: Icon; label: string; href: Href; path: string }[] = [
   { icon: 'cloud', label: 'Providers', href: '/settings/providers', path: '/settings/providers' },
   { icon: 'tool', label: 'Agent', href: '/settings/agent', path: '/settings/agent' },
   { icon: 'monitor', label: 'Devices', href: '/settings/devices', path: '/settings/devices' },
+  { icon: 'layout', label: 'Desktop', href: '/settings/desktop', path: '/settings/desktop' },
   { icon: 'eye', label: 'Appearance', href: '/settings/appearance', path: '/settings/appearance' },
   { icon: 'bar-chart-2', label: 'Usage', href: '/usage', path: '/usage' },
 ];
 
 function SettingsPanel({ path }: { path: string }) {
+  // "Desktop" needs the app's host, which a plain browser on the dev server doesn't have.
+  const base = isDesktop() ? SETTINGS : SETTINGS.filter((r) => r.path !== '/settings/desktop');
   const rows = updatesSupported
-    ? [...SETTINGS, { icon: 'download' as const, label: 'Updates', href: '/settings/updates' as const, path: '/settings/updates' }]
-    : SETTINGS;
+    ? [...base, { icon: 'download' as const, label: 'Updates', href: '/settings/updates' as const, path: '/settings/updates' }]
+    : base;
   return (
     <ScrollView contentContainerStyle={styles.panelContent}>
       <PanelTitle title="Settings" />

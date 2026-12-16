@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import { jsonFileStorage } from '@/lib/storage';
 
 export type LibraryView = 'grid' | 'list';
@@ -60,3 +61,5 @@ export const useLibrary = create<LibraryState>()(
     }
   )
 );
+
+mirror('library', useLibrary);

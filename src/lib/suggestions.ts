@@ -10,6 +10,7 @@ import { useUI } from '@/store/ui';
 import { useBackends } from '@/store/backends';
 import { getAdapter, type Endpoint } from './providers';
 import { apiKeys } from './storage';
+import { engineAsync } from '@/platform/link';
 
 const SUGGESTION_COUNT = Platform.OS === 'web' ? 2 : 4;
 
@@ -126,6 +127,19 @@ export async function generateSuggestions(
   return suggestions;
 }
 
+/** Writes a fresh set, if one is due: in the desktop app's page, for the web version too. */
+const refreshSuggestions = engineAsync(
+  'refreshSuggestions',
+  (scope: string, sourceChatIds: string[], due: boolean, ...request: SuggestionRequest): Promise<void> => {
+    const [endpoint, model, project, context] = request;
+    return useSuggestionCache
+      .getState()
+      .refresh(scope, sourceChatIds, (signal) => generateSuggestions(endpoint, model, signal, project, context), due);
+  }
+);
+
+type SuggestionRequest = [endpoint: Endpoint, model: string, project: string | undefined, context: string | undefined];
+
 /**
  * Reuses persisted results until the refresh setting makes a new set due: daily, each app launch,
  * or each new chat. The allowance is shared across every screen and model.
@@ -169,9 +183,7 @@ export function useSuggestions(project?: string, memoryOff?: boolean) {
       const projects = useProjects.getState().projects;
       const recent = recentSuggestionChats(chats, projects, currentId, projectId, historyEnabled);
       const context = recentSuggestionContext(chats, projects, currentId, projectId, historyEnabled);
-      void cache.refresh(scope, recent.map((chat) => chat.id), (signal) =>
-        generateSuggestions(endpoint, model, signal, project, context)
-      );
+      void refreshSuggestions(scope, recent.map((chat) => chat.id), true, endpoint, model, project, context).catch(() => {});
     };
     refresh();
     // Only the daily setting comes due while the app stays open on a new chat.

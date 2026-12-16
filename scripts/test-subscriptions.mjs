@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
+import { onePage } from './one-page.mjs';
 
 // Placeholder OAuth client for the Antigravity tests; the real one lives in the gitignored .env.local.
 process.env.EXPO_PUBLIC_ANTIGRAVITY_CLIENT_ID = 'test-client.apps.googleusercontent.com';
@@ -26,6 +27,7 @@ function loadSrc(relPath, extraDeps = {}) {
     const mod = { exports: {} };
     cache.set(abs, mod.exports);
     const deps = {
+      ...onePage,
       'expo/fetch': { fetch },
       'react-native': { Platform: { OS: 'android' } },
       'expo-crypto': { getRandomValues: (array) => crypto.webcrypto.getRandomValues(array) },

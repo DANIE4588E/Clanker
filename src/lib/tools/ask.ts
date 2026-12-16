@@ -1,3 +1,5 @@
+import { whereCallRuns } from '@/lib/devices/runs';
+import { engineSync } from '@/platform/link';
 import { notifyQuestion } from '../notifications';
 import type { Tool } from './index';
 
@@ -115,9 +117,12 @@ function reply(callId: string, r: Reply) {
 }
 
 /** Answers the call's questions, one answer each (empty for none). */
-export const answerQuestions = (callId: string, answers: string[]) => reply(callId, { answers });
+export const answerQuestions = engineSync(
+  'answerQuestions',
+  whereCallRuns('answerQuestions', (callId: string, answers: string[]) => reply(callId, { answers }))
+);
 
-export const skipQuestions = (callId: string) => reply(callId, { skipped: true });
+export const skipQuestions = engineSync('skipQuestions', whereCallRuns('skipQuestions', (callId: string) => reply(callId, { skipped: true })));
 
 /**
  * Answers the chat's waiting call with a message the user typed in the composer rather than in

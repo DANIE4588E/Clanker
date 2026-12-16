@@ -30,7 +30,7 @@ export function stepStats(usage: StreamUsage | undefined, chars: number, streame
  * one, and the share of their prompt tokens the server had cached; each left out when no step
  * reported what it needs.
  */
-function summarize(steps: StepStats[]): ReplyStats {
+export function replyStats(steps: StepStats[]): ReplyStats {
   const timed = steps.filter((s) => s.ms > 0);
   const ms = timed.reduce((n, s) => n + s.ms, 0);
   const known = steps.filter((s) => s.input && s.cached != null);
@@ -54,7 +54,7 @@ export function recordStep(conversationId: string, replyId: string, step: StepSt
     const m = messages[i];
     if (m.role === 'assistant' && m.model === reply.model && m.steps?.length) recent = [...m.steps, ...recent].slice(-WINDOW);
   }
-  useChats.getState().updateMessage(conversationId, replyId, { steps, stats: summarize(recent) });
+  useChats.getState().updateMessage(conversationId, replyId, { steps, stats: replyStats(recent) });
 }
 
 export function formatStats(stats: ReplyStats | undefined, opts: { speed: boolean; cache: boolean }) {

@@ -6,20 +6,22 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::TryStreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 
 use crate::device::{fs_dispatch, send_file_ranged, PathQuery};
 use crate::paths::Access;
-use crate::state::{Folder, Peer, Permission};
-use crate::{auth, exec, fsops, now_ms, pairing, restart_lan, rpc, secrets, ApiError, ApiResult, AppState, Shared};
+use crate::link::LinkError;
+use crate::state::{Folder, OnClose, Peer, Permission, StartIn};
+use crate::{auth, exec, fsops, now_ms, pairing, restart_lan, rpc, secrets, web, ApiError, ApiResult, AppState, Shared};
 
 pub fn router(shared: AppState) -> Router {
     Router::new()
@@ -45,12 +47,20 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/term/{id}/close", post(term_close))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
-        .route("/local/host/pair", post(pair))
-        .route("/local/host/peer", post(peer))
+        .route("/local/host/peers", get(peers).post(set_peers))
+        .route("/local/host/found", get(found))
         .route("/local/dialog", post(dialog))
         .route("/local/open", post(open_target))
         .route("/local/rpc/next", get(rpc_next))
         .route("/local/rpc/reply", post(rpc_reply))
+        .route("/local/link/engine", get(link_engine))
+        .route("/local/link/join", post(link_join))
+        .route("/local/link/client/{id}/socket", get(link_socket))
+        .route("/local/link/client/{id}/drain", get(link_drain))
+        .route("/local/link/client/{id}/send", post(link_send))
+        .route("/local/link/client/{id}/call", post(link_call))
+        .route("/local/web/session", post(web_session))
+        .route("/local/web/link", post(web_link))
         .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
         .with_state(shared)
 }
@@ -109,8 +119,13 @@ fn parse<T: for<'de> Deserialize<'de>>(body: &[u8]) -> ApiResult<T> {
 
 async fn ping(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
+    Ok(Json(about(&s).await))
+}
+
+/// What the page needs to know before it can start.
+async fn about(s: &Shared) -> Value {
     let st = s.state.read().await;
-    Ok(Json(json!({
+    json!({
         "ok": true,
         "readToken": s.read_token,
         "deviceId": st.device_id,
@@ -120,7 +135,7 @@ async fn ping(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiRes
         "home": home().to_string_lossy(),
         "dataDir": s.opts.data_dir.to_string_lossy(),
         "cacheDir": s.opts.cache_dir.to_string_lossy(),
-    })))
+    })
 }
 
 async fn read(State(s): State<AppState>, Query(q): Query<PathQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Response> {
@@ -396,19 +411,6 @@ async fn term_close(State(s): State<AppState>, UrlPath(id): UrlPath<String>, hea
     Ok(Json(json!({ "closed": s.terminals.close(&id) })))
 }
 
-fn peer_view(p: &Peer) -> Value {
-    json!({
-        "id": p.id,
-        "name": p.name,
-        "permission": p.permission,
-        "createdAt": p.created_at,
-        "lastSeen": p.last_seen,
-        "joined": p.joined,
-        "deviceId": p.device_id,
-        "platform": p.platform,
-    })
-}
-
 async fn host_view(s: &Shared) -> Value {
     let st = s.state.read().await;
     let lan = s.lan_status.read().await.clone();
@@ -422,7 +424,9 @@ async fn host_view(s: &Shared) -> Value {
         "lan": lan,
         "addresses": pairing::urls(st.lan_port),
         "folders": st.folders,
-        "peers": st.peers.iter().filter(|p| p.joined || now_ms() - p.created_at < 30 * 60 * 1000).map(peer_view).collect::<Vec<_>>(),
+        "onClose": st.on_close(),
+        "startIn": st.start_in,
+        "web": s.web.status.lock().unwrap().clone(),
     })
 }
 
@@ -440,6 +444,8 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body:
         lan_enabled: Option<bool>,
         lan_port: Option<u16>,
         folders: Option<Vec<Folder>>,
+        on_close: Option<OnClose>,
+        start_in: Option<StartIn>,
     }
     let p: Patch = parse(&body)?;
     let restart = {
@@ -479,6 +485,12 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body:
             }
             st.folders = clean;
         }
+        if p.on_close.is_some() {
+            st.on_close = p.on_close;
+        }
+        if let Some(v) = p.start_in {
+            st.start_in = v;
+        }
         st.save()?;
         before != (st.lan_enabled, st.lan_port)
     };
@@ -488,65 +500,80 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body:
     Ok(Json(host_view(&s).await))
 }
 
-async fn pair(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
-    check(&s, &headers, &uri)?;
-    #[derive(Deserialize, Default)]
+/// A paired device as the app keeps it. The app's list is the one that counts; the host has a copy
+/// to check requests by.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerRecord {
+    id: String,
+    token: String,
+    name: String,
+    permission: Permission,
     #[serde(default)]
-    struct P {
-        permission: Permission,
-    }
-    let p: P = parse(&body)?;
-    let mut st = s.state.write().await;
-    // Codes nobody used within half an hour go.
-    let now = now_ms();
-    st.peers.retain(|p| p.joined || now - p.created_at < 30 * 60 * 1000);
-    let peer = Peer {
-        id: auth::random_hex(8),
-        name: "New device".into(),
-        token: auth::random_hex(32),
-        permission: p.permission,
-        created_at: now,
-        last_seen: 0,
-        device_id: None,
-        platform: None,
-        joined: false,
-    };
-    let link = pairing::link(&st, &peer.id, &peer.token);
-    let svg = pairing::qr_svg(&link)?;
-    let id = peer.id.clone();
-    st.peers.push(peer);
-    st.save()?;
-    let lan = s.lan_status.read().await.clone();
-    Ok(Json(json!({ "peerId": id, "link": link, "svg": svg, "lan": lan })))
+    device_id: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
 }
 
-async fn peer(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+/// The devices let in so far, for the app to take over the ones paired before it kept them itself.
+async fn peers(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let st = s.state.read().await;
+    let list: Vec<PeerRecord> = st
+        .peers
+        .iter()
+        .filter(|p| p.joined)
+        .map(|p| PeerRecord {
+            id: p.id.clone(),
+            token: p.token.clone(),
+            name: p.name.clone(),
+            permission: p.permission,
+            device_id: p.device_id.clone(),
+            platform: p.platform.clone(),
+        })
+        .collect();
+    Ok(Json(json!({ "peers": list })))
+}
+
+/// Replaces who is let in.
+async fn set_peers(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     #[derive(Deserialize)]
     struct P {
-        id: String,
-        name: Option<String>,
-        permission: Option<Permission>,
-        #[serde(default)]
-        remove: bool,
+        peers: Vec<PeerRecord>,
     }
     let p: P = parse(&body)?;
-    {
-        let mut st = s.state.write().await;
-        if p.remove {
-            st.peers.retain(|x| x.id != p.id);
-        } else {
-            let peer = st.peer_mut(&p.id).ok_or_else(|| ApiError::not_found("No such device."))?;
-            if let Some(name) = p.name {
-                peer.name = name.trim().chars().take(60).collect();
-            }
-            if let Some(permission) = p.permission {
-                peer.permission = permission;
-            }
-        }
-        st.save()?;
+    if p.peers.iter().any(|x| x.id.is_empty() || x.token.len() < 32) {
+        return Err(ApiError::bad("A paired device needs an id and a token."));
     }
-    Ok(Json(host_view(&s).await))
+    let mut st = s.state.write().await;
+    let before = std::mem::take(&mut st.peers);
+    st.peers = p
+        .peers
+        .into_iter()
+        .map(|x| {
+            let known = before.iter().find(|b| b.id == x.id);
+            Peer {
+                created_at: known.map_or_else(now_ms, |b| b.created_at),
+                last_seen: known.map_or(0, |b| b.last_seen),
+                id: x.id,
+                name: x.name,
+                token: x.token,
+                permission: x.permission,
+                device_id: x.device_id,
+                platform: x.platform,
+                joined: true,
+            }
+        })
+        .collect();
+    st.save()?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Devices seen on the network, by device id (see `mdns`).
+async fn found(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(json!(s.discovery.found())))
 }
 
 /// Native open/save dialogs, for attaching files and choosing folders to share.
@@ -635,6 +662,110 @@ async fn rpc_reply(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body
     check(&s, &headers, &uri)?;
     let reply: rpc::RpcReply = parse(&body)?;
     Ok(Json(json!({ "delivered": s.rpc.reply(reply).await })))
+}
+
+fn link_error(e: LinkError) -> ApiError {
+    match e {
+        LinkError::NoEngine => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Clanker isn't running on this computer, or is still starting."),
+        LinkError::Gone => ApiError::new(StatusCode::GONE, "This page lost its connection to Clanker."),
+        LinkError::Timeout => ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Clanker didn't answer in time."),
+    }
+}
+
+/// The whole state goes to a new page as one message, so messages may be large.
+fn large(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    ws.max_message_size(512 * 1024 * 1024).max_frame_size(512 * 1024 * 1024)
+}
+
+/// The desktop app's page, which does the work for the web version's (see `link`).
+async fn link_engine(State(s): State<AppState>, headers: HeaderMap, uri: Uri, ws: WebSocketUpgrade) -> ApiResult<Response> {
+    check(&s, &headers, &uri)?;
+    Ok(large(ws).on_upgrade(move |socket| async move { s.link.engine(socket).await }))
+}
+
+/// Adds a page of the web version, waiting for the desktop app's when that is still starting.
+async fn link_join(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.link.wait_engine(Duration::from_secs(5)).await;
+    Ok(Json(json!({ "id": s.link.join().map_err(link_error)? })))
+}
+
+#[derive(Deserialize)]
+struct After {
+    #[serde(default)]
+    after: u64,
+}
+
+async fn link_socket(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<After>,
+    headers: HeaderMap,
+    uri: Uri,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    check(&s, &headers, &uri)?;
+    Ok(large(ws).on_upgrade(move |socket| async move { s.link.client(id, q.after, socket).await }))
+}
+
+async fn link_drain(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<After>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> ApiResult<Response> {
+    check(&s, &headers, &uri)?;
+    let text = s.link.drain(&id, q.after).map_err(link_error)?;
+    Ok(([("content-type", "application/json"), ("cache-control", "no-store")], text).into_response())
+}
+
+async fn link_send(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.link.send(&id, object(&body)?).map_err(link_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Has the desktop app's page run something: `{ name, args }`, with `waitMs` unless it may take as
+/// long as it likes.
+async fn link_call(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let message = object(&body)?;
+    let wait = message["waitMs"].as_u64().map(Duration::from_millis);
+    Ok(Json(s.link.call(&id, message, wait).await.map_err(link_error)?))
+}
+
+/// A body that has to be a JSON object, as the link adds fields to it.
+fn object(body: &[u8]) -> ApiResult<Value> {
+    Ok(Value::Object(parse(body)?))
+}
+
+/// Lets a browser in to the web version (see `web`): what the desktop app's window is told at
+/// launch, and the key to come back with.
+async fn web_session(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    if !web::admits(&s, &headers).await {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "This browser hasn't been let in to Clanker, or its link was used already or ran out.",
+        ));
+    }
+    let mut out = about(&s).await;
+    out["token"] = json!(s.local_token);
+    out["webKey"] = json!(s.state.read().await.web_key);
+    Ok(Json(out))
+}
+
+/// A link that opens the web version, opened here in the default browser with `open`.
+async fn web_link(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct L {
+        #[serde(default)]
+        open: bool,
+    }
+    let l: L = parse(&body)?;
+    let url = if l.open { web::open(&s)? } else { web::link(&s)? };
+    Ok(Json(json!({ "url": url })))
 }
 
 #[derive(Deserialize)]

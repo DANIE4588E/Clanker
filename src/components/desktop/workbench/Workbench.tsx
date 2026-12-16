@@ -8,7 +8,7 @@ import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/Contex
 import { fileKind } from '@/components/FileIcon';
 import { isDialogPath } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
-import { closeTerminal, shellName, terminalSessions, terminalShells, type ShellInfo } from '@/lib/terminals';
+import { closeTerminal, shellName, terminalOwner, terminalSessions, terminalShells, type ShellInfo } from '@/lib/terminals';
 import { isDesktop } from '@/platform/desktop';
 import { hasNativeBrowser, invoke } from '@/platform/tauri';
 import { useChats } from '@/store/chats';
@@ -213,7 +213,7 @@ function useCleanup() {
     const tabs = allWorkbenchTabs();
     const sessions = new Set(tabs.map((t) => t.session).filter(Boolean));
     void terminalSessions()
-      .then((all) => all.filter((s) => !sessions.has(s.id)).forEach((s) => void closeTerminal(s.id)))
+      .then((all) => all.filter((s) => (s.owner ?? '') === terminalOwner() && !sessions.has(s.id)).forEach((s) => void closeTerminal(s.id)))
       .catch(() => {});
     if (hasNativeBrowser()) {
       const labels = tabs.filter((t) => t.kind === 'browser').map((t) => browserLabel(t.id));
@@ -569,6 +569,9 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
   useCover(!!tabMenu);
   const strip = useRef<HostInstance>(null);
   const [tabWidth, setTabWidth] = useState(200);
+  // The tab under the pointer. A Pressable's own `hovered` ends while one nested in it is hovered,
+  // which would hide a tab's other button, and move this one, as the pointer reached it.
+  const [hoveredTab, setHoveredTab] = useState<string | null>(null);
   useLayoutEffect(() => {
     const el = strip.current as unknown as HTMLElement | null;
     el?.querySelector('[data-wb-tab][aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -697,6 +700,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
         >
           {pane.tabs.map((tab) => {
             const active = tab.id === pane.active;
+            const hovered = tab.id === hoveredTab;
             return (
               <Pressable
                 key={tab.id}
@@ -715,66 +719,65 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
                   },
                   // Dragging the tab: to another pane or window, or out as a floating window.
                   onPointerDown: (e: unknown) => startTabDrag(e, tab),
+                  onPointerEnter: () => setHoveredTab(tab.id),
+                  onPointerLeave: () => setHoveredTab((id) => (id === tab.id ? null : id)),
                   dataSet: { wbTab: tab.id },
                 } as object)}
-                style={({ hovered }: { hovered?: boolean }) => [
+                style={[
                   styles.tab,
+                  tab.pinned && styles.tabPinned,
                   { maxWidth: tabWidth },
                   active
                     ? [styles.tabActive, { backgroundColor: chip, borderColor: scheme === 'dark' ? 'transparent' : colors.border }]
                     : hovered && { backgroundColor: hover },
                 ]}
               >
-                {({ hovered }: { hovered?: boolean }) => (
-                  <>
-                    <TabIcon tab={tab} color={active ? colors.text : colors.textSecondary} />
-                    <Text numberOfLines={1} style={[
-                      styles.tabText,
-                      { color: active ? colors.text : colors.textSecondary },
-                      (active || hovered) ? (pinnable(tab) ? styles.fadeTwo : styles.fadeOne) : tab.pinned && styles.fadeOne,
-                    ]}>
-                      {tabTitle(tab)}
-                    </Text>
-                    <View style={styles.tabActions}>
-                      {/* A pinned tab always shows its pin (a click unpins it); others offer one like the close button. */}
-                      {pinnable(tab) && (
-                        <Pressable
-                          onPress={() => setTabPinned(tab, !tab.pinned, screen)}
-                          accessibilityLabel={tab.pinned ? `${unpinLabel(tab)}: ${tabTitle(tab)}` : `Pin ${tabTitle(tab)} to every chat`}
-                          accessibilityRole="button"
-                          hitSlop={4}
-                          {...({ title: tab.pinned ? unpinLabel(tab) : 'Pin: keep this tab in every chat' } as object)}
-                          style={({ hovered: over }: { hovered?: boolean }) => [
-                            styles.tabClose,
-                            !(tab.pinned || active || hovered || over) && styles.hidden,
-                            over && { backgroundColor: colors.surfaceHover },
-                          ]}
-                        >
-                          <MaterialCommunityIcons
-                            name={tab.pinned ? 'pin' : 'pin-outline'}
-                            size={13}
-                            color={tab.pinned ? colors.text : colors.textSecondary}
-                          />
-                        </Pressable>
-                      )}
-                      <Pressable
-                        onPress={() => closeTab(tab)}
-                        accessibilityLabel={`Close ${tabTitle(tab)}`}
-                        accessibilityRole="button"
-                        hitSlop={4}
-                        style={({ hovered: over }: { hovered?: boolean }) => [
-                          styles.tabClose,
-                          !(active || hovered || over) && styles.hidden,
-                          over && { backgroundColor: colors.surfaceHover },
-                        ]}
-                      >
-                        <Feather name="x" size={12} color={colors.textSecondary} />
-                      </Pressable>
-                    </View>
-                    {/* In a split, the pane taking the keyboard shows it under its current tab. */}
-                    {active && many && focused && <View style={[styles.focusMark, { backgroundColor: colors.accent }]} />}
-                  </>
-                )}
+                <TabIcon tab={tab} color={active ? colors.text : colors.textSecondary} />
+                <Text numberOfLines={1} style={[
+                  styles.tabText,
+                  { color: active ? colors.text : colors.textSecondary },
+                  hovered && (tab.pinned ? styles.fadePinned : pinnable(tab) ? styles.fadeTwo : styles.fadeOne),
+                ]}>
+                  {tabTitle(tab)}
+                </Text>
+                <View style={styles.tabActions}>
+                  {/* Shown while the tab is hovered, except a pinned tab's pin (a click unpins it), which always is. */}
+                  {pinnable(tab) && (
+                    <Pressable
+                      onPress={() => setTabPinned(tab, !tab.pinned, screen)}
+                      accessibilityLabel={tab.pinned ? `${unpinLabel(tab)}: ${tabTitle(tab)}` : `Pin ${tabTitle(tab)} to every chat`}
+                      accessibilityRole="button"
+                      hitSlop={4}
+                      {...({ title: tab.pinned ? unpinLabel(tab) : 'Pin: keep this tab in every chat' } as object)}
+                      style={({ hovered: over }: { hovered?: boolean }) => [
+                        styles.tabClose,
+                        !(tab.pinned || hovered) && styles.hidden,
+                        over && { backgroundColor: colors.surfaceHover },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name={tab.pinned ? 'pin' : 'pin-outline'}
+                        size={13}
+                        color={tab.pinned ? colors.text : colors.textSecondary}
+                      />
+                    </Pressable>
+                  )}
+                  <Pressable
+                    onPress={() => closeTab(tab)}
+                    accessibilityLabel={`Close ${tabTitle(tab)}`}
+                    accessibilityRole="button"
+                    hitSlop={4}
+                    style={({ hovered: over }: { hovered?: boolean }) => [
+                      styles.tabClose,
+                      !hovered && styles.hidden,
+                      over && { backgroundColor: colors.surfaceHover },
+                    ]}
+                  >
+                    <Feather name="x" size={12} color={colors.textSecondary} />
+                  </Pressable>
+                </View>
+                {/* In a split, the pane taking the keyboard shows it under its current tab. */}
+                {active && many && focused && <View style={[styles.focusMark, { backgroundColor: colors.accent }]} />}
               </Pressable>
             );
           })}
@@ -1304,20 +1307,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 3,
     height: 28,
-    minWidth: 86,
-    paddingLeft: 7,
-    paddingRight: 3,
+    paddingHorizontal: 9,
     borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'transparent',
   },
+  // Room for the pin it always shows.
+  tabPinned: { paddingRight: 21 },
   tabActive: { shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
   tabText: { fontSize: 12.5, fontWeight: '500', minWidth: 0, marginHorizontal: 2, flexShrink: 1, flexGrow: 1 },
-  // Overlay the controls without changing the label's measured width or moving adjacent tabs.
-  tabActions: { position: 'absolute', right: 3, top: 3, flexDirection: 'row', gap: 3 },
-  fadeOne: { maskImage: 'linear-gradient(to right, black calc(100% - 29px), transparent calc(100% - 19px))' } as ViewStyle,
-  fadeTwo: { maskImage: 'linear-gradient(to right, black calc(100% - 51px), transparent calc(100% - 41px))' } as ViewStyle,
-  tabClose: { width: 19, height: 20, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  // Laid over the end of the title, which fades out beneath them: hovering never changes a tab's width.
+  tabActions: { position: 'absolute', right: 2, top: 4, flexDirection: 'row' },
+  fadeOne: { maskImage: 'linear-gradient(to right, black calc(100% - 19px), transparent calc(100% - 7px))' } as ViewStyle,
+  fadeTwo: { maskImage: 'linear-gradient(to right, black calc(100% - 35px), transparent calc(100% - 23px))' } as ViewStyle,
+  fadePinned: { maskImage: 'linear-gradient(to right, black calc(100% - 23px), transparent calc(100% - 11px))' } as ViewStyle,
+  tabClose: { width: 16, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
   focusMark: { position: 'absolute', left: 9, right: 9, bottom: -1, height: 2, borderRadius: 1 },
   dividerV: { width: 1, zIndex: 5 },
   dividerH: { height: 1, zIndex: 5 },

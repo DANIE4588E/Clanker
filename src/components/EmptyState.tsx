@@ -179,7 +179,7 @@ export function EmptyState({ hasEndpoint, onSuggestion, onAddEndpoint, onAddSubs
             {project}
           </Text>
           <Text style={[styles.temporaryText, { color: colors.textTertiary }]}>
-            {remote ? 'New remote chat in this project. Its instructions are sent to the backend; files and memory are managed on the remote device.' : memoryOff
+            {remote ? 'New chat in this project, run on another device. It uses the tools, files and memory there.' : memoryOff
               ? "A temporary chat in this project: it shares the project's files and instructions, but won't use or save memories."
               : "New chat in this project. It shares the project's files, sources and instructions."}
           </Text>

@@ -3,10 +3,12 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { pickNewProjectFolder } from '@/components/desktop/ProjectFolder';
+import { deviceIcon } from '@/components/ChatMenu';
 import { useProjectMenu } from '@/components/ProjectMenu';
+import { usePlaces } from '@/lib/devices/listing';
 import { useTheme } from '@/lib/theme';
-import { messageCount, useChatList } from '@/store/chats';
+import type { PairedDevice } from '@/store/devices';
+import { useChatList } from '@/store/chats';
 import { useProjects, type Project } from '@/store/projects';
 
 function projectDate(ms: number) {
@@ -22,25 +24,22 @@ export default function ProjectsScreen() {
   const conversations = useChatList();
   const [query, setQuery] = useState('');
   const { show, menu } = useProjectMenu();
+  const { hostOf, awayOf, listed } = usePlaces();
 
   const list = useMemo(() => {
     // A project's activity is its latest chat, or its own last edit.
     const active = new Map<string, number>();
     for (const c of Object.values(conversations)) {
-      if (c.projectId && messageCount(c)) active.set(c.projectId, Math.max(active.get(c.projectId) ?? 0, c.updatedAt));
+      if (c.projectId && listed(c)) active.set(c.projectId, Math.max(active.get(c.projectId) ?? 0, c.updatedAt));
     }
     const q = query.trim().toLowerCase();
     return Object.values(projects)
       .filter((p) => !q || p.name.toLowerCase().includes(q))
       .map((p) => ({ project: p, at: Math.max(p.updatedAt, active.get(p.id) ?? 0) }))
       .sort((a, b) => Number(!!b.project.pinnedAt) - Number(!!a.project.pinnedAt) || b.at - a.at);
-  }, [projects, conversations, query]);
+  }, [projects, conversations, query, listed]);
 
-  const create = async () => {
-    const picked = await pickNewProjectFolder();
-    if (picked === null) return;
-    router.push({ pathname: '/projects/edit', params: picked ? { folder: picked.path } : {} });
-  };
+  const create = () => router.push('/projects/edit');
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -73,7 +72,7 @@ export default function ProjectsScreen() {
           ) : undefined
         }
         renderItem={({ item: { project, at } }) => (
-          <ProjectRow project={project} at={at} onLongPress={(x, y) => show(project, { x, y })} />
+          <ProjectRow project={project} at={at} host={hostOf(project.id)} away={!!awayOf(project.id)} onLongPress={(x, y) => show(project, { x, y })} />
         )}
         ListEmptyComponent={
           query ? (
@@ -100,13 +99,22 @@ export default function ProjectsScreen() {
   );
 }
 
-function ProjectRow({ project, at, onLongPress }: { project: Project; at: number; onLongPress: (x: number, y: number) => void }) {
+type RowProps = {
+  project: Project;
+  at: number;
+  /** The paired computer whose folder it's in, and whether that can't be reached. */
+  host?: PairedDevice;
+  away: boolean;
+  onLongPress: (x: number, y: number) => void;
+};
+
+function ProjectRow({ project, at, host, away, onLongPress }: RowProps) {
   const { colors } = useTheme();
   return (
     <Pressable
       onPress={() => router.push({ pathname: '/projects/[id]', params: { id: project.id } })}
       onLongPress={(e) => onLongPress(e.nativeEvent.pageX, e.nativeEvent.pageY)}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
+      style={({ pressed }) => [styles.row, away && styles.away, pressed && { backgroundColor: colors.surfaceHover }]}
     >
       <View style={[styles.icon, { backgroundColor: colors.surface }]}>
         <Feather name="folder" size={22} color={colors.text} />
@@ -115,7 +123,17 @@ function ProjectRow({ project, at, onLongPress }: { project: Project; at: number
         <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>
           {project.name}
         </Text>
-        <Text style={[styles.date, { color: colors.textTertiary }]}>{projectDate(at)}</Text>
+        <View style={styles.dateRow}>
+          <Text style={[styles.date, { color: colors.textTertiary }]}>{projectDate(at)}</Text>
+          {host && (
+            <>
+              <Feather name={deviceIcon(host)} size={13} color={colors.textTertiary} />
+              <Text numberOfLines={1} style={[styles.date, styles.host, { color: colors.textTertiary }]}>
+                {away ? `${host.name}, offline` : host.name}
+              </Text>
+            </>
+          )}
+        </View>
       </View>
       {!!project.pinnedAt && <MaterialCommunityIcons name="pin" size={20} color={colors.textTertiary} />}
     </Pressable>
@@ -138,6 +156,9 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 16, paddingVertical: 10 },
   icon: { width: 52, height: 52, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1, gap: 2 },
+  away: { opacity: 0.45 },
+  dateRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  host: { flexShrink: 1 },
   name: { fontSize: 17 },
   date: { fontSize: 14 },
   none: { textAlign: 'center', marginTop: 40, fontSize: 14 },

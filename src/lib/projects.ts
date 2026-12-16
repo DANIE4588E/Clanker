@@ -82,9 +82,6 @@ export function deleteProject(id: string) {
   useProjects.getState().remove(id);
 }
 
-/** Whether the desktop app should ask for a folder for the project: it has none on this computer. */
-export const needsFolder = (projectId: string) => !!desktopConfig() && !projectFolder(projectId);
-
 /**
  * Gives a project its folder on this computer (desktop app only), where its chats' files and
  * commands then live. Files its chats made before, in the app's own copy of the workspace, move

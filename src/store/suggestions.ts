@@ -1,14 +1,17 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import { flushJsonStorage, jsonFileStorage } from '@/lib/storage';
+import { isWebClient } from '@/platform/desktop';
 import type { PromptSuggestion } from '@/lib/suggestions';
 import { useSettings } from './settings';
 import { useUI } from './ui';
 
 export const SUGGESTION_INTERVAL = 24 * 60 * 60 * 1000;
 
-// When this run of the app started, and when the "new chat" state was last entered.
-const launchedAt = Date.now();
+// When this run of the app started, and when the "new chat" state was last entered. Opening the web
+// version isn't starting the app, which is running already.
+const launchedAt = isWebClient() ? 0 : Date.now();
 let newChatAt = launchedAt;
 
 useUI.subscribe((state, previous) => {
@@ -37,8 +40,9 @@ interface SuggestionsState {
   entries: Record<string, CachedSuggestions>;
   running: string | null;
   failed: string | null;
+  /** `due` when the page asking has worked out that a fresh set is (see suggestionsDue). */
   refresh: (
-    scope: string, sourceChatIds: string[], generate: (signal: AbortSignal) => Promise<PromptSuggestion[]>
+    scope: string, sourceChatIds: string[], generate: (signal: AbortSignal) => Promise<PromptSuggestion[]>, due?: boolean
   ) => Promise<void>;
 }
 
@@ -51,10 +55,10 @@ export const useSuggestionCache = create<SuggestionsState>()(
       entries: {},
       running: null,
       failed: null,
-      refresh: async (scope, sourceChatIds, generate) => {
+      refresh: async (scope, sourceChatIds, generate, due) => {
         const now = Date.now();
         const { lastAttemptAt, running } = get();
-        if (!useSettings.getState().suggestions || running || !suggestionsDue(lastAttemptAt)) return;
+        if (!useSettings.getState().suggestions || running || !(due ?? suggestionsDue(lastAttemptAt))) return;
 
         const request = new AbortController();
         controller = request;
@@ -92,8 +96,12 @@ export const useSuggestionCache = create<SuggestionsState>()(
   )
 );
 
+// Refreshing takes a function, so the web version asks for it through lib/suggestions instead.
+mirror('suggestions', useSuggestionCache, { ownActions: ['refresh'] });
+
 // Disabling suggestions or changing memory cancels the request without making a new one due.
 useSettings.subscribe((state, previous) => {
+  if (isWebClient()) return;
   if ((previous.suggestions && !state.suggestions) || state.memory !== previous.memory) {
     controller?.abort();
     controller = null;

@@ -1,0 +1,406 @@
+import { Directory, File } from 'expo-file-system';
+import { deleteProject } from '@/lib/projects';
+import { slot as pluginSlot } from '@/lib/plugins/auth';
+import { PROVIDERS, type ProviderId } from '@/lib/plugins/providers';
+import { isSubscriptionType, type Endpoint } from '@/lib/providers';
+import type { RemoteBackend } from '@/lib/remote/types';
+import { sha256Hex } from '@/lib/remote/signing';
+import { checkName, deleteSkill, listSkillFiles, readSkillMd, skillDir, skillFile, skillPath, SKILL_FILE } from '@/lib/skills';
+import { apiKeys, loadStub } from '@/lib/storage';
+import { subscriptionAuth, type SubscriptionCredentials } from '@/lib/subscriptions/credentials';
+import { base64EncodeBytes } from '@/lib/subscriptions/pkce';
+import { SEARCH_PROVIDERS, searchKeyId } from '@/lib/tools/web';
+import { useBackends } from '@/store/backends';
+import { isWorking, useChats, type Conversation } from '@/store/chats';
+import { normalize, useMemory, type Memory } from '@/store/memory';
+import { usePlugins, type InstalledPlugin, type McpConnection, type PluginAccount, type PluginClient } from '@/store/plugins';
+import { useProjects, type Project } from '@/store/projects';
+import { useSettings, type SearchProvider } from '@/store/settings';
+import { useSkills, type Skill } from '@/store/skills';
+import { mergeChats } from './merge';
+import { projectHost, staysHere } from './owner';
+
+/**
+ * What syncs between paired devices, by kind (workspace files are in ./files). Each kind says what
+ * items there are now, how one is sent, and how one that arrives is put in place.
+ *
+ * Never synced: models on this device, sign-ins (subscriptions, and plugins with an account: each
+ * device signs in itself, as a refreshed token would sign the other out), how the app looks, side
+ * chats and temporary chats.
+ */
+export type Source = {
+  store?: { subscribe: (fn: () => void) => () => void; persist: { hasHydrated: () => boolean; onFinishHydration: (fn: () => void) => () => void } };
+  /** The items now. A value is replaced when its item changes, never changed in place. */
+  items: () => Record<string, unknown>;
+  /** An item that stays on this device. */
+  held?: (id: string) => boolean;
+  /** An item in the middle of changing. */
+  busy?: (id: string) => boolean;
+  /** When an item from before it was tracked last changed. */
+  changedAt?: (id: string) => number | undefined;
+  /** The secret that goes with an item, whose changes the store doesn't show. */
+  secret?: (id: string) => Promise<string | null | undefined>;
+  read: (id: string) => unknown;
+  write: (id: string, value: any) => unknown;
+  remove: (id: string) => unknown;
+  /** One item from two that changed separately; without this the newer is kept. */
+  merge?: (here: any, there: any, newer: 'here' | 'there') => unknown;
+};
+
+const json = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+// ---- Chats and projects ----------------------------------------------------------------------
+
+const chatOf = (id: string) => useChats.getState().conversations[id];
+
+/** A chat as another device gets it: without what only means something here. */
+export function exportChat(c: Conversation): Conversation {
+  loadStub(c);
+  const { observed: _o, queue: _q, snapshot: _s, ...rest } = c;
+  return json(rest);
+}
+
+/** Puts a chat from another device in place, keeping what only means something here. */
+export function putChat(c: Conversation, extra: Partial<Conversation> = {}) {
+  const local = chatOf(c.id);
+  const endpoint = resolveEndpoint(c.endpointId);
+  useChats.getState().insert({
+    ...c,
+    ...(endpoint !== c.endpointId ? { endpointId: endpoint } : {}),
+    ...(local?.observed ? { observed: local.observed } : {}),
+    ...(local?.queue ? { queue: local.queue } : {}),
+    ...extra,
+  });
+}
+
+const chats: Source = {
+  store: useChats,
+  items: () => useChats.getState().conversations,
+  held: (id) => staysHere(chatOf(id)),
+  busy: (id) => isWorking(chatOf(id)),
+  changedAt: (id) => chatOf(id).updatedAt,
+  read: (id) => exportChat(chatOf(id)),
+  write: (_, c: Conversation) => putChat(c),
+  remove: (id) => useChats.getState().remove(id),
+  merge: (here: Conversation, there: Conversation, newer) => mergeChats(here, there, newer === 'here' ? 'a' : 'b'),
+};
+
+const projects: Source = {
+  store: useProjects,
+  items: () => useProjects.getState().projects,
+  held: (id) => !!projectHost(useProjects.getState().projects[id]),
+  changedAt: (id) => useProjects.getState().projects[id].updatedAt,
+  read: (id) => useProjects.getState().projects[id],
+  write: (id, p: Project) => useProjects.setState((s) => ({ projects: { ...s.projects, [id]: p } })),
+  // Its chats went on their own; this clears its files and its own memories.
+  remove: (id) => deleteProject(id),
+};
+
+// ---- Providers -------------------------------------------------------------------------------
+
+const endpointOf = (id: string) => useSettings.getState().endpoints.find((e) => e.id === id);
+
+/** The endpoint an id stands for now: one set up twice was made one (see below). */
+export function resolveEndpoint(id: string) {
+  const { endpoints } = useSettings.getState();
+  if (endpoints.some((e) => e.id === id)) return id;
+  return endpoints.find((e) => e.mergedFrom?.includes(id))?.id ?? id;
+}
+
+type SentEndpoint = { endpoint: Endpoint; key: string | null };
+
+/** What says that two endpoints are the same one, set up on each device before they were paired. */
+const identity = (e: Endpoint, key: string | null) =>
+  isSubscriptionType(e.type)
+    ? e.type
+    : [e.type, e.baseUrl.trim().replace(/\/+$/, '').toLowerCase(), key ?? '', JSON.stringify(Object.entries(e.headers ?? {}).sort())].join('\n');
+
+const endpoints: Source = {
+  store: useSettings,
+  items: () => Object.fromEntries(useSettings.getState().endpoints.filter((e) => e.type !== 'local').map((e) => [e.id, e])),
+  secret: (id) => apiKeys.get(id),
+  read: async (id): Promise<SentEndpoint> => {
+    const { subscriptionAccount: _a, subscriptionAccounts: _b, accountMode: _m, activeAccountId: _i, subscriptionPlan: _p, ...endpoint } = endpointOf(id)!;
+    return { endpoint: { ...(json(endpoint) as Endpoint), headers: endpoint.headers ?? {} }, key: isSubscriptionType(endpoint.type) ? null : await apiKeys.get(id) };
+  },
+  write: async (id, { endpoint, key }: SentEndpoint) => {
+    const own = endpointOf(id);
+    if (!own) {
+      for (const e of useSettings.getState().endpoints) {
+        if (e.type === 'local' || identity(e, await apiKeys.get(e.id)) !== identity(endpoint, key)) continue;
+        return combine(e, endpoint, key);
+      }
+    }
+    if (key !== null) await apiKeys.set(id, key);
+    const { subscriptionAccount, subscriptionAccounts, accountMode, activeAccountId, subscriptionPlan } = own ?? ({} as Partial<Endpoint>);
+    useSettings.getState().upsertEndpoint({
+      ...endpoint,
+      headers: endpoint.headers ?? {},
+      ...(subscriptionAccounts ? { subscriptionAccount, subscriptionAccounts, accountMode, activeAccountId, subscriptionPlan } : {}),
+    });
+    for (const other of endpoint.mergedFrom ?? []) if (endpointOf(other)) await repoint(other, id);
+  },
+  remove: (id) => useSettings.getState().removeEndpoint(id),
+};
+
+/**
+ * Makes one endpoint of two that are the same. Both devices do this on their own when they first
+ * sync, so it goes the same way on each: the lower id stays, and remembers the other's, which
+ * chats still to come may be using.
+ */
+async function combine(own: Endpoint, theirs: Endpoint, key: string | null) {
+  const [stays, goes] = own.id < theirs.id ? [own, theirs] : [theirs, own];
+  const { subscriptionAccount, subscriptionAccounts, accountMode, activeAccountId, subscriptionPlan } = own;
+  const one: Endpoint = {
+    ...goes,
+    ...stays,
+    headers: stays.headers ?? goes.headers ?? {},
+    models: [...new Set([...stays.models, ...goes.models])],
+    efforts: { ...goes.efforts, ...stays.efforts },
+    contexts: { ...goes.contexts, ...stays.contexts },
+    budgets: { ...goes.budgets, ...stays.budgets },
+    modelOptions: { ...goes.modelOptions, ...stays.modelOptions },
+    mergedFrom: [...new Set([...(stays.mergedFrom ?? []), ...(goes.mergedFrom ?? []), goes.id])].sort(),
+    ...(subscriptionAccounts ? { subscriptionAccount, subscriptionAccounts, accountMode, activeAccountId, subscriptionPlan } : {}),
+  };
+  if (key) await apiKeys.set(stays.id, key);
+  if (stays.id !== own.id) {
+    for (const account of [undefined, ...(own.subscriptionAccounts ?? []).map((a) => a.id)]) {
+      const creds = await subscriptionAuth.get(own.id, account);
+      if (creds) await subscriptionAuth.set(stays.id, creds, account);
+    }
+  }
+  useSettings.getState().upsertEndpoint(one);
+  if (goes.id === own.id) await repoint(goes.id, stays.id);
+}
+
+/** Moves everything that uses one endpoint to another, and removes it. */
+async function repoint(from: string, to: string) {
+  const s = useSettings.getState();
+  const move = <T extends { endpointId: string } | null>(ref: T): T => (ref?.endpointId === from ? { ...ref, endpointId: to } : ref);
+  const efforts = Object.fromEntries(
+    Object.entries(s.efforts).map(([k, v]) => (k.startsWith(`${from}/`) ? [`${to}${k.slice(from.length)}`, v] : [k, v]))
+  );
+  useSettings.setState({
+    active: move(s.active),
+    titleModel: move(s.titleModel),
+    suggestionModel: move(s.suggestionModel),
+    memoryModel: move(s.memoryModel),
+    skillModel: move(s.skillModel),
+    efforts,
+  });
+  // The other device does the same to its copies, so these don't count as changes to sync.
+  quietly(() => {
+    const { conversations, setModel } = useChats.getState();
+    for (const c of Object.values(conversations)) if (c.endpointId === from) setModel(c.id, to, c.model);
+  });
+  if (endpointOf(from)) s.removeEndpoint(from);
+}
+
+let quiet = false;
+export const isQuiet = () => quiet;
+function quietly(fn: () => void) {
+  quiet = true;
+  try {
+    fn();
+  } finally {
+    quiet = false;
+  }
+}
+
+const bridges: Source = {
+  store: useBackends,
+  items: () => Object.fromEntries(useBackends.getState().remotes.map((b) => [b.id, b])),
+  secret: (id) => apiKeys.get(`bridge_${id}`),
+  read: async (id) => ({ backend: useBackends.getState().remotes.find((b) => b.id === id), token: await apiKeys.get(`bridge_${id}`) }),
+  write: async (id, { backend, token }: { backend: RemoteBackend; token: string | null }) => {
+    if (token) await apiKeys.set(`bridge_${id}`, token);
+    useBackends.getState().save(backend);
+  },
+  remove: (id) => useBackends.getState().remove(id),
+};
+
+/** API keys of web search services, which belong to no setting of their own. */
+const searchKeys: Source = {
+  items: () => ({}),
+  read: (id) => apiKeys.get(searchKeyId(id as SearchProvider)),
+  write: (id, key: string) => apiKeys.set(searchKeyId(id as SearchProvider), key),
+  remove: (id) => apiKeys.remove(searchKeyId(id as SearchProvider)),
+};
+export const searchKeyIds = Object.keys(SEARCH_PROVIDERS).filter((p) => SEARCH_PROVIDERS[p as SearchProvider].key !== 'none');
+
+// ---- Settings --------------------------------------------------------------------------------
+
+/** How chats and the agent work. How the app looks is each device's own. */
+const SETTINGS = [
+  'efforts', 'tools', 'disabledTools', 'maxSteps', 'goalMaxTurns', 'web', 'search', 'compression', 'customInstructions', 'memory',
+  'memoryAuto', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'skillModel',
+  'suggestionRefresh', 'followUp',
+] as const;
+type SettingKey = (typeof SETTINGS)[number];
+
+const isSetting = (id: string): id is SettingKey => (SETTINGS as readonly string[]).includes(id);
+const usual = () => useSettings.getInitialState();
+
+const settings: Source = {
+  store: useSettings,
+  // One still as it comes isn't an item, so a new device doesn't reset what was set up on another.
+  items: () => {
+    const now = useSettings.getState();
+    return Object.fromEntries(SETTINGS.filter((k) => !same(now[k], usual()[k])).map((k) => [k, now[k]]));
+  },
+  read: (id) => ({ value: useSettings.getState()[id as SettingKey] }),
+  write: (id, { value }: { value: unknown }) => {
+    if (isSetting(id)) useSettings.setState({ [id]: value });
+  },
+  remove: (id) => {
+    if (isSetting(id)) useSettings.setState({ [id]: usual()[id] });
+  },
+  merge: (here: { value: any }, there: { value: any }, newer) => {
+    const [top, under] = newer === 'here' ? [here.value, there.value] : [there.value, here.value];
+    // Effort levels are per model, so both devices' choices fit together.
+    const perModel = [top, under].every((v) => v && typeof v === 'object' && !Array.isArray(v)) && Object.keys({ ...top, ...under }).every((k) => k.includes('/'));
+    return { value: perModel ? { ...under, ...top } : top };
+  },
+};
+
+const memories: Source = {
+  store: useMemory,
+  items: () => Object.fromEntries(useMemory.getState().memories.map((m) => [m.id, m])),
+  held: (id) => {
+    const m = useMemory.getState().memories.find((x) => x.id === id);
+    return !!m?.projectId && !!projectHost(useProjects.getState().projects[m.projectId]);
+  },
+  changedAt: (id) => useMemory.getState().memories.find((m) => m.id === id)?.updatedAt,
+  read: (id) => useMemory.getState().memories.find((m) => m.id === id),
+  write: (id, memory: Memory) =>
+    useMemory.setState((s) => {
+      const others = s.memories.filter((m) => m.id !== id);
+      // The same fact noted on both devices is kept once, whichever came first.
+      const twin = others.find((m) => m.projectId === memory.projectId && normalize(m.text) === normalize(memory.text));
+      if (twin && twin.id < id) return s;
+      const kept = others.filter((m) => m !== twin);
+      return { memories: [...kept, memory].sort((a, b) => a.createdAt - b.createdAt) };
+    }),
+  remove: (id) => useMemory.setState((s) => ({ memories: s.memories.filter((m) => m.id !== id) })),
+};
+
+const skills: Source = {
+  store: useSkills,
+  items: () => useSkills.getState().skills,
+  changedAt: (name) => useSkills.getState().skills[name].updatedAt,
+  read: (name) => ({
+    skill: useSkills.getState().skills[name],
+    md: readSkillMd(name),
+    files: Object.fromEntries(listSkillFiles(name).map((f) => [f.path, base64EncodeBytes(skillFile(name, f.path).bytesSync())])),
+  }),
+  write: (name, { skill, md, files }: { skill: Skill; md: string; files: Record<string, string> }) => {
+    // Both are checked before anything is deleted: they come from outside.
+    const dir = skillDir(checkName(name));
+    const paths = Object.entries(files).map(([path, data]): [string, string] => [skillPath(path), data]);
+    if (dir.exists) dir.delete();
+    dir.create({ intermediates: true });
+    new File(dir, SKILL_FILE).writeSync(md);
+    for (const [path, data] of paths) {
+      const parent = path.split('/').slice(0, -1);
+      const folder = parent.length ? new Directory(dir, ...parent) : dir;
+      if (!folder.exists) folder.create({ intermediates: true });
+      skillFile(name, path).writeSync(data, { encoding: 'base64' });
+    }
+    useSkills.getState().put(skill);
+  },
+  remove: (name) => deleteSkill(name),
+};
+
+// ---- Plugins ---------------------------------------------------------------------------------
+
+/**
+ * "i:<plugin>" that it's added, "c:<provider>" one's own OAuth client, "t:<provider>" a pasted token,
+ * "m:<provider>" an MCP server that needs no account. The ones with an account are connected on
+ * each device.
+ */
+const tokenProviders = () =>
+  (Object.entries(usePlugins.getState().accounts) as [ProviderId, PluginAccount][]).filter(([p]) => PROVIDERS[p]?.auth.kind === 'token');
+const openServers = () =>
+  (Object.entries(usePlugins.getState().mcp) as [ProviderId, McpConnection][]).filter(([p]) => {
+    const auth = PROVIDERS[p]?.auth;
+    return auth?.kind === 'mcp' && auth.open;
+  });
+
+const plugins: Source = {
+  store: usePlugins,
+  items: () => {
+    const s = usePlugins.getState();
+    return Object.fromEntries([
+      ...Object.entries(s.installed).map(([k, v]) => [`i:${k}`, v]),
+      ...Object.entries(s.clients).map(([k, v]) => [`c:${k}`, v]),
+      ...tokenProviders().map(([k, v]) => [`t:${k}`, v]),
+      ...openServers().map(([k, v]) => [`m:${k}`, v]),
+    ]);
+  },
+  changedAt: (id) => (id.startsWith('i:') ? usePlugins.getState().installed[id.slice(2) as keyof ReturnType<typeof usePlugins.getState>['installed']]?.installedAt : undefined),
+  secret: async (id) => (id.startsWith('t:') ? (await subscriptionAuth.get(pluginSlot(id.slice(2) as ProviderId)))?.accessToken : undefined),
+  read: async (id) => {
+    const name = id.slice(2);
+    const s = usePlugins.getState();
+    if (id.startsWith('i:')) return s.installed[name as keyof typeof s.installed];
+    const provider = name as ProviderId;
+    if (id.startsWith('c:')) return s.clients[provider];
+    if (id.startsWith('t:')) return { account: s.accounts[provider], creds: await subscriptionAuth.get(pluginSlot(provider)) };
+    return { mcp: s.mcp[provider], account: s.accounts[provider] };
+  },
+  write: async (id, value: any) => {
+    const s = usePlugins.getState();
+    const name = id.slice(2);
+    const provider = name as ProviderId;
+    if (id.startsWith('i:')) usePlugins.setState({ installed: { ...s.installed, [name]: value as InstalledPlugin } });
+    else if (id.startsWith('c:')) s.setClient(provider, value as PluginClient);
+    else if (id.startsWith('t:')) {
+      const { account, creds } = value as { account: PluginAccount; creds: SubscriptionCredentials | null };
+      if (creds) await subscriptionAuth.set(pluginSlot(provider), creds);
+      s.setAccount(provider, account);
+    } else {
+      s.setMcp(provider, (value as { mcp: McpConnection }).mcp);
+      s.setAccount(provider, (value as { account?: PluginAccount }).account ?? null);
+    }
+  },
+  remove: async (id) => {
+    const s = usePlugins.getState();
+    const provider = id.slice(2) as ProviderId;
+    if (id.startsWith('i:')) s.uninstall([id.slice(2) as Parameters<typeof s.uninstall>[0][number]]);
+    else if (id.startsWith('c:')) s.setClient(provider, null);
+    else {
+      if (id.startsWith('t:')) await subscriptionAuth.remove(pluginSlot(provider));
+      else s.setMcp(provider, null);
+      s.setAccount(provider, null);
+    }
+  },
+};
+
+// ----------------------------------------------------------------------------------------------
+
+/** In the order they're put in place: what others refer to comes first. */
+export const SOURCES: Record<string, Source> = {
+  e: endpoints,
+  b: bridges,
+  k: searchKeys,
+  s: settings,
+  l: plugins,
+  y: skills,
+  p: projects,
+  m: memories,
+  c: chats,
+};
+
+export const kindOf = (key: string) => key.slice(0, key.indexOf(':'));
+export const idOf = (key: string) => key.slice(key.indexOf(':') + 1);
+export const sourceOf = (key: string): Source | undefined => SOURCES[kindOf(key)];
+
+/** Keys in the order their kinds are put in place. */
+export const inOrder = (keys: string[]) => {
+  const order = Object.keys(SOURCES);
+  return [...keys].sort((a, b) => order.indexOf(kindOf(a)) - order.indexOf(kindOf(b)));
+};
+
+export const fingerprint = (secret: string | null | undefined) => (secret ? sha256Hex(secret).slice(0, 16) : '');

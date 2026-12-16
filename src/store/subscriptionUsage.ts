@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import { isSubscriptionType, type Endpoint, type SubscriptionAccount } from '@/lib/providers/types';
 import { jsonFileStorage } from '@/lib/storage';
 import {
@@ -154,3 +155,5 @@ export const useSubscriptionUsage = create<SubscriptionUsageState>()(
     }
   )
 );
+
+mirror('subscription-usage', useSubscriptionUsage, { async: ['refresh', 'refreshAccount'] });

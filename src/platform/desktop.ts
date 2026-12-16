@@ -20,6 +20,8 @@ export type DesktopConfig = {
   /** "preview" for the side-by-side test build. */
   variant?: string;
   name?: string;
+  /** Set on a page of the web version: the desktop app's own page does the work (see ./link). */
+  client?: true;
 };
 
 declare global {
@@ -46,18 +48,104 @@ function fromQuery(): DesktopConfig | undefined {
   }
 }
 
+const WEB_KEY = 'clanker-web';
+const CONNECT_HINT = 'Open Clanker on this computer, then use Settings \u2192 Desktop \u2192 Open web version, or \u201cOpen in browser\u201d on its tray icon.';
+
+/**
+ * Covers the page with a message, for when there is no app to show: before anything renders, or
+ * with the desktop app gone. Null takes it away. Plain DOM, as it has to work without the app.
+ */
+export function cover(title: string | null, detail = '') {
+  const id = 'clanker-cover';
+  document.getElementById(id)?.remove();
+  if (title === null) return;
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const box = document.createElement('div');
+  box.id = id;
+  box.setAttribute('role', 'alert');
+  box.style.cssText =
+    'position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;' +
+    `gap:8px;padding:24px;text-align:center;font:15px/1.5 system-ui,sans-serif;background:${dark ? '#1b1b1a' : '#fbfaf8'};color:${dark ? '#ecebe8' : '#1f1e1c'}`;
+  const heading = document.createElement('div');
+  heading.style.cssText = 'font-size:18px;font-weight:600';
+  heading.textContent = title;
+  const text = document.createElement('div');
+  text.style.cssText = 'max-width:420px;opacity:.75';
+  text.textContent = detail;
+  box.append(heading, text);
+  document.body.append(box);
+}
+
+let halted: Error | null = null;
+
+/**
+ * Shows why the app can't start, tries again on its own with `retry`, and ends the script there.
+ * Modules that load after that fail the same way, so the first reason is the one that stays.
+ */
+export function halt(title: string, detail: string, retry = false): never {
+  if (halted) throw halted;
+  halted = new Error(`${title}: ${detail}`);
+  cover(title, detail);
+  if (retry) setTimeout(() => location.reload(), 2500);
+  throw halted;
+}
+
+/**
+ * The web version (desktop/host/src/web.rs): the app in a browser on the same computer. It's let in
+ * by a link with a one-time code after `#`, and trades that for a key it keeps, which gets it the
+ * host's token at each load. The page says where the host is; the dev server's can't, so there the
+ * port from the link is kept as well.
+ */
+function fromWeb(): DesktopConfig | undefined {
+  if (typeof window === 'undefined' || typeof location === 'undefined' || typeof document === 'undefined') return undefined;
+  const meta = document.querySelector('meta[name="clanker-host"]')?.getAttribute('content');
+  const [, linkPort, code] = /^#clanker-web=(\d+)\.([0-9a-f]+)$/.exec(location.hash) ?? [];
+  let saved: { port?: string; key?: string } = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(WEB_KEY) ?? '{}');
+  } catch {}
+  const port = meta ?? linkPort ?? saved.port;
+  if (!port || (!meta && !code && !saved.key)) return undefined;
+  // Out of the address bar and the history: it's used up now.
+  if (code) history.replaceState(null, '', location.pathname + location.search);
+  if (!code && !saved.key) halt('This browser isn\u2019t connected to Clanker', CONNECT_HINT);
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `http://127.0.0.1:${port}/local/web/session`, false);
+  if (saved.key) xhr.setRequestHeader('X-Clanker-Web-Key', saved.key);
+  if (code) xhr.setRequestHeader('X-Clanker-Web-Code', code);
+  try {
+    xhr.send();
+  } catch {
+    // On the dev server, the port is of a run that's over; without it the page is a plain one again.
+    if (!meta) localStorage.removeItem(WEB_KEY);
+    halt('Clanker isn\u2019t running', CONNECT_HINT, !!meta);
+  }
+  if (xhr.status !== 200) {
+    localStorage.removeItem(WEB_KEY);
+    halt('This browser isn\u2019t connected to Clanker', code ? `That link was used already or ran out. ${CONNECT_HINT}` : CONNECT_HINT);
+  }
+  const { webKey, ...info } = JSON.parse(xhr.responseText);
+  localStorage.setItem(WEB_KEY, JSON.stringify({ port, key: webKey }));
+  return { ...info, port: Number(port), client: true };
+}
+
 let config: DesktopConfig | null | undefined;
 
 /** The desktop host's details, or null when this isn't the desktop app. */
 export function desktopConfig(): DesktopConfig | null {
+  if (halted) throw halted;
   if (config === undefined) {
-    config = Platform.OS === 'web' ? (globalThis.__CLANKER_DESKTOP__ ?? fromQuery() ?? null) : null;
+    config = Platform.OS === 'web' ? (globalThis.__CLANKER_DESKTOP__ ?? fromQuery() ?? fromWeb() ?? null) : null;
   }
   return config;
 }
 
-/** Whether this is the desktop app. */
+/** Whether this is the desktop app, its web version included. */
 export const isDesktop = () => !!desktopConfig();
+
+/** Whether this is the web version: a view of the desktop app's page, which does the work (see ./link). */
+export const isWebClient = () => !!desktopConfig()?.client;
 
 function need(): DesktopConfig {
   const c = desktopConfig();

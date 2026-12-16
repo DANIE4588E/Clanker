@@ -126,6 +126,7 @@ struct Output {
 
 pub struct Terminal {
     pub id: String,
+    pub owner: String,
     pub shell: String,
     pub cwd: PathBuf,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -198,6 +199,8 @@ impl Terminal {
 
 #[derive(Deserialize)]
 pub struct OpenRequest {
+    #[serde(default)]
+    pub owner: String,
     pub shell: String,
     #[serde(default)]
     pub cols: Option<u16>,
@@ -208,6 +211,8 @@ pub struct OpenRequest {
 #[derive(Serialize)]
 pub struct TerminalInfo {
     pub id: String,
+    /// The window it belongs to: empty for the desktop app's, or what a web version's browser calls itself.
+    pub owner: String,
     pub shell: String,
     pub cwd: String,
     pub exited: bool,
@@ -228,7 +233,7 @@ impl Terminals {
             .lock()
             .unwrap()
             .values()
-            .map(|t| TerminalInfo { id: t.id.clone(), shell: t.shell.clone(), cwd: crate::paths::display(&t.cwd), exited: t.exited() })
+            .map(|t| TerminalInfo { id: t.id.clone(), owner: t.owner.clone(), shell: t.shell.clone(), cwd: crate::paths::display(&t.cwd), exited: t.exited() })
             .collect()
     }
 
@@ -260,6 +265,7 @@ impl Terminals {
         let (tx, _) = broadcast::channel(1024);
         let term = Arc::new(Terminal {
             id: crate::auth::random_hex(12),
+            owner: req.owner.clone(),
             shell: req.shell.clone(),
             cwd: cwd.to_path_buf(),
             master: Mutex::new(Some(pair.master)),
@@ -361,7 +367,7 @@ mod tests {
     async fn runs_a_shell_and_replays_its_output() {
         let terms = Terminals::default();
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
-        let t = terms.open(&OpenRequest { shell: shell.into(), cols: Some(80), rows: Some(24) }, &std::env::temp_dir()).unwrap();
+        let t = terms.open(&OpenRequest { owner: String::new(), shell: shell.into(), cols: Some(80), rows: Some(24) }, &std::env::temp_dir()).unwrap();
         let mut all = Vec::new();
         let mut s = Box::pin(stream(&t).1);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);

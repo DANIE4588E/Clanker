@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
+import { onePage } from './one-page.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(path.join(root, 'package.json'));
@@ -23,6 +24,7 @@ function app({ snapshot } = {}) {
   const projects = {};
   const sessions = [];
   const mocks = {
+    ...onePage,
     'react-native': { AppState: { currentState: 'active' } },
     '@/lib/storage': storage,
     '@/lib/attachments': { deleteAttachment() {} },
@@ -57,7 +59,7 @@ function app({ snapshot } = {}) {
       if (!specifier.startsWith('.') && !specifier.startsWith('@/')) return require(specifier);
       const resolved = specifier.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(normalized), specifier)).replace(/^src\//, '@/') : specifier;
       if (mocks[resolved]) return mocks[resolved];
-      if (['@/store/chats', '@/lib/chatIndex', '@/lib/quotes', '@/store/backends', '@/lib/remote/chat', '@/lib/remote/effort', '@/lib/remote/types'].includes(resolved)) return load(resolved);
+      if (['@/store/chats', '@/lib/chatIndex', '@/lib/quotes', '@/store/backends', '@/lib/remote/chat', '@/lib/remote/effort', '@/lib/remote/types', '@/lib/presence', '@/lib/view'].includes(resolved)) return load(resolved);
       // Built-in agent dependencies are intentionally unavailable: remote routing
       // must return before any of their tools, models or helper requests are used.
       return new Proxy({}, { get: (_target, key) => key === '__esModule' ? false : () => { throw new Error(`Unexpected local agent call: ${resolved}.${String(key)}`); } });

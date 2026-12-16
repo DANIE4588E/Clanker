@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
+import { onePage } from './one-page.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const nodeRequire = createRequire(path.join(root, 'package.json'));
@@ -86,6 +87,7 @@ function load() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const stubs = {
+    ...onePage,
     'expo-file-system': files.module,
     'expo-secure-store': {},
     'react-native': { AppState: { addEventListener: () => {} } },
@@ -248,6 +250,7 @@ function launch(base) {
   const { File } = files.module;
   const appState = { currentState: 'active', addEventListener: () => {} };
   const stubs = {
+    ...onePage,
     'expo-file-system': files.module,
     'expo-secure-store': {},
     'expo-sharing': {},
@@ -271,7 +274,7 @@ function launch(base) {
     '@/store/backends': {},
     '@/store/settings': {},
   };
-  const real = ['@/lib/storage', '@/lib/chatIndex', '@/store/chats', '@/store/ui', '@/lib/library', '@/lib/activity'];
+  const real = ['@/lib/storage', '@/lib/chatIndex', '@/store/chats', '@/store/ui', '@/lib/presence', '@/lib/library', '@/lib/activity'];
   const load = (spec) => {
     if (cache.has(spec)) return cache.get(spec);
     const file = path.join(root, spec.replace(/^@\//, 'src/') + '.ts');

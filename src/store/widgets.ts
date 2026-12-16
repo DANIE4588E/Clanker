@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import { jsonFileStorage } from '@/lib/storage';
 
 /** What one widget saved: its JSON and when, so the oldest go first past the limit. */
@@ -37,3 +38,5 @@ export const useWidgetState = create<WidgetState>()(
     { name: 'widgets', storage: jsonFileStorage, partialize: (s) => ({ saved: s.saved }) }
   )
 );
+
+mirror('widgets', useWidgetState);

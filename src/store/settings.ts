@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { defaultEffort, isSubscriptionType, type Endpoint } from '@/lib/providers';
 import { isDesktop } from '@/platform/desktop';
+import { mirror } from '@/lib/mirror';
 import { endpointHeaderSecrets, persistedEndpoint } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
 import { subscriptionAuth } from '@/lib/subscriptions/credentials';
@@ -292,6 +293,22 @@ export const useSettings = create<SettingsState>()(
 );
 
 endpointHeaderSecrets.attach(useSettings);
+
+/** The first model there is, for when the one picked is gone. */
+function firstModel(endpoints: Endpoint[]): ModelRef | null {
+  const e = endpoints.find((e) => e.models.length);
+  return e ? { endpointId: e.id, model: e.models[0] } : null;
+}
+
+// The model picked is each page's own, so picking one in a browser doesn't change the window's.
+mirror('settings', useSettings, {
+  own: ['active'],
+  ownActions: ['setActive'],
+  settle: ({ active, endpoints }: SettingsState) => {
+    const valid = active && endpoints.some((e) => e.id === active.endpointId && e.models.includes(active.model));
+    return valid ? null : { active: firstModel(endpoints) };
+  },
+});
 
 /** The model's effort levels and the one to use, or null when it has no effort control. */
 export function resolveEffort(state: Pick<SettingsState, 'endpoints' | 'efforts'>, ref: ModelRef | null) {

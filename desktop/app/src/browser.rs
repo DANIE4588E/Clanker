@@ -96,6 +96,7 @@ pub async fn browser_open<R: Runtime>(
     let on_popup = app.clone();
     let popup_label = label.clone();
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(start))
+        .additional_browser_args(crate::BROWSER_ARGS)
         .on_page_load(move |w, payload| {
             let url = payload.url().to_string();
             let loading = matches!(payload.event(), PageLoadEvent::Started);

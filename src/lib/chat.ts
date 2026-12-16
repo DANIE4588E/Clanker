@@ -1,13 +1,15 @@
-import { interruptContent, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage } from '@/store/chats';
+import { interruptContent, isWorking, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage } from '@/store/chats';
 import { resolveBudget, resolveEffort, resolveTaskModel, useSettings } from '@/store/settings';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
 import { localToolsOn } from '@/store/localModels';
 import { useUI } from '@/store/ui';
-import { notify } from '@/components/Dialogs';
-import { followingTurn, handoffTarget, sendOnDevice, stopOnDevice } from './devices/handoff';
+import { isWebClient } from '@/platform/desktop';
+import { engineAsync, engineSync } from '@/platform/link';
+import { needReachable, sendThere } from './devices/hosted';
+import { chatActions, newChatModel, newChatRun, runOf, setRunsHere, whereItRuns, type Run } from './devices/runs';
 import { deleteAttachment, duplicateAttachment, readAttachmentBase64, saveToWorkspace } from './attachments';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, unitsOf } from './context';
-import { compactRequest, dismissCompactionError, setCompaction } from './compact';
+import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
 import { compactCommand, goalCommand, goalControl, planCommand, planControl, studyCommand, studyControl, type GoalCommand } from './commands';
 import { resolveMentions } from './mentions';
@@ -41,18 +43,24 @@ import { endPhoneRun, onPhoneStop } from './tools/phone';
 import { markObserved } from './tools/observe';
 import { isRemoteChat, remoteEffortForChat, sendRemoteMessage, sendRemoteQueue, stopRemoteChat } from './remote/chat';
 import { systemPrompt, writeContextNote } from './tools/prompt';
+import { currentView, underView } from './view';
 import { chatWorkspace } from './workspace';
 
+// What's below runs in one place: the functions the interface calls are passed to engineSync or
+// engineAsync, so that in the web version the desktop app's page runs them (platform/link).
+
 const controllers = new Map<string, AbortController>();
+// A reply under way here stays here, also when the chat is set to run on another device meanwhile.
+setRunsHere((id) => controllers.has(id));
 /** Running replies' "answer now" hooks, by chat (see answerNow). */
 const wrapUps = new Map<string, () => void>();
 
-const ANSWER_NOW =
+export const ANSWER_NOW =
   '[The user pressed "Answer now". Stop working: make no more tool calls, and answer the user directly from what you have ' +
   'found and done so far. Where something is still unchecked or unfinished, say so briefly.]';
 
 /** The history with `request` from the app at its end, on the newest turn rather than a turn of its own. */
-function withRequest(messages: WireMessage[], request: string): WireMessage[] {
+export function withRequest(messages: WireMessage[], request: string): WireMessage[] {
   const last = messages[messages.length - 1];
   const rest = messages.slice(0, -1);
   if (last?.role === 'tool' && last.results?.length) {
@@ -83,7 +91,7 @@ function isOverflow(e: unknown) {
 }
 
 /** The arguments of a tool call the model is still writing, as far as they parse. */
-function draftInput(args: string): Record<string, unknown> {
+export function draftInput(args: string): Record<string, unknown> {
   const value = parsePartialJson(args);
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
@@ -191,28 +199,28 @@ function applyGoalCommand(id: string, command: GoalCommand) {
 }
 
 /** Puts the chat in plan mode: replies research and propose a plan, and nothing changes until it is approved. */
-export function enterPlanMode(id: string) {
+export const enterPlanMode = engineSync('enterPlanMode', (id: string) => {
   if (!useChats.getState().conversations[id]?.plan) useChats.getState().setPlan(id, { startedAt: Date.now() });
-}
+});
 
 /** Takes the chat out of plan mode; a plan waiting for approval goes unanswered. */
-export function leavePlanMode(id: string) {
+export const leavePlanMode = engineSync('leavePlanMode', (id: string) => {
   if (useChats.getState().conversations[id]?.plan) useChats.getState().setPlan(id, undefined);
   cancelWaitingPlan(id);
-}
+});
 
 /** Starts a new conversation (when `conversationId` is null) or continues one, and streams the reply. */
-export function sendMessage(conversationId: string | null, text: string, attachments: AttachmentPart[], auto?: 'goal') {
+export const sendMessage = engineSync('sendMessage', (conversationId: string | null, text: string, attachments: AttachmentPart[], auto?: 'goal'): string => {
   if (isRemoteChat(conversationId)) return sendRemoteMessage(conversationId, text, attachments);
-  const { active } = useSettings.getState();
+  const { active } = currentView();
   if (!active) throw new Error('Add an endpoint in Settings to start chatting.');
   const chats = useChats.getState();
-  const ui = useUI.getState();
+  const view = currentView();
   const id =
     conversationId ??
     chats.create(active.endpointId, active.model, {
-      ...(ui.newChatMemoryOff ? { memory: false as const } : {}),
-      ...(ui.newChatProjectId ? { projectId: ui.newChatProjectId } : {}),
+      ...(view.memoryOff ? { memory: false as const } : {}),
+      ...(view.projectId ? { projectId: view.projectId } : {}),
     });
 
   chats.setModel(id, active.endpointId, active.model);
@@ -222,30 +230,30 @@ export function sendMessage(conversationId: string | null, text: string, attachm
 
   void runCompletion(id);
   return id;
-}
+});
 
 /**
  * Asks the model again for the reply `messageId`, as a new version of the chat from there on; the
  * reply and what followed it stay behind as the version before. A failed reply is replaced instead.
  */
-export function regenerate(conversationId: string, messageId: string) {
+export const regenerate = engineSync('regenerate', whereItRuns('regenerate', (conversationId: string, messageId: string) => {
   if (isRemoteChat(conversationId) || controllers.has(conversationId)) return;
-  const { active } = useSettings.getState();
+  const { active } = currentView();
   const chats = useChats.getState();
   const message = chats.conversations[conversationId]?.messages.find((m) => m.id === messageId);
   if (!message || message.role !== 'assistant') return;
   if (active) chats.setModel(conversationId, active.endpointId, active.model);
   void runCompletion(conversationId, { branchFrom: { messageId, replace: message.status === 'error' } });
-}
+}, 'tell'));
 
 /**
  * Sends an edited version of the user's message `messageId` and gets a new reply to it. The
  * message as it was and everything after it stay behind as the version before.
  */
-export function editMessage(conversationId: string, messageId: string, text: string, attachments: AttachmentPart[]) {
+export const editMessage = engineSync('editMessage', whereItRuns('editMessage', (conversationId: string, messageId: string, text: string, attachments: AttachmentPart[]) => {
   if (isRemoteChat(conversationId)) throw new Error('Messages in remote chats can\u2019t be edited.');
   if (controllers.has(conversationId)) throw new Error('Wait for the reply to finish first.');
-  const { active } = useSettings.getState();
+  const { active } = currentView();
   if (!active) throw new Error('Add an endpoint in Settings to start chatting.');
   const chats = useChats.getState();
   const message = chats.conversations[conversationId]?.messages.find((m) => m.id === messageId);
@@ -253,7 +261,7 @@ export function editMessage(conversationId: string, messageId: string, text: str
   chats.setModel(conversationId, active.endpointId, active.model);
   postUserMessage(conversationId, text, attachments, messageId);
   void runCompletion(conversationId);
-}
+}));
 
 /**
  * The attachments of the user's message `messageId`, as copies for an edit of it: removing one
@@ -291,7 +299,7 @@ function copyContent(content: ContentPart[]): ContentPart[] {
  * keeps the model, project, memory and compressed context, and takes a copy of the chat's own
  * workspace. Returns the new chat's id.
  */
-export function branchToNewChat(conversationId: string, messageId: string) {
+export const branchToNewChat = engineSync('branchToNewChat', (conversationId: string, messageId: string) => {
   const chats = useChats.getState();
   const c = chats.conversations[conversationId];
   if (!c || isRemoteChat(conversationId)) throw new Error('Remote chats can\u2019t be branched.');
@@ -345,23 +353,24 @@ export function branchToNewChat(conversationId: string, messageId: string) {
     ...(c.skillBase ? { skillBase: c.skillBase } : {}),
     ...(c.projectId ? { projectId: c.projectId } : {}),
     ...(c.workspace ? { workspace: c.workspace } : {}),
+    ...(c.runsOn ? { runsOn: c.runsOn } : {}),
   };
   chats.insert(branch);
   return id;
-}
+});
 
 /** Resumes an interrupted or failed assistant reply in place without adding a user message. */
-export function continueReply(conversationId: string) {
+export const continueReply = engineSync('continueReply', whereItRuns('continueReply', (conversationId: string) => {
   if (isRemoteChat(conversationId) || controllers.has(conversationId)) return;
   const chats = useChats.getState();
   const conversation = chats.conversations[conversationId];
   const last = conversation?.messages[conversation.messages.length - 1];
   if (!last || last.role !== 'assistant') return;
   if (last.status !== 'error' && !last.interrupted) return;
-  const { active } = useSettings.getState();
+  const { active } = currentView();
   if (active) chats.setModel(conversationId, active.endpointId, active.model);
   void runCompletion(conversationId, { resumeMessageId: last.id });
-}
+}));
 
 /**
  * Picks up, in place and with each chat's own model, the replies the app was closed in the middle
@@ -371,8 +380,8 @@ export function continueReply(conversationId: string) {
  */
 export function resumeInterruptedReplies() {
   for (const id of takeCutOffReplies()) {
-    // Its reply was being written on another computer, which picks it up there (see devices/handoff).
-    if (controllers.has(id) || handoffTarget(id)) continue;
+    // One being written on another device is picked up there (see devices/hosted).
+    if (controllers.has(id) || runOf(useChats.getState().conversations[id])) continue;
     const messages = useChats.getState().conversations[id]?.messages;
     const last = messages?.[messages.length - 1];
     if (last?.role !== 'assistant' || last.status !== 'done' || !last.interrupted) continue;
@@ -384,15 +393,18 @@ export function resumeInterruptedReplies() {
  * Has the running reply stop what it's doing (the response it's writing, the tool call it's
  * running) and answer right away from what it has found so far, with no more tool calls.
  */
-export function answerNow(conversationId: string) {
+export const answerNow = engineSync('answerNow', whereItRuns('answerNow', (conversationId: string) => {
   wrapUps.get(conversationId)?.();
-}
+}, 'ignore'));
 
-export function stopStreaming(conversationId: string) {
-  if (isRemoteChat(conversationId)) return stopRemoteChat(conversationId);
-  if (followingTurn(conversationId)) return void stopOnDevice(conversationId);
+export const stopStreaming = engineSync('stopStreaming', whereItRuns('stopStreaming', (conversationId: string) => {
+  if (isRemoteChat(conversationId)) return void stopRemoteChat(conversationId);
   controllers.get(conversationId)?.abort();
-}
+}, 'ignore', (conversationId) => {
+  // Asked of every chat that's deleted; only one with a reply going has something to stop.
+  const c = useChats.getState().conversations[conversationId];
+  return c && isWorking(c) ? { result: undefined } : false;
+}));
 
 // The Stop button on the phone-control overlay stops the replies operating the phone.
 onPhoneStop(stopStreaming);
@@ -403,19 +415,38 @@ const queueOf = (conversationId: string) => useChats.getState().conversations[co
  * Sends a message, or while a reply is running, queues it to go out once the reply is done or, as
  * Settings choose, to steer the reply at its next step.
  */
-export function submitMessage(conversationId: string | null, text: string, attachments: AttachmentPart[]) {
+export const submitMessage = engineSync('submitMessage', (conversationId: string | null, text: string, attachments: AttachmentPart[]): string => {
+  const { projectId, device } = currentView();
+  const run = conversationId ? runOf(useChats.getState().conversations[conversationId]) : newChatRun(projectId, device);
+  // A chat that runs on another device: Clanker there takes the message, commands included.
+  if (run && !(conversationId && controllers.has(conversationId))) {
+    const id = conversationId ?? startThere(run, text);
+    sendThere(id, run, text, attachments);
+    return id;
+  }
+  return submitHere(conversationId, text, attachments);
+});
+chatActions.set('submitMessage', submitHere);
+
+/** A new chat to run on another device, with the model picked for chats there. */
+function startThere(run: Run, text: string): string {
+  needReachable(run);
+  const { projectId, memoryOff } = currentView();
+  const model = newChatModel(run.id);
+  if (!model) throw new Error(`${run.name} has no models to chat with yet. Add an endpoint there first.`);
+  const chats = useChats.getState();
+  const id = chats.create(model.endpointId, model.model, { ...(memoryOff ? { memory: false as const } : {}), ...(projectId ? { projectId } : {}) });
+  // A chat in that computer's folder project runs there anyway.
+  if (!runOf(useChats.getState().conversations[id])) chats.setRunsOn(id, run.id);
+  chats.rename(id, fallbackTitle(text), false);
+  return id;
+}
+
+function submitHere(conversationId: string | null, text: string, attachments: AttachmentPart[]): string {
   if (conversationId && isRemoteChat(conversationId)) {
     const chat = useChats.getState().conversations[conversationId];
     if (!chat?.remote?.submissionId) return sendRemoteMessage(conversationId, text, attachments);
     useChats.getState().setQueue(conversationId, [...(chat.queue ?? []), { id: uid(), text, attachments, remoteEffort: remoteEffortForChat(conversationId) }]);
-    return conversationId;
-  }
-  // A chat that runs on another computer: Clanker there takes the message, commands included.
-  const runsOn = handoffTarget(conversationId);
-  if (conversationId && runsOn) {
-    sendOnDevice(conversationId, runsOn, text, attachments).catch((e) =>
-      notify(`Couldn't send to ${runsOn.name}`, e instanceof Error ? e.message : String(e))
-    );
     return conversationId;
   }
   // "/goal clear", "/goal pause" and the like, and "/plan" on its own or "/plan exit", act at once,
@@ -428,7 +459,7 @@ export function submitMessage(conversationId: string | null, text: string, attac
     }
     const planCmd = planCommand(text);
     if (planCmd && planControl(text)) {
-      const { active } = useSettings.getState();
+      const { active } = currentView();
       // Plan mode on a chat yet to start needs the chat, so an empty one is made for it.
       const id = conversationId ?? (active && 'start' in planCmd ? useChats.getState().create(active.endpointId, active.model) : null);
       if (id) {
@@ -440,7 +471,7 @@ export function submitMessage(conversationId: string | null, text: string, attac
     // "/study" on its own turns study mode on, and "/study off" ends it, without sending anything.
     const studyCmd = studyCommand(text);
     if (studyCmd && studyControl(text)) {
-      const { active } = useSettings.getState();
+      const { active } = currentView();
       const id = conversationId ?? (active && 'start' in studyCmd ? useChats.getState().create(active.endpointId, active.model) : null);
       if (id) {
         if ('start' in studyCmd) enterStudyMode(id);
@@ -498,7 +529,15 @@ function sendFromQueue(conversationId: string, queuedId?: string) {
 }
 
 /** Steers the running reply with a queued message, or sends it right away when nothing is running. */
-export function sendQueuedNow(conversationId: string, queuedId: string) {
+export const sendQueuedNow = engineSync('sendQueuedNow', (conversationId: string, queuedId: string) => {
+  const queued = queueOf(conversationId).find((m) => m.id === queuedId);
+  const run = queued?.unsent && runOf(useChats.getState().conversations[conversationId]);
+  // One that didn't get to the other device before: it's only here.
+  if (run) return sendThere(conversationId, run, queued.text, queued.attachments, queued.id);
+  return sendQueued(conversationId, queuedId);
+});
+
+const sendQueued = whereItRuns('sendQueuedNow', (conversationId: string, queuedId: string) => {
   if (isRemoteChat(conversationId)) return sendRemoteQueue(conversationId, queuedId);
   if (!controllers.has(conversationId)) return sendFromQueue(conversationId, queuedId);
   // A queued /compact can't join a reply; it goes once the reply is done.
@@ -508,19 +547,34 @@ export function sendQueuedNow(conversationId: string, queuedId: string) {
       conversationId,
       queueOf(conversationId).map((m) => (m.id === queuedId && !compactCommand(m.text) ? { ...m, steer: true } : m))
     );
-}
+});
 
 /** Takes a message out of the queue to be edited, its attachments kept. */
-export function takeQueued(conversationId: string, queuedId: string) {
+export const takeQueued = engineSync('takeQueued', whereItRuns('takeQueued', unqueue, 'ignore', unqueueShown));
+
+function unqueue(conversationId: string, queuedId: string) {
   const queue = queueOf(conversationId);
   const message = queue.find((m) => m.id === queuedId);
   if (message) useChats.getState().setQueue(conversationId, queue.filter((m) => m !== message));
   return message;
 }
 
-export function deleteQueued(conversationId: string, queuedId: string) {
-  const message = takeQueued(conversationId, queuedId);
+/** Out of the queue as it shows here, for a chat whose queue is on another device; false for a message that's only here. */
+function unqueueShown(conversationId: string, queuedId: string) {
+  if (queueOf(conversationId).find((m) => m.id === queuedId)?.unsent) return false as const;
+  return { result: unqueue(conversationId, queuedId) };
+}
+
+export const deleteQueued = engineSync('deleteQueued', whereItRuns('deleteQueued', (conversationId: string, queuedId: string) => {
+  const message = unqueue(conversationId, queuedId);
   for (const a of message?.attachments ?? []) if (a.file) deleteAttachment(a.file);
+}, 'ignore', (conversationId, queuedId) => unqueueShown(conversationId, queuedId) && { result: undefined }));
+
+/** Whether a reply or a /compact is running in the chat. The web version goes by what it can see of it. */
+function isBusy(conversationId: string) {
+  if (!isWebClient()) return controllers.has(conversationId);
+  const c = useChats.getState().conversations[conversationId];
+  return (!!c && isWorking(c)) || useCompaction.getState()[conversationId]?.status === 'running';
 }
 
 /**
@@ -529,7 +583,7 @@ export function deleteQueued(conversationId: string, queuedId: string) {
  */
 export function canCompact(conversationId: string | null) {
   if (!conversationId || isRemoteChat(conversationId)) return false;
-  return controllers.has(conversationId) || !!compactEnd(conversationId);
+  return isBusy(conversationId) || !!compactEnd(conversationId);
 }
 
 /**
@@ -538,11 +592,11 @@ export function canCompact(conversationId: string | null) {
  * changes. It holds the chat like a reply does: messages sent meanwhile queue up behind it, and
  * stopStreaming cancels it. How it is going shows through useCompaction (see lib/compact).
  */
-export async function compactChat(id: string, focus = '') {
+export const compactChat = engineAsync('compactChat', whereItRuns('compactChat', async (id: string, focus: string = '') => {
   if (isRemoteChat(id) || controllers.has(id)) return;
   const chats = useChats.getState();
   if (!chats.conversations[id]) return;
-  const { active } = useSettings.getState();
+  const { active } = currentView();
   if (active) chats.setModel(id, active.endpointId, active.model);
   const conversation = useChats.getState().conversations[id]!;
   const settings = useSettings.getState();
@@ -641,12 +695,12 @@ export async function compactChat(id: string, focus = '') {
   // Messages sent while it ran go out now; after a failure or a cancel they wait for the user.
   if (!failed && !controller.signal.aborted) {
     try {
-      sendFromQueue(id);
+      carryOn(id, () => sendFromQueue(id));
     } catch {
       // No model to send with; the message stays queued.
     }
   }
-}
+}, 'tell'));
 
 async function runCompletion(
   id: string,
@@ -1042,7 +1096,7 @@ async function runCompletion(
   // the user sends from it.
   if (!stopped) {
     try {
-      sendFromQueue(id);
+      carryOn(id, () => sendFromQueue(id));
     } catch {
       // No model to send with; the message stays queued.
     }
@@ -1055,6 +1109,17 @@ async function runCompletion(
   if (!stopped && !wrapUp && !controllers.has(id) && toolsOn && toolOn('goal_done', id)) keepGoalGoing(id, calls.length > 0);
   // Unless a queued message went out as the next turn (or the user stopped it manually), notify.
   if (!controller.signal.aborted && !controllers.has(id)) void notifyReplyFinished(id, replyId);
+}
+
+/**
+ * Sends the turn that follows a reply on its own. The chat may not be the one on screen by then, or
+ * be open in the web version: it goes on with its own model, not the one picked for another chat.
+ */
+function carryOn(id: string, send: () => void) {
+  const c = useChats.getState().conversations[id];
+  const own = c && useSettings.getState().endpoints.some((e) => e.id === c.endpointId && e.models.includes(c.model));
+  if (!own || useUI.getState().currentId === id) return send();
+  underView({ ...currentView(), active: { endpointId: c.endpointId, model: c.model } }, send);
 }
 
 /**
@@ -1079,7 +1144,7 @@ function keepGoalGoing(id: string, worked: boolean) {
   }
   chats.setGoal(id, { ...goal, turns: goal.turns + 1, idle });
   try {
-    sendMessage(id, GOAL_NUDGE, [], 'goal');
+    carryOn(id, () => sendMessage(id, GOAL_NUDGE, [], 'goal'));
   } catch {
     // No model to send with; the goal waits for the user.
   }

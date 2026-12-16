@@ -1,4 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
+import { isWebClient } from '@/platform/desktop';
+import { engineAsync, engineSync } from '@/platform/link';
 
 export type SubscriptionCredentials = {
   accessToken: string;
@@ -137,13 +139,42 @@ export const subscriptionAuth = {
 // Deduplicate concurrent token refreshes per account slot so rotating refresh tokens don't race.
 const inflightRefresh = new Map<string, Promise<SubscriptionCredentials>>();
 
+/** Refreshes going on in the web version's pages, and how to end each. */
+const heldByWeb = new Map<string, () => void>();
+// A page closed in the middle of one never says it's done.
+const HELD_MAX_MS = 60_000;
+
+/**
+ * For the web version, which can need a token too: keeps the slot to the page asking until
+ * releaseRefresh, after any refresh going on. Whoever wants one meanwhile gets what that page saved.
+ */
+const holdRefresh = engineAsync('refresh.hold', async (slot: string) => {
+  while (inflightRefresh.has(slot)) await inflightRefresh.get(slot)!.catch(() => {});
+  const done = new Promise<void>((resolve) => {
+    heldByWeb.set(slot, resolve);
+    setTimeout(resolve, HELD_MAX_MS);
+  });
+  void runExclusiveRefresh(slot, async () => {
+    await done;
+    const creds = await subscriptionAuth.get(slot);
+    if (!creds) throw new Error('This account was signed out.');
+    return creds;
+  }).catch(() => {});
+});
+
+const releaseRefresh = engineSync('refresh.release', (slot: string) => {
+  heldByWeb.get(slot)?.();
+  heldByWeb.delete(slot);
+});
+
 export function runExclusiveRefresh(
   slot: string,
   fn: () => Promise<SubscriptionCredentials>
 ): Promise<SubscriptionCredentials> {
   const existing = inflightRefresh.get(slot);
   if (existing) return existing;
-  const promise = fn().finally(() => {
+  const run = isWebClient() ? () => holdRefresh(slot).then(() => fn().finally(() => releaseRefresh(slot))) : fn;
+  const promise = run().finally(() => {
     if (inflightRefresh.get(slot) === promise) inflightRefresh.delete(slot);
   });
   inflightRefresh.set(slot, promise);

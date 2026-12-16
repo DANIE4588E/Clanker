@@ -257,6 +257,8 @@ export interface Endpoint {
   accountMode?: SubscriptionRouting;
   /** Account id selected when `accountMode === 'manual'`. */
   activeAccountId?: string;
+  /** Endpoints that became this one when devices that each had it were paired (see lib/devices/sources). */
+  mergedFrom?: string[];
 }
 
 export interface StreamOptions {

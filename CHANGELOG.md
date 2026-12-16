@@ -8,8 +8,11 @@
 - Opening a chat from the sidebar while a project is open no longer restores the chat that was behind the project.
 
 ## Desktop
+- **Close it without stopping it.** **Settings → Desktop** sets what closing the window does: **Minimize to tray** puts only the window away while replies, background jobs and sync carry on, or **Exit** quits.
+- **Start in the background.** Clanker can start with just its icon in the taskbar's hidden icons. Click the icon, or start Clanker again, to open the window.
+- **A web version on the same backend.** Open Clanker in your browser from **Settings → Desktop → Open web version** or the tray icon's menu: the same chats, settings and running replies, live in both, even while the window is put away. It's only reachable from this computer.
 - **Workbench panes become windows.** Float a pane out of the sidebar — its title-bar button or a tab's **Move to a floating window** — and it floats over the app: draggable by its title bar, resizable, placed wherever you like. Drop it on a sidebar pane to dock it there, dock it back from its title bar, or send a single tab home with **Move to the sidebar**. A browser tab steps aside, with a note, while a floating window covers it.
-- **Side chat.** The workbench's **Side chat** tab asks the chat's model about the conversation on screen without adding anything to it: the answers come from the chat as it stands, and each chat keeps its own side thread.
+- **Side chat.** The workbench's **Side chat** tab asks the chat's model about the conversation on screen without adding anything to it: the answers come from the chat as it stands, and an answer can look things up with the read-only tools — files, search and the web — leaving the chat and its files untouched. Each chat keeps its own side thread.
 - **Selecting text in a chat raises a toolbar** — Copy, Select all, **Ask Clanker** to quote it in the chat's box, and **Ask in side chat** — as on the phone.
 - **Windows notifications.** A reply that finishes, or stops to ask something, while Clanker's window isn't in front — in the tray, minimised, behind another app — raises a Windows notification; clicking it opens the chat.
 - **The workbench's top bar is quieter.** The Files, browser, side chat and terminal buttons are gone from above the tabs — the split and sidebar buttons stay. The same things open from a pane's **+** and its launch list, and **Ctrl+\`** still jumps to a terminal or starts one.
@@ -18,6 +21,16 @@
 - **Drag tabs around the workbench.** Grab a tab and drag it to a new place among its pane's tabs, into a half of a split, into another window's tabs, onto the sidebar to dock it there, or onto nothing to open it as a floating window of its own. The place it would land is shown while you drag; letting go early is just a click.
 - **Tabs make room for themselves.** Titles fade out behind the pin and close buttons instead of shifting them, tabs narrow so more fit in a strip, and the strip scrolls to show the open tab when a chat's workbench changes.
 - **A Files tab with no folder can be pinned too.** A pinned explorer without a workspace of its own follows whichever chat or project is on screen.
+
+## Devices
+- **Pairing works both ways.** **Settings → Devices → Add a device** shows a QR code and a link on any device. Scan or open it on the other, and the two are paired with each other, phone to phone included. Pick **Full access** or **Sync only** as you make the code, and change it later on either side. Devices already paired stay paired.
+- **Everything syncs, not just chats.** Chats and projects now bring their files, and providers with their API keys, memories, skills, plugins, custom instructions and agent settings sync too. Subscriptions and plugin accounts are still signed in on each device. An icon turns while something is syncing.
+- **No more duplicate chats.** When a chat got messages on two devices while they were apart, they become versions you switch between with the arrows: of the message if you wrote different ones, of the reply if you wrote the same one.
+- **Stop syncing one chat** from its menu, and start again whenever you like. Both copies are joined. **Settings → Devices** has **Sync now** for everything at once, and **Sync automatically** whenever the devices can reach each other.
+- **Paired devices are backends.** Choose a device in the model picker, with its own models, and the chat runs there from whichever device you write on. Questions and plans can be answered from either.
+- **A project's folder is optional on a computer.** Leave it to Clanker and the project syncs, as on the phone. Pick a folder and the project stays on that computer: other devices use it there while they can reach it, and otherwise see its chats greyed out and read-only, as they last were.
+- **Shared folders.** Under **Settings → Devices → Advanced**, a computer shares the folders paired devices may work in: from a chat running on that computer, the agent reads, writes and runs commands in them. Chats on the computer itself need no sharing.
+- **Stay reachable in background** (off by default) lets other devices sync with a phone and use it while Clanker is closed.
 
 ## Notifications
 - **Settings → General → Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.

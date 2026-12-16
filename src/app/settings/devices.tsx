@@ -2,46 +2,31 @@ import Feather from '@expo/vector-icons/Feather';
 import * as Clipboard from 'expo-clipboard';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { choose, confirm, notify, prompt } from '@/components/Dialogs';
-import { Input, Row, Section, ToggleRow } from '@/components/Form';
+import { ActivityIndicator, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { choose, confirm, notify, prompt, type Choice } from '@/components/Dialogs';
+import { Disclosure, Input, Row, Section, ToggleRow } from '@/components/Form';
+import { QrCode } from '@/components/QrCode';
 import { QrScanner } from '@/components/QrScanner';
-import { RemoteDevice } from '@/lib/devices/client';
-import { syncWith, useSyncStatus } from '@/lib/devices/sync';
-import { devicePairingFromParams, pairDevice, parseDeviceLink, type DevicePairing } from '@/lib/devices/pairing';
+import { SegmentedControl } from '@/components/SegmentedControl';
+import { SyncIcon } from '@/components/SyncIcon';
+import { canHost, hostSettings, type HostView } from '@/lib/devices/host';
+import { devicePairingFromParams, endPairCode, makePairCode, pairDevice, parseDeviceLink, setAccess, unpair, type PairLink } from '@/lib/devices/pairing';
+import { useReach, type Reach } from '@/lib/devices/reach';
+import { syncNow, syncWith, useSyncStatus, type SyncStatus } from '@/lib/devices/sync';
 import { useTheme } from '@/lib/theme';
-import { isDesktop, localJson, pickPaths } from '@/platform/desktop';
-import { handleFor, useDevices, type DevicePermission, type PairedDevice } from '@/store/devices';
+import { isDesktop, pickPaths } from '@/platform/desktop';
+import { handleFor, useDevices, type DeviceAccess, type PairedDevice } from '@/store/devices';
 
-type HostPeer = {
-  id: string;
-  name: string;
-  permission: DevicePermission;
-  createdAt: number;
-  lastSeen: number;
-  joined: boolean;
-  platform?: string | null;
-};
-type HostView = {
-  deviceId: string;
-  name: string;
-  os: string;
-  shell: string;
-  lanEnabled: boolean;
-  lanPort: number;
-  lan: { listening: boolean; port: number; error?: string | null };
-  addresses: string[];
-  folders: { path: string; label: string }[];
-  peers: HostPeer[];
-};
-type PairCode = { peerId: string; link: string; svg: string };
-
-const PERMISSIONS: { value: DevicePermission; title: string; detail: string }[] = [
-  { value: 'read', title: 'Read only', detail: 'Read and search the shared folders' },
-  { value: 'ask', title: 'Ask first', detail: 'Changes and commands need a yes on that device' },
-  { value: 'full', title: 'Full access', detail: 'Change files and run commands in the shared folders' },
+const ACCESS: { value: DeviceAccess; label: string }[] = [
+  { value: 'full', label: 'Full access' },
+  { value: 'sync', label: 'Sync only' },
 ];
-const permissionTitle = (p: DevicePermission) => PERMISSIONS.find((x) => x.value === p)!.title;
+const ACCESS_NOTES: Record<DeviceAccess, string> = {
+  full: 'Each device can run chats on the other, with its models, files and commands. Chats, files and settings sync.',
+  sync: 'Chats, files and settings sync. Neither device can run anything on the other.',
+};
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function ago(ms?: number) {
   if (!ms) return 'never';
@@ -52,83 +37,107 @@ function ago(ms?: number) {
   return new Date(ms).toLocaleDateString();
 }
 
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const iconOf = (d: PairedDevice) => (d.platform === 'android' || d.platform === 'ios' ? 'smartphone' : d.platform === 'server' ? 'server' : 'monitor');
 
 /**
- * Devices: in the desktop app, what this computer shares with paired devices; everywhere, the
- * computers this app may use. Paired computers lend the agent their shared folders and shell
- * (`handle:path` in tools), sync chats, and can take over a turn.
+ * Settings → Devices: pairs this device with others by a QR code or link that either can show, and
+ * lists the paired ones with how syncing with them is going.
  */
 export default function DevicesScreen() {
   const { colors } = useTheme();
   const params = useLocalSearchParams<{ pair?: string }>();
   const [scanning, setScanning] = useState(false);
-  const [pairing, setPairing] = useState(false);
+  const [pairing, setPairing] = useState('');
+  const [showing, setShowing] = useState(false);
   const handled = useRef<string | undefined>(undefined);
+  const paired = useDevices((s) => s.devices.length > 0);
 
-  const add = useCallback(async (code: DevicePairing) => {
-    setPairing(true);
+  const pair = useCallback(async (link: PairLink) => {
+    setPairing(link.name);
     try {
-      const device = await pairDevice(code);
-      notify(`Paired with ${device.name}`, `The agent can use it as ${device.handle}: paths like ${device.handle}:${device.folders[0]?.path ?? 'C:/folder'}/notes.txt.`);
+      const device = await pairDevice(link);
+      notify(`Paired with ${device.name}`, useDevices.getState().autoSync ? 'Chats, files and settings sync whenever both devices can reach each other.' : undefined);
     } catch (e) {
-      notify("Couldn't pair", errorText(e));
+      notify(`Couldn’t pair with ${link.name}`, errorText(e));
     } finally {
-      setPairing(false);
+      setPairing('');
     }
   }, []);
 
-  // A pairing link opened from outside the app (camera, another app) lands here.
+  // A link opened from outside the app (the camera, a message) lands here.
   useEffect(() => {
     if (!params.pair || handled.current === params.pair) return;
     handled.current = params.pair;
+    let link: PairLink | null = null;
+    let problem = 'That link isn’t from Clanker’s Add a device.';
     try {
-      const code = devicePairingFromParams(JSON.parse(params.pair));
-      // After this render, since pairing shows its progress.
-      if (code) setTimeout(() => void add(code), 0);
-      else notify('Not a pairing code', 'That link isn’t a device pairing code from Clanker on a computer.');
-    } catch {}
-  }, [params.pair, add]);
+      link = devicePairingFromParams(JSON.parse(params.pair));
+    } catch (e) {
+      problem = errorText(e);
+    }
+    // Asked first: a link can come from anywhere, and the other device gets what it's paired for.
+    if (link) confirmPairing(link, (l) => void pair(l));
+    else notify('Can’t use that link', problem);
+  }, [params.pair, pair]);
 
-  const pasteLink = () =>
+  /** Whether the text was a pairing link. One that can't be used says why. */
+  const read = (text: string, then: (link: PairLink) => void) => {
+    try {
+      const link = parseDeviceLink(text);
+      if (!link) return false;
+      then(link);
+    } catch (e) {
+      notify('Can’t use that code', errorText(e));
+    }
+    return true;
+  };
+
+  const openLink = () =>
     prompt({
-      title: 'Pair with a computer',
-      message: 'In Clanker on that computer, open Settings → Devices → Pair a device, copy the link and paste it here.',
+      title: 'Open a pairing link',
+      message: 'On the other device, go to Settings → Devices → Add a device and copy its link.',
       placeholder: 'clanker://pair?kind=device…',
       confirmLabel: 'Pair',
       onSubmit: (text) => {
-        const code = parseDeviceLink(text);
-        if (code) void add(code);
-        else notify('Not a pairing code', 'Copy the whole link from the computer’s pairing code.');
+        if (!read(text, (link) => void pair(link))) notify('That isn’t a pairing link', 'Copy the whole link from the other device.');
       },
     });
 
   return (
     <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      {isDesktop() && <ThisComputer />}
       <PairedDevices />
-      <Section footer="Pairing codes come from Clanker on a computer: Settings → Devices → Pair a device. Both devices need the same network (or a VPN such as Tailscale).">
-        {Platform.OS !== 'web' && <Row icon="camera" title="Scan a pairing code" onPress={() => setScanning(true)} disabled={pairing} />}
-        <Row icon="link" title="Paste a pairing link" onPress={pasteLink} disabled={pairing} />
-      </Section>
-      {pairing && (
+
+      {showing ? (
+        <PairingCode onDone={() => setShowing(false)} />
+      ) : (
+        <Section
+          title={paired ? 'Pair another device' : undefined}
+          footer="One device shows a code, the other scans it or opens its link. Both need to be on the same network, or on a VPN such as Tailscale."
+        >
+          {canHost() && <Row icon="plus" title="Add a device" detail="Show a QR code and link here" onPress={() => setShowing(true)} disabled={!!pairing} />}
+          {Platform.OS !== 'web' && <Row icon="camera" title="Scan a code" detail="From the other device’s screen" onPress={() => setScanning(true)} disabled={!!pairing} />}
+          <Row icon="link" title="Open a link" detail="Copied from the other device" onPress={openLink} disabled={!!pairing} />
+        </Section>
+      )}
+      {!!pairing && (
         <View style={styles.busy}>
           <ActivityIndicator color={colors.textSecondary} />
-          <Text style={{ color: colors.textSecondary }}>Pairing…</Text>
+          <Text style={{ color: colors.textSecondary }}>Pairing with {pairing}…</Text>
         </View>
       )}
+
+      {paired && <Syncing />}
+      {isDesktop() && <ThisComputer />}
+
       {Platform.OS !== 'web' && (
         <QrScanner
           visible={scanning}
           onClose={() => setScanning(false)}
-          hint="Point the camera at the pairing code in Clanker on the computer."
+          hint="Point the camera at the code in Settings → Devices on the other device."
           onScan={(data) => {
-            const code = parseDeviceLink(data);
-            if (code) {
-              setScanning(false);
-              void add(code);
-            }
-            return !!code;
+            const known = read(data, (link) => void pair(link));
+            if (known) setScanning(false);
+            return known;
           }}
         />
       )}
@@ -136,130 +145,293 @@ export default function DevicesScreen() {
   );
 }
 
-// ---- Computers this app uses -----------------------------------------------------------------
+function confirmPairing(link: PairLink, then: (link: PairLink) => void) {
+  confirm({
+    title: `Pair with ${link.name}?`,
+    message: `${ACCESS_NOTES[link.access]}\n\nOnly do this with a device of your own.`,
+    confirmLabel: 'Pair',
+    onConfirm: () => then(link),
+  });
+}
+
+// ---- Showing a code --------------------------------------------------------------------------
+
+function PairingCode({ onDone }: { onDone: () => void }) {
+  const { colors } = useTheme();
+  const [access, setAccess] = useState<DeviceAccess>('full');
+  const [code, setCode] = useState<{ link: string; until: number } | null>(null);
+  const [error, setError] = useState('');
+  const [left, setLeft] = useState(0);
+
+  useEffect(() => {
+    let stale = false;
+    makePairCode(access).then(
+      (made) => {
+        if (stale) return;
+        setCode(made);
+        setLeft(Math.ceil((made.until - Date.now()) / 60_000));
+        setError('');
+      },
+      (e) => !stale && setError(errorText(e))
+    );
+    return () => {
+      stale = true;
+    };
+  }, [access]);
+  useEffect(() => () => void endPairCode(), []);
+
+  useEffect(() => {
+    if (!code) return;
+    const timer = setInterval(() => setLeft(Math.max(0, Math.ceil((code.until - Date.now()) / 60_000))), 5000);
+    return () => clearInterval(timer);
+  }, [code]);
+
+  // The device that used the code shows up among the paired ones.
+  useEffect(() => {
+    const before = new Map(useDevices.getState().devices.map((d) => [d.id, d.pairedAt]));
+    return useDevices.subscribe((s) => {
+      const device = s.devices.find((d) => before.get(d.id) !== d.pairedAt);
+      if (!device) return;
+      onDone();
+      notify(`Paired with ${device.name}`, s.autoSync ? 'Chats, files and settings sync whenever both devices can reach each other.' : undefined);
+    });
+  }, [onDone]);
+
+  const expired = !!code && left <= 0;
+  return (
+    <View style={[styles.code, { backgroundColor: colors.surface }]}>
+      <View style={styles.access}>
+        <SegmentedControl
+          options={ACCESS}
+          value={access}
+          onChange={(value) => {
+            setCode(null);
+            setAccess(value);
+          }}
+        />
+        <Text style={[styles.note, { color: colors.textSecondary }]}>{ACCESS_NOTES[access]}</Text>
+      </View>
+      {error ? (
+        <Text style={[styles.note, { color: colors.danger }]}>{error}</Text>
+      ) : code && !expired ? (
+        <>
+          <QrCode text={code.link} size={232} label="Pairing code for the other device to scan" />
+          <Text style={[styles.note, { color: colors.textSecondary }]}>
+            On the other device, go to Settings → Devices and scan this, or open its link. It works once, for {left} more minute{left === 1 ? '' : 's'}.
+          </Text>
+        </>
+      ) : expired ? (
+        <Text style={[styles.note, { color: colors.textSecondary }]}>This code has run out. Close it and add the device again.</Text>
+      ) : (
+        <ActivityIndicator style={styles.waiting} color={colors.textSecondary} />
+      )}
+      <View style={styles.buttons}>
+        {code && !expired && <Button icon="copy" label="Copy link" onPress={() => void Clipboard.setStringAsync(code.link)} />}
+        {code && !expired && Platform.OS !== 'web' && <Button icon="share" label="Share" onPress={() => void Share.share({ message: code.link }).catch(() => {})} />}
+        <Button label="Close" onPress={onDone} />
+      </View>
+    </View>
+  );
+}
+
+function Button({ icon, label, onPress }: { icon?: 'copy' | 'share'; label: string; onPress: () => void }) {
+  const { colors } = useTheme();
+  const [done, setDone] = useState(false);
+  return (
+    <Pressable
+      onPress={() => {
+        onPress();
+        if (icon === 'copy') {
+          setDone(true);
+          setTimeout(() => setDone(false), 1500);
+        }
+      }}
+      accessibilityRole="button"
+      style={({ pressed }) => [styles.button, { borderColor: colors.border }, pressed && { opacity: 0.6 }]}
+    >
+      {icon && <Feather name={done ? 'check' : icon} size={15} color={colors.text} />}
+      <Text style={{ color: colors.text, fontWeight: '500' }}>{done ? 'Copied' : label}</Text>
+    </Pressable>
+  );
+}
+
+// ---- Paired devices ----------------------------------------------------------------------------
+
+function statusOf(d: PairedDevice, reach: Reach | undefined, sync: SyncStatus | undefined, autoSync: boolean) {
+  const parts = [
+    reach?.problem ?? (reach?.online ? 'Online' : `Offline · last seen ${ago(d.lastSeen)}`),
+    d.access === 'full' ? 'Full access' : 'Sync only',
+  ];
+  if (d.platform !== 'server') {
+    if (sync?.running && sync.moving) parts.push('Syncing…');
+    else if (sync?.error) parts.push(`Sync failed: ${sync.error}`);
+    else if (sync?.at) parts.push(`Synced ${ago(sync.at)}`);
+    else if (!autoSync) parts.push('Not synced yet');
+  }
+  return parts.join(' · ');
+}
 
 function PairedDevices() {
+  const { colors } = useTheme();
   const devices = useDevices((s) => s.devices);
-  const sync = useSyncStatus();
-  const [online, setOnline] = useState<Record<string, boolean | undefined>>({});
-
-  const check = useCallback(() => {
-    for (const d of useDevices.getState().devices) {
-      setOnline((o) => ({ ...o, [d.id]: undefined }));
-      new RemoteDevice(d)
-        .info(undefined, true)
-        .then(() => setOnline((o) => ({ ...o, [d.id]: true })))
-        .catch(() => setOnline((o) => ({ ...o, [d.id]: false })));
-    }
-  }, []);
-  useFocusEffect(check);
+  const autoSync = useDevices((s) => s.autoSync);
+  const reach = useReach();
+  const sync = useSyncStatus((s) => s.devices);
+  // "5 min ago" moves on while the screen is open.
+  const [, tick] = useState(0);
+  useFocusEffect(
+    useCallback(() => {
+      const timer = setInterval(() => tick((n) => n + 1), 30_000);
+      return () => clearInterval(timer);
+    }, [])
+  );
 
   if (!devices.length) return null;
   return (
-    <Section title="Computers this app can use">
-      {devices.map((d) => (
-        <Row
-          key={d.id}
-          icon="monitor"
-          title={`${d.name}  ·  ${d.handle}`}
-          detail={[
-            online[d.id] === undefined ? 'Checking…' : online[d.id] ? 'Online' : `Offline · last seen ${ago(d.lastSeen)}`,
-            permissionTitle(d.permission),
-            d.folders.length ? `${d.folders.length} shared folder${d.folders.length === 1 ? '' : 's'}` : 'No folders shared',
-            !d.sync
-              ? 'Sync off'
-              : sync[d.id]?.running
-                ? 'Syncing…'
-                : sync[d.id]?.error
-                  ? `Sync: ${sync[d.id]!.error}`
-                  : sync[d.id]?.at
-                    ? `Synced ${ago(sync[d.id]!.at)}`
-                    : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-          onPress={() => deviceMenu(d, check)}
-        />
-      ))}
+    <Section title="Paired devices">
+      {devices.map((d) => {
+        const status = sync[d.id];
+        return (
+          <Row
+            key={d.id}
+            icon={iconOf(d)}
+            title={d.name}
+            detail={statusOf(d, reach[d.id], status, autoSync)}
+            trailing={
+              status?.running && status.moving
+                ? () => <SyncIcon size={17} color={colors.textSecondary} />
+                : reach[d.id]?.online
+                  ? () => <View style={[styles.dot, { backgroundColor: colors.success }]} />
+                  : undefined
+            }
+            onPress={() => deviceMenu(d)}
+          />
+        );
+      })}
     </Section>
   );
 }
 
-function deviceMenu(d: PairedDevice, recheck: () => void) {
-  const { update, remove, devices } = useDevices.getState();
+function deviceMenu(d: PairedDevice) {
+  const { update, devices } = useDevices.getState();
+  const computer = d.platform !== 'android' && d.platform !== 'ios';
+  const online = !!useReach.getState()[d.id]?.online;
+  const choices: Choice[] = [];
+  if (d.platform !== 'server') {
+    choices.push({
+      label: 'Sync now',
+      detail: online ? undefined : 'It can’t be reached right now',
+      icon: { feather: 'refresh-cw' },
+      onPress: () => void syncWith(d.id).catch((e) => notify(`Couldn’t sync with ${d.name}`, errorText(e))),
+    });
+  }
+  choices.push({
+    label: 'What it may do here',
+    detail: d.access === 'full' ? 'Full access' : 'Sync only',
+    icon: { feather: 'shield' },
+    onPress: () =>
+      choose({
+        title: `What ${d.name} may do here`,
+        message: `What this device may do there is set on ${d.name}: ${d.permission === 'full' ? 'full access' : d.permission === 'ask' ? 'asks before changes' : 'sync only'}.`,
+        choices: ACCESS.map(({ value, label }) => ({
+          label,
+          detail: value === 'full' ? 'Run chats here, with this device’s models, files and commands' : 'Only keep chats, files and settings in step',
+          icon: { feather: value === 'full' ? 'unlock' : 'lock' } as Choice['icon'],
+          selected: d.access === value,
+          onPress: () => void setAccess(d.id, value).catch((e) => notify('Couldn’t change that', errorText(e))),
+        })),
+      }),
+  });
+  if (computer && d.permission === 'full') {
+    choices.push({
+      label: d.askFirst ? 'Stop asking before changes' : 'Ask before changes',
+      detail: `When the agent changes files or runs commands on ${d.name}`,
+      icon: { feather: 'help-circle' },
+      onPress: () => update(d.id, { askFirst: !d.askFirst }),
+    });
+  }
+  if (computer) {
+    choices.push({
+      label: 'Change its short name',
+      detail: `The agent writes ${d.handle}: before paths on it`,
+      icon: { feather: 'edit-2' },
+      onPress: () =>
+        prompt({
+          title: 'Short name',
+          message: `What the agent writes before a path on ${d.name}, as in ${d.handle}:C:/notes.txt.`,
+          initial: d.handle,
+          confirmLabel: 'Save',
+          maxLength: 16,
+          onSubmit: (text) => update(d.id, { handle: handleFor(text, devices.filter((x) => x.id !== d.id).map((x) => x.handle)) }),
+        }),
+    });
+  }
+  choices.push({
+    label: 'Unpair',
+    icon: { feather: 'trash-2' },
+    onPress: () =>
+      confirm({
+        title: `Unpair ${d.name}?`,
+        message: `Both devices keep the chats they have, and stop syncing.${online ? '' : ` ${d.name} can’t be reached right now, so unpair this device there too.`}`,
+        confirmLabel: 'Unpair',
+        destructive: true,
+        onConfirm: () => void unpair(d.id),
+      }),
+  });
   choose({
     title: d.name,
-    message: [
-      `The agent writes paths on it as ${d.handle}:path.`,
-      d.folders.length ? `Shared: ${d.folders.map((f) => f.path).join(', ')}` : 'It shares no folders yet; add them in Clanker there.',
-      `Access: ${permissionTitle(d.permission)} (set on that computer).`,
-    ].join('\n'),
-    choices: [
-      { label: 'Check connection', icon: { feather: 'activity' }, onPress: recheck },
-      ...(d.sync
-        ? [
-            {
-              label: 'Sync chats now',
-              icon: { feather: 'refresh-cw' as const },
-              onPress: () =>
-                void syncWith(d).then(
-                  () => {
-                    const st = useSyncStatus.getState()[d.id];
-                    notify('Chats synced', `${st?.pulled ?? 0} brought here, ${st?.pushed ?? 0} sent to ${d.name}.`);
-                  },
-                  (e) => notify("Couldn't sync", errorText(e))
-                ),
-            },
-          ]
-        : []),
-      ...(d.permission === 'full'
-        ? [
-            {
-              label: d.askFirst ? 'Stop asking before changes' : 'Ask before changes',
-              icon: { feather: 'shield' as const },
-              onPress: () => update(d.id, { askFirst: !d.askFirst }),
-            },
-          ]
-        : []),
-      { label: d.sync ? 'Stop syncing chats' : 'Sync chats', icon: { feather: 'repeat' }, onPress: () => update(d.id, { sync: !d.sync }) },
-      {
-        label: 'Change handle',
-        icon: { feather: 'edit-2' },
-        onPress: () =>
-          prompt({
-            title: 'Handle',
-            message: 'What the agent writes before a path on this computer, as in pc:C:/notes.txt.',
-            initial: d.handle,
-            confirmLabel: 'Save',
-            maxLength: 16,
-            onSubmit: (text) => {
-              const handle = handleFor(text, devices.filter((x) => x.id !== d.id).map((x) => x.handle));
-              update(d.id, { handle });
-            },
-          }),
-      },
-      {
-        label: 'Forget this computer',
-        icon: { feather: 'trash-2' },
-        onPress: () =>
-          confirm({
-            title: `Forget ${d.name}?`,
-            message: 'The agent can no longer use it, and chats stop syncing with it. To let it in again, pair it again.',
-            confirmLabel: 'Forget',
-            destructive: true,
-            onConfirm: () => remove(d.id),
-          }),
-      },
-    ],
+    message: computer && d.folders.length ? `Folders it shares: ${d.folders.map((f) => f.path).join(', ')}` : undefined,
+    choices,
   });
 }
 
-// ---- This computer (desktop app) -----------------------------------------------------------
+// ---- Syncing -----------------------------------------------------------------------------------
+
+function Syncing() {
+  const { colors } = useTheme();
+  const { autoSync, stayReachable, setAutoSync, setStayReachable } = useDevices();
+  const status = useSyncStatus((s) => s.devices);
+  const busy = Object.values(status).some((d) => d.running && d.moving);
+  return (
+    <Section
+      title="Syncing"
+      footer="Chats, their files, projects, providers, memories, skills, plugins and agent settings sync directly between your devices. Subscriptions and plugin accounts are signed in on each device, and projects in a folder of your own stay on their computer. A chat’s menu can stop its syncing."
+    >
+      <ToggleRow icon="repeat" title="Sync automatically" detail="Whenever the devices can reach each other" value={autoSync} onValueChange={setAutoSync} />
+      <Row
+        icon="refresh-cw"
+        title={busy ? 'Syncing…' : 'Sync now'}
+        chevron={false}
+        disabled={busy}
+        trailing={busy ? () => <SyncIcon size={17} color={colors.textSecondary} /> : undefined}
+        onPress={() =>
+          void syncNow().then(
+            () => {
+              const failed = useDevices.getState().devices.filter((d) => d.platform !== 'server' && !useReach.getState()[d.id]?.online);
+              if (failed.length) notify(`Can’t reach ${failed.map((d) => d.name).join(', ')}`, 'Open Clanker there, and check that both devices are on the same network.');
+            },
+            (e) => notify('Couldn’t sync', errorText(e))
+          )
+        }
+      />
+      {Platform.OS === 'android' && (
+        <ToggleRow
+          icon="radio"
+          title="Stay reachable in background"
+          detail="Other devices can sync and run chats here while Clanker is closed. Shows a notification and uses some battery."
+          value={stayReachable}
+          onValueChange={setStayReachable}
+        />
+      )}
+    </Section>
+  );
+}
+
+// ---- This computer (desktop app) --------------------------------------------------------------
 
 function ThisComputer() {
   const { colors } = useTheme();
   const [view, setView] = useState<HostView | null>(null);
-  const [code, setCode] = useState<PairCode | null>(null);
   const [name, setName] = useState('');
   const [port, setPort] = useState('');
   const [error, setError] = useState('');
@@ -269,39 +441,20 @@ function ThisComputer() {
     setName(v.name);
     setPort(String(v.lanPort));
   }, []);
-  const refresh = useCallback(() => {
-    localJson<HostView>('/local/host', undefined, 'GET').then(apply, (e) => setError(errorText(e)));
-  }, [apply]);
-  useFocusEffect(refresh);
+  useFocusEffect(
+    useCallback(() => {
+      hostSettings().then(apply, (e) => setError(errorText(e)));
+    }, [apply])
+  );
 
-  // While a code is up, watch for the device that uses it.
-  useEffect(() => {
-    if (!code) return;
-    const timer = setInterval(async () => {
-      const v = await localJson<HostView>('/local/host', undefined, 'GET').catch(() => null);
-      if (!v) return;
-      setView(v);
-      if (v.peers.find((p) => p.id === code.peerId)?.joined) setCode(null);
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [code]);
-
-  const save = async (patch: Partial<Pick<HostView, 'name' | 'lanEnabled' | 'lanPort' | 'folders'>>) => {
+  const save = async (patch: Parameters<typeof hostSettings>[0]) => {
     try {
-      apply(await localJson<HostView>('/local/host/settings', patch));
+      apply(await hostSettings(patch));
       setError('');
     } catch (e) {
       setError(errorText(e));
     }
   };
-  const editPeer = async (body: { id: string; permission?: DevicePermission; remove?: boolean; name?: string }) => {
-    try {
-      apply(await localJson<HostView>('/local/host/peer', body));
-    } catch (e) {
-      notify('Something went wrong', errorText(e));
-    }
-  };
-
   const addFolder = async () => {
     const picked = await pickPaths({ kind: 'folder', title: 'Share a folder with paired devices' }).catch(() => []);
     if (!picked.length || !view) return;
@@ -310,74 +463,13 @@ function ThisComputer() {
     await save({ folders: [...view.folders, { path, label: picked[0].name }] });
   };
 
-  const newCode = async () => {
-    if (!view?.lanEnabled) await save({ lanEnabled: true });
-    try {
-      setCode(await localJson<PairCode>('/local/host/pair', { permission: 'ask' }));
-    } catch (e) {
-      notify("Couldn't make a code", errorText(e));
-    }
-  };
-
-  const peerMenu = (p: HostPeer) =>
-    choose({
-      title: p.name,
-      message: `Paired ${ago(p.createdAt)}, last used ${ago(p.lastSeen)}. What it may do in the shared folders:`,
-      choices: [
-        ...PERMISSIONS.map((x) => ({
-          label: `${x.title}${x.value === p.permission ? '  ✓' : ''}`,
-          icon: { feather: (x.value === 'read' ? 'eye' : x.value === 'ask' ? 'help-circle' : 'unlock') as 'eye' },
-          onPress: () => void editPeer({ id: p.id, permission: x.value }),
-        })),
-        {
-          label: 'Unpair',
-          icon: { feather: 'trash-2' },
-          onPress: () =>
-            confirm({
-              title: `Unpair ${p.name}?`,
-              message: 'It can no longer use this computer or sync chats with it.',
-              confirmLabel: 'Unpair',
-              destructive: true,
-              onConfirm: () => void editPeer({ id: p.id, remove: true }),
-            }),
-        },
-      ],
-    });
-
-  if (!view) {
-    return error ? <Text style={[styles.error, { color: colors.danger }]}>{error}</Text> : <ActivityIndicator style={styles.busy} color={colors.textSecondary} />;
-  }
-  const lanDetail = !view.lanEnabled
-    ? 'Off: only this app can use this computer'
-    : view.lan.listening
-      ? `On at ${view.addresses.join(', ') || `port ${view.lanPort}`}`
-      : view.lan.error
-        ? `Not listening: ${view.lan.error}`
-        : 'Starting…';
-  const peers = view.peers.filter((p) => p.joined);
-
+  if (!view) return error ? <Text style={[styles.error, { color: colors.danger }]}>{error}</Text> : null;
   return (
-    <>
-      <Section title="This computer" footer="Paired devices reach only the folders shared here. Their agent can read them, and change them or run commands there if you allow it.">
-        <View style={styles.field}>
-          <Text style={[styles.fieldLabel, { color: colors.textTertiary }]}>Name</Text>
-          <Input value={name} onChangeText={setName} onBlur={() => name.trim() && name !== view.name && void save({ name })} maxLength={60} />
-        </View>
-        <ToggleRow icon="wifi" title="Let paired devices use this computer" detail={lanDetail} value={view.lanEnabled} onValueChange={(v) => void save({ lanEnabled: v })} />
-        <View style={styles.field}>
-          <Text style={[styles.fieldLabel, { color: colors.textTertiary }]}>Port</Text>
-          <Input
-            value={port}
-            onChangeText={(t) => setPort(t.replace(/\D/g, ''))}
-            onBlur={() => Number(port) !== view.lanPort && Number(port) > 0 && void save({ lanPort: Number(port) })}
-            keyboardType="number-pad"
-            maxLength={5}
-          />
-        </View>
-      </Section>
-      {!!error && <Text style={[styles.error, { color: colors.danger }]}>{error}</Text>}
-
-      <Section title="Shared folders">
+    <Disclosure title="Advanced">
+      <Section
+        title="Shared folders"
+        footer="On paired devices with full access, the agent can work in these folders from a chat that runs there. Chats that run on this computer don’t need them."
+      >
         {view.folders.map((f) => (
           <Row
             key={f.path}
@@ -391,42 +483,35 @@ function ThisComputer() {
             )}
           />
         ))}
-        <Row icon="plus" title="Share a folder" tint="link" onPress={addFolder} />
+        <Row icon="plus" title="Share a folder" tint="link" chevron={false} onPress={addFolder} />
       </Section>
-
-      <Section title="Devices that use this computer">
-        {peers.map((p) => (
-          <Row
-            key={p.id}
-            icon={p.platform === 'ios' || p.platform === 'android' ? 'smartphone' : 'monitor'}
-            title={p.name}
-            detail={`${permissionTitle(p.permission)} · last used ${ago(p.lastSeen)}`}
-            onPress={() => peerMenu(p)}
-          />
-        ))}
-        <Row icon="maximize" title="Pair a device" tint="link" onPress={newCode} />
-      </Section>
-
-      {code && (
-        <View style={[styles.code, { backgroundColor: colors.surface }]}>
-          {/* Base64, not `;utf8,`: react-native-web URI-encodes a utf8 SVG data URI itself, so
-              encoding it here too broke the image. The SVG is ASCII, so btoa is safe. */}
-          <Image source={{ uri: `data:image/svg+xml;base64,${btoa(code.svg)}` }} style={styles.qr} />
-          <Text style={[styles.codeText, { color: colors.textSecondary }]}>
-            Scan this with Clanker on your phone (Settings → Devices → Scan a pairing code), or copy the link to another computer. It works once, for 30 minutes. New devices start on “Ask first”.
-          </Text>
-          <View style={styles.codeButtons}>
-            <Pressable onPress={() => void Clipboard.setStringAsync(code.link)} style={[styles.button, { borderColor: colors.border }]}>
-              <Feather name="copy" size={15} color={colors.text} />
-              <Text style={{ color: colors.text }}>Copy link</Text>
-            </Pressable>
-            <Pressable onPress={() => setCode(null)} style={[styles.button, { borderColor: colors.border }]}>
-              <Text style={{ color: colors.text }}>Done</Text>
-            </Pressable>
-          </View>
+      <Section
+        title="This computer"
+        footer={
+          view.lan.listening
+            ? `Paired devices reach it at ${view.addresses.join(', ') || `port ${view.lanPort}`}.`
+            : view.lan.error
+              ? `Other devices can’t reach it: ${view.lan.error}`
+              : 'It starts listening once a device is paired.'
+        }
+      >
+        <View style={styles.field}>
+          <Text style={[styles.fieldLabel, { color: colors.textTertiary }]}>Name</Text>
+          <Input value={name} onChangeText={setName} onBlur={() => name.trim() && name !== view.name && void save({ name })} maxLength={60} />
         </View>
-      )}
-    </>
+        <View style={styles.field}>
+          <Text style={[styles.fieldLabel, { color: colors.textTertiary }]}>Port</Text>
+          <Input
+            value={port}
+            onChangeText={(t) => setPort(t.replace(/\D/g, ''))}
+            onBlur={() => Number(port) !== view.lanPort && Number(port) > 0 && void save({ lanPort: Number(port) })}
+            keyboardType="number-pad"
+            maxLength={5}
+          />
+        </View>
+      </Section>
+      {!!error && <Text style={[styles.error, { color: colors.danger }]}>{error}</Text>}
+    </Disclosure>
   );
 }
 
@@ -436,9 +521,11 @@ const styles = StyleSheet.create({
   error: { marginHorizontal: 16, marginBottom: 16, fontSize: 13 },
   field: { paddingHorizontal: 16, paddingVertical: 10, gap: 6 },
   fieldLabel: { fontSize: 13 },
-  code: { borderRadius: 14, padding: 20, alignItems: 'center', gap: 14, marginBottom: 24 },
-  qr: { width: 240, height: 240, borderRadius: 8 },
-  codeText: { fontSize: 13, lineHeight: 18, textAlign: 'center', maxWidth: 420 },
-  codeButtons: { flexDirection: 'row', gap: 10 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  code: { borderRadius: 14, padding: 20, alignItems: 'center', gap: 16, marginBottom: 24 },
+  access: { width: '100%', maxWidth: 420, gap: 10 },
+  note: { fontSize: 13, lineHeight: 18, textAlign: 'center', maxWidth: 420 },
+  waiting: { height: 232 },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 },
   button: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 9 },
 });

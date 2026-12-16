@@ -35,6 +35,8 @@ type Props = {
   bottom?: number;
   maxWidth?: number;
   conversationId: string | null;
+  /** Lists this computer's models even for a remote chat (its side chat answers with one). */
+  local?: boolean;
   /** The model's name, as the button shows it. */
   modelTitle: string;
   effort?: MenuEffort;
@@ -48,9 +50,9 @@ type Props = {
  * its slider, and under the level the model, which leads on to the list of models. A model without
  * effort levels opens straight on the list.
  */
-export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationId, modelTitle, effort, onMore, onClose }: Props) {
+export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationId, local, modelTitle, effort, onMore, onClose }: Props) {
   const { colors } = useTheme();
-  const { sections, remoteLocked } = useModelSections(conversationId);
+  const { sections, remoteLocked, note } = useModelSections(conversationId, '', local);
   const [view, setView] = useState<'effort' | 'models'>('effort');
   // Each opening starts on the effort card.
   const [wasVisible, setWasVisible] = useState(visible);
@@ -112,6 +114,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
             This chat stays on the model it started with. Start a new chat to use another.
           </Text>
         )}
+        {note && <Text style={[styles.note, { color: colors.textTertiary }]}>{note}</Text>}
         {sections.map((section) => (
           <View key={section.key}>
             {sections.length > 1 && (

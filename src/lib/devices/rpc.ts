@@ -1,26 +1,19 @@
-import { stopStreaming, submitMessage } from '@/lib/chat';
-import { isDesktop, localFetch, localJson } from '@/platform/desktop';
-import { isWorking, useChats } from '@/store/chats';
-import { useSettings } from '@/store/settings';
-import { exportItems, forExport, importItems, manifest, readFile, revisionOf, startSyncTracking, writeFile } from './sync';
+import { devicesReady, useDevices, type PairedDevice } from '@/store/devices';
+import { hostedHandlers } from './hosted';
+import { contact, onRequests, type AppAnswer, type AppRequest, type Contact } from './host';
+import { answerPairing, forget } from './pairing';
+import { heardFrom, meet } from './reach';
+import { isSealed, openRequest, sealReply } from './seal';
+import { syncHandlers } from './sync';
 
 /**
- * The desktop app's side of requests from paired devices for the app itself (chat sync, turns run
- * here). Its host forwards them from the device API (/v1/app/<method>) and this loop answers them,
- * so that logic is the same TypeScript as everywhere else.
+ * Answers paired devices' requests to the app itself: syncing, and chats that run here. The
+ * listener (see ./host) has checked that each comes from a paired device; what that device may ask
+ * for goes by the access it has here.
  */
+export type Handler = (body: any, from: PairedDevice) => unknown;
 
-type RpcRequest = {
-  id: string;
-  method: string;
-  peerId: string;
-  peerName: string;
-  peerDeviceId?: string | null;
-  peerPermission: 'read' | 'ask' | 'full';
-  body: any;
-};
-
-class RpcError extends Error {
+export class RpcError extends Error {
   constructor(
     readonly status: number,
     message: string
@@ -29,90 +22,42 @@ class RpcError extends Error {
   }
 }
 
-const needWrite = (req: RpcRequest) => {
-  if (req.peerPermission === 'read') throw new RpcError(403, `${req.peerName} may only read from this computer.`);
+const handlers: Record<string, Handler> = {
+  hello: (body: Contact, from) => {
+    meet(from.id, body);
+    return contact();
+  },
+  unpair: (_, from) => {
+    // After the answer is on its way: it's sealed with the pair's token.
+    setTimeout(() => forget(from.id), 500);
+    return {};
+  },
+  ...syncHandlers,
+  ...hostedHandlers,
 };
 
-/** Chats a turn was just sent to: working, even before the reply has started. */
-const starting = new Map<string, number>();
+/** Running chats here uses this device's files, shell and keys. */
+const needsFull = (method: string) => method in hostedHandlers;
 
-const handlers: Record<string, (req: RpcRequest) => unknown> = {
-  'sync.manifest': async (req) => {
-    await startSyncTracking();
-    return { ...manifest(), canWrite: req.peerPermission !== 'read' };
-  },
-  'sync.get': (req) => exportItems(Array.isArray(req.body.keys) ? req.body.keys.map(String) : []),
-  'sync.put': (req) => {
-    needWrite(req);
-    return importItems(req.body);
-  },
-  'sync.file.get': (req) => ({ base64: readFile(String(req.body.file ?? '')) }),
-  'sync.file.put': (req) => {
-    needWrite(req);
-    writeFile(String(req.body.file ?? ''), String(req.body.base64 ?? ''));
-    return { ok: true };
-  },
+const refuse = (status: number, error: string): AppAnswer => ({ status, body: { error } });
 
-  'turn.send': (req) => {
-    // The turn runs with this computer's tools, its files and shell included.
-    if (req.peerPermission !== 'full') {
-      throw new RpcError(403, `Running chats here needs full access. On this computer, give ${req.peerName} full access in Settings → Devices.`);
-    }
-    const id = String(req.body.conversationId ?? '');
-    if (!useChats.getState().conversations[id]) throw new RpcError(404, 'That chat isn’t on this computer yet.');
-    if (!useSettings.getState().active) throw new RpcError(409, 'Clanker on this computer has no model picked. Pick one there first.');
-    submitMessage(id, String(req.body.text ?? ''), Array.isArray(req.body.attachments) ? req.body.attachments : []);
-    starting.set(id, Date.now());
-    return { ok: true };
-  },
-  'turn.state': (req) => {
-    const id = String(req.body.conversationId ?? '');
-    const c = useChats.getState().conversations[id];
-    if (!c) throw new RpcError(404, 'That chat isn’t on this computer.');
-    const live = isWorking(c);
-    if (live) starting.delete(id);
-    const since = starting.get(id);
-    const working = live || (since !== undefined && Date.now() - since < 15_000);
-    return { working, chat: forExport(c), ...(working ? {} : { rev: revisionOf(`c:${id}`) }) };
-  },
-  'turn.stop': (req) => {
-    if (req.peerPermission !== 'full') throw new RpcError(403, 'Only a device with full access can stop chats here.');
-    const id = String(req.body.conversationId ?? '');
-    starting.delete(id);
-    stopStreaming(id);
-    return { ok: true };
-  },
-};
-
-async function answer(req: RpcRequest) {
-  let status = 200;
-  let body: unknown;
+export async function answer(request: AppRequest): Promise<AppAnswer> {
+  const { method, peerId, body } = request;
   try {
-    const handler = handlers[req.method];
-    if (!handler) throw new RpcError(404, `Unknown request "${req.method}". Update Clanker on both devices.`);
-    body = (await handler(req)) ?? {};
+    if (peerId === null) return method === 'pair' ? await answerPairing(body) : refuse(401, 'This device isn’t paired.');
+    await devicesReady();
+    const from = useDevices.getState().devices.find((d) => d.theirId === peerId);
+    if (!from?.token) return refuse(401, 'This device was unpaired. Pair it again.');
+    if (!isSealed(body)) return refuse(426, 'That device has an older version of Clanker. Update it there.');
+    const asked = await openRequest<unknown>(from.token, method, body);
+    const handler = handlers[method];
+    if (!handler) return refuse(404, `Clanker doesn’t know "${method}" here. Update it on both devices.`);
+    if (needsFull(method) && from.access !== 'full') return refuse(403, `${from.name} only syncs with this device. To run chats here, give it full access on this device, in Settings → Devices.`);
+    heardFrom(from.id);
+    return { status: 200, body: await sealReply(from.token, method, body, await handler(asked, from)) };
   } catch (e) {
-    status = e instanceof RpcError ? e.status : 500;
-    body = { error: e instanceof Error ? e.message : String(e) };
+    return refuse(e instanceof RpcError ? e.status : 500, e instanceof Error ? e.message : String(e));
   }
-  await localJson('/local/rpc/reply', { id: req.id, status, body }).catch(() => {});
 }
 
-let running = false;
-
-/** Answers paired devices' requests while the desktop app is open. */
-export function startDeviceRpc() {
-  if (running || !isDesktop()) return;
-  running = true;
-  void (async () => {
-    for (;;) {
-      try {
-        const res = await localFetch('/local/rpc/next');
-        if (res.status === 204) continue;
-        void answer((await res.json()) as RpcRequest);
-      } catch {
-        await new Promise((r) => setTimeout(r, 2000));
-      }
-    }
-  })();
-}
+export const startDeviceRpc = () => onRequests(answer);

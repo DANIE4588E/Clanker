@@ -1,7 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert, AppState, Platform, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -33,13 +33,18 @@ import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
 import { useBackends } from '@/store/backends';
 import { refreshRemoteBackend, resumeRemoteChat } from '@/lib/remote/chat';
 import { onAsk } from '@/lib/ask';
+import { LOOK_AGAIN_MS, lookAtChat } from '@/lib/devices/hosted';
+import { runOf, useRun } from '@/lib/devices/runs';
+import { useOutgoing } from '@/lib/devices/sending';
 
 // How far the header fade reaches past its controls into the conversation.
 const HEADER_FADE = 16;
 
-/** Shows Settings when sending fails for want of a model. */
+/** Says why sending failed, with the way to Settings when it's for want of a model. */
 export function reportSendError(e: unknown) {
-  Alert.alert('No model selected', e instanceof Error ? e.message : String(e), [
+  const message = e instanceof Error ? e.message : String(e);
+  if (useSettings.getState().active) return Alert.alert('Could not send', message);
+  Alert.alert('No model selected', message, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Open Settings', onPress: () => router.push('/settings/providers') },
   ]);
@@ -86,16 +91,23 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         pendingRemote: !!c.remote?.submissionId,
         projectId: c.projectId,
         empty: c.messages.length === 0,
+        // On another computer, and not seen here yet: its messages are on their way.
+        arriving: c.snapshot === 0,
         streaming: c.messages.some((m) => m.status === 'streaming'),
         interrupted: !!last && last.role === 'assistant' && (last.status === 'error' || !!last.interrupted),
       };
     })
   );
-  const active = useSettings((s) => s.active);
+  // Where it runs: here, or on a paired device, with the models there (see lib/devices/runs).
+  const { run, online, active } = useRun(currentId);
+  // Until that device can be reached again, the chat is only there to read.
+  const blocked = !!run && !online;
   const selectedBackend = useBackends((s) => s.selected);
-  const backendId = conversation?.backendId ?? selectedBackend;
+  const backendId = run ? 'local' : (conversation?.backendId ?? selectedBackend);
   const remote = backendId !== 'local';
-  const backendName = useBackends((s) => s.remotes.find((b) => b.id === backendId)?.name ?? (backendId === 'local' ? 'Clanker' : 'Remote backend'));
+  const remoteName = useBackends((s) => s.remotes.find((b) => b.id === backendId)?.name ?? (backendId === 'local' ? 'Clanker' : 'Remote backend'));
+  const backendName = run?.name ?? remoteName;
+  const elsewhere = remote || !!run;
   const remoteModel = useBackends((s) => s.remotes.find((b) => b.id === backendId)?.model);
   const hasEndpoint = useSettings((s) => s.endpoints.some((e) => e.models.length > 0));
   const friendly = useSettings((s) => s.friendlyModelNames);
@@ -156,6 +168,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const emptyInsetStyle = useAnimatedStyle(() => ({ paddingBottom: bottomInset.value }));
 
   const streaming = !!conversation?.streaming || !!conversation?.pendingRemote;
+  // A message on its way to the device the chat runs on, shown as sent; its reply is about to start.
+  const sending = !!useOutgoing(currentId);
+  const busy = streaming || sending;
   useEffect(() => {
     if (!remote) return;
     void refreshRemoteBackend(backendId).catch(() => {});
@@ -167,10 +182,19 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
     return () => listener.remove();
   }, [currentId, remote]);
 
+  // One that runs elsewhere is kept as it is there for as long as it's on screen.
+  const runId = run?.id;
+  useEffect(() => {
+    if (!currentId || !runId || !online) return;
+    lookAtChat(currentId);
+    const timer = setInterval(() => AppState.currentState !== 'background' && lookAtChat(currentId), LOOK_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [currentId, runId, online]);
+
   // Reopening a chat switches back to the model it was using, as ChatGPT does.
   useEffect(() => {
     const conversation = currentId ? useChats.getState().conversations[currentId] : undefined;
-    if (!conversation || (conversation.backendId && conversation.backendId !== 'local')) return;
+    if (!conversation || runOf(conversation) || (conversation.backendId && conversation.backendId !== 'local')) return;
     const { endpoints, setActive } = useSettings.getState();
     const endpoint = endpoints.find((e) => e.id === conversation.endpointId);
     if (endpoint?.models.includes(conversation.model)) {
@@ -309,7 +333,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
     [currentId, streaming]
   );
 
-  const canContinue = !remote && !streaming && !!conversation?.interrupted && !!currentId;
+  const canContinue = !remote && !blocked && !busy && !!conversation?.interrupted && !!currentId;
   const onContinue = useCallback(() => {
     if (!currentId || streaming) return;
     try {
@@ -344,14 +368,16 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
 
   // The header title: raw ids, or with friendly names the brand mark plus a tidied model name.
   // A remote chat carries its backend's mark (Hermes / DeepSeek Harness); local ones carry none.
-  const rawTitle = remote ? (conversation?.model ?? remoteModel ?? backendName) : (active?.model ?? 'Clanker');
+  const rawTitle = remote ? (conversation?.model ?? remoteModel ?? backendName) : (active?.model ?? run?.name ?? 'Clanker');
   const title = friendly && rawTitle !== 'Clanker' && rawTitle !== backendName ? friendlyModelName(rawTitle) || rawTitle : rawTitle;
   const titleBrand = friendly ? (remote ? (backendKind ? brandOfBackendKind(backendKind) : undefined) : active ? brandOfModel(active.model) : undefined) : undefined;
 
   // A new chat in a desktop window: heading, composer and suggestions gathered partway down the
   // column (DesktopHome), rather than the phone's composer at the bottom.
-  const hasMessages = !!(currentId && conversation && !conversation.empty);
-  const hero = wide && !hasMessages && (remote ? !!remoteModel : hasEndpoint) && columnHeight > 0;
+  const hasMessages = !!(currentId && conversation && (!conversation.empty || sending));
+  const arriving = !!conversation?.arriving && !hasMessages;
+  const ready = remote ? !!remoteModel : !!run || hasEndpoint;
+  const hero = wide && !hasMessages && !arriving && !blocked && ready && columnHeight > 0;
   const heroTop = Math.max(topInset + 140, Math.round(columnHeight * 0.4));
 
   return (
@@ -371,23 +397,30 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             <MessageList
               key={Platform.OS === 'web' ? currentId : undefined}
               conversationId={currentId}
-              onRegenerate={remote ? undefined : onRegenerate}
-              onEdit={remote ? undefined : onEdit}
-              onBranch={remote ? undefined : onBranch}
-              busy={streaming}
+              onRegenerate={remote || blocked ? undefined : onRegenerate}
+              onEdit={remote || blocked ? undefined : onEdit}
+              onBranch={remote || blocked ? undefined : onBranch}
+              busy={busy}
               topInset={topInset}
               bottomInset={bottomInset}
               find={finding ? find : null}
               onPullNewChat={streaming || finding ? undefined : pullNewChat}
               contentMaxWidth={wide ? CHAT_COLUMN_MAX : undefined}
             />
+          ) : arriving ? (
+            <View style={[styles.container, styles.arriving]}>
+              {!blocked && <ActivityIndicator color={colors.textSecondary} />}
+              <Text style={[styles.arrivingText, { color: colors.textSecondary }]}>
+                {blocked ? `You haven’t opened this chat here before. It shows once ${backendName} can be reached.` : `Opening from ${backendName}…`}
+              </Text>
+            </View>
           ) : hero ? (
             <View style={[styles.container, styles.column]}>
             <DesktopHome
               top={heroTop}
               dockHeight={composerBase ? composerBase + composerGrowth(1) : 0}
               project={projectName}
-              remote={remote ? backendName : undefined}
+              remote={elsewhere ? backendName : undefined}
               memoryOff={memoryOff}
               onSuggestion={setDraft}
             />
@@ -395,8 +428,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
           ) : (
             <Animated.View style={[styles.container, { paddingTop: topInset }, emptyInsetStyle, wide && styles.column]}>
               <EmptyState
-                hasEndpoint={remote ? !!remoteModel : hasEndpoint}
-                remote={remote ? backendName : undefined}
+                hasEndpoint={ready}
+                remote={elsewhere ? backendName : undefined}
                 remoteBrand={remote && friendly && backendKind ? brandOfBackendKind(backendKind) : undefined}
                 memoryOff={memoryOff}
                 project={projectName}
@@ -432,7 +465,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             focusKey={composerFocus}
             heroTop={hero ? heroTop : undefined}
             // On a desktop the model is picked in the composer, as in ChatGPT's desktop app.
-            model={wide ? { title, brand: titleBrand, backend: remote ? backendName : undefined, onPress: () => setPickerOpen(true) } : undefined}
+            model={wide ? { title, brand: titleBrand, backend: elsewhere ? backendName : undefined, onPress: () => setPickerOpen(true) } : undefined}
           />
           </ColumnOverlay>
         </View>
@@ -453,7 +486,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             onMenu={onMenu}
             onBack={onBack}
             onTitle={() => setPickerOpen(true)}
-            backend={remote ? backendName : undefined}
+            backend={elsewhere ? backendName : undefined}
             brand={titleBrand}
             onMore={
               currentId
@@ -492,6 +525,8 @@ function ColumnOverlay({ wide, children }: { wide: boolean; children: ReactNode 
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  arriving: { alignItems: 'center', justifyContent: 'center', gap: 14, paddingHorizontal: 40 },
+  arrivingText: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
   column: { width: '100%', maxWidth: CHAT_COLUMN_MAX, alignSelf: 'center' },
   // Absolute and centred by auto margins, as the browser does for a box pinned to both sides.
   columnOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, maxWidth: CHAT_COLUMN_MAX, marginHorizontal: 'auto' },

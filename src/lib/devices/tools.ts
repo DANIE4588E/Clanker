@@ -1,11 +1,12 @@
 import { Platform } from 'react-native';
-import { choose } from '@/components/Dialogs';
 import { importAsset } from '@/lib/attachments';
 import type { ToolCall, ToolSpec } from '@/lib/providers';
+import { notifyQuestion } from '@/lib/notifications';
 import { uid } from '@/lib/storage';
 import { extractZipDocument, ZIP_DOCUMENT_EXT } from '@/lib/tools/documents';
 import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf } from '@/lib/tools/text';
 import { formatSize, type Workspace } from '@/lib/workspace';
+import { askEverywhere } from '@/store/asks';
 import { useChats } from '@/store/chats';
 import { desktopConfig } from '@/platform/desktop';
 import { handleFor, useDevices, type PairedDevice } from '@/store/devices';
@@ -24,7 +25,7 @@ import { DeviceError, localDevice, RemoteDevice, type DeviceClient } from './cli
 
 export type DeviceTarget = { handle: string; path: string; client: DeviceClient; device?: PairedDevice };
 
-type Ctx = { conversationId: string; workspace: Workspace; signal: AbortSignal; callId: string };
+type Ctx = { conversationId: string; workspace: Workspace; signal: AbortSignal; callId: string; side?: unknown };
 type Outcome = { output: string; isError?: boolean; images?: any[]; files?: string[] };
 
 /** The desktop's own handle, the same one a phone pairing with it gives it. */
@@ -35,13 +36,16 @@ export function selfHandle() {
   return handleFor(c.name ?? 'this-computer', others);
 }
 
-/** Devices the agent can reach from here: this computer (desktop app) and every paired one. */
+/** A phone has no files to share with the agent, and one paired for syncing only doesn't let it at its own. */
+const sharesFiles = (d: PairedDevice) => d.permission !== 'read' && d.platform !== 'android' && d.platform !== 'ios';
+
+/** Devices the agent can reach from here: this computer (desktop app) and every paired one that shares files. */
 export function reachableDevices(): { handle: string; name: string; os?: string; shell?: string; folders: { path: string; label: string }[]; permission: string; local: boolean }[] {
   const out: ReturnType<typeof reachableDevices> = [];
   const own = selfHandle();
   const c = desktopConfig();
   if (own && c) out.push({ handle: own, name: c.name ?? 'This computer', os: c.os, shell: c.shell, folders: [], permission: 'full', local: true });
-  for (const d of useDevices.getState().devices) {
+  for (const d of useDevices.getState().devices.filter(sharesFiles)) {
     out.push({ handle: d.handle, name: d.name, os: d.os, shell: d.shell, folders: d.folders, permission: d.permission, local: false });
   }
   return out;
@@ -60,7 +64,7 @@ export function parseDevicePath(input: unknown): DeviceTarget | null {
     const client = localDevice();
     return client ? { handle, path, client } : null;
   }
-  const device = useDevices.getState().devices.find((d) => d.handle === handle);
+  const device = useDevices.getState().devices.find((d) => d.handle === handle && sharesFiles(d));
   return device ? { handle, path, client: new RemoteDevice(device), device } : null;
 }
 
@@ -95,23 +99,20 @@ const allowedForChat = new Set<string>();
 /** For devices set to ask first: asks the user on this device before a change or command there. */
 async function approve(conversationId: string, t: DeviceTarget, what: string) {
   if (!t.device) return;
-  if (t.device.permission === 'read') throw new Error(`${t.device.name} only lets this app read its files.`);
   // "Ask" on the host means always ask; with full access it's this app's own setting.
   const ask = t.device.permission === 'ask' || t.device.askFirst;
   if (!ask || allowedForChat.has(`${conversationId}:${t.handle}`)) return;
-  const answer = await new Promise<'yes' | 'always' | 'no'>((resolve) => {
-    choose({
-      title: `Allow on ${t.device!.name}?`,
-      message: what,
-      choices: [
-        { label: 'Allow', icon: { feather: 'check' }, onPress: () => resolve('yes') },
-        { label: `Allow on ${t.device!.name} for this chat`, icon: { feather: 'check-circle' }, onPress: () => resolve('always') },
-        { label: "Don't allow", icon: { feather: 'x' }, onPress: () => resolve('no') },
-      ],
-      onDismiss: () => resolve('no'),
-    });
+  void notifyQuestion(conversationId, `Allow on ${t.device.name}? ${what}`);
+  const answer = await askEverywhere({
+    title: `Allow on ${t.device.name}?`,
+    message: what,
+    choices: [
+      { label: 'Allow', icon: 'check', value: 'yes' },
+      { label: `Allow on ${t.device.name} for this chat`, icon: 'check-circle', value: 'always' },
+      { label: "Don't allow", icon: 'x', value: 'no' },
+    ],
   });
-  if (answer === 'no') throw new Error(`The user didn't allow this on ${t.device.name}. Ask them, or do something else.`);
+  if (answer !== 'yes' && answer !== 'always') throw new Error(`The user didn't allow this on ${t.device.name}. Ask them, or do something else.`);
   if (answer === 'always') allowedForChat.add(`${conversationId}:${t.handle}`);
 }
 
@@ -155,7 +156,8 @@ async function readOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outc
     return { output: `${label(t, resolved)} is a binary file (${formatSize(s.size)}).\nFirst bytes: ${hex}\nProcess it with run_shell on that device, or transfer_file it here.` };
   }
   const text = new TextDecoder().decode(bytes);
-  await observe(ctx.conversationId, t, resolved);
+  // A side chat's read isn't seen by the chat's own model.
+  if (!ctx.side) await observe(ctx.conversationId, t, resolved);
   if (!text) return { output: `${label(t, resolved)} is empty.` };
   return { output: clip(numbered(text, offset, Number(input.limit) || DEFAULT_READ_LINES).body) };
 }

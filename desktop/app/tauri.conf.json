@@ -7,7 +7,7 @@
   "build": {
     "devUrl": "http://localhost:8081",
     "frontendDist": "../dist",
-    "beforeDevCommand": { "script": "npx expo start --web --port 8081", "cwd": "../..", "wait": false },
+    "beforeDevCommand": { "script": "npx expo start --port 8081", "cwd": "../..", "wait": false },
     "beforeBuildCommand": { "script": "npx expo export --platform web --output-dir desktop/dist", "cwd": "../.." }
   },
   "app": {

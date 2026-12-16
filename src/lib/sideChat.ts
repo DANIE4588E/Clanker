@@ -1,113 +1,176 @@
-import { useChats } from '@/store/chats';
+import { messageText, useChats, withDrafts, withReasoning, withText } from '@/store/chats';
+import { engineSync } from '@/platform/link';
 import { localToolsOn } from '@/store/localModels';
-import { resolveEffort, useSettings } from '@/store/settings';
+import { resolveBudget, resolveEffort, useSettings } from '@/store/settings';
 import { useSideChats, type SideMessage } from '@/store/sideChats';
 import { readAttachmentBase64 } from './attachments';
-import { buildWire, historyUnits } from './context';
-import { getAdapter, type Endpoint, type WireMessage } from './providers';
+import { ANSWER_NOW, draftInput, withRequest } from './chat';
+import { interruptContent, isDraft } from './chatIndex';
+import { SIDE_TOOLS } from './commands';
+import { buildWire, historyUnits, unitsOf } from './context';
+import { resolveMentions } from './mentions';
+import { getAdapter, type AttachmentPart, type ContentPart, type Endpoint, type StreamResult, type ToolCallDraft, type ToolPart, type WireMessage } from './providers';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
 import { isRemoteChat } from './remote/chat';
-import { apiKeys } from './storage';
-import { availableTools } from './tools';
+import { replyStats, stepStats } from './stats';
+import { apiKeys, uid } from './storage';
+import { availableTools, executeTool } from './tools';
 import { systemPrompt } from './tools/prompt';
+import { currentView } from './view';
 
 /**
  * A side chat asks the chat's model about the chat without adding to it: the request is the one
  * the chat's next reply would send (system prompt, tools, history), so it reads from the prompt
- * cache, followed by the side chat's own questions and answers. Nothing is written to the chat.
+ * cache, followed by the side chat's own questions and answers. An answer can look things up in
+ * steps of its own, with the tools that only read (SIDE_TOOLS). Nothing is written to the chat.
+ * The desktop app's page runs it for the web version too (engineSync, see platform/link).
  */
 
-const SIDE_REQUEST =
+const sideRequest = (tools: string[]) =>
   '[Side chat: the user is asking about this conversation from a panel beside it. This exchange is not part of the ' +
-  'conversation and nothing in it carries over. Make no tool calls; answer from the conversation above.]';
+  'conversation and nothing in it carries over. ' +
+  (tools.length
+    ? `Answer from the conversation above, looking up what it doesn't cover. Only these tools work here: ${tools.join(', ')}.]`
+    : 'Make no tool calls; answer from the conversation above.]');
 
 const controllers = new Map<string, AbortController>();
+/** Running answers' "answer now" hooks, by chat (see answerSideNow). */
+const wrapUps = new Map<string, () => void>();
 const FLUSH_MS = 40;
 
-/** Whether `chatId`'s side chat is writing a reply. */
-export const sideBusy = (chatId: string) => controllers.has(chatId);
-
-/** The history with a user turn added: joined to a user turn or tool results already last, as APIs want turns to alternate. */
-function withUser(messages: WireMessage[], text: string): WireMessage[] {
-  const last = messages[messages.length - 1];
-  const rest = messages.slice(0, -1);
-  if (last?.role === 'tool' && last.results?.length) {
-    const results = [...last.results];
-    const r = results[results.length - 1];
-    results[results.length - 1] = { ...r, output: `${r.output}\n\n${text}` };
-    return [...rest, { ...last, results }];
-  }
-  if (last?.role === 'user') return [...rest, { ...last, text: `${last.text}\n\n${text}` }];
-  return [...messages, { role: 'user', text, images: [] }];
-}
-
-/** The chat's history followed by the side thread; the side chat's first question says what it is. */
-function sideWire(history: WireMessage[], thread: SideMessage[]): WireMessage[] {
+/** The chat's history followed by the side thread's; the side chat's first question says what it is. */
+function joined(history: WireMessage[], side: WireMessage[], request: string): WireMessage[] {
   let out = history;
   let first = true;
-  for (const m of thread) {
-    if (m.role === 'user') {
-      out = withUser(out, first ? `${SIDE_REQUEST}\n\n${m.text}` : m.text);
-      first = false;
-    } else if (m.text.trim()) {
-      out = [...out, { role: 'assistant', text: visibleText(m.text), images: [] }];
+  for (const m of side) {
+    if (m.role !== 'user') {
+      out = [...out, m];
+      continue;
     }
+    // Joined to a user turn or tool results already last, as APIs want turns to alternate.
+    const text = first ? `${request}\n\n${m.text}` : m.text;
+    first = false;
+    if (!m.images.length && !m.files?.length) {
+      out = withRequest(out, text);
+      continue;
+    }
+    const last = out[out.length - 1];
+    // Tool results have no place for attachments, so there the question is a turn of its own.
+    out =
+      last?.role === 'user'
+        ? [
+            ...out.slice(0, -1),
+            { ...last, text: `${last.text}\n\n${text}`, images: [...last.images, ...m.images], files: [...(last.files ?? []), ...(m.files ?? [])] },
+          ]
+        : [...out, { ...m, text }];
   }
   return out;
 }
 
-/** A reply's text without the thinking some models write inline, finished or still open. */
-export function visibleText(text: string) {
-  return text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^\s+/, '');
+/** The content with the thinking some models write inline, finished or still open, made thoughts. */
+function withInlineThoughts(content: ContentPart[]): ContentPart[] {
+  if (!content.some((p) => p.type === 'text' && p.text.includes('<think>'))) return content;
+  return content.flatMap((p): ContentPart[] => {
+    if (p.type !== 'text') return [p];
+    // Split on the tags' contents, every other piece is a thought.
+    return p.text.split(/<think>([\s\S]*?)(?:<\/think>|$)/).flatMap((text, i): ContentPart[] => {
+      if (!text.trim()) return [];
+      return [i % 2 ? { type: 'thought', text: text.trim() } : { ...p, text: text.replace(/^\s+/, '') }];
+    });
+  });
 }
 
-/** The model to answer with: the chat's own, as its replies use; a remote chat's, or a missing one, the one picked. */
+/** The model to answer with: the one picked, as the chat's next reply would use (opening a chat picks its own). */
 function modelFor(chatId: string): { endpoint: Endpoint; model: string } | null {
-  const { endpoints, active } = useSettings.getState();
+  const { endpoints } = useSettings.getState();
+  const { active } = currentView();
   const chat = useChats.getState().conversations[chatId];
-  const own = chat && !isRemoteChat(chatId) ? endpoints.find((e) => e.id === chat.endpointId) : undefined;
-  if (own && chat) return { endpoint: own, model: chat.model };
   const picked = active && endpoints.find((e) => e.id === active.endpointId);
-  return picked && active ? { endpoint: picked, model: active.model } : null;
+  if (picked && active) return { endpoint: picked, model: active.model };
+  const own = chat && !isRemoteChat(chatId) ? endpoints.find((e) => e.id === chat.endpointId) : undefined;
+  return own && chat ? { endpoint: own, model: chat.model } : null;
 }
 
-/** Asks `text` in `chatId`'s side chat and streams the answer into it. */
-export function askSide(chatId: string, text: string) {
-  if (controllers.has(chatId) || !text.trim()) return;
-  useSideChats.getState().add(chatId, { role: 'user', text, status: 'done' });
+/** Asks `text` in `chatId`'s side chat and streams the answer into it. Attachments go as they are, not into the workspace. */
+export const askSide = engineSync('askSide', (chatId: string, text: string, attachments: AttachmentPart[] = []) => {
+  if (controllers.has(chatId) || !(text.trim() || attachments.length)) return;
+  let resolved: ReturnType<typeof resolveMentions> = { mentions: [], grants: [] };
+  try {
+    resolved = resolveMentions(chatId, text, attachments.flatMap((a) => (a.type === 'file' ? [a.name] : [])), false);
+  } catch {
+    // The question goes as typed.
+  }
+  const { context, mentions, grants } = resolved;
+  const asked: ContentPart = {
+    type: 'text',
+    text,
+    ...(context ? { context } : {}),
+    ...(mentions.length ? { mentions } : {}),
+    ...(grants.length ? { grants } : {}),
+  };
+  useSideChats.getState().add(chatId, { role: 'user', content: text ? [...attachments, asked] : attachments, status: 'done' });
   void answer(chatId);
-}
+});
 
 /** Asks the last question again, in place of the answer that failed or was stopped. */
-export function retrySide(chatId: string) {
+export const retrySide = engineSync('retrySide', (chatId: string) => {
   if (controllers.has(chatId)) return;
   const messages = useSideChats.getState().chats[chatId]?.messages ?? [];
   const last = messages[messages.length - 1];
   if (last?.role !== 'assistant') return;
   useSideChats.getState().truncate(chatId, last.id);
   void answer(chatId);
-}
+});
 
-export function stopSide(chatId: string) {
+export const stopSide = engineSync('stopSide', (chatId: string) => {
   controllers.get(chatId)?.abort();
-}
+});
+
+/** Has the running answer stop looking things up and answer from what it has (see answerNow in lib/chat). */
+export const answerSideNow = engineSync('answerSideNow', (chatId: string) => {
+  wrapUps.get(chatId)?.();
+});
 
 /** Starts the side chat over. */
-export function clearSide(chatId: string) {
+export const clearSide = engineSync('clearSide', (chatId: string) => {
   stopSide(chatId);
   useSideChats.getState().clear(chatId);
-}
+});
 
 async function answer(chatId: string) {
   const sides = useSideChats.getState();
   // Earlier answers that failed are left out; the questions they leave unanswered stay.
-  const thread = (sides.chats[chatId]?.messages ?? []).filter((m) => m.role === 'user' || (m.status === 'done' && m.text.trim()));
+  const thread = (sides.chats[chatId]?.messages ?? []).filter((m) => m.role === 'user' || m.status === 'done');
   const picked = modelFor(chatId);
-  const replyId = sides.add(chatId, { role: 'assistant', text: '', status: 'streaming', model: picked?.model });
+  const replyId = sides.add(chatId, { role: 'assistant', content: [], status: 'streaming', model: picked?.model });
+  const update = (patch: Partial<SideMessage>) => useSideChats.getState().update(chatId, replyId, patch);
+
+  // The answer so far, shown a few times a second as it streams. Calls the model is still writing
+  // are kept by stream index, with the id their part has in the answer.
+  let content: ContentPart[] = [];
+  const drafts = new Map<number, { draft: ToolCallDraft; partId: string }>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const show = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (drafts.size) {
+      content = withDrafts(
+        content,
+        [...drafts.values()].map(({ draft, partId }) => ({ type: 'tool', id: partId, name: draft.name, input: draftInput(draft.args), status: 'writing' }))
+      );
+    }
+    update({ content: withInlineThoughts(content) });
+  };
+  const showSoon = () => {
+    timer ??= setTimeout(show, FLUSH_MS);
+  };
   const finish = (patch: Partial<SideMessage>) => {
-    useSideChats.getState().update(chatId, replyId, patch);
+    if (timer) clearTimeout(timer);
+    timer = null;
+    update({ content: interruptContent(withInlineThoughts(content)), answerNow: undefined, ...patch });
     useSideChats.getState().save();
   };
+
   const chat = useChats.getState().conversations[chatId];
   if (!chat) return finish({ status: 'error', error: 'This chat no longer exists.' });
   if (!picked) return finish({ status: 'error', error: 'Add an endpoint in Settings to ask about this chat.' });
@@ -115,13 +178,28 @@ async function answer(chatId: string) {
 
   const controller = new AbortController();
   controllers.set(chatId, controller);
-  let text = '';
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const flush = () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    useSideChats.getState().update(chatId, replyId, { text });
+  // "Answer now" cuts the step under way short with its own signal (Stop aborts it too); one last
+  // response then answers from what there is.
+  let wrapUp = false;
+  let stepController = new AbortController();
+  controller.signal.addEventListener('abort', () => stepController.abort());
+  wrapUps.set(chatId, () => {
+    if (wrapUp || controller.signal.aborted) return;
+    wrapUp = true;
+    update({ answerNow: true });
+    stepController.abort();
+  });
+
+  // The stretch of thinking under way, timed until something else follows it.
+  let thinkingSince = 0;
+  const thoughtDone = () => {
+    if (!thinkingSince) return;
+    const ms = Date.now() - thinkingSince;
+    thinkingSince = 0;
+    const at = content.findLastIndex((p) => p.type === 'thought');
+    content = content.map((p, i) => (i === at ? { ...p, ms } : p));
   };
+
   try {
     const settings = useSettings.getState();
     const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
@@ -130,61 +208,156 @@ async function answer(chatId: string) {
     // chat's tools are on the computer running it, so it gets none.
     const toolsOn = !remote && settings.tools && (endpoint.type !== 'local' || localToolsOn(model));
     const offered = toolsOn ? availableTools(chatId) : [];
+    const withTools = offered.length > 0;
+    const request = sideRequest(offered.flatMap((t) => (SIDE_TOOLS.includes(t.name) ? [t.name] : [])));
+    const system = remote ? undefined : systemPrompt(chatId, withTools);
     const effort = resolveEffort(settings, { endpointId: endpoint.id, model });
+    const budget = resolveBudget(endpoint, model);
     const base64Cache = new Map<string, string | null>();
     const readBase64 = async (file: string) => {
       if (!base64Cache.has(file)) base64Cache.set(file, await readAttachmentBase64(file).catch(() => null));
       return base64Cache.get(file)!;
     };
+    const wire = { endpointType: endpoint.type, mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)), withTools, readBase64 };
+    // The chat as it stood when asked, for every step of the answer.
+    const history = await buildWire(historyUnits(chat), chat.compressions ?? [], {
+      ...wire,
+      tagged: withTools,
+      notes: withTools ? chat.notes : undefined,
+    });
 
-    const ask = async (withTools: boolean) => {
-      const current = useChats.getState().conversations[chatId];
-      if (!current) throw new Error('This chat no longer exists.');
-      const history = await buildWire(historyUnits(current), current.compressions ?? [], {
-        endpointType: endpoint.type,
-        mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)),
-        withTools,
-        tagged: withTools,
-        notes: withTools ? current.notes : undefined,
-        readBase64,
-      });
-      return getAdapter(endpoint.type).stream({
-        endpoint,
-        apiKey,
-        model,
-        effort: effort?.level,
-        system: remote ? undefined : systemPrompt(chatId, withTools),
-        // Offered so the history's tool calls are accepted; any the model makes are ignored.
-        tools: withTools ? offered : undefined,
-        messages: sideWire(history, thread),
-        signal: controller.signal,
-        onToken: (token) => {
-          text += token;
-          timer ??= setTimeout(flush, FLUSH_MS);
-        },
-      });
-    };
+    // Other chats' files its questions mentioned, for it alone to read.
+    const grants = thread.flatMap((m) => m.content.flatMap((p) => (p.type === 'text' ? (p.grants ?? []) : [])));
 
-    const withTools = offered.length > 0;
-    const result = await ask(withTools);
-    flush();
-    // A model that reached for a tool instead of answering is asked again with none on offer.
-    if (withTools && result.toolCalls.length && !visibleText(text).trim() && !controller.signal.aborted) {
-      text = '';
-      await ask(false);
-      flush();
+    let steps: NonNullable<SideMessage['steps']> = [];
+    let answered = false;
+    let interrupted: string | undefined;
+    for (let step = 1; ; step++) {
+      const final = wrapUp;
+      stepController = new AbortController();
+      if (controller.signal.aborted) throw new Error('Stopped');
+      const signal = stepController.signal;
+      const before = content.length;
+      const reply: SideMessage = { id: replyId, role: 'assistant', content: withInlineThoughts(content), createdAt: 0, status: 'streaming' };
+      const messages = joined(history, await buildWire(unitsOf([...thread, reply]), [], { ...wire, tagged: false }), request);
+      const taken = new Set(content.flatMap((p) => (p.type === 'tool' ? [p.id] : [])));
+      let firstChunkAt = 0;
+      let chars = 0;
+      const chunk = (n: number) => {
+        firstChunkAt ||= Date.now();
+        chars += n;
+        showSoon();
+      };
+      let result: StreamResult | undefined;
+      try {
+        result = await getAdapter(endpoint.type).stream({
+          endpoint,
+          apiKey,
+          model,
+          // Answering now shouldn't mean a long think first.
+          effort: final && effort ? (endpoint.efforts?.[model]?.[0] ?? effort.level) : effort?.level,
+          system,
+          tools: withTools ? offered : undefined,
+          messages: final ? withRequest(messages, ANSWER_NOW) : messages,
+          signal,
+          onToken: (token) => {
+            thoughtDone();
+            content = withText(content, token);
+            chunk(token.length);
+          },
+          onReasoning: (token) => {
+            thinkingSince ||= Date.now();
+            content = withReasoning(content, token);
+            chunk(token.length);
+          },
+          onToolDraft: (draft) => {
+            thoughtDone();
+            const partId = drafts.get(draft.index)?.partId ?? (taken.has(draft.id) ? `${draft.id}_${uid()}` : draft.id);
+            drafts.set(draft.index, { draft, partId });
+            chunk(0);
+          },
+        });
+      } catch (e) {
+        // Cut short to answer now; the answer follows as the next response.
+        if (final || !wrapUp || controller.signal.aborted) throw e;
+      }
+      if (controller.signal.aborted) throw new Error('Stopped');
+      thoughtDone();
+      // A finished call keeps its draft's id, so its row stays as it was (opened or not).
+      const drafted = new Map([...drafts.values()].map((d) => [d.draft.id, d.partId]));
+      drafts.clear();
+      content = content.filter((p) => !isDraft(p));
+      if (!result) {
+        // The step's thoughts stay; text the answer will replace goes.
+        content = content.filter((p, i) => i < before || p.type !== 'text');
+        show();
+        continue;
+      }
+
+      const toolChars = result.toolCalls.reduce((n, c) => n + c.name.length + JSON.stringify(c.input).length, 0);
+      const stats = stepStats(result.usage, chars + toolChars, firstChunkAt ? Date.now() - firstChunkAt : 0);
+      if (stats) {
+        steps = [...steps, stats];
+        update({ steps, stats: replyStats(steps) });
+      }
+      if (final || !withTools || !result.toolCalls.length) {
+        answered = !!messageText({ content: withInlineThoughts(content.slice(before)) }).trim();
+        if (final && !answered) interrupted = 'Stopped without an answer';
+        break;
+      }
+      const { maxSteps } = useSettings.getState();
+      if (maxSteps && step >= maxSteps) {
+        interrupted = `Stopped after ${maxSteps} rounds of tool calls`;
+        break;
+      }
+
+      const stepId = uid();
+      const { toolCalls, thinking, reasoningField } = result;
+      const calls = toolCalls.map((c, i): ToolPart => ({
+        type: 'tool',
+        id: drafted.get(c.id) ?? (taken.has(c.id) ? `${c.id}_${uid()}` : c.id),
+        name: c.name,
+        input: c.input,
+        status: 'running',
+        step: stepId,
+        ...(c.signature ? { signature: c.signature } : {}),
+        ...(i === 0 && thinking ? { thinking } : {}),
+        ...(i === 0 && reasoningField ? { reasoningField } : {}),
+      }));
+      content = [...content, ...calls];
+      show();
+      const settle = (call: ToolPart, patch: Partial<ToolPart>) => {
+        content = content.map((p) => (p.type === 'tool' && p.id === call.id ? { ...p, ...patch } : p));
+        show();
+      };
+      for (const call of calls) {
+        if (signal.aborted) {
+          settle(call, { status: 'error', output: 'Not run: the user asked for an answer now.' });
+          continue;
+        }
+        const started = Date.now();
+        const outcome = await executeTool(call, { signal, conversationId: chatId, messageId: replyId, step: stepId, budget, side: { grants } });
+        settle(call, {
+          status: outcome.isError ? 'error' : 'done',
+          output: outcome.output,
+          durationMs: Date.now() - started,
+          ...(outcome.images?.length ? { images: outcome.images } : {}),
+          ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
+        });
+        if (controller.signal.aborted) throw new Error('Stopped');
+      }
     }
     finish(
-      visibleText(text).trim()
-        ? { status: 'done', text }
-        : { status: 'error', text, error: 'The model didn’t answer. Try again, or with another model.' }
+      answered || interrupted
+        ? { status: 'done', interrupted }
+        : { status: 'error', error: 'The model didn’t answer. Try again, or with another model.' }
     );
   } catch (e) {
-    flush();
-    if (controller.signal.aborted) finish({ status: 'done', text, interrupted: 'Stopped' });
-    else finish({ status: 'error', text, error: e instanceof Error ? e.message : String(e) });
+    thoughtDone();
+    if (controller.signal.aborted) finish({ status: 'done', interrupted: 'Stopped by user' });
+    else finish({ status: 'error', error: e instanceof Error ? e.message : String(e) });
   } finally {
-    if (timer) clearTimeout(timer);
     controllers.delete(chatId);
+    wrapUps.delete(chatId);
   }
 }

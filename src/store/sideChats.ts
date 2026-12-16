@@ -1,5 +1,9 @@
 import { create } from 'zustand';
+import { deleteAttachment } from '@/lib/attachments';
+import { interruptContent } from '@/lib/chatIndex';
+import { mirror } from '@/lib/mirror';
 import { uid } from '@/lib/storage';
+import { imagesOf, type Message } from './chats';
 import { useWorkbench } from './workbench';
 
 /**
@@ -8,18 +12,11 @@ import { useWorkbench } from './workbench';
  * workbench, rather than with the chats: they're the desktop window's, and don't sync.
  */
 
-export type SideMessage = {
-  id: string;
-  role: 'user' | 'assistant';
-  /** A question carries its quotes at the top as markdown blockquotes (see lib/quotes). */
-  text: string;
-  status: 'streaming' | 'done' | 'error';
-  error?: string;
-  /** Why a reply ended early: stopped by the user, or cut off when the app closed. */
-  interrupted?: string;
-  /** The model that answered. */
-  model?: string;
-};
+/**
+ * A side chat's message: the same as a chat's, so it shows the same (see MessageBubble). A question
+ * carries its quotes at the top of its text as markdown blockquotes (see lib/quotes).
+ */
+export type SideMessage = Message;
 
 type SideChat = {
   messages: SideMessage[];
@@ -33,17 +30,24 @@ const KEY = 'clanker-side-chats';
 const MAX_THREADS = 60;
 const storage = () => (typeof localStorage === 'undefined' ? null : localStorage);
 
+/** A message as saved, settled: a reply being written when the window closed can never finish. */
+function revive(m: SideMessage & { text?: string }, savedAt: number): SideMessage {
+  // Messages saved before they had steps and thoughts were only text.
+  const { text, ...rest } = m;
+  const message: SideMessage = m.content ? m : { ...rest, createdAt: savedAt, content: text ? [{ type: 'text', text }] : [] };
+  return message.status === 'streaming'
+    ? { ...message, status: 'done', content: interruptContent(message.content), interrupted: 'Interrupted when the app closed' }
+    : message;
+}
+
 function load(): Record<string, SideChat> {
   try {
     const raw = storage()?.getItem(KEY);
     if (!raw) return {};
     const saved = JSON.parse(raw) as Record<string, SideChat>;
-    // A reply being written when the window closed can never finish.
     for (const chat of Object.values(saved)) {
       chat.quotes ??= [];
-      chat.messages = (chat.messages ?? []).map((m) =>
-        m.status === 'streaming' ? { ...m, status: 'done', interrupted: 'Interrupted when the app closed' } : m
-      );
+      chat.messages = (chat.messages ?? []).map((m) => revive(m, chat.updatedAt));
     }
     return saved;
   } catch {
@@ -57,7 +61,7 @@ const EMPTY: SideChat = { messages: [], quotes: [], updatedAt: 0 };
 interface SideChatsState {
   chats: Record<string, SideChat>;
   /** Adds a message to `chatId`'s thread; returns its id. */
-  add: (chatId: string, message: Omit<SideMessage, 'id'>) => string;
+  add: (chatId: string, message: Omit<SideMessage, 'id' | 'createdAt'>) => string;
   update: (chatId: string, messageId: string, patch: Partial<SideMessage>) => void;
   /** Takes messages away from the end, from `messageId` on. */
   truncate: (chatId: string, messageId: string) => void;
@@ -79,17 +83,22 @@ export const useSideChats = create<SideChatsState>()((set, get) => {
       .filter(([, c]) => c.messages.length || c.quotes.length)
       .sort(([, a], [, b]) => b.updatedAt - a.updatedAt)
       .slice(0, MAX_THREADS);
-    try {
-      storage()?.setItem(KEY, JSON.stringify(Object.fromEntries(threads)));
-    } catch {
-      // Storage full or off: the threads last until the window closes.
+    // Steps can hold long results: when they don't all fit, the threads used longest ago go.
+    for (let n = threads.length; ; n = Math.floor(n / 2)) {
+      try {
+        storage()?.setItem(KEY, JSON.stringify(Object.fromEntries(threads.slice(0, n))));
+        return;
+      } catch {
+        // Storage off, or one thread too big for it: the threads last until the window closes.
+        if (n <= 1) return;
+      }
     }
   };
   return {
     chats: load(),
     add: (chatId, message) => {
       const id = uid();
-      patch(chatId, (c) => ({ messages: [...c.messages, { ...message, id }], updatedAt: Date.now() }));
+      patch(chatId, (c) => ({ messages: [...c.messages, { ...message, id, createdAt: Date.now() }], updatedAt: Date.now() }));
       save();
       return id;
     },
@@ -97,13 +106,15 @@ export const useSideChats = create<SideChatsState>()((set, get) => {
       patch(chatId, (c) => ({ messages: c.messages.map((m) => (m.id === messageId ? { ...m, ...changes } : m)) }));
     },
     truncate: (chatId, messageId) => {
-      patch(chatId, (c) => {
-        const at = c.messages.findIndex((m) => m.id === messageId);
-        return at < 0 ? {} : { messages: c.messages.slice(0, at), updatedAt: Date.now() };
-      });
+      const messages = get().chats[chatId]?.messages ?? [];
+      const at = messages.findIndex((m) => m.id === messageId);
+      if (at < 0) return;
+      imagesOf(messages.slice(at)).forEach(deleteAttachment);
+      patch(chatId, () => ({ messages: messages.slice(0, at), updatedAt: Date.now() }));
       save();
     },
     clear: (chatId) => {
+      imagesOf(get().chats[chatId]?.messages ?? []).forEach(deleteAttachment);
       patch(chatId, () => ({ messages: [], updatedAt: Date.now() }));
       save();
     },
@@ -118,6 +129,8 @@ export const useSideChats = create<SideChatsState>()((set, get) => {
     save,
   };
 });
+
+mirror('side-chats', useSideChats);
 
 /** `chatId`'s side chat, or an empty one. */
 export const sideChatOf = (s: SideChatsState, chatId: string | null) => (chatId && s.chats[chatId]) || EMPTY;

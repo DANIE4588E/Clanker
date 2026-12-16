@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { desktopConfig, localJsonSync } from '@/platform/desktop';
+import { desktopConfig, isWebClient, localJsonSync } from '@/platform/desktop';
+import { isEngine, onMessage, post, toClients } from '@/platform/link';
 import { useProjects } from '@/store/projects';
 
 export type WorkspaceEntry = { path: string; size: number; modified: number };
@@ -257,7 +258,15 @@ export const workspaceFilesVersion = () => filesVersion;
 /** Call after writing, moving or deleting workspace files. */
 export function workspaceFilesChanged() {
   filesVersion++;
+  // The desktop app's window and the web version's pages work on the same files.
+  if (isEngine()) toClients({ t: 'files' });
+  else if (isWebClient()) post({ t: 'files' });
 }
+
+onMessage('files', (m) => {
+  filesVersion++;
+  if (isEngine()) toClients({ t: 'files' }, { except: m.from });
+});
 
 export const chatWorkspace = (conversationId: string) => new Workspace(`chat:${conversationId}`);
 export const projectWorkspace = (projectId: string) => new Workspace(`project:${projectId}`);

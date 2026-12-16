@@ -1,18 +1,21 @@
 import { useMemo } from 'react';
-import { AppState } from 'react-native';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useShallow } from 'zustand/react/shallow';
 import { deleteAttachment } from '@/lib/attachments';
 import type { AttachmentPart, ContentPart, Role, ToolPart } from '@/lib/providers';
 import { interruptContent, isDraft, previewOf, summarize, type ChatSummary } from '@/lib/chatIndex';
+import { chatWire } from '@/lib/chatWire';
+import { mirror } from '@/lib/mirror';
+import { CHAT_ACTIONS, tellOwner } from '@/lib/devices/passing';
+import { chatInFront } from '@/lib/presence';
 import { isStub, loadStub, restub, splitJsonFileStorage, stubLoaded, stubSummary, uid } from '@/lib/storage';
 import { chatWorkspace } from '@/lib/workspace';
+import { isWebClient } from '@/platform/desktop';
 import type { Memory } from './memory';
 import type { SkillRef } from './skills';
 import type { RemoteReply, RemoteSession } from '@/lib/remote/types';
 import { removeRemoteCache } from '@/lib/remote/cache';
-import { useUI } from './ui';
 
 export type MessageStatus = 'streaming' | 'done' | 'error';
 
@@ -119,6 +122,8 @@ export interface QueuedMessage {
   attachments: AttachmentPart[];
   /** Joins the running reply at its next step (see lib/chat) instead of waiting for it to finish. */
   steer?: boolean;
+  /** On its way to the device the chat runs on, or waiting to be sent there again (see lib/devices/hosted). */
+  unsent?: true;
 }
 
 export interface Conversation {
@@ -168,6 +173,15 @@ export interface Conversation {
   branchedFrom?: string;
   /** The versions hidden behind each fork in the chat (see Fork), by key. */
   forks?: Record<string, Fork>;
+  /** The paired device its replies are written on; unset, they're written where it's used (see lib/devices/hosted). */
+  runsOn?: string;
+  /** Whether it syncs with paired devices, when the user last said so, on any of them. Unset: it does. */
+  sync?: { off: boolean; at: number };
+  /**
+   * Set on a chat of another device's folder project, which lives there: when what's here of it was
+   * last brought up to date, or 0 when it's only listed and was never opened here.
+   */
+  snapshot?: number;
   /** What the chat is working toward, until the model marks it done or it is cleared. */
   goal?: Goal;
   /** Set while the chat is in plan mode: replies only look into the task, then propose a plan. */
@@ -226,6 +240,9 @@ interface ChatsState {
   /** Takes effect from the next turn; the bridge checks the model is one it offers. */
   setRemoteModel: (id: string, model: string) => void;
   setPinned: (id: string, pinned: boolean) => void;
+  setSync: (id: string, sync: NonNullable<Conversation['sync']>) => void;
+  /** Where its replies are written from now on; undefined: on the device it's used on. */
+  setRunsOn: (id: string, deviceId: string | undefined) => void;
   /** Archiving also unpins. */
   setArchived: (id: string, archived: boolean) => void;
   /**
@@ -280,21 +297,22 @@ interface ChatsState {
   insert: (conversation: Conversation) => void;
 }
 
-function withText(content: ContentPart[], text: string): ContentPart[] {
+/** Reply content with streamed text, thinking or calls still being written added; new lists, never changed in place. */
+export function withText(content: ContentPart[], text: string): ContentPart[] {
   const last = content[content.length - 1];
   return last?.type === 'text'
     ? [...content.slice(0, -1), { ...last, text: last.text + text }]
     : [...content, { type: 'text', text, at: Date.now() }];
 }
 
-function withReasoning(content: ContentPart[], text: string): ContentPart[] {
+export function withReasoning(content: ContentPart[], text: string): ContentPart[] {
   const last = content[content.length - 1];
   return last?.type === 'thought' && last.ms == null
     ? [...content.slice(0, -1), { ...last, text: last.text + text }]
     : [...content, { type: 'thought', text }];
 }
 
-function withDrafts(content: ContentPart[], drafts: ToolPart[]): ContentPart[] {
+export function withDrafts(content: ContentPart[], drafts: ToolPart[]): ContentPart[] {
   const byId = new Map(drafts.map((d) => [d.id, d]));
   const next = content.map((p) => {
     const draft = p.type === 'tool' && isDraft(p) && byId.get(p.id);
@@ -488,8 +506,7 @@ export const useChats = create<ChatsState>()(
         },
         rename: (id, title, titled = true) => patchConversation(id, () => ({ title, titled })),
         markReplyUnread: (id) => {
-          const { currentId, visibleChatId } = useUI.getState();
-          if (AppState.currentState === 'active' && id === currentId && id === visibleChatId) return;
+          if (chatInFront(id)) return;
           const c = get().conversations[id];
           if (c && !c.unread) patchConversation(id, () => ({ unread: true }));
         },
@@ -502,6 +519,8 @@ export const useChats = create<ChatsState>()(
           c.backendId && c.backendId !== 'local' ? { model } : {}),
         setRemote: (id, patch) => patchConversation(id, (c) => ({ remote: { ...c.remote!, ...patch } })),
         setPinned: (id, pinned) => patchConversation(id, () => ({ pinnedAt: pinned ? Date.now() : undefined })),
+        setSync: (id, sync) => patchConversation(id, () => ({ sync })),
+        setRunsOn: (id, runsOn) => patchConversation(id, () => ({ runsOn })),
         setArchived: (id, archived) =>
           patchConversation(id, (c) => ({
             archivedAt: archived ? Date.now() : undefined,
@@ -661,6 +680,9 @@ export const useChats = create<ChatsState>()(
   )
 );
 
+tellOwner('chat', useChats.getState(), CHAT_ACTIONS);
+mirror('chats', useChats, { wire: chatWire(HEAVY, isWorking) });
+
 export { interruptContent };
 
 export function messageText(message: Pick<Message, 'content'>) {
@@ -692,11 +714,12 @@ export function chatPreview(c: Pick<Conversation, 'messages'>): string {
 /**
  * Whether a reply is being written in the chat. Only its last message can be (a steered reply ends
  * before the next starts). A built-in reply a chat not loaded yet was writing was cut off when the
- * app closed (it's settled as the chat is read); a remote one goes on.
+ * app closed (it's settled as the chat is read); a remote one goes on. In the web version the
+ * summary is the desktop app's current one.
  */
 export function isWorking(c: Pick<Conversation, 'messages' | 'backendId'>) {
   const s = unloadedSummary(c);
-  if (s) return !!s.w && (c.backendId ?? 'local') !== 'local';
+  if (s) return !!s.w && (isWebClient() || (c.backendId ?? 'local') !== 'local');
   return c.messages[c.messages.length - 1]?.status === 'streaming';
 }
 
@@ -755,7 +778,7 @@ export function hydrateAllChats(): Promise<void> {
 
 /**
  * Every conversation, for lists of chats. It changes when a chat comes or goes or what lists show
- * of it does (title, times, pins, project, message count, whether it's working), not with every
+ * of it does (title, times, pins, project, syncing, message count, whether it's working), not with every
  * token a reply streams.
  */
 export function useChatList(): Record<string, Conversation> {
@@ -769,6 +792,7 @@ export function useChatList(): Record<string, Conversation> {
         c.archivedAt,
         c.projectId,
         c.unread,
+        c.sync?.off,
         messageCount(c),
         isWorking(c),
       ])

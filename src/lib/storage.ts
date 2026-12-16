@@ -2,11 +2,12 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
 import type { PersistStorage, StorageValue } from 'zustand/middleware';
+import { isWebClient } from '@/platform/desktop';
 
 const dataDir = new Directory(Paths.document, 'data');
 
 function fileFor(name: string) {
-  if (!dataDir.exists) dataDir.create({ intermediates: true });
+  if (!isWebClient() && !dataDir.exists) dataDir.create({ intermediates: true });
   return new File(dataDir, `${name}.json`);
 }
 
@@ -196,18 +197,20 @@ type StubInfo = {
   version: number | undefined;
   /** The stub's listing, once worked out. */
   item?: Listing;
+  /** Gets the heavy fields, where they aren't in a file here (see mirrorEntry). */
+  fetch?: () => Record<string, unknown>;
 };
 
 const stubs = new WeakMap<object, StubInfo>();
 
 /** The entry's fields but its heavy ones. Reading those of a stub would load it. */
-function listedFields(entry: object, heavy: Set<string>) {
+export function listedFields(entry: object, heavy: Set<string>) {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(entry)) if (!heavy.has(key)) out[key] = (entry as Record<string, unknown>)[key];
   return out;
 }
 
-function pickHeavy(entry: object, heavy: readonly string[]) {
+export function pickHeavy(entry: object, heavy: readonly string[]) {
   const out: Record<string, unknown> = {};
   for (const key of heavy) out[key] = (entry as Record<string, unknown>)[key];
   return out;
@@ -258,8 +261,23 @@ export function restub<T extends object>(entry: T, patch: Partial<T>): T {
   const info = stubs.get(entry);
   const heavy = info?.split.lazy?.heavySet;
   if (!info || !heavy || Object.keys(patch).some((k) => heavy.has(k))) return { ...entry, ...patch };
-  const { split, key, summary, version } = info;
-  return makeStub(split, key, { ...listedFields(entry, heavy), ...patch }, { summary, version }) as T;
+  const { split, key, summary, version, fetch } = info;
+  return makeStub(split, key, { ...listedFields(entry, heavy), ...patch }, { summary, version, fetch }) as T;
+}
+
+/**
+ * A stub for the web version, which has no files: `fetch` gets the heavy fields from the desktop
+ * app's page the first time one is used (see lib/chatWire). `store` is the split store's name.
+ */
+export function mirrorEntry(store: string, key: string, fields: Record<string, unknown>, summary: unknown, fetch: () => Record<string, unknown>) {
+  return makeStub(splits.get(store)!, key, fields, { summary, version: undefined, fetch });
+}
+
+/** Drops what was fetched for a mirrored entry, or for all of them. */
+export function forgetMirrored(store: string, key?: string) {
+  const loaded = splits.get(store)?.loaded;
+  if (key === undefined) loaded?.clear();
+  else loaded?.delete(key);
 }
 
 /**
@@ -346,6 +364,11 @@ function loadEntry(split: Split, key: string, stub: object): Record<string, unkn
   if (cached) return cached;
   const lazy = split.lazy!;
   const info = stubs.get(stub);
+  if (info?.fetch) {
+    const fetched = pickHeavy(info.fetch(), lazy.heavy);
+    split.loaded.set(key, fetched);
+    return fetched;
+  }
   const read = readEntryFile(split, key);
   const entry: Record<string, unknown> = {};
   // Heavy fields from the file; the rest are the listing's, which may be newer.
@@ -557,6 +580,7 @@ AppState.addEventListener('change', (state) => {
  */
 export const jsonFileStorage: PersistStorage<any> = {
   getItem: (name) => {
+    if (isWebClient()) return null;
     const value = pending.get(name);
     // A copy, since rehydrating may change the state it's given.
     if (value) return JSON.parse(JSON.stringify(value));
@@ -564,10 +588,13 @@ export const jsonFileStorage: PersistStorage<any> = {
     return file.exists ? JSON.parse(file.textSync()) : null;
   },
   setItem: (name, value) => {
+    // The files are the desktop app's page's to write; the web version's stores copy its (lib/mirror).
+    if (isWebClient()) return;
     pending.set(name, value);
     timer ??= setTimeout(() => flush(false), WRITE_MS);
   },
   removeItem: (name) => {
+    if (isWebClient()) return;
     pending.delete(name);
     const file = fileFor(name);
     if (file.exists) file.delete();
@@ -587,6 +614,7 @@ export function splitJsonFileStorage(field: string, lazy?: LazySplitOptions): Pe
   return {
     getItem: (name) => {
       const split = splitFor(name, field, lazy);
+      if (isWebClient()) return null;
       const value = pending.get(name);
       if (value) {
         if (split.lazy) {
@@ -599,11 +627,13 @@ export function splitJsonFileStorage(field: string, lazy?: LazySplitOptions): Pe
       return readSplit(split);
     },
     setItem: (name, value) => {
+      if (isWebClient()) return;
       splitFor(name, field, lazy);
       pending.set(name, value);
       timer ??= setTimeout(() => flush(false), WRITE_MS);
     },
     removeItem: (name) => {
+      if (isWebClient()) return;
       const split = splitFor(name, field, lazy);
       pending.delete(name);
       if (split.dir.exists) split.dir.delete();

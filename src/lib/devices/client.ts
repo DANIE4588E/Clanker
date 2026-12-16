@@ -1,12 +1,15 @@
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { fetch } from '@/lib/net';
 import { bridgeTime, clockOffset, EMPTY_SHA256, setClockOffset, sha256Hex, signRequest, UNSIGNED_PAYLOAD, verifyResponseSignature } from '@/lib/remote/signing';
 import { desktopConfig, localFetch } from '@/platform/desktop';
 import { devicesReady, useDevices, type DeviceFolder, type DevicePermission, type PairedDevice } from '@/store/devices';
+import { foundUrls } from './host';
+import { isSealed, openReply, sealRequest } from './seal';
 
 /**
- * Talking to a device's host (desktop/host): the signed device API of a paired computer, or, in the
- * desktop app, the local API of the computer it runs on. Both answer the same operations, so the
- * agent's device tools don't care which.
+ * Talking to a device: the signed device API of a paired one (desktop/host on a computer,
+ * modules/clanker-host on a phone), or, in the desktop app, the local API of the computer it runs on.
+ * Both answer the same file and shell operations, so the agent's device tools don't care which.
  */
 
 export type DeviceStat = { exists: boolean; dir: boolean; size: number; mtime: number; ctime: number };
@@ -69,6 +72,10 @@ const working = new Map<string, string>();
 
 const PROBE_MS = 4000;
 
+/** Hashing in JS is fine for a small request; a big one (chats, files) would hold up the app. */
+const hashOf = async (body: string) =>
+  body.length < 4096 ? sha256Hex(body) : (await digestStringAsync(CryptoDigestAlgorithm.SHA256, body)).toLowerCase();
+
 export class RemoteDevice implements DeviceClient {
   readonly local = false;
 
@@ -94,7 +101,7 @@ export class RemoteDevice implements DeviceClient {
   /** One signed request to one address, retried once on the host's clock if it refused this one's. */
   private async attempt(url: string, method: string, path: string, body: string | Uint8Array | Blob | undefined, signal?: AbortSignal) {
     const token = await this.token();
-    const hash = body === undefined ? EMPTY_SHA256 : typeof body === 'string' ? sha256Hex(body) : UNSIGNED_PAYLOAD;
+    const hash = body === undefined ? EMPTY_SHA256 : typeof body === 'string' ? await hashOf(body) : UNSIGNED_PAYLOAD;
     const send = async () => {
       const { headers } = this.sign(token, method, path, hash);
       return fetch(`${url}${path}`, {
@@ -146,37 +153,58 @@ export class RemoteDevice implements DeviceClient {
     }
   }
 
-  /** Finds an address that answers, trying the last good one first, and refreshes what's saved about the device. */
+  /** Finds an address that answers, the last good one unless `fresh`, and refreshes what's saved about the device. */
   async info(signal?: AbortSignal, fresh = false): Promise<DeviceInfo> {
     const known = working.get(this.device.id);
-    const order = [...new Set([...(known && !fresh ? [known] : []), ...this.device.urls])];
-    const errors: string[] = [];
-    for (const url of order) {
-      try {
-        const info = await this.probe(url, signal);
-        working.set(this.device.id, url);
-        useDevices.getState().update(this.device.id, {
-          name: info.name,
-          os: info.os,
-          shell: info.shell,
-          folders: info.folders,
-          permission: info.permission,
-          ...(info.permission === 'read' ? { askFirst: false } : {}),
-          lastSeen: Date.now(),
-        });
-        return info;
-      } catch (e) {
-        if (e instanceof DeviceError && e.status && e.status !== 404) throw e;
-        if (signal?.aborted) throw e;
-        errors.push(e instanceof Error ? e.message : String(e));
-      }
+    if (known && !fresh) {
+      const info = await this.probe(known, signal).catch(() => null);
+      if (info) return this.noted(known, info);
     }
+    const all = [...new Set([...(this.saved() ?? this.device).urls, ...(await foundUrls(this.device.id))])];
+    const errors: unknown[] = [];
+    // All at once: an address that's no longer its own takes seconds to say so.
+    const found = await new Promise<{ url: string; info: DeviceInfo } | null>((resolve) => {
+      let left = all.length;
+      if (!left) resolve(null);
+      for (const url of all) {
+        this.probe(url, signal).then(
+          (info) => resolve({ url, info }),
+          (e) => {
+            errors.push(e);
+            if (!--left) resolve(null);
+          }
+        );
+      }
+    });
+    if (found) return this.noted(found.url, found.info);
     working.delete(this.device.id);
-    throw new DeviceError(
-      `Can't reach ${this.device.name}. Make sure Clanker is running there with "Let paired devices use this computer" on, and that both are on the same network (or VPN).`,
-      0,
-      'unreachable'
-    );
+    // It did answer, but said no: it may have unpaired this device.
+    const refused = errors.find((e) => e instanceof DeviceError && e.status && e.status !== 404 && e.code !== 'wrong_host');
+    if (refused) throw refused;
+    throw new DeviceError(`Can't reach ${this.device.name}. Open Clanker there, and check that both are on the same network (or VPN).`, 0, 'unreachable');
+  }
+
+  private saved() {
+    return useDevices.getState().devices.find((d) => d.id === this.device.id);
+  }
+
+  /** Keeps what a device just said about itself, where it's new. */
+  private noted(url: string, info: DeviceInfo) {
+    working.set(this.device.id, url);
+    const now = this.saved();
+    if (!now) return info;
+    const next = {
+      name: info.name,
+      os: info.os,
+      shell: info.shell,
+      folders: info.folders,
+      permission: info.permission,
+      urls: now.urls.includes(url) ? now.urls : [url, ...now.urls].slice(0, 12),
+      askFirst: info.permission === 'read' ? false : now.askFirst,
+    };
+    const changed = (Object.keys(next) as (keyof typeof next)[]).some((k) => JSON.stringify(next[k]) !== JSON.stringify(now[k]));
+    if (changed || Date.now() - (now.lastSeen ?? 0) > 60_000) useDevices.getState().update(this.device.id, { ...next, lastSeen: Date.now() });
+    return info;
   }
 
   private async url(signal?: AbortSignal) {
@@ -254,12 +282,13 @@ export class RemoteDevice implements DeviceClient {
     return this.json<{ bytes: number; url: string }>('/v1/transfer/push', { path, urls }, signal);
   }
 
-  /** A request for the Clanker app running on the device (chat sync, turns). */
-  app<T>(method: string, body: unknown, signal?: AbortSignal) {
-    return this.json<T>(`/v1/app/${method}`, body, signal);
-  }
-  hello(body: { name: string; deviceId: string; platform: string }) {
-    return this.json('/v1/hello', body);
+  /** A request for the Clanker app running on the device (sync, chats that run there), encrypted. */
+  async app<T>(method: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
+    const token = await this.token();
+    const request = await sealRequest(token, method, body);
+    const reply = await this.json<unknown>(`/v1/app/${method}`, request, signal);
+    if (!isSealed(reply)) throw new DeviceError(`${this.device.name} has an older version of Clanker. Update it there.`, 426, 'old');
+    return openReply<T>(token, method, request, reply);
   }
 }
 

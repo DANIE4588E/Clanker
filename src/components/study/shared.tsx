@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
-import { sendMessage } from '@/lib/chat';
+import { submitMessage } from '@/lib/chat';
 import * as Haptics from '@/lib/haptics';
 import { fonts, useTheme } from '@/lib/theme';
 import { InlineMath } from '../MathView';
@@ -24,7 +24,7 @@ export function useFollowUp() {
       if (!conversationId) return;
       Haptics.selectionAsync();
       try {
-        sendMessage(conversationId, text, []);
+        submitMessage(conversationId, text, []);
       } catch (e) {
         Alert.alert('Couldn’t send', e instanceof Error ? e.message : String(e));
       }

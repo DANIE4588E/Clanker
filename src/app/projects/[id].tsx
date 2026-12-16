@@ -5,15 +5,16 @@ import { useCallback, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
-import { useChatMenu } from '@/components/ChatMenu';
+import { deviceIcon, useChatMenu } from '@/components/ChatMenu';
 import { reportSendError } from '@/components/ChatScreen';
 import { ComposerDock } from '@/components/ComposerDock';
-import { chooseFolderFor } from '@/components/desktop/ProjectFolder';
 import { WorkbenchToggle } from '@/components/desktop/workbench';
 import { FileList } from '@/components/FileList';
 import { ModelPicker } from '@/components/ModelPicker';
 import { openProjectChat, useProjectMenu } from '@/components/ProjectMenu';
-import { sendMessage } from '@/lib/chat';
+import { submitMessage } from '@/lib/chat';
+import { usePlaces } from '@/lib/devices/listing';
+import { useRun } from '@/lib/devices/runs';
 import { useWideLayout } from '@/lib/layout';
 import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { addSources, SOURCES_DIR } from '@/lib/projects';
@@ -22,10 +23,9 @@ import { useTheme } from '@/lib/theme';
 import { useContextUsage } from '@/lib/usage';
 import { useChatLayer } from '@/lib/useChatLayer';
 import { projectWorkspace } from '@/lib/workspace';
-import { chatPreview, messageCount, useChatList } from '@/store/chats';
+import { chatPreview, useChatList } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useSettings } from '@/store/settings';
-import { desktopConfig } from '@/platform/desktop';
 
 type Tab = 'chats' | 'sources' | 'files';
 
@@ -64,13 +64,13 @@ export default function ProjectScreen() {
   // The keyboard's height, negative while it's up.
   const { height: keyboardHeight } = useReanimatedKeyboardAnimation();
   const keyboardPad = useAnimatedStyle(() => ({ paddingBottom: -keyboardHeight.value }));
-  // On a desktop the model is picked in the composer, as on the chat screen. A project's chats
-  // start on this device, so the button names the active local model.
+  // On a desktop the model is picked in the composer, as on the chat screen.
   const wide = useWideLayout();
-  const active = useSettings((s) => s.active);
+  const { run, online, hosted, active } = useRun(null);
+  const { listed } = usePlaces();
   const friendly = useSettings((s) => s.friendlyModelNames);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const rawModel = active?.model ?? 'Clanker';
+  const rawModel = active?.model ?? run?.name ?? 'Clanker';
   const modelTitle = friendly && active ? friendlyModelName(rawModel) || rawModel : rawModel;
   const modelBrand = friendly && active ? brandOfModel(active.model) : undefined;
 
@@ -78,7 +78,7 @@ export default function ProjectScreen() {
   const send = useCallback(
     (text: string, attachments: AttachmentPart[]) => {
       try {
-        const chatId = sendMessage(null, text, attachments);
+        const chatId = submitMessage(null, text, attachments);
         setDraft('');
         openProjectChat(id, chatId, true);
       } catch (e) {
@@ -92,9 +92,9 @@ export default function ProjectScreen() {
   const chats = useMemo(() => {
     const rank = (c: { pinnedAt?: number; archivedAt?: number }) => (c.archivedAt ? 2 : c.pinnedAt ? 0 : 1);
     return Object.values(conversations)
-      .filter((c) => c.projectId === id && messageCount(c) > 0 && (showArchived || !c.archivedAt))
+      .filter((c) => c.projectId === id && listed(c) && (showArchived || !c.archivedAt))
       .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
-  }, [conversations, id, showArchived]);
+  }, [conversations, id, showArchived, listed]);
 
   if (!project) return <View style={{ flex: 1, backgroundColor: colors.background }} />;
 
@@ -109,6 +109,8 @@ export default function ProjectScreen() {
   };
 
   const listStyle = { paddingBottom: composerBase + LIST_GAP };
+  // Kept in a folder on another computer: its files are there, and only its chats show here.
+  const away = hosted && !online;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -137,10 +139,17 @@ export default function ProjectScreen() {
           came up short, leaving the composer partly under the keyboard. */}
       <Animated.View style={[styles.container, keyboardPad]}>
         <View style={styles.container}>
-          {!!desktopConfig() && !project.folders?.[desktopConfig()!.deviceId] && (
-            <FolderBanner projectId={project.id} />
+          {hosted && run && (
+            <View style={styles.host}>
+              <Feather name={deviceIcon(run.device ?? {})} size={15} color={colors.textTertiary} />
+              <Text style={[styles.hostText, { color: colors.textTertiary }]}>
+                {online
+                  ? `In a folder on ${run.name}. Chats run there, with its files.`
+                  : `In a folder on ${run.name}, which can’t be reached right now. You can read the chats you’ve opened here before.`}
+              </Text>
+            </View>
           )}
-          <View style={styles.tabs} accessibilityRole="tablist">
+          <View style={[styles.tabs, hosted && styles.gone]} accessibilityRole="tablist">
             {TABS.map((t) => (
               <Pressable
                 key={t.key}
@@ -154,7 +163,7 @@ export default function ProjectScreen() {
             ))}
           </View>
 
-          {tab === 'chats' && (
+          {(hosted || tab === 'chats') && (
             <FlatList
               data={chats}
               keyExtractor={(c) => c.id}
@@ -165,7 +174,7 @@ export default function ProjectScreen() {
                   <Pressable
                     onPress={() => openProjectChat(id, item.id, true)}
                     onLongPress={(e) => showChatMenu(item, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-                    style={({ pressed }) => [styles.chat, pressed && { backgroundColor: colors.surfaceHover }]}
+                    style={({ pressed }) => [styles.chat, away && styles.away, pressed && { backgroundColor: colors.surfaceHover }]}
                   >
                     <View style={styles.chatHead}>
                       <Text numberOfLines={1} style={[styles.chatTitle, { color: colors.text }]}>
@@ -193,7 +202,7 @@ export default function ProjectScreen() {
             />
           )}
 
-          {tab === 'sources' && (
+          {!hosted && tab === 'sources' && (
             <FileList
               workspace={workspace}
               under={SOURCES_DIR}
@@ -222,7 +231,7 @@ export default function ProjectScreen() {
             />
           )}
 
-          {tab === 'files' && (
+          {!hosted && tab === 'files' && (
             <FileList
               workspace={workspace}
               exclude={SOURCES_DIR}
@@ -241,7 +250,7 @@ export default function ProjectScreen() {
             usage={usage}
             progress={composerProgress}
             onBaseHeight={setComposerBase}
-            model={wide ? { title: modelTitle, brand: modelBrand, onPress: () => setPickerOpen(true) } : undefined}
+            model={wide ? { title: modelTitle, brand: modelBrand, backend: run?.name, onPress: () => setPickerOpen(true) } : undefined}
           />
         </View>
       </Animated.View>
@@ -253,42 +262,13 @@ export default function ProjectScreen() {
   );
 }
 
-/**
- * In the desktop app, for a project with no folder on this computer (made before projects had
- * folders, or on another device): asks for one, and moves the files its chats made so far into it.
- */
-function FolderBanner({ projectId }: { projectId: string }) {
-  const { colors } = useTheme();
-  return (
-    <View style={[styles.banner, { backgroundColor: colors.surface }]}>
-      <Feather name="folder" size={20} color={colors.text} />
-      <View style={styles.bannerTexts}>
-        <Text style={[styles.bannerTitle, { color: colors.text }]}>Choose a folder for this project</Text>
-        <Text style={[styles.bannerText, { color: colors.textSecondary }]}>
-          On this computer, the project&apos;s files live in a folder of yours, where its chats also run commands. Files its chats made so far
-          move there.
-        </Text>
-      </View>
-      <Pressable
-        onPress={() => void chooseFolderFor(projectId)}
-        accessibilityRole="button"
-        style={({ pressed }) => [styles.bannerButton, { backgroundColor: colors.sendBg, opacity: pressed ? 0.8 : 1 }]}
-      >
-        <Text style={[styles.bannerButtonText, { color: colors.sendFg }]}>Choose folder…</Text>
-      </Pressable>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   container: { flex: 1 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  banner: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 14, marginHorizontal: 16, marginBottom: 12, padding: 16, borderRadius: 20 },
-  bannerTexts: { flex: 1, minWidth: 220, gap: 3 },
-  bannerTitle: { fontSize: 15, fontWeight: '600' },
-  bannerText: { fontSize: 14, lineHeight: 19 },
-  bannerButton: { height: 36, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },
-  bannerButtonText: { fontSize: 14, fontWeight: '500' },
+  host: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingTop: 4, paddingBottom: 10 },
+  hostText: { flex: 1, fontSize: 14, lineHeight: 19 },
+  gone: { display: 'none' },
+  away: { opacity: 0.45 },
   tabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12 },
   tab: { paddingHorizontal: 18, paddingVertical: 9, borderRadius: 999 },
   tabText: { fontSize: 16, fontWeight: '500' },

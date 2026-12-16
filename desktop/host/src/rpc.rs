@@ -1,4 +1,4 @@
-//! Requests for the app itself (chat sync, running a turn on this device), forwarded from the device
+//! Requests for the app itself (pairing, syncing, running a chat on this device), forwarded from the device
 //! API to the desktop's web UI. The UI long-polls `/local/rpc/next` and answers on `/local/rpc/reply`,
 //! so all of that logic stays in the shared TypeScript.
 
@@ -16,12 +16,9 @@ use crate::{now_ms, ApiError};
 pub struct RpcRequest {
     pub id: String,
     pub method: String,
-    /// The paired device asking, by its peer id on this host.
-    pub peer_id: String,
-    pub peer_name: String,
-    pub peer_device_id: Option<String>,
-    /// What the user allowed this device: "read", "ask" or "full".
-    pub peer_permission: crate::state::Permission,
+    /// The paired device asking, by its peer id on this host; null for one asking to pair. The app
+    /// knows what it lets each one do.
+    pub peer_id: Option<String>,
     pub body: serde_json::Value,
 }
 

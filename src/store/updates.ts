@@ -1,6 +1,7 @@
 import type { File } from 'expo-file-system';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import { jsonFileStorage } from '@/lib/storage';
 import { downloadRelease, fetchNewerRelease, installApk, isNewer, type Release } from '@/lib/updates';
 
@@ -133,3 +134,5 @@ export const useUpdates = create<UpdatesState>()(
     }
   )
 );
+
+mirror('updates', useUpdates, { ownActions: ['isDismissed'], async: ['check', 'download', 'install'] });

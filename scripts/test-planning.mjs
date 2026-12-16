@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
+import { onePage } from './one-page.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const nodeRequire = createRequire(path.join(root, 'package.json'));
@@ -35,6 +36,7 @@ const state = {
 };
 const settings = { disabledTools: [], goalMaxTurns: 20 };
 const stubs = {
+  ...onePage,
   '@/store/chats': { useChats: { getState: () => state } },
   '@/store/settings': { useSettings: { getState: () => settings } },
 };

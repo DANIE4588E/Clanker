@@ -6,18 +6,20 @@
 //!   desktop app's web UI uses it for what a phone gets from native modules: files (the web build's
 //!   `expo-file-system`), secrets, the shell, file pickers, opening links. Sync file calls come in as
 //!   synchronous XHRs, which is why this is HTTP rather than Tauri IPC (that is async only).
-//! - **Device API** (`/v1/*`), on the LAN when the user turns sharing on, for paired devices. Each
+//! - **Device API** (`/v1/*`), on the LAN once a device is paired, for paired devices. Each
 //!   request is HMAC-signed with that peer's token, in the same scheme as Clanker's remote bridge
-//!   (see `auth`). Peers reach only the folders the user shared, with the permission the user gave.
+//!   (see `auth`). Peers reach only the folders the user shared, if the user gave them full access.
 //!
-//! Requests for the app itself (chat sync, running a turn here) are forwarded to the web UI over a
+//! Requests for the app itself (pairing, syncing, running a chat here) are forwarded to the web UI over a
 //! long-poll channel (`rpc`), so that logic stays in the shared TypeScript.
 
 pub mod auth;
 pub mod device;
 pub mod exec;
 pub mod fsops;
+pub mod link;
 pub mod local;
+pub mod mdns;
 pub mod pairing;
 pub mod paths;
 pub mod rpc;
@@ -26,6 +28,7 @@ pub mod secrets;
 pub mod state;
 pub mod terminal;
 pub mod transfer;
+pub mod web;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -37,7 +40,7 @@ use axum::Json;
 use tokio::sync::{oneshot, Mutex, RwLock};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-pub use state::{Folder, HostState, Peer, Permission};
+pub use state::{Folder, HostState, OnClose, Peer, Permission, StartIn};
 
 /// Where the host keeps its state, and what it is attached to.
 #[derive(Clone, Debug)]
@@ -70,7 +73,15 @@ pub struct Shared {
     /// The workbench's interactive terminals.
     pub terminals: terminal::Terminals,
     pub rpc: rpc::Rpc,
+    /// Joins the web version's pages to the desktop app's.
+    pub link: Arc<link::Link>,
+    pub web: web::Web,
     pub tickets: Mutex<transfer::Tickets>,
+    /// The pairing code this host made itself (see `pairing`), without the app.
+    pub code: Mutex<Option<pairing::Code>>,
+    /// How many requests to pair may wait for the app at a time.
+    pub pairing: tokio::sync::Semaphore,
+    pub discovery: mdns::Discovery,
     lan: Mutex<Option<LanHandle>>,
     pub lan_status: RwLock<LanStatus>,
 }
@@ -126,7 +137,12 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         exec: exec::Processes::default(),
         terminals: terminal::Terminals::default(),
         rpc: rpc::Rpc::default(),
+        link: Default::default(),
+        web: Default::default(),
         tickets: Mutex::new(transfer::Tickets::default()),
+        code: Mutex::new(None),
+        pairing: tokio::sync::Semaphore::new(4),
+        discovery: mdns::Discovery::default(),
         lan: Mutex::new(None),
         lan_status: RwLock::new(LanStatus::default()),
         opts,
@@ -154,10 +170,11 @@ pub async fn restart_lan(shared: &AppState) {
     let mut lan = shared.lan.lock().await;
     if let Some(handle) = lan.take() {
         let _ = handle.stop.send(());
+        shared.discovery.stop();
     }
-    let (enabled, port) = {
+    let (enabled, port, device_id) = {
         let s = shared.state.read().await;
-        (s.lan_enabled, s.lan_port)
+        (s.lan_enabled, s.lan_port, s.device_id.clone())
     };
     if !enabled {
         *shared.lan_status.write().await = LanStatus { listening: false, port, error: None };
@@ -198,6 +215,7 @@ pub async fn restart_lan(shared: &AppState) {
         }
     });
     *lan = Some(LanHandle { stop });
+    shared.discovery.start(&device_id, port, &pairing::lan_addresses());
     *shared.lan_status.write().await = LanStatus { listening: true, port, error: None };
 }
 
@@ -212,6 +230,7 @@ fn cors() -> CorsLayer {
             HeaderName::from_static("x-clanker-response-signature"),
             HeaderName::from_static("x-clanker-time"),
             HeaderName::from_static("x-clanker-auth"),
+            HeaderName::from_static("x-clanker-error"),
             HeaderName::from_static("x-clanker-size"),
             HeaderName::from_static("x-clanker-mtime"),
             HeaderName::from_static("x-clanker-proxy-headers"),

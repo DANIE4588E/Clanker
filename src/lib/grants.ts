@@ -51,13 +51,14 @@ export type GrantedPlace = {
 /**
  * Another chat's file or folder at `input`, an absolute path the model was given, when the chat
  * may read it: the file mentioned, or anything in the folder mentioned. Null for anything else.
+ * `more` are grants from outside the chat's messages (its side chat's).
  */
-export function grantedAt(conversationId: string, input: unknown): GrantedPlace | null {
+export function grantedAt(conversationId: string, input: unknown, more: ReadGrant[] = []): GrantedPlace | null {
   if (typeof input !== 'string') return null;
   const asked = partsOf(input);
   if (!asked) return null;
   const own = workspaceFor(conversationId).key;
-  for (const g of grantsOf(conversationId)) {
+  for (const g of [...grantsOf(conversationId), ...more]) {
     if (g.workspace === own) continue;
     let root: ReturnType<typeof partsOf>;
     try {

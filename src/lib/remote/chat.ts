@@ -2,11 +2,12 @@ import { useBackends } from '@/store/backends';
 import { messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useSettings } from '@/store/settings';
-import { useUI } from '@/store/ui';
+import { engineAsync } from '@/platform/link';
 import type { AttachmentPart } from '@/lib/providers';
 import { firstLine } from '@/lib/quotes';
 import { flushJsonStorage } from '@/lib/storage';
 import { notifyReplyFinished } from '@/lib/notifications';
+import { currentView } from '@/lib/view';
 import { RemoteAdapter } from './client';
 import { resolveRemoteEffort } from './effort';
 import { remoteTerminal, type RemoteBackend } from './types';
@@ -15,7 +16,7 @@ const observing = new Set<string>();
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export function isRemoteChat(id: string | null) {
-  const backend = id ? useChats.getState().conversations[id]?.backendId : useBackends.getState().selected;
+  const backend = id ? useChats.getState().conversations[id]?.backendId : currentView().backend;
   return !!backend && backend !== 'local';
 }
 
@@ -45,9 +46,9 @@ export function sendRemoteMessage(id: string | null, text: string, attachments: 
   const chats = useChats.getState();
   let backend: RemoteBackend | undefined;
   if (!id) {
-    backend = useBackends.getState().remotes.find((b) => b.id === useBackends.getState().selected);
+    backend = useBackends.getState().remotes.find((b) => b.id === currentView().backend);
     if (!backend?.bridgeId || !backend.model) throw new Error('Test and save a backend connection in Settings → Providers first.');
-    const projectId = useUI.getState().newChatProjectId;
+    const { projectId } = currentView();
     const projectInstructions = projectId ? useProjects.getState().projects[projectId]?.instructions ?? '' : '';
     const { customInstructions } = useSettings.getState();
     const instructions = customInstructions
@@ -77,7 +78,7 @@ export function sendRemoteMessage(id: string | null, text: string, attachments: 
   return id;
 }
 
-export async function resumeRemoteChat(id: string) {
+export const resumeRemoteChat = engineAsync('resumeRemoteChat', async (id: string) => {
   if (observing.has(id)) return;
   const initial = useChats.getState().conversations[id];
   if (!initial?.remote?.submissionId || !initial.remote.replyId) return;
@@ -174,7 +175,7 @@ export async function resumeRemoteChat(id: string) {
     observing.delete(id);
     if (completed && !cancelled) sendRemoteQueue(id);
   }
-}
+});
 
 export function stopRemoteChat(id: string) {
   const chat = useChats.getState().conversations[id];

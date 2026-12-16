@@ -53,6 +53,12 @@ type Props = {
   onBranch?: (messageId: string) => void;
   /** A reply is running: the chat can't be edited, regenerated or switched to another version. */
   busy?: boolean;
+  /**
+   * In a side chat (the desktop workbench's), whose messages aren't the chat's: nothing in them acts
+   * on the chat `conversationId` names, and "Answer now" goes to `onAnswerNow`.
+   */
+  side?: boolean;
+  onAnswerNow?: () => void;
 };
 
 /** "‹ 2/3 ›" on a message that starts a version of the chat, to switch to the others. */
@@ -566,7 +572,7 @@ const Thoughts = memo(function Thoughts({
   );
 });
 
-function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onEdit, onBranch, busy }: Props) {
+function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onEdit, onBranch, busy, side, onAnswerNow }: Props) {
   const { colors } = useTheme();
   const [copied, setCopied] = useState(false);
   const showSpeed = useSettings((s) => s.decodeSpeed);
@@ -679,7 +685,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
             </SelectionArea>
           </Pressable>
         )}
-        {(!!onEdit || !!message.fork) && (
+        {(!!onEdit || !!message.fork || side) && (
           <View style={styles.userActions}>
             {!!message.fork && <Versions conversationId={conversationId} forkId={message.fork} disabled={busy} />}
             {!!text && (
@@ -730,9 +736,9 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
           0
         );
   // Once the model has thought or called tools, and until its answer is coming, it can be told to
-  // answer from what it has. Local chats only (remote ones have no onRegenerate).
+  // answer from what it has. Local and side chats only (remote ones have no onRegenerate).
   const canAnswerNow =
-    working && !!onRegenerate && segments.some((s) => s.kind !== 'text') && (split ? true : lastSeg?.kind !== 'text');
+    working && !!(side ? onAnswerNow : onRegenerate) && segments.some((s) => s.kind !== 'text') && (split ? true : lastSeg?.kind !== 'text');
 
   // The model's working notes (lib/notes.ts) fold away with the steps; with them open, or in a
   // reply with no steps, they show dimmed among the answer.
@@ -860,7 +866,8 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            answerNow(conversationId);
+            if (side) onAnswerNow?.();
+            else answerNow(conversationId);
           }}
           disabled={!!message.answerNow}
           hitSlop={6}
@@ -885,7 +892,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
         </Pressable>
       )}
       {!!made.length && <TurnFiles files={made} text={text} />}
-      {!onRegenerate && <RemoteReply chatId={conversationId} reply={message.remote} reconnect={!!message.error} />}
+      {!onRegenerate && !side && <RemoteReply chatId={conversationId} reply={message.remote} reconnect={!!message.error} />}
       {message.error && message.status !== 'error' && <Text style={{ color: colors.textSecondary }}>{message.error}</Text>}
 
       {message.status === 'error' && (
@@ -989,6 +996,8 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
 
 /** The message, and below it the mark of a /compact that summarised the chat up to it, if any. */
 function MessageWithCompaction(props: Props) {
+  // A side chat's study cards have no chat to send results to, and /compact never ends on its messages.
+  if (props.side) return <MessageBubbleInner {...props} />;
   return (
     <>
       {/* Study cards in a reply send the user's results back to its chat. */}

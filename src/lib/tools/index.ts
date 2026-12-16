@@ -9,7 +9,7 @@ import { importAsset } from '../attachments';
 import { grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, searchContext } from '../context';
 import { describeJob, getJob, jobsOf, killJob, startJob, waitForJob } from '../jobs';
-import { changesThings, PLAN_REFUSAL } from '../commands';
+import { changesThings, PLAN_REFUSAL, SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
 import { memoryInPool, memoryOn, readChat, searchChats } from '../memory';
 import { isPlanning } from '../planning';
 import { pluginToolOn } from '../plugins/catalog';
@@ -32,6 +32,7 @@ import {
 } from '../skills';
 import { enabledSkills, useSkills } from '@/store/skills';
 import type { ImagePart, Source, ToolCall, ToolSpec } from '../providers';
+import type { ReadGrant } from '../providers/types';
 import { forgetSynced, releaseWorker, runScript, type ScriptResult } from '../runtime';
 import { uid } from '../storage';
 import { formatSize, workspaceFilesChanged, type Workspace, type WorkspaceEntry } from '../workspace';
@@ -81,6 +82,11 @@ export type ToolContext = {
   step?: string;
   /** Estimated token budget for the history. */
   budget: number;
+  /**
+   * A side chat's call: only SIDE_TOOLS run, nothing is written, and what it reads doesn't count as
+   * seen by the chat's own model, which never gets the result. `grants` are what its own messages let it read.
+   */
+  side?: { grants: ReadGrant[] };
   /** The folder the chat's file tools work in. */
   workspace: Workspace;
 };
@@ -149,8 +155,8 @@ function changedSince(ws: Workspace, before: Map<string, string>) {
  * user mentioned (see lib/grants), given by its place on this device. `shown` writes a path of it
  * the way the model is to use it.
  */
-function readPlace(conversationId: string, ws: Workspace, input: string): GrantedPlace {
-  return grantedAt(conversationId, input) ?? { ws, path: ws.normalizePath(input), shown: (p) => p };
+function readPlace({ conversationId, workspace: ws, side }: ToolContext, input: string): GrantedPlace {
+  return grantedAt(conversationId, input, side?.grants) ?? { ws, path: ws.normalizePath(input), shown: (p) => p };
 }
 
 function existing(ws: Workspace, path: string) {
@@ -179,8 +185,9 @@ const readFile: Tool = {
     },
     required: ['path'],
   },
-  async run(input, { conversationId, signal, workspace }) {
-    const place = readPlace(conversationId, workspace, str(input.path, 'path'));
+  async run(input, ctx) {
+    const { signal } = ctx;
+    const place = readPlace(ctx, str(input.path, 'path'));
     const { ws, path } = place;
     const file = existing(ws, path);
     const offset = Math.max(1, Number(input.offset) || 1);
@@ -383,9 +390,10 @@ const listFiles: Tool = {
       pattern: { type: 'string', description: 'Glob to match file paths recursively.' },
     },
   },
-  async run(input, { conversationId, workspace }) {
+  async run(input, ctx) {
+    const { workspace } = ctx;
     workspace.ensure();
-    const place = readPlace(conversationId, workspace, typeof input.path === 'string' ? input.path : '');
+    const place = readPlace(ctx, typeof input.path === 'string' ? input.path : '');
     const { ws, path, shown } = place;
     const own = ws === workspace;
     const dir = ws.dirAt(path);
@@ -421,7 +429,7 @@ const searchFiles: Tool = {
     },
     required: ['pattern'],
   },
-  async run(input, { conversationId, workspace }) {
+  async run(input, ctx) {
     let re: RegExp;
     try {
       re = new RegExp(str(input.pattern, 'pattern'), input.ignore_case ? 'i' : '');
@@ -429,7 +437,7 @@ const searchFiles: Tool = {
       throw new ToolError(`Invalid regular expression: ${e instanceof Error ? e.message : e}`);
     }
     const only = input.glob ? globToRegex(String(input.glob)) : null;
-    const { ws, path, shown } = readPlace(conversationId, workspace, typeof input.path === 'string' ? input.path : '');
+    const { ws, path, shown } = readPlace(ctx, typeof input.path === 'string' ? input.path : '');
     // A file given as the path is searched alone (walk() only lists folders, so it would find nothing).
     const single = ws.kindAt(path) === 'file';
     const found: WorkspaceEntry[] = single
@@ -783,9 +791,10 @@ const webFetch: Tool = {
     },
     required: ['url'],
   },
-  async run(input, { conversationId, signal, workspace: ws }) {
+  async run(input, { conversationId, signal, workspace: ws, side }) {
     const url = str(input.url, 'url').trim();
     if (!/^https?:\/\//i.test(url)) throw new ToolError('Only http and https URLs can be fetched.');
+    if (side && input.save_as) throw new ToolError('A side chat can’t save files. Leave out save_as to read the page.');
     const saveAs = input.save_as ? ws.normalizePath(str(input.save_as, 'save_as')) : '';
     if (saveAs) {
       if (ws.dirAt(saveAs).exists) throw new ToolError(`"${saveAs}" is a folder.`);
@@ -797,6 +806,7 @@ const webFetch: Tool = {
 
     if (!textual) {
       if (!res.ok) throw new ToolError(`HTTP ${res.status} from ${res.url}.`);
+      if (side) throw new ToolError(`${res.url} is a file${res.type ? ` (${res.type})` : ''}, not a page, and a side chat can’t save files to open them.`);
       const path = saveAs || ws.freePath(res.filename, 'downloads');
       ws.ensureParent(path);
       const file = ws.fileAt(path);
@@ -1305,6 +1315,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
   if (!tool || !enabled(tool, ctx.conversationId)) {
     return { output: `Unknown tool "${call.name}".`, isError: true };
   }
+  if (ctx.side && !SIDE_TOOLS.includes(call.name)) return { output: SIDE_REFUSAL, isError: true };
   if (isPlanning(ctx.conversationId) && changesThings(call.name)) return { output: PLAN_REFUSAL, isError: true };
   if ('_raw' in call.input) {
     return { output: `The arguments were not valid JSON: ${String(call.input._raw).slice(0, 500)}`, isError: true };
@@ -1317,7 +1328,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
     const input = jobsOn() ? call.input : { ...call.input, background: undefined };
     const outcome = await tool.run(input, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId) });
     // Presenting files only points at them; the model hasn't necessarily seen them as they are.
-    if (!outcome.isError && call.name !== presentFiles.name) {
+    if (!outcome.isError && !ctx.side && call.name !== presentFiles.name) {
       // What the model has now seen as it is: anything it read, and anything it or its scripts wrote.
       // Another chat's file it may read isn't the workspace's: there's nothing it could change there.
       const read =

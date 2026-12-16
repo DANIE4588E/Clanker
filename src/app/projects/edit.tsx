@@ -2,10 +2,10 @@ import Feather from '@expo/vector-icons/Feather';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { FolderPicker, folderName } from '@/components/desktop/ProjectFolder';
+import { FolderPicker, folderName, keepInFolder } from '@/components/desktop/ProjectFolder';
 import { notify } from '@/components/Dialogs';
 import { Row, Section } from '@/components/Form';
-import { setProjectFolder } from '@/lib/projects';
+import { hostOfProject } from '@/lib/devices/listing';
 import { useTheme } from '@/lib/theme';
 import { projectFolder } from '@/lib/workspace';
 import { desktopConfig } from '@/platform/desktop';
@@ -25,22 +25,41 @@ const MEMORY: { value: ProjectMemory; title: string; detail: string }[] = [
   },
 ];
 
+const PLACES = [
+  {
+    value: 'managed' as const,
+    title: 'Managed by Clanker',
+    detail: 'Clanker keeps the project’s files, and the project syncs with your paired devices.',
+  },
+  {
+    value: 'folder' as const,
+    title: 'A folder on this computer',
+    detail: 'Chats work in a folder you choose. The project stays on this computer: paired devices use it through this one, while they can reach it.',
+  },
+];
+
 /**
- * Creates a project (no id) or edits one's name and memory. In the desktop app a project also needs
- * a folder on the computer, where its chats keep their files and run their commands.
+ * Creates a project (no id) or edits one's name and memory. In the desktop app a project can also be
+ * kept in a folder on the computer, where its chats keep their files and run their commands.
  */
 export default function EditProjectScreen() {
   const { colors } = useTheme();
-  // A new project's folder comes from the picker that opened before this form (pickNewProjectFolder).
-  const { id, folder: pickedFolder } = useLocalSearchParams<{ id?: string; folder?: string }>();
+  const { id } = useLocalSearchParams<{ id?: string }>();
   const project = useProjects((s) => (id ? s.projects[id] : undefined));
   const projectMemories = useMemory((s) => (id ? s.memories.filter((m) => m.projectId === id).length : 0));
-  const startFolder = id ? undefined : pickedFolder || undefined;
-  const [name, setName] = useState(project?.name ?? (startFolder ? folderName(startFolder) : ''));
+  const [name, setName] = useState(project?.name ?? '');
   const [memory, setMemory] = useState<ProjectMemory>(project?.memory ?? 'default');
   const device = desktopConfig()?.deviceId;
+  // In a folder of another computer's: where its files are is for that one to say.
+  const host = hostOfProject(id);
   const savedFolder = id ? projectFolder(id) : undefined;
-  const [folder, setFolder] = useState<string | null>(savedFolder ?? startFolder ?? null);
+  const [inFolder, setInFolder] = useState(!!savedFolder);
+  const [folder, setFolder] = useState<string | null>(savedFolder ?? null);
+  const chooseFolder = (path: string) => {
+    setFolder(path);
+    // The folder's name is a suggestion.
+    if (!name.trim()) setName(folderName(path));
+  };
 
   const save = () => {
     const trimmed = name.trim();
@@ -49,24 +68,17 @@ export default function EditProjectScreen() {
       else Alert.alert('Name the project', 'A project needs a name.');
       return;
     }
-    if (device && !folder) {
-      notify('Choose a folder', "On a computer, a project's files live in a folder of yours. Choose one (the picker can also make a new one).");
+    if (inFolder && !folder) {
+      notify('Choose a folder', 'Choose the folder to keep the project in (the picker can also make a new one), or let Clanker manage its files.');
       return;
     }
     const store = useProjects.getState();
     if (project) {
       store.update(project.id, { name: trimmed, memory });
-      if (folder && folder !== savedFolder) {
-        try {
-          setProjectFolder(project.id, folder);
-        } catch (e) {
-          notify("Couldn't use that folder", e instanceof Error ? e.message : String(e));
-          return;
-        }
-      }
+      if (inFolder && folder && folder !== savedFolder && !keepInFolder(project.id, folder)) return;
       router.back();
     } else {
-      const created = store.create(trimmed, memory, device && folder ? { device, path: folder } : undefined);
+      const created = store.create(trimmed, memory, device && inFolder && folder ? { device, path: folder } : undefined);
       router.replace({ pathname: '/projects/[id]', params: { id: created } });
     }
   };
@@ -92,8 +104,6 @@ export default function EditProjectScreen() {
             placeholder="Project name"
             placeholderTextColor={colors.textTertiary}
             autoFocus={!project}
-            // The folder's name is a suggestion: typing replaces it.
-            selectTextOnFocus={!project && !!startFolder}
             autoCapitalize="sentences"
             returnKeyType="done"
             onSubmitEditing={save}
@@ -102,38 +112,44 @@ export default function EditProjectScreen() {
           />
         </View>
 
-        {!!device && (
+        {host && (
+          <Text style={[styles.note, styles.hostNote, { color: colors.textTertiary }]}>This project is in a folder on {host.name}. Its chats run there.</Text>
+        )}
+
+        {!!device && !host && (
           <>
-            <Text style={[styles.label, { color: colors.textSecondary }]}>Folder</Text>
-            <FolderPicker value={folder} onChange={setFolder} />
-            <Text style={[styles.note, styles.folderNote, { color: colors.textTertiary }]}>
-              {project && savedFolder && folder && folder !== savedFolder
-                ? 'Files stay where they are: the project starts using the new folder, and the old one is left as it is.'
-                : "The project's chats read and write files here, and run commands in it. Deleting the project never deletes the folder."}
-            </Text>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Files</Text>
+            {!savedFolder &&
+              PLACES.map((p) => (
+                <Option
+                  key={p.value}
+                  title={p.title}
+                  detail={p.detail}
+                  selected={inFolder === (p.value === 'folder')}
+                  onPress={() => setInFolder(p.value === 'folder')}
+                />
+              ))}
+            {inFolder && (
+              <>
+                <FolderPicker value={folder} onChange={chooseFolder} />
+                <Text style={[styles.note, styles.folderNote, { color: colors.textTertiary }]}>
+                  {!project
+                    ? "The project's chats read and write files here, and run commands in it. Deleting the project never deletes the folder."
+                    : !savedFolder
+                      ? 'The files its chats made so far move into the folder, and the project stops syncing.'
+                      : folder !== savedFolder
+                        ? 'Files stay where they are: the project starts using the new folder, and the old one is left as it is.'
+                        : "The project's chats read and write files here, and run commands in it. Deleting the project never deletes the folder."}
+                </Text>
+              </>
+            )}
           </>
         )}
 
         <Text style={[styles.label, { color: colors.textSecondary }]}>Memory</Text>
-        {MEMORY.map((m) => {
-          const selected = memory === m.value;
-          return (
-            <Pressable
-              key={m.value}
-              onPress={() => setMemory(m.value)}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: selected }}
-              style={({ pressed }) => [
-                styles.option,
-                { borderColor: selected ? colors.text : colors.border, borderWidth: selected ? 1.5 : 1 },
-                pressed && { backgroundColor: colors.surface },
-              ]}
-            >
-              <Text style={[styles.optionTitle, { color: colors.text }]}>{m.title}</Text>
-              <Text style={[styles.optionDetail, { color: colors.textSecondary }]}>{m.detail}</Text>
-            </Pressable>
-          );
-        })}
+        {MEMORY.map((m) => (
+          <Option key={m.value} title={m.title} detail={m.detail} selected={memory === m.value} onPress={() => setMemory(m.value)} />
+        ))}
         {project && memory !== project.memory && (
           <Text style={[styles.note, { color: colors.textTertiary }]}>
             {memory === 'project'
@@ -159,6 +175,26 @@ export default function EditProjectScreen() {
   );
 }
 
+/** One of a set of choices, as a card. */
+function Option({ title, detail, selected, onPress }: { title: string; detail: string; selected: boolean; onPress: () => void }) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="radio"
+      accessibilityState={{ checked: selected }}
+      style={({ pressed }) => [
+        styles.option,
+        { borderColor: selected ? colors.text : colors.border, borderWidth: selected ? 1.5 : 1 },
+        pressed && { backgroundColor: colors.surface },
+      ]}
+    >
+      <Text style={[styles.optionTitle, { color: colors.text }]}>{title}</Text>
+      <Text style={[styles.optionDetail, { color: colors.textSecondary }]}>{detail}</Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 48 },
   name: { flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 28, paddingHorizontal: 20, minHeight: 64 },
@@ -169,5 +205,6 @@ const styles = StyleSheet.create({
   optionDetail: { fontSize: 15, lineHeight: 21 },
   note: { fontSize: 13, lineHeight: 18, marginHorizontal: 8, marginBottom: 12 },
   folderNote: { marginTop: 10, marginBottom: 0 },
+  hostNote: { marginTop: 16, marginBottom: 0 },
   memories: { marginTop: 16 },
 });

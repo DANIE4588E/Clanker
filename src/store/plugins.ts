@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import type { PluginId } from '@/lib/plugins/catalog';
 import type { ProviderId } from '@/lib/plugins/providers';
 import { SecretMirror, secretKey } from '@/lib/secrets';
@@ -233,3 +234,6 @@ export const usePlugins = create<PluginsState>()(
 );
 
 pluginSecrets.attach(usePlugins);
+
+// The spinner is for the page where the plugin is being connected.
+mirror('plugins', usePlugins, { own: ['connecting'], ownActions: ['setConnecting'] });

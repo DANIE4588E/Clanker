@@ -1,3 +1,5 @@
+import { whereCallRuns, whereItRuns } from '@/lib/devices/runs';
+import { engineSync } from '@/platform/link';
 import { useChats, type Todo, type TodoStatus } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { notifyQuestion } from '../notifications';
@@ -39,10 +41,13 @@ function decide(callId: string, decision: Decision) {
   else early.set(callId, decision);
 }
 
-export const approvePlan = (callId: string) => decide(callId, { approved: true });
+export const approvePlan = engineSync('approvePlan', whereCallRuns('approvePlan', (callId: string) => decide(callId, { approved: true })));
 
 /** Sends the plan back for more work, with what to change if the user said. */
-export const revisePlan = (callId: string, feedback: string) => decide(callId, { feedback: feedback.trim() });
+export const revisePlan = engineSync(
+  'revisePlan',
+  whereCallRuns('revisePlan', (callId: string, feedback: string) => decide(callId, { feedback: feedback.trim() }))
+);
 
 /**
  * Answers the chat's waiting plan with a message the user typed in the composer: feedback for the
@@ -58,9 +63,13 @@ export function answerPlanInWords(conversationId: string, words: string) {
 }
 
 /** Ends the chat's waiting plan, when the user leaves plan mode without deciding on it. */
-export function cancelWaitingPlan(conversationId: string) {
-  for (const call of waiting.values()) if (call.conversationId === conversationId) call.decide({ left: true });
-}
+export const cancelWaitingPlan = whereItRuns(
+  'cancelWaitingPlan',
+  (conversationId: string) => {
+    for (const call of waiting.values()) if (call.conversationId === conversationId) call.decide({ left: true });
+  },
+  'ignore'
+);
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 

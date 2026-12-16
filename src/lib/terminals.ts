@@ -1,4 +1,5 @@
-import { localFetch, localJson } from '@/platform/desktop';
+import { isWebClient, localFetch, localJson } from '@/platform/desktop';
+import { uid } from './storage';
 
 /**
  * The desktop host's interactive terminals (desktop/host/src/terminal.rs): a shell in a
@@ -6,7 +7,20 @@ import { localFetch, localJson } from '@/platform/desktop';
  */
 
 export type ShellInfo = { id: string; name: string; available: boolean };
-export type TerminalSession = { id: string; shell: string; cwd: string; exited?: boolean };
+export type TerminalSession = { id: string; owner?: string; shell: string; cwd: string; exited?: boolean };
+
+const OWNER_KEY = 'clanker-terminal-owner';
+
+/**
+ * Whose terminals this page opens: the desktop window's (an empty name) or this browser's, when it
+ * shows the web version. Each tidies up only its own (see the workbench's useCleanup).
+ */
+export function terminalOwner() {
+  if (!isWebClient()) return '';
+  let owner = localStorage.getItem(OWNER_KEY);
+  if (!owner) localStorage.setItem(OWNER_KEY, (owner = `web-${uid()}`));
+  return owner;
+}
 
 let shells: Promise<ShellInfo[]> | null = null;
 
@@ -25,7 +39,7 @@ export const shellName = (id: string | undefined) =>
   ({ powershell: 'PowerShell', cmd: 'Command Prompt', bash: 'Bash', zsh: 'zsh', sh: 'sh' })[id ?? ''] ?? 'Terminal';
 
 export async function openTerminal(shell: string, cwd: string, cols: number, rows: number) {
-  return localJson<TerminalSession>('/local/term/open', { shell, cwd, cols, rows });
+  return localJson<TerminalSession>('/local/term/open', { shell, cwd, cols, rows, owner: terminalOwner() });
 }
 
 export async function terminalSessions() {

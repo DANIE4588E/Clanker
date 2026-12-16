@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { PROJECT_ACTIONS, tellOwner } from '@/lib/devices/passing';
+import { mirror } from '@/lib/mirror';
 import { jsonFileStorage, uid } from '@/lib/storage';
 
 /**
@@ -19,9 +21,9 @@ export interface Project {
   /** When it was pinned to the sidebar; unset when it isn't. */
   pinnedAt?: number;
   /**
-   * The folder on each computer (by desktop device id) that holds the project's files, where its
-   * chats' tools read, write and run commands. Keyed by device so the project can sync between
-   * computers that each keep it in a folder of their own. Phones keep the files in the app.
+   * The folder the user picked for the project, where its chats' tools read, write and run commands,
+   * by the id of the computer it's on. Such a project stays on that computer, and other devices use
+   * it there (see lib/devices/owner). Without one, Clanker keeps the files and the project syncs.
    */
   folders?: Record<string, string>;
   createdAt: number;
@@ -80,3 +82,6 @@ export const useProjects = create<ProjectsState>()(
     { name: 'projects', storage: jsonFileStorage, partialize: (s) => ({ projects: s.projects }) }
   )
 );
+
+tellOwner('project', useProjects.getState(), PROJECT_ACTIONS);
+mirror('projects', useProjects);

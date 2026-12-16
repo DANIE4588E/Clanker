@@ -4,6 +4,7 @@ import { useMemory } from '@/store/memory';
 import { resolveBudget, useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
 import { useBackends } from '@/store/backends';
+import { useRun } from './devices/runs';
 import { historyUnits, tokensOf, visibleTokens } from './context';
 import { availableTools } from './tools';
 import { systemPrompt } from './tools/prompt';
@@ -51,8 +52,9 @@ function useThrottledConversation(id: string | null) {
  * is off or no model is selected. Same rough estimates the agent loop compresses by.
  */
 export function useContextUsage(conversationId: string | null, enabled: boolean): ContextUsage | null {
-  const endpoint = useSettings((s) => s.endpoints.find((e) => e.id === s.active?.endpointId));
-  const model = useSettings((s) => s.active?.model);
+  const { run, endpoints, active } = useRun(conversationId);
+  const endpoint = endpoints.find((e) => e.id === active?.endpointId);
+  const model = active?.model;
   const withTools = useSettings((s) => s.tools);
   const disabledTools = useSettings((s) => s.disabledTools);
   const memory = useSettings((s) => s.memory);
@@ -62,7 +64,7 @@ export function useContextUsage(conversationId: string | null, enabled: boolean)
   const conversation = useThrottledConversation(conversationId);
   const selectedBackend = useBackends((s) => s.selected);
   const backendId = useChats((s) => conversationId ? s.conversations[conversationId]?.backendId ?? 'local' : selectedBackend);
-  const remote = backendId !== 'local';
+  const remote = !run && backendId !== 'local';
   const budget = endpoint && model ? resolveBudget(endpoint, model) : null;
 
   const replyId = conversation?.messages.find((m) => m.status === 'streaming')?.id;

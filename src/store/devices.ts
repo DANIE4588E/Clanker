@@ -1,35 +1,44 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { mirror } from '@/lib/mirror';
 import { SecretMirror, secretKey } from '@/lib/secrets';
 import { jsonFileStorage, uid } from '@/lib/storage';
 import { desktopConfig } from '@/platform/desktop';
 
 /**
- * Other computers this app may use: paired through a pairing code from Clanker on that computer
- * (Settings → Devices). The agent reaches their shared folders as `handle:path` and can run commands
- * there; chats sync with them and turns can run on them (lib/devices).
+ * The user's other devices with Clanker, paired in Settings → Devices (lib/devices/pairing). Both
+ * devices of a pair keep the same kind of record and may call each other: chats, files and settings
+ * sync, chats can run on the other one, and the agent reaches a computer's shared folders as
+ * `handle:path`.
  */
 export type DeviceFolder = { path: string; label: string };
+/** What a device lets another do: "read" is sync only, and "ask" comes from older versions. */
 export type DevicePermission = 'read' | 'ask' | 'full';
+/** Full access: run chats, and use the files and shell of shared folders. Sync only: neither. */
+export type DeviceAccess = 'full' | 'sync';
 
 export type PairedDevice = {
-  /** The host's own device id (the "bridge" in the pairing code), which signs and is signed for. */
+  /** The device's own id. */
   id: string;
-  /** This app's peer id on that host: which token it signs with. */
+  /** What this device signs as when it calls the other: its own id or, in older pairs, one the other gave it. */
   peerId: string;
+  /** What the other signs as when it calls here, likewise. */
+  theirId: string;
   name: string;
   /** What the agent writes before a path on this device: "pc" in "pc:C:/notes.txt". */
   handle: string;
   urls: string[];
+  /** "android", "ios", "desktop", or "server" for a computer running only the host. */
+  platform?: string;
   os?: string;
   shell?: string;
   folders: DeviceFolder[];
-  /** What the host's user allowed this app. */
+  /** What it may do here, as picked on this device. */
+  access: DeviceAccess;
+  /** What this device may do there, as picked on that one. */
   permission: DevicePermission;
   /** With full access: ask here before the agent changes files or runs commands there. ("ask" always asks.) */
   askFirst: boolean;
-  /** Whether this app syncs chats with the device. */
-  sync: boolean;
   pairedAt: number;
   lastSeen?: number;
   /** In memory only: the signing token, kept in the keychain. */
@@ -40,6 +49,12 @@ interface DevicesState {
   /** This install's id, sent to hosts it pairs with. The desktop app uses its host's. */
   selfId: string;
   devices: PairedDevice[];
+  /** Keep everything in sync with paired devices whenever they can be reached. */
+  autoSync: boolean;
+  /** On a phone: go on answering paired devices while the app is in the background. */
+  stayReachable: boolean;
+  setAutoSync: (on: boolean) => void;
+  setStayReachable: (on: boolean) => void;
   save: (device: PairedDevice) => void;
   update: (id: string, patch: Partial<PairedDevice>) => void;
   remove: (id: string) => void;
@@ -64,6 +79,10 @@ export const useDevices = create<DevicesState>()(
     (set) => ({
       selfId: uid(),
       devices: [],
+      autoSync: true,
+      stayReachable: false,
+      setAutoSync: (autoSync) => set({ autoSync }),
+      setStayReachable: (stayReachable) => set({ stayReachable }),
       save: (device) =>
         set((s) => ({
           devices: s.devices.some((d) => d.id === device.id) ? s.devices.map((d) => (d.id === device.id ? device : d)) : [...s.devices, device],
@@ -74,10 +93,28 @@ export const useDevices = create<DevicesState>()(
     {
       name: 'devices',
       storage: jsonFileStorage,
-      version: 1,
+      version: 2,
+      // Pairs from before both sides could call each other: the other side signs with its own id.
+      migrate: (persisted, version) => {
+        const s = persisted as DevicesState;
+        if (version >= 2 || !s?.devices) return s;
+        const old = s.devices as (PairedDevice & { sync?: boolean })[];
+        return {
+          ...s,
+          autoSync: !old.length || old.some((d) => d.sync !== false),
+          devices: old.map(({ sync: _, ...d }) => ({
+            ...d,
+            theirId: d.id,
+            platform: 'desktop',
+            access: d.permission === 'read' ? ('sync' as const) : ('full' as const),
+          })),
+        };
+      },
       // Tokens go to the keychain once it has them (see SecretMirror).
       partialize: (s) => ({
         selfId: s.selfId,
+        autoSync: s.autoSync,
+        stayReachable: s.stayReachable,
         devices: s.devices.map(({ token, ...d }) =>
           token && deviceSecrets.isSaved(secretKey('device', d.id), token) ? d : { ...d, ...(token ? { token } : {}) }
         ),
@@ -87,6 +124,7 @@ export const useDevices = create<DevicesState>()(
 );
 
 deviceSecrets.attach(useDevices);
+mirror('devices', useDevices);
 
 /** Waits until device tokens are back from the keychain (or gave up), before using a device. */
 export const devicesReady = () => deviceSecrets.ready();

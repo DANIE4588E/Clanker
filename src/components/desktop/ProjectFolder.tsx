@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { notify } from '@/components/Dialogs';
 import { setProjectFolder } from '@/lib/projects';
 import { useTheme } from '@/lib/theme';
-import { desktopConfig, openExternal, pickPaths } from '@/platform/desktop';
+import { openExternal, pickPaths } from '@/platform/desktop';
 
 /**
  * Lets the user pick a project's folder on this computer, or null if they cancel. The system's
@@ -17,34 +17,9 @@ export async function pickFolder(): Promise<string | null> {
 /** A folder path's last part ("C:\Code\my-app" → "my-app"), to name a project after its folder. */
 export const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
 
-export type NewProjectFolder = { path: string; name: string; device: string };
-
-/**
- * The first step of making a project. On a desktop a project lives in a folder, so the system's
- * folder picker opens straight away and the form that follows starts with that folder, named after
- * it. Resolves to the folder, to `undefined` where projects have no folder (a phone) or the picker
- * couldn't open (the form has its own button to try again), or to null if the user cancelled, when
- * nothing should open.
- */
-export async function pickNewProjectFolder(): Promise<NewProjectFolder | undefined | null> {
-  const device = desktopConfig()?.deviceId;
-  if (!device) return undefined;
+/** Keeps a project in a folder from now on, moving the files its chats made so far into it. Whether that worked. */
+export function keepInFolder(projectId: string, path: string) {
   try {
-    const path = await pickFolder();
-    return path ? { path, name: folderName(path), device } : null;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Asks for an existing project's folder and moves the files its chats made so far into it. For a
- * project made before projects had folders, or on another device.
- */
-export async function chooseFolderFor(projectId: string) {
-  try {
-    const path = await pickFolder();
-    if (!path) return false;
     const renamed = setProjectFolder(projectId, path);
     if (renamed.length) {
       notify(

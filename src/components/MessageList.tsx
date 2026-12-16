@@ -39,6 +39,7 @@ import Animated, {
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
 import * as Haptics from '@/lib/haptics';
+import { useWithOutgoing } from '@/lib/devices/sending';
 import { setStorageWriteDeferred } from '@/lib/storage';
 import { useTheme } from '@/lib/theme';
 import { useChats, type Message } from '@/store/chats';
@@ -168,7 +169,7 @@ export const MessageList = memo(function MessageList({
   const findCurrent = useMemo<FindTarget>(() => (needle ? { needle, current: true } : null), [needle]);
   const findOther = useMemo<FindTarget>(() => (needle ? { needle, current: false } : null), [needle]);
   const { colors } = useTheme();
-  const messages = useChats((s) => s.conversations[conversationId]?.messages ?? NO_MESSAGES);
+  const messages = useWithOutgoing(conversationId, useChats((s) => s.conversations[conversationId]?.messages ?? NO_MESSAGES));
   const webTouch = useUI((s) => s.webTouch);
   const listRef = useRef<FlatList<Message>>(null);
   const [scrollState, setScrollState] = useState({ id: conversationId, pinned: true, showJump: false });

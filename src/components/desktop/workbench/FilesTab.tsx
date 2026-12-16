@@ -7,11 +7,11 @@ import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/Contex
 import { confirm, notify, prompt } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
 import { mentionInComposer } from '@/lib/composerMention';
+import { usePlaces } from '@/lib/devices/listing';
 import { useTheme } from '@/lib/theme';
 import { workspaceFilesChanged, workspaceFilesVersion, type Workspace } from '@/lib/workspace';
 import { openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
-import { chooseFolderFor } from '../ProjectFolder';
 import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace, useWorkspace } from './shared';
 
 type Entry = { name: string; uri: string; dir: boolean };
@@ -63,6 +63,7 @@ export function FilesTab({ paneId, visible, workspace }: { paneId: string; visib
   const onScreen = useScreenWorkspace();
   const fixed = useWorkspace(workspace ?? null);
   const screen = workspace ? fixed : onScreen;
+  const host = usePlaces().hostOf(screen?.projectId);
 
   if (!screen) {
     return (
@@ -74,14 +75,13 @@ export function FilesTab({ paneId, visible, workspace }: { paneId: string; visib
       </View>
     );
   }
-  if (screen.projectId && !screen.workspace.external) {
+  if (host) {
     return (
       <View style={styles.empty}>
-        <Feather name="folder-plus" size={26} color={colors.textTertiary} />
-        <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
-          Choose a folder on this computer for “{screen.label}”. Its chats keep their files there and run their commands in it.
+        <Feather name="monitor" size={26} color={colors.textTertiary} />
+        <Text style={[styles.emptyText, { color: colors.textTertiary }]}>
+          The files of “{screen.label}” are in a folder on {host.name}. Its chats work on them there.
         </Text>
-        <SmallButton label="Choose folder…" primary onPress={() => void chooseFolderFor(screen.projectId!)} />
       </View>
     );
   }

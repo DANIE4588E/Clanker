@@ -174,6 +174,13 @@ type Props = {
   conversationId?: string | null;
   /** A remote chat: "@" offers only Library files, and there are no commands, skills or plugins. */
   remote?: boolean;
+  /**
+   * The side chat's box (the desktop workbench's), beside the chat `conversationId` names: it offers
+   * nothing that acts on that chat (commands, plugins, skills), picks among the models on this
+   * computer, leaves files mentioned from elsewhere to the chat's own box, and waits for a running
+   * answer before sending.
+   */
+  side?: boolean;
 };
 
 export function Composer({
@@ -197,6 +204,7 @@ export function Composer({
   progress,
   conversationId = null,
   remote = false,
+  side = false,
   desktop = false,
   tray = false,
   model,
@@ -209,7 +217,7 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const images = attachments.filter((a): a is ImagePart => a.type === 'image');
   const files = attachments.filter((a): a is FilePart => a.type === 'file');
-  const canSend = !importing && (text.trim().length > 0 || attachments.length > 0 || quotes.length > 0);
+  const canSend = !importing && !(side && streaming) && (text.trim().length > 0 || attachments.length > 0 || quotes.length > 0);
   const showContinue = !streaming && !importing && !canSend && !!onContinue;
   // While a reply streams, sending queues or steers, and Stop stays beside Send.
   const bothButtons = streaming && canSend;
@@ -356,7 +364,7 @@ export function Composer({
   const [dismissed, setDismissed] = useState<number | null>(null);
   // Only while typing; remote chats have nothing for "/".
   const typed = keyboardVisible ? mentionTrigger(text, cursor) : null;
-  const trigger = typed && typed.start !== dismissed && (typed.char === '@' || !remote) ? typed : null;
+  const trigger = typed && typed.start !== dismissed && (typed.char === '@' || !(remote || side)) ? typed : null;
   if (!typed && dismissed !== null) setDismissed(null);
 
   // What a trigger can offer is gathered once, when it's typed; typing after it only filters.
@@ -364,12 +372,15 @@ export function Composer({
   const triggerStart = trigger?.start;
   // Commands are offered wherever "/" is typed; picked, one goes to the front (placeCommand).
   const pool = useMemo(() => {
-    if (triggerChar === '@') return atSections(conversationId, remote);
+    if (triggerChar === '@') {
+      const all = atSections(conversationId, remote);
+      return side ? all.filter((s) => !s.data.some((o) => o.kind === 'plugin' || o.kind === 'skill')) : all;
+    }
     if (triggerChar === '/') return slashSections(true);
     return null;
     // Keyed by the trigger's position too, so a new "@" gathers afresh (files may have changed).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerChar, triggerStart, conversationId, remote]);
+  }, [triggerChar, triggerStart, conversationId, remote, side]);
   // Opened from the plus menu: plugins, skills and commands, gathered as it opens.
   const browsing = popover === 'browse';
   const browsed = useMemo(() => (browsing ? browseSections() : []), [browsing]);
@@ -547,9 +558,9 @@ export function Composer({
   });
   const screenFocused = useIsFocused();
   useEffect(() => {
-    if (!screenFocused) return;
+    if (!screenFocused || side) return;
     return onFileMention((m) => takeFileMention.current?.(m) ?? { ok: false, reason: 'The message box isn’t ready yet.' });
-  }, [screenFocused]);
+  }, [screenFocused, side]);
 
   const closeMention = () => {
     if (popover === 'browse') setPopover(null);
@@ -596,7 +607,7 @@ export function Composer({
       label: 'New project',
       icon: { feather: 'folder-plus' as const },
       separated: projectList.length > 0,
-      onPress: () => void promptNewProject((id) => useUI.getState().openNewInProject(id)),
+      onPress: () => promptNewProject((id) => useUI.getState().openNewInProject(id)),
     },
     ...(chosenProject
       ? [{ label: 'No project', icon: { feather: 'x-circle' as const }, onPress: () => useUI.getState().open(null) }]
@@ -613,7 +624,7 @@ export function Composer({
     if (!canSend || sending) return;
     // "/goal" alone shows how the goal is doing, and "/goal clear", "pause" and "resume" manage it;
     // with no goal to manage, it needs saying what to work toward.
-    const goalCmd = remote ? null : goalCommand(text);
+    const goalCmd = remote || side ? null : goalCommand(text);
     if (goalCmd && !('goal' in goalCmd)) {
       if (!(conversationId && useChats.getState().conversations[conversationId]?.goal)) {
         Alert.alert('What’s the goal?', 'Write what to work toward after /goal, like “/goal Get every test passing”.');
@@ -626,7 +637,7 @@ export function Composer({
       }
     }
     // /compact summarises the chat as it is; it needs a chat to summarise and takes no files.
-    if (!remote && compactCommand(text)) {
+    if (!remote && !side && compactCommand(text)) {
       if (attachments.length) {
         Alert.alert('Send the files on their own', '/compact only summarises the chat. Send the attachments in a message of their own.');
         return;
@@ -688,7 +699,7 @@ export function Composer({
         bottom={anchor.bottom}
         onPick={attach}
         onClose={() => setPopover(null)}
-        slash={!remote}
+        slash={!remote && !side}
       />
       <MentionMenu
         visible={!hidden && mentionOpen}
@@ -746,6 +757,7 @@ export function Composer({
           bottom={modelAnchor.bottom}
           maxWidth={modelAnchor.hostWidth}
           conversationId={conversationId}
+          local={side}
           modelTitle={model.title}
           effort={effort?.onChange ? { levels: effort.levels, level: effort.level, defaultLevel: effort.defaultLevel, onChange: effort.onChange } : undefined}
           onMore={model.onPress}
@@ -816,16 +828,28 @@ export function Composer({
         {backdropMentions && spans && (
           <MentionBackdrop input={input} spans={spans} textStyle={styles.inputText} color={colors.text} mentionColor={colors.accentText} />
         )}
+        {/* Drawn here rather than by the text box, which wraps a long one (a device's name in it) and
+            grows the collapsed pill to fit. */}
+        {!text && (
+          <Text
+            numberOfLines={1}
+            style={[styles.inputText, styles.placeholder, { color: colors.textTertiary }]}
+            accessible={false}
+            importantForAccessibility="no"
+            aria-hidden
+          >
+            {placeholder}
+          </Text>
+        )}
         <TextInput
           ref={input}
+          accessibilityLabel={placeholder}
           // With mentions in it, the text goes in as styled runs so they show in color; otherwise as is.
           // The web's textarea can't show runs (it ignores children), so there the text always goes in
           // as is; left without a value, it would keep showing the "@" after a mention is picked.
           value={coloredMentions ? undefined : text}
           onChangeText={onChangeText}
           onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
-          placeholder={placeholder}
-          placeholderTextColor={colors.textTertiary}
           multiline
           // On web (the desktop app) this is a <textarea>, which defaults to two rows: start at one
           // and let useWebAutoGrow size it to its text, as the native input does by itself.
@@ -1111,6 +1135,7 @@ const styles = StyleSheet.create({
   },
   // What lays the text out, shared with the copy that colors mentions on the web.
   inputText: INPUT_TEXT,
+  placeholder: { position: 'absolute', left: 0, right: 0, top: 0, pointerEvents: 'none' },
   toolbar: {
     position: 'absolute',
     left: 0,

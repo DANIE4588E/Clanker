@@ -6,7 +6,10 @@
 //!   (`--local-port` and `--local-token` fix the address and token the page is given).
 //!
 //! clanker-host --data <dir> [--name <name>] [--share <folder>]... [--lan] [--port <n>] [--pair]
-//!              [--local-port <n>] [--local-token <t>]
+//!              [--local-port <n>] [--local-token <t>] [--web <dir>]
+//!
+//! `--web` serves the web build in <dir> (desktop/dist) as the web version. It needs a page doing the
+//! work, as the desktop app's window does: one opened with `?desktop=<local port>:<token>`.
 
 use std::path::PathBuf;
 
@@ -20,6 +23,7 @@ fn main() -> anyhow::Result<()> {
     let mut pair = false;
     let mut local_port = 0u16;
     let mut local_token: Option<String> = None;
+    let mut web: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--data" => data = args.next().map(PathBuf::from),
@@ -30,8 +34,9 @@ fn main() -> anyhow::Result<()> {
             "--pair" => pair = true,
             "--local-port" => local_port = args.next().and_then(|p| p.parse().ok()).unwrap_or(0),
             "--local-token" => local_token = args.next(),
+            "--web" => web = args.next().map(PathBuf::from),
             "-h" | "--help" => {
-                println!("clanker-host --data <dir> [--name <name>] [--share <folder>]... [--lan] [--port <n>] [--pair] [--local-port <n>] [--local-token <t>]");
+                println!("clanker-host --data <dir> [--name <name>] [--share <folder>]... [--lan] [--port <n>] [--pair] [--local-port <n>] [--local-token <t>] [--web <dir>]");
                 return Ok(());
             }
             other => anyhow::bail!("Unknown argument {other}. See --help."),
@@ -73,33 +78,20 @@ fn main() -> anyhow::Result<()> {
             st.save()?;
         }
         clanker_host::restart_lan(&host.shared).await;
+        if let Some(dir) = web {
+            clanker_host::web::start(&host.shared, clanker_host::web::Source::Assets(clanker_host::web::folder(dir))).await;
+        }
         let status = host.shared.lan_status.read().await.clone();
         println!("{}", serde_json::json!({
             "localPort": host.local_port(),
             "localToken": host.local_token(),
             "deviceId": host.device_id().await,
             "lan": status,
+            "web": clanker_host::web::link(&host.shared).ok(),
         }));
         if pair {
-            let (link, _) = {
-                let mut st = host.shared.state.write().await;
-                let peer = clanker_host::Peer {
-                    id: clanker_host::auth::random_hex(8),
-                    name: "New device".into(),
-                    token: clanker_host::auth::random_hex(32),
-                    permission: clanker_host::Permission::Ask,
-                    created_at: clanker_host::now_ms(),
-                    last_seen: 0,
-                    device_id: None,
-                    platform: None,
-                    joined: false,
-                };
-                let link = clanker_host::pairing::link(&st, &peer.id, &peer.token);
-                st.peers.push(peer);
-                st.save()?;
-                (link, ())
-            };
-            println!("Pairing link (open it on the device, or paste it in Settings → Devices):\n{link}");
+            let link = clanker_host::pairing::make_code(&host.shared).await;
+            println!("Pairing link, good for one device and ten minutes (open it on the device, or paste it in Settings → Devices → Open a link):\n{link}");
         }
         tokio::signal::ctrl_c().await?;
         anyhow::Ok(())

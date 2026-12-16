@@ -1,5 +1,6 @@
 //! The device API (`/v1/*`): what paired devices may do here. Every request is signed with the
-//! peer's token (see `auth`), and reaches only the shared folders, with the peer's permission.
+//! peer's token (see `auth`), and reaches only the shared folders, for a peer with access to them.
+//! `/v1/pair` is how a device becomes one: it proves that it has the code shown here.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,12 +19,12 @@ use crate::paths::Access;
 use crate::state::Peer;
 use crate::{exec, fsops, now_ms, search, transfer, ApiError, ApiResult, AppState, Shared};
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 pub fn router(shared: AppState) -> Router {
     Router::new()
         .route("/v1/info", get(info))
-        .route("/v1/hello", post(hello))
+        .route("/v1/pair", post(pair).layer(DefaultBodyLimit::max(16 * 1024)))
         .route("/v1/fs/read", get(read))
         .route("/v1/fs/write", put(write))
         .route("/v1/fs/{op}", post(fs_json))
@@ -77,11 +78,15 @@ async fn peer_access(s: &Shared, peer: &Peer) -> Access {
     Access {
         base: roots.first().cloned().unwrap_or_else(|| PathBuf::from("/nonexistent-no-shared-folders")),
         roots: Some(roots),
-        write: peer.permission.can_write(),
+        write: peer.permission.uses_files(),
     }
 }
 
-fn no_folders(access: &Access) -> ApiResult<()> {
+/// Whether a peer gets at files and the shell at all.
+fn no_folders(peer: &Peer, access: &Access) -> ApiResult<()> {
+    if !peer.permission.uses_files() {
+        return Err(ApiError::forbidden("This device is paired for syncing only. To use its files, give this one full access in Clanker on that device: Settings → Devices."));
+    }
     match &access.roots {
         Some(r) if r.is_empty() => Err(ApiError::forbidden("This device hasn't shared any folders. Add one in Clanker on that device: Settings → Devices.")),
         _ => Ok(()),
@@ -102,7 +107,7 @@ async fn info(State(s): State<AppState>, method: Method, uri: Uri, headers: Head
             "name": st.name,
             "os": std::env::consts::OS,
             "shell": exec::shell_name(),
-            "folders": st.folders,
+            "folders": if peer.permission.uses_files() { st.folders.clone() } else { vec![] },
             "permission": peer.permission,
             "peerName": peer.name,
             "appOpen": s.rpc.app_open(),
@@ -117,30 +122,20 @@ async fn info(State(s): State<AppState>, method: Method, uri: Uri, headers: Head
     Ok(res)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Hello {
-    name: String,
-    #[serde(default)]
-    device_id: Option<String>,
-    #[serde(default)]
-    platform: Option<String>,
+/// A device asking to pair: for this host's own code when it made one, else for the app.
+async fn pair(State(s): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    if let Some(answer) = crate::pairing::answer(&s, &body).await? {
+        return Ok(Json(answer).into_response());
+    }
+    // Anyone on the network can ask, so only a few are passed on at a time.
+    let _turn = s.pairing.try_acquire().map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "Too many devices are asking to pair. Try again in a moment."))?;
+    let request = crate::rpc::RpcRequest { id: String::new(), method: "pair".into(), peer_id: None, body: parse(&body)? };
+    answered(s.rpc.call(request, Duration::from_secs(20)).await?)
 }
 
-async fn hello(State(s): State<AppState>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
-    let (_, peer, _) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
-    let h: Hello = parse(&body)?;
-    let mut st = s.state.write().await;
-    if let Some(p) = st.peer_mut(&peer.id) {
-        let name: String = h.name.trim().chars().take(60).collect();
-        if !name.is_empty() {
-            p.name = name;
-        }
-        p.device_id = h.device_id;
-        p.platform = h.platform;
-    }
-    st.save()?;
-    Ok(Json(json!({ "ok": true })))
+fn answered(reply: crate::rpc::RpcReply) -> ApiResult<Response> {
+    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK);
+    Ok((status, Json(reply.body)).into_response())
 }
 
 /// The JSON file operations, shared with the local API.
@@ -209,8 +204,8 @@ pub async fn fs_dispatch(access: &Access, op: &str, body: &[u8]) -> ApiResult<Va
 }
 
 async fn fs_json(State(s): State<AppState>, UrlPath(op): UrlPath<String>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
-    let (_, _, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
-    no_folders(&access)?;
+    let (_, peer, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
+    no_folders(&peer, &access)?;
     Ok(Json(fs_dispatch(&access, &op, &body).await?))
 }
 
@@ -293,14 +288,14 @@ pub async fn send_file_ranged(path: PathBuf, headers: &HeaderMap) -> ApiResult<R
 }
 
 async fn read(State(s): State<AppState>, Query(q): Query<PathQuery>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
-    let (_, _, access) = authed(&s, &method, &uri, &headers, Some(b"")).await?;
-    no_folders(&access)?;
+    let (_, peer, access) = authed(&s, &method, &uri, &headers, Some(b"")).await?;
+    no_folders(&peer, &access)?;
     send_file(access.resolve(&q.path)?).await
 }
 
 async fn write(State(s): State<AppState>, Query(q): Query<PathQuery>, method: Method, uri: Uri, headers: HeaderMap, body: Body) -> ApiResult<Json<Value>> {
-    let (_, _, access) = authed(&s, &method, &uri, &headers, None).await?;
-    no_folders(&access)?;
+    let (_, peer, access) = authed(&s, &method, &uri, &headers, None).await?;
+    no_folders(&peer, &access)?;
     let path = access.resolve_for_write(&q.path)?;
     if q.append.as_deref() == Some("1") {
         let bytes = axum::body::to_bytes(body, 512 * 1024 * 1024).await.map_err(|e| ApiError::bad(e.to_string()))?;
@@ -312,11 +307,8 @@ async fn write(State(s): State<AppState>, Query(q): Query<PathQuery>, method: Me
 }
 
 async fn run(State(s): State<AppState>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
-    let (_, _, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
-    no_folders(&access)?;
-    if !access.write {
-        return Err(ApiError::forbidden("This device only lets you read its files; it doesn't run commands for you."));
-    }
+    let (_, peer, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
+    no_folders(&peer, &access)?;
     let mut req: exec::ExecRequest = parse(&body)?;
     let cwd = access.resolve(&req.cwd)?;
     if !cwd.is_dir() {
@@ -329,7 +321,8 @@ async fn run(State(s): State<AppState>, method: Method, uri: Uri, headers: Heade
 }
 
 async fn kill(State(s): State<AppState>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
-    authed(&s, &method, &uri, &headers, Some(&body)).await?;
+    let (_, peer, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
+    no_folders(&peer, &access)?;
     #[derive(Deserialize)]
     struct K {
         id: String,
@@ -339,8 +332,8 @@ async fn kill(State(s): State<AppState>, method: Method, uri: Uri, headers: Head
 }
 
 async fn ticket(State(s): State<AppState>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
-    let (_, _, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
-    no_folders(&access)?;
+    let (_, peer, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
+    no_folders(&peer, &access)?;
     #[derive(Deserialize)]
     struct T {
         path: String,
@@ -376,8 +369,8 @@ async fn upload(State(s): State<AppState>, Query(q): Query<TicketQuery>, body: B
 }
 
 async fn push(State(s): State<AppState>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
-    let (_, _, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
-    no_folders(&access)?;
+    let (_, peer, access) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
+    no_folders(&peer, &access)?;
     let p: transfer::PushRequest = parse(&body)?;
     let path = access.resolve(&p.path)?;
     Ok(Json(json!(transfer::push(&path, &p.urls).await?)))
@@ -386,21 +379,6 @@ async fn push(State(s): State<AppState>, method: Method, uri: Uri, headers: Head
 async fn app(State(s): State<AppState>, UrlPath(method_name): UrlPath<String>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
     let (_, peer, _) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
     let value: Value = parse(&body)?;
-    let reply = s
-        .rpc
-        .call(
-            crate::rpc::RpcRequest {
-                id: String::new(),
-                method: method_name,
-                peer_id: peer.id.clone(),
-                peer_name: peer.name.clone(),
-                peer_device_id: peer.device_id.clone(),
-                peer_permission: peer.permission,
-                body: value,
-            },
-            Duration::from_secs(120),
-        )
-        .await?;
-    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK);
-    Ok((status, Json(reply.body)).into_response())
+    let request = crate::rpc::RpcRequest { id: String::new(), method: method_name, peer_id: Some(peer.id), body: value };
+    answered(s.rpc.call(request, Duration::from_secs(120)).await?)
 }

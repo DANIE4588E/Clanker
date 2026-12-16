@@ -50,10 +50,15 @@ type Dialog = (Confirm | Prompt | Choose) & Dismissable & { id: number };
 const useDialogs = create<{ dialog: Dialog | null }>()(() => ({ dialog: null }));
 
 let nextId = 1;
+/** Shows a dialog. The function it returns closes it, if it's still up, without telling its owner. */
 const show = (dialog: (Confirm | Prompt | Choose) & Dismissable) => {
   const replaced = useDialogs.getState().dialog;
-  useDialogs.setState({ dialog: { ...dialog, id: nextId++ } });
+  const id = nextId++;
+  useDialogs.setState({ dialog: { ...dialog, id } });
   replaced?.onDismiss?.();
+  return () => {
+    if (useDialogs.getState().dialog?.id === id) close();
+  };
 };
 const close = () => useDialogs.setState({ dialog: null });
 /** Closes without a choice, telling the dialog's owner. */

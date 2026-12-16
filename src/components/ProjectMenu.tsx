@@ -3,7 +3,9 @@ import { router } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { stopStreaming } from '@/lib/chat';
 import { deleteProject } from '@/lib/projects';
+import { awayHost, hostOfProject } from '@/lib/devices/listing';
 import { projectFolder } from '@/lib/workspace';
+import { notifyAway } from './ChatMenu';
 import { useChats } from '@/store/chats';
 import { useProjects, type Project } from '@/store/projects';
 import { ContextMenu, type MenuAnchor, type MenuItem } from './ContextMenu';
@@ -21,10 +23,13 @@ export function openProjectChat(projectId: string, chatId: string | null, onPage
 export function confirmDeleteProject(project: Project, onDeleted?: () => void) {
   const count = Object.values(useChats.getState().conversations).filter((c) => c.projectId === project.id).length;
   const folder = projectFolder(project.id);
+  const host = hostOfProject(project.id);
   const chats = count ? `, its ${count} chat${count === 1 ? '' : 's'}` : '';
   confirm({
     title: `Delete "${project.name}"?`,
-    message: folder
+    message: host
+      ? `This deletes the project${chats} and any memories only it could see, on ${host.name} too. Its folder there and the files in it are kept. This can't be undone.`
+      : folder
       ? `This deletes the project${chats} and any memories only it could see. Its folder, ${folder}, and the files in it are kept. This can't be undone.`
       : `This deletes the project${chats}, its sources and files, and any memories only it could see. This can't be undone.`,
     confirmLabel: 'Delete',
@@ -97,6 +102,8 @@ export function projectActions(project: Project, opts: MenuOptions = {}): MenuIt
 export function useProjectMenu(opts: MenuOptions = {}) {
   const [state, setState] = useState<{ project: Project; anchor: MenuAnchor } | null>(null);
   const show = useCallback((project: Project, anchor: MenuAnchor) => {
+    const away = awayHost(project.id);
+    if (away) return notifyAway(away, 'project');
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setState({ project, anchor });
   }, []);

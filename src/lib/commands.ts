@@ -135,5 +135,10 @@ export function changesThings(name: string) {
   return !!plugin && !!pluginTools(plugin).find((t) => t.name === name)?.write;
 }
 
+/** The tools a side chat may run (see lib/sideChat): they read or search, and leave the chat and its files as they are. */
+export const SIDE_TOOLS = ['list_files', 'read_file', 'search_files', 'web_search', 'web_fetch', 'search_context', 'search_chats', 'read_chat'];
+
+export const SIDE_REFUSAL = `Not run: in a side chat only these tools work: ${SIDE_TOOLS.join(', ')}. Answer from the conversation and what you can look up.`;
+
 export const PLAN_REFUSAL =
   'Not run: plan mode is on, so you may only look into the task (read, search, browse, ask the user), not change anything. Put this step in your plan and submit it with exit_plan_mode; it can be carried out once the user approves.';

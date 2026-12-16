@@ -8,6 +8,7 @@ import { Appearance, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { Asks } from '@/components/Asks';
 import { DialogHost } from '@/components/Dialogs';
 import { GoalSheetHost } from '@/components/GoalSheet';
 import { OverlayHost } from '@/components/OverlayHost';
@@ -20,13 +21,15 @@ import { SelectionMenu } from '@/components/desktop/SelectionMenu';
 import { MermaidHost } from '@/components/study/mermaid';
 import { UpdateCheck } from '@/components/Updates';
 import { resumeInterruptedReplies } from '@/lib/chat';
-import { resumeFollowing } from '@/lib/devices/handoff';
-import { startDeviceRpc } from '@/lib/devices/rpc';
-import { startChatSync } from '@/lib/devices/sync';
+import { startDevices } from '@/lib/devices/start';
+import '@/lib/engineModules';
 // Keeps the On-device endpoint in step with downloaded models.
 import '@/lib/local/endpoint';
 import { DIALOG_ROUTES, useWideLayout } from '@/lib/layout';
+import { startPresence } from '@/lib/presence';
 import { useTheme } from '@/lib/theme';
+import { isWebClient } from '@/platform/desktop';
+import { startLink } from '@/platform/link';
 import { useSettings } from '@/store/settings';
 
 const RUNTIME_DELAY = 600;
@@ -47,22 +50,34 @@ export default function RootLayout() {
     return () => clearTimeout(timer);
   }, [toolsOn]);
 
-  // Replies cut off when the app was last closed carry on where they stopped, once the first frame
-  // is up and the app is idle: picking one up reads its chat and starts a request.
+  // The desktop app's page and the web version's in browsers, which show what it does.
   useEffect(() => {
+    startLink();
+    startPresence();
+  }, []);
+
+  // Replies cut off when the app was last closed carry on where they stopped, once the first frame
+  // is up and the app is idle: picking one up reads its chat and starts a request. The web version
+  // leaves all of this to the desktop app's page.
+  useEffect(() => {
+    if (isWebClient()) return;
     let idle: number | undefined;
+    let begun = false;
+    const begin = () => {
+      if (begun) return;
+      begun = true;
+      resumeInterruptedReplies();
+      void startDevices();
+    };
     const frame = requestAnimationFrame(() => {
-      idle = requestIdleCallback(() => {
-        resumeInterruptedReplies();
-        // Paired computers: chat sync, replies being written on one, and (desktop) their requests.
-        startChatSync();
-        void resumeFollowing();
-        startDeviceRpc();
-      }, { timeout: 1500 });
+      idle = requestIdleCallback(begin, { timeout: 1500 });
     });
+    // Started in the background, the desktop app's window draws no frames.
+    const hidden = Platform.OS === 'web' ? setTimeout(begin, 3000) : undefined;
     return () => {
       cancelAnimationFrame(frame);
       cancelIdleCallback(idle);
+      clearTimeout(hidden);
     };
   }, []);
 
@@ -141,6 +156,7 @@ export default function RootLayout() {
               <Stack.Screen name="settings/appearance" options={{ title: 'Appearance', ...top }} />
               <Stack.Screen name="settings/updates" options={{ title: 'Updates', ...top }} />
               <Stack.Screen name="settings/devices" options={{ title: 'Devices', ...top }} />
+              <Stack.Screen name="settings/desktop" options={{ title: 'Desktop', ...top }} />
               <Stack.Screen name="settings/backend" options={{ presentation: 'modal', title: 'Backend', ...dialog }} />
               <Stack.Screen name="settings/endpoint" options={{ presentation: 'modal', title: 'Endpoint', ...dialog }} />
               <Stack.Screen name="settings/subscription" options={{ presentation: 'modal', title: 'Subscription', ...dialog }} />
@@ -184,9 +200,10 @@ export default function RootLayout() {
             <OverlayHost />
             <GoalSheetHost />
             <DialogHost />
+            <Asks />
             <UpdateCheck />
             <ReplyNotifications />
-            {runtimeOn && <ScriptRuntime />}
+            {runtimeOn && !isWebClient() && <ScriptRuntime />}
             {/* Runs pages for check_page, unseen; nothing until a check runs. */}
             {runtimeOn && Platform.OS !== 'web' && <PageCheckHost />}
             {/* Draws Mermaid diagrams for every chat, unseen; nothing until one needs drawing. */}

@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -16,10 +16,16 @@ import { sessionWindow } from '@/lib/subscriptions/usage';
 import { useSheetInset } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { groupByProvider, groupLabel, isModelHidden, modelGroup, modelInGroup, modelProvider } from '@/lib/remote/types';
+import { refreshHostModels } from '@/lib/devices/hosted';
+import { useReach } from '@/lib/devices/reach';
+import { canRunOn, useRun } from '@/lib/devices/runs';
 import { useBackends } from '@/store/backends';
 import { useChats } from '@/store/chats';
+import { useDevices } from '@/store/devices';
+import { deviceIcon } from './ChatMenu';
 import { useSettings } from '@/store/settings';
 import { useSubscriptionUsage } from '@/store/subscriptionUsage';
+import { isDesktop } from '@/platform/desktop';
 import { RemoteFiles } from './RemoteReply';
 
 type Props = {
@@ -27,6 +33,8 @@ type Props = {
   onClose: () => void;
   /** The chat on screen, or null for the new-chat state. */
   conversationId: string | null;
+  /** Picks among this app's own models even for a remote chat (see useModelSections). */
+  local?: boolean;
 };
 
 const BACKEND_LABELS = { hermes: 'Hermes', harness: 'DeepSeek Harness' } as const;
@@ -41,12 +49,30 @@ type Choice = { key: string; model: string; display: string; brand?: BrandId; se
 /**
  * The models a chat can switch to, in sections by endpoint (or, for a remote chat, by its backend's
  * providers), with the current one marked. Shared by the phone's sheet and the desktop's menu.
+ * For a chat that runs on a paired device, they're the models there. `local` lists this app's own
+ * models whatever the chat runs on, for its side chat.
  */
-export function useModelSections(conversationId: string | null, query = '') {
-  const endpoints = useSettings((s) => s.endpoints);
-  const active = useSettings((s) => s.active);
+export function useModelSections(conversationId: string | null, query = '', local = false) {
+  const own = useSettings((s) => s.endpoints);
+  const ownActive = useSettings((s) => s.active);
+  const there = useRun(conversationId);
+  const run = local ? undefined : there.run;
+  const online = local || there.online;
+  const endpoints = run ? there.endpoints : own;
+  const active = run ? there.active : ownActive;
+  const { setActive } = there;
+  // The callback is new each time; the rows take the latest without being made again for it.
+  const pick = useRef(setActive);
+  useEffect(() => {
+    pick.current = setActive;
+  });
+  const runId = run?.id;
+  useEffect(() => {
+    if (runId && online) void refreshHostModels(runId).catch(() => {});
+  }, [runId, online]);
   const friendly = useSettings((s) => s.friendlyModelNames);
   const remotes = useBackends((s) => s.remotes);
+  const devices = useDevices((s) => s.devices);
   const selectedBackend = useBackends((s) => s.selected);
   const conversation = useChats(
     useShallow((s) => {
@@ -54,11 +80,12 @@ export function useModelSections(conversationId: string | null, query = '') {
       return c ? { backendId: c.backendId ?? 'local', model: c.model, started: c.messages.length > 0 } : undefined;
     })
   );
-  const backendId = conversation?.backendId ?? selectedBackend;
+  const backendId = local || run ? 'local' : (conversation?.backendId ?? selectedBackend);
   const backend = remotes.find((b) => b.id === backendId);
   const remote = backendId !== 'local';
-  // Chats are created by their first message, so only the new-chat state can still switch.
-  const canSwitch = !conversation && remotes.length > 0;
+  // Chats are created by their first message, so only the new-chat state can still switch (a chat
+  // moves between devices in its menu). One in another computer's folder project runs there.
+  const canSwitch = !local && !conversation && !there.hosted && (remotes.length > 0 || devices.some(canRunOn));
   const remoteStarted = remote && !!conversation?.started;
   // Bridges from before model switching keep a chat on the model it started with.
   const remoteLocked = remoteStarted && !backend?.modelSwitching;
@@ -116,7 +143,8 @@ export function useModelSections(conversationId: string | null, query = '') {
         key: e.id,
         title: friendly ? e.name : `${e.name} · ${PROVIDER_LABELS[e.type]}`,
         brand: friendly ? brandOfEndpoint(e) : undefined,
-        subscriptionEndpoint: isSubscriptionType(e.type) ? e : undefined,
+        // Another device's accounts and quota are its own business.
+        subscriptionEndpoint: !runId && isSubscriptionType(e.type) ? e : undefined,
         data: e.models
           .filter((m) => !q || m.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (friendly && friendlyModelName(m).toLowerCase().includes(q)))
           .map(
@@ -126,24 +154,36 @@ export function useModelSections(conversationId: string | null, query = '') {
               // A route like `openrouter/qwen/...` names its own brand; a plain id takes the endpoint's.
               ...shown(m, brandOfModel(m) ?? brandOfEndpoint(e)),
               selected: active?.endpointId === e.id && active.model === m,
-              onPress: () => useSettings.getState().setActive({ endpointId: e.id, model: m }),
+              onPress: () => (runId ? pick.current : useSettings.getState().setActive)({ endpointId: e.id, model: m }),
             })
           ),
       }))
       .filter((s) => s.data.length > 0);
-  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly]);
+  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly, runId]);
 
   const totalModels = remote ? remoteModels.length : endpoints.reduce((n, e) => n + e.models.length, 0);
 
-  return { backendId, backend, remote, canSwitch, remoteStarted, remoteLocked, sections, totalModels };
+  // Why there's nothing to pick from, when that's up to another device.
+  const note = !run
+    ? undefined
+    : !run.device
+      ? 'This chat runs on a device that isn’t paired with this one.'
+      : !online
+        ? `${run.name} can’t be reached right now.`
+        : totalModels
+          ? undefined
+          : `${run.name} has no models yet. Add an endpoint or subscription there.`;
+
+  return { backendId, backend, run, remote, canSwitch, remoteStarted, remoteLocked, sections: online ? sections : NO_SECTIONS, totalModels, note };
 }
+const NO_SECTIONS: never[] = [];
 
 /**
- * The sheet behind the chat title. On a new chat it also picks the backend, from chips above the
- * models; once a chat has started its backend is fixed. A remote chat can still switch to another of
+ * The sheet behind the chat title. On a new chat it also picks the backend (this device, a paired
+ * one, or a bridge), from chips above the models; once a chat has started its backend is fixed. A remote chat can still switch to another of
  * its backend's models, and the sheet lists that chat's remote files under them.
  */
-export function ModelPicker({ visible, onClose, conversationId }: Props) {
+export function ModelPicker({ visible, onClose, conversationId, local }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const side = useSheetInset();
@@ -152,6 +192,8 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
   const byAccount = useSubscriptionUsage((s) => s.byAccount);
   const usageLoading = useSubscriptionUsage((s) => s.loading);
   const remotes = useBackends((s) => s.remotes);
+  const devices = useDevices((s) => s.devices);
+  const reach = useReach();
   const conversation = useChats(
     useShallow((s) => {
       const c = conversationId ? s.conversations[conversationId] : undefined;
@@ -176,6 +218,9 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
     if (!visible) return;
     for (const e of useSettings.getState().endpoints) {
       if (isSubscriptionType(e.type)) void useSubscriptionUsage.getState().refresh(e);
+    }
+    for (const d of useDevices.getState().devices) {
+      if (canRunOn(d) && useReach.getState()[d.id]?.online) void refreshHostModels(d.id).catch(() => {});
     }
   }, [visible]);
 
@@ -258,7 +303,32 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
   };
   const tap = Gesture.Tap().onEnd(resize);
 
-  const { backendId, backend, remote, canSwitch, remoteStarted, remoteLocked, sections, totalModels } = useModelSections(conversationId, query);
+  const { backendId, backend, run, remote, canSwitch, remoteStarted, remoteLocked, sections, totalModels, note } = useModelSections(conversationId, query, local);
+  const places: { id: string; name: string; brand?: BrandId; icon: 'smartphone' | 'monitor' | 'server'; on: boolean; off?: boolean; pick: () => void }[] = [
+    {
+      id: 'local',
+      name: devices.length ? 'This device' : 'Clanker',
+      icon: isDesktop() ? 'monitor' : 'smartphone',
+      on: !run && backendId === 'local',
+      pick: () => useBackends.getState().select('local'),
+    },
+    ...devices.filter(canRunOn).map((d) => ({
+      id: d.id,
+      name: d.name,
+      icon: deviceIcon(d),
+      on: run?.id === d.id,
+      off: !reach[d.id]?.online,
+      pick: () => useBackends.getState().selectDevice(d.id),
+    })),
+    ...remotes.map((b) => ({
+      id: b.id,
+      name: b.name,
+      brand: friendly ? brandOfBackendKind(b.kind) : undefined,
+      icon: 'server' as const,
+      on: !run && b.id === backendId,
+      pick: () => useBackends.getState().select(b.id),
+    })),
+  ];
 
   // What of the list sits behind the bottom bar or off the bottom of the screen, so its last rows
   // can still scroll into view.
@@ -297,26 +367,28 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
 
           {canSwitch && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.backends} style={styles.backendsRow}>
-              {[{ id: 'local', name: 'Clanker', brand: undefined as BrandId | undefined, icon: undefined as 'smartphone' | undefined }, ...remotes.map((b) => ({ id: b.id, name: b.name, brand: friendly ? brandOfBackendKind(b.kind) : undefined, icon: 'server' as const }))].map(
+              {places.map(
                 (b) => {
-                  const on = b.id === backendId;
+                  const { on } = b;
                   return (
                     <Pressable
                       key={b.id}
                       onPress={() => {
                         setQuery('');
-                        useBackends.getState().select(b.id);
+                        b.pick();
                       }}
+                      disabled={b.off && !on}
                       accessibilityRole="radio"
-                      accessibilityState={{ checked: on }}
-                      accessibilityLabel={`Backend: ${b.name}`}
+                      accessibilityState={{ checked: on, disabled: b.off && !on }}
+                      accessibilityLabel={`Backend: ${b.name}${b.off ? ', can’t be reached' : ''}`}
                       style={({ pressed }) => [
                         styles.backend,
                         { borderColor: on ? colors.text : colors.border, backgroundColor: on ? colors.surface : 'transparent' },
+                        b.off && { opacity: 0.45 },
                         pressed && { opacity: 0.6 },
                       ]}
                     >
-                      {b.brand ? <BrandIcon brand={b.brand} size={17} /> : b.icon ? <Feather name={b.icon} size={15} color={on ? colors.text : colors.textSecondary} /> : null}
+                      {b.brand ? <BrandIcon brand={b.brand} size={17} /> : <Feather name={b.icon} size={15} color={on ? colors.text : colors.textSecondary} />}
                       {/* One weight for both states: bolding the chosen chip widened it and nudged the rest along. */}
                       <Text numberOfLines={1} style={{ color: on ? colors.text : colors.textSecondary, fontSize: 14, fontWeight: '500' }}>
                         {b.name}
@@ -505,11 +577,11 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
                 )}
                 ListEmptyComponent={
                   <Text style={[styles.empty, { color: colors.textSecondary }]}>
-                    {query.trim()
+                    {note ?? (query.trim()
                       ? 'No models match.'
                       : remote
                         ? 'This backend has no models. Check its model provider on the host, then refresh it in Settings.'
-                        : 'No subscriptions or endpoints yet. Add one to start chatting.'}
+                        : 'No subscriptions or endpoints yet. Add one to start chatting.')}
                   </Text>
                 }
                 ListFooterComponent={
@@ -544,12 +616,12 @@ export function ModelPicker({ visible, onClose, conversationId }: Props) {
           <Pressable
             onPress={() => {
               onClose();
-              router.push(remote && backend ? { pathname: '/settings/backend', params: { id: backend.id } } : '/settings/providers');
+              router.push(run ? '/settings/devices' : remote && backend ? { pathname: '/settings/backend', params: { id: backend.id } } : '/settings/providers');
             }}
             style={({ pressed }) => [styles.manage, pressed && { opacity: 0.6 }]}
           >
             <Feather name="settings" size={18} color={colors.text} />
-            <Text style={[styles.model, { color: colors.text }]}>{remote ? 'Manage backend' : 'Manage models'}</Text>
+            <Text style={[styles.model, { color: colors.text }]}>{run ? 'Manage devices' : remote ? 'Manage backend' : 'Manage models'}</Text>
           </Pressable>
         </Animated.View>
       </GestureHandlerRootView>

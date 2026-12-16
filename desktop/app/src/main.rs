@@ -5,8 +5,10 @@
 //! does everything native through the host's local API. The only Tauri commands the page uses are
 //! the workbench's browsers (browser.rs) and notifications (notify.rs).
 //!
-//! While other devices may use this one (Settings → Devices → "Let paired devices use this
-//! computer"), closing the window hides it to the tray so the host keeps serving them.
+//! The window's page is also what runs the chats, for itself and for the web version in browsers (see
+//! desktop/host/src/link.rs). So the window is never closed while the app runs, only hidden, with
+//! its page going on: when it's closed with "Minimize to tray" on, and at launch with "Background
+//! only" (Settings → Desktop). The tray icon, or launching the app again, shows it.
 
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
@@ -15,17 +17,48 @@ mod notify;
 
 use std::sync::Arc;
 
+use clanker_host::{OnClose, StartIn};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct HostHandle(Arc<clanker_host::Shared>);
 
-fn show_main(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+/// How WebView2 runs. The first list is what Tauri passes on its own, which this replaces. The rest
+/// keep a hidden window's page at full speed: Chromium otherwise holds its timers to one a second,
+/// then one a minute, and replies, tools and sync run on them. Every webview of the app has to be
+/// given the same ones, as they share a browser process.
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling \
+     --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+
+/// Brings the window up, from the tray, the taskbar or behind other windows.
+pub fn show_main<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(page) = app.get_webview("main") {
+        let _ = page.show();
+    }
+    if let Some(w) = app.get_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    }
+}
+
+/// Leaves only the tray icon. The page is hidden as well as the window, so it stops drawing and
+/// knows that it isn't seen (notifications and unread marks go by that); its scripts go on.
+fn hide_main<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(w) = app.get_window("main") {
+        let _ = w.hide();
+    }
+    if let Some(page) = app.get_webview("main") {
+        let _ = page.hide();
+    }
+}
+
+/// Opens the web version in the default browser, already let in.
+fn open_web(app: &tauri::AppHandle) {
+    let shared = app.state::<HostHandle>().0.clone();
+    if let Err(e) = clanker_host::web::open(&shared) {
+        eprintln!("Couldn't open the web version: {}", e.message);
     }
 }
 
@@ -44,9 +77,18 @@ fn computer_name() -> String {
         .unwrap_or_else(|_| "This computer".into())
 }
 
+/// Where the web version's pages come from: the build inside the app, or the dev server.
+fn web_source(app: &tauri::App) -> clanker_host::web::Source {
+    if let (true, Some(url)) = (tauri::is_dev(), &app.config().build.dev_url) {
+        return clanker_host::web::Source::Url(url.to_string());
+    }
+    let resolver = app.asset_resolver();
+    clanker_host::web::Source::Assets(Arc::new(move |path| resolver.get(path.to_string()).map(|a| (a.bytes, a.mime_type))))
+}
+
 fn main() {
     tauri::Builder::default()
-        // A second launch focuses the first: two hosts would fight over the port and state.
+        // A second launch shows the first: two hosts would fight over the port and state.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .manage(browser::Browsers::default())
         .invoke_handler(tauri::generate_handler![
@@ -79,10 +121,11 @@ fn main() {
                 local_token: None,
             }))
             .map_err(|e| format!("Couldn't start Clanker's host: {e}"))?;
+            tauri::async_runtime::block_on(clanker_host::web::start(&host.shared, web_source(app)));
 
-            let (device_id, name) = tauri::async_runtime::block_on(async {
+            let (device_id, name, start_in) = tauri::async_runtime::block_on(async {
                 let st = host.shared.state.read().await;
-                (st.device_id.clone(), st.name.clone())
+                (st.device_id.clone(), st.name.clone(), st.start_in)
             });
             let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
             let config = serde_json::json!({
@@ -107,25 +150,29 @@ fn main() {
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(420.0, 560.0)
                 .initialization_script(&script)
+                .additional_browser_args(BROWSER_ARGS)
+                .visible(start_in == StartIn::Window)
                 .build()?;
+            if start_in == StartIn::Background {
+                hide_main(app.handle());
+            }
 
             let handle = app.handle().clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let shared = handle.state::<HostHandle>().0.clone();
-                    let serving = tauri::async_runtime::block_on(async { shared.state.read().await.lan_enabled });
-                    if serving {
+                    let on_close = tauri::async_runtime::block_on(async { shared.state.read().await.on_close() });
+                    if on_close == OnClose::Minimize {
                         api.prevent_close();
-                        if let Some(w) = handle.get_webview_window("main") {
-                            let _ = w.hide();
-                        }
+                        hide_main(&handle);
                     }
                 }
             });
 
             let open = MenuItem::with_id(app, "open", "Open Clanker", true, None::<&str>)?;
+            let web = MenuItem::with_id(app, "web", "Open in browser", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &web, &quit])?;
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().cloned().ok_or("no icon")?)
                 .tooltip("Clanker")
@@ -133,6 +180,7 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main(app),
+                    "web" => open_web(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })

@@ -60,10 +60,8 @@ async fn show<R: Runtime>(app: AppHandle<R>, title: String, body: String, chat_i
                 let chat_id = chat_id.clone();
                 // Window calls belong on the main thread; the toast calls back on a WinRT one.
                 let _ = app.clone().run_on_main_thread(move || {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.unminimize();
-                        let _ = w.show();
-                        let _ = w.set_focus();
+                    crate::show_main(&app);
+                    if let Some(w) = app.get_webview("main") {
                         let id = serde_json::to_string(&chat_id).unwrap_or_else(|_| "\"\"".into());
                         let _ = w.eval(format!("window.__clankerOpenChat && window.__clankerOpenChat({id});"));
                     }
