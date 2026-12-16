@@ -188,6 +188,11 @@ export interface Conversation {
   plan?: PlanMode;
   /** Set while the chat is in study mode: replies tutor and guide rather than hand over answers (see lib/study). */
   study?: StudyMode;
+  /**
+   * Set once study mode was turned off in this chat, so the model doesn't switch it back on by
+   * itself (see the enter_study_mode tool). Turning it on again with /study clears it.
+   */
+  studyOff?: boolean;
   /** The agent's todo list for the task in hand (see the todo_write tool). */
   todos?: Todo[];
 }
@@ -219,6 +224,8 @@ export interface PlanMode {
 /** Study mode (see lib/study): the chat teaches step by step and tests understanding. */
 export interface StudyMode {
   startedAt: number;
+  /** Who turned it on: the user with /study, or the model with enter_study_mode. */
+  by?: 'user' | 'agent';
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed';
@@ -577,7 +584,8 @@ export const useChats = create<ChatsState>()(
         setSkillBase: (id, skillBase) => patchConversation(id, () => ({ skillBase })),
         setGoal: (id, goal) => patchConversation(id, () => ({ goal })),
         setPlan: (id, plan) => patchConversation(id, () => ({ plan })),
-        setStudy: (id, study) => patchConversation(id, () => ({ study })),
+        // Ending study mode remembers it was ended, so the model leaves it off until the user turns it on.
+  setStudy: (id, study) => patchConversation(id, () => ({ study, studyOff: study ? undefined : true })),
         setTodos: (id, todos) => patchConversation(id, () => ({ todos: todos?.length ? todos : undefined })),
         observe: (id, entries) =>
           patchConversation(id, (c) => {

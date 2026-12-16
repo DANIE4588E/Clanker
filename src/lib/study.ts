@@ -3,9 +3,10 @@ import { pluginById, pluginReady } from './plugins/catalog';
 
 /**
  * The built-in Study plugin: study mode, where a chat tutors rather than answers (switched on per
- * chat with /study), and the study blocks every reply can draw once the plugin is added (flashcards,
- * slides, diagrams and circuits; see components/study). Quizzes are widgets the model designs for
- * each request (see lib/widget); old ```quiz blocks still draw.
+ * chat with /study, or by the model with enter_study_mode when the chat turns to learning), and the
+ * study blocks every reply can draw once the plugin is added (flashcards, slides, diagrams and
+ * circuits; see components/study). Quizzes are widgets the model designs for each request (see
+ * lib/widget); old ```quiz blocks still draw.
  */
 
 /** Whether the Study plugin is added. */
@@ -18,9 +19,13 @@ export const studyAvailable = () => {
 export const isStudying = (conversationId: string | null) =>
   !!conversationId && !!useChats.getState().conversations[conversationId]?.study && studyAvailable();
 
-export function enterStudyMode(conversationId: string) {
-  if (!useChats.getState().conversations[conversationId]?.study) useChats.getState().setStudy(conversationId, { startedAt: Date.now() });
+/** Turns study mode on: by the user (/study), or by the model when the chat turns to learning. */
+export function enterStudyMode(conversationId: string, by: 'user' | 'agent' = 'user') {
+  if (!useChats.getState().conversations[conversationId]?.study) useChats.getState().setStudy(conversationId, { startedAt: Date.now(), by });
 }
+
+/** Whether study mode was turned off in the chat since it was last on, so the model must leave it off. */
+export const studyTurnedOff = (conversationId: string) => !!useChats.getState().conversations[conversationId]?.studyOff;
 
 export function leaveStudyMode(conversationId: string) {
   if (useChats.getState().conversations[conversationId]?.study) useChats.getState().setStudy(conversationId, undefined);
@@ -54,3 +59,13 @@ export const STUDY_SECTION = [
   '- When a fixed block is too rigid, build a ```widget instead: a revision checklist that remembers what was ticked, a concept the user can manipulate (a threshold slider, a confusion matrix, a skewed distribution, an architecture diagram), a worked example revealed step by step.',
   '- Study mode (the user turns it on with /study) only changes how you teach: while it is on, you are given its tutoring rules. It is not needed for any of these blocks.',
 ].join('\n');
+
+/** When the model may switch study mode on and off itself, with enter_study_mode and exit_study_mode. */
+const STUDY_SWITCHING = [
+  "- You can also switch study mode on yourself with enter_study_mode when the user plainly wants to learn rather than just get an answer: they ask you to teach, tutor or walk them through a topic, they are revising for a test or exam, they want help understanding homework or exercises rather than having them solved, or they want to be tested over several turns. Its tutoring rules then come in the next context note. Tell the user in a sentence that you switched to study mode and that /study off or the × above the message box leaves it.",
+  "- Don't switch it on for quick questions, for one-off requests (a single diagram, quiz or set of flashcards), for work they want done for them, or in a chat where it was turned off; the user can still turn it on again with /study.",
+  '- When the user asks for straight answers again or says they are done studying, switch it off with exit_study_mode.',
+].join('\n');
+
+/** The blocks section, plus, with `switching`, when the model turns study mode on and off itself. */
+export const studySection = (switching: boolean) => (switching ? `${STUDY_SECTION}\n${STUDY_SWITCHING}` : STUDY_SECTION);

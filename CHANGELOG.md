@@ -3,6 +3,9 @@
 ## Desktop
 - **Start a chat in a project from the sidebar.** Hover over a project under **Projects** and click the new-chat button next to the pin to open a new chat in that project.
 
+## Study
+- **Study mode turns itself on when you are learning.** When you ask to be taught a topic, revise for a test, or get help understanding homework rather than the answer, the model can now switch the chat into study mode by itself and tells you it did. The study bar shows it was turned on for you; tap **×** or send **/study off** to leave. When you ask for straight answers again, it switches back off. Once study mode is off in a chat, only you turn it back on with **/study**. Turn this off under **Settings → Tools → Study**. It needs the Study plugin.
+
 ## Devices
 - New messages travel between file chunks, including while an attachment is being copied.
 - Clanker verifies received files before replacing a copy and checks for edits made during transfer. If a folder changes during sync, automatic sync retries it. Update both devices for these checks in both directions.

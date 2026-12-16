@@ -114,6 +114,7 @@ export function ChatStatus({ conversationId, progress }: { conversationId: strin
   const plan = useChats((s) => s.conversations[conversationId]?.plan);
   // Study mode counts only while the Study plugin is added.
   const studyOn = useChats((s) => !!s.conversations[conversationId]?.study);
+  const studyByModel = useChats((s) => s.conversations[conversationId]?.study?.by === 'agent');
   const studyAdded = usePlugins((s) => !!s.installed.study);
   const study = studyOn && studyAdded;
   const goal = useChats((s) => s.conversations[conversationId]?.goal);
@@ -194,7 +195,7 @@ export function ChatStatus({ conversationId, progress }: { conversationId: strin
       >
         <Text style={[styles.title, { color: colors.text }]}>Study mode</Text>
         <Text numberOfLines={1} style={[styles.detail, styles.fill, { color: colors.textTertiary }]}>
-          Guided learning, one step at a time
+          {studyByModel ? 'Turned on for learning: tap × to leave' : 'Guided learning, one step at a time'}
         </Text>
       </Row>
     );

@@ -10,7 +10,7 @@ import { skillsDiff, skillsFor, skillsSection } from '../skills';
 import { WIDGET_GUIDE } from '../widget';
 import { formatSize } from '../workspace';
 import { PLUGINS, pluginTools } from '../plugins/catalog';
-import { isStudying, STUDY_RULES, STUDY_SECTION, studyAvailable } from '../study';
+import { isStudying, STUDY_RULES, STUDY_SECTION, studyAvailable, studySection } from '../study';
 import { TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH } from './deferred';
 import { devicesPromptSection } from '../devices/tools';
 import { isDeferredTool, toolOn } from './index';
@@ -234,7 +234,7 @@ export function agentSystemPrompt() {
       WIDGET_GUIDE,
       "- Use a table for specs and side-by-side comparisons, a chart when the shape of the numbers is the point, images when seeing the thing helps, and a widget when the user should explore, practise, or see a process or structure. Don't add visuals for their own sake."
     ),
-    studyAvailable() && STUDY_SECTION,
+    studyAvailable() && studySection(has('enter_study_mode')),
     jobs && jobsSection,
     context && contextSection,
     lines(

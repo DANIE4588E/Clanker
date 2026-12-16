@@ -21,6 +21,18 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    title: 'Study',
+    footer:
+      'Comes with the Study plugin. Study mode has replies tutor you step by step instead of handing over answers. You turn it on with /study; with this on, models also turn it on when you are learning, and off when you want straight answers. Once it is turned off in a chat, only you turn it back on.',
+    tools: [
+      {
+        names: ['enter_study_mode', 'exit_study_mode'],
+        title: 'Switch study mode',
+        detail: 'Turn study mode on when you are learning a topic',
+      },
+    ],
+  },
+  {
     title: 'Goals',
     footer:
       'A goal keeps a reply going, turn after turn, until the work is done. You set one with /goal; these let models manage goals themselves. Without Finish goals, goals can’t keep the work going.',

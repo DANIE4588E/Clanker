@@ -13,6 +13,7 @@ import { changesThings, PLAN_REFUSAL, SIDE_REFUSAL, SIDE_TOOLS } from '../comman
 import { memoryInPool, memoryOn, readChat, searchChats } from '../memory';
 import { isPlanning } from '../planning';
 import { pluginToolOn } from '../plugins/catalog';
+import { studyAvailable } from '../study';
 import { memoryPool, workspaceFor } from '../projects';
 import {
   buildSkillMd,
@@ -56,6 +57,7 @@ import { callTool, describeCall, lineChanges } from './describe';
 import { extractZipDocument, ZIP_DOCUMENT_EXT } from './documents';
 import { isMcpTool, mcpToolApp, mcpTools } from './mcp';
 import { PLAN_TOOLS } from './plan';
+import { STUDY_TOOLS } from './study';
 import { PLUGIN_TOOLS } from './plugins';
 import { forgetObserved, isObserved, markObserved, requireObserved } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
@@ -1195,6 +1197,7 @@ const TOOLS: Tool[] = [
   contextStatusTool,
   ...MEMORY_TOOLS,
   ...PLAN_TOOLS,
+  ...STUDY_TOOLS,
   ...SKILL_TOOLS,
   ...PHONE_TOOLS,
   ...PLUGIN_TOOLS,
@@ -1213,7 +1216,9 @@ export const entryAvailable = (entry: ToolEntry) =>
       ? phoneSupported()
       : entry.names.includes(checkPageTool.name)
         ? pageCheckSupported()
-        : true;
+        : entry.names.some((n) => STUDY_TOOLS.some((t) => t.name === n))
+          ? studyAvailable()
+          : true;
 
 /** `conversationId` is the chat the tool is for; null is the chat about to be started. */
 function enabled(tool: Tool, conversationId?: string | null) {
@@ -1222,6 +1227,8 @@ function enabled(tool: Tool, conversationId?: string | null) {
   if (tool === transferFile) return hasDevices();
   if (tool === checkPageTool) return pageCheckSupported();
   if (PHONE_TOOLS.includes(tool)) return phoneAvailable();
+  // Study mode comes with the Study plugin.
+  if (STUDY_TOOLS.includes(tool)) return studyAvailable();
   // Connected, granted and turned on under Plugins.
   if (PLUGIN_TOOLS.includes(tool) || isMcpTool(tool.name)) return pluginToolOn(tool.name);
   if (tool === webSearch || tool === webFetch) return webEnabled();

@@ -102,6 +102,10 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return 'Remove the goal';
     case 'goal_done':
       return input.achieved === false ? 'Stopped working on the goal' : 'Goal achieved';
+    case 'enter_study_mode':
+      return 'Turn on study mode';
+    case 'exit_study_mode':
+      return 'Turn off study mode';
     case 'exit_plan_mode':
       return p('title') ? `Plan: ${short(p('title'))}` : 'Submit the plan';
     case 'todo_write': {
@@ -208,6 +212,8 @@ const DID: Record<string, [string, string]> = {
   goal_delete: ['updated the goal', 'updated the goal'],
   goal_done: ['updated the goal', 'updated the goal'],
   exit_plan_mode: ['made a plan', 'made a plan'],
+  enter_study_mode: ['switched study mode', 'switched study mode'],
+  exit_study_mode: ['switched study mode', 'switched study mode'],
   todo_write: ['updated the todo list', 'updated the todo list'],
   skill_view: ['used a skill', 'used skills'],
   skill_manage: ['changed a skill', 'changed skills'],

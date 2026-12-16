@@ -43,6 +43,8 @@ const ICONS: Record<string, keyof typeof Feather.glyphMap> = {
   goal_edit: 'target',
   goal_delete: 'target',
   goal_done: 'flag',
+  enter_study_mode: 'book-open',
+  exit_study_mode: 'book-open',
   tool_search: 'search',
   tool_describe: 'book-open',
 };
