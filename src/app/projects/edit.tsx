@@ -38,6 +38,9 @@ const PLACES = [
   },
 ];
 
+const FOLDER_NOTE =
+  "The project's chats read and write files here, run commands in it, and follow its AGENTS.md and CLAUDE.md as other coding agents do. Deleting the project never deletes the folder.";
+
 /**
  * Creates a project (no id) or edits one's name and memory. In the desktop app a project can also be
  * kept in a folder on the computer, where its chats keep their files and run their commands.
@@ -134,12 +137,12 @@ export default function EditProjectScreen() {
                 <FolderPicker value={folder} onChange={chooseFolder} />
                 <Text style={[styles.note, styles.folderNote, { color: colors.textTertiary }]}>
                   {!project
-                    ? "The project's chats read and write files here, and run commands in it. Deleting the project never deletes the folder."
+                    ? FOLDER_NOTE
                     : !savedFolder
                       ? 'The files its chats made so far move into the folder, and the project stops syncing.'
                       : folder !== savedFolder
                         ? 'Files stay where they are: the project starts using the new folder, and the old one is left as it is.'
-                        : "The project's chats read and write files here, and run commands in it. Deleting the project never deletes the folder."}
+                        : FOLDER_NOTE}
                 </Text>
               </>
             )}

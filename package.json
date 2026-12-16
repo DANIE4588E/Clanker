@@ -74,6 +74,7 @@
     "test:mentions": "node --test scripts/test-mentions.mjs",
     "test:planning": "node --test scripts/test-planning.mjs",
     "test:study": "node --test scripts/test-study.mjs",
+    "test:agentfiles": "node --test scripts/test-agent-files.mjs",
     "test:storage": "node --test scripts/test-storage.mjs",
     "test:sync": "node --test --test-force-exit scripts/test-chat-merge.mjs scripts/test-device-pairing.mjs scripts/test-device-reach.mjs scripts/test-device-sync.mjs",
     "test:mirror": "node --test scripts/test-mirror.mjs",
