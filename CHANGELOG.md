@@ -1,3 +1,10 @@
+# Clanker 1.3.0-beta.18
+
+## Desktop
+- **An installed update isn't offered again.** Clanker beta.17 on Windows took itself for beta.16, so it kept offering beta.17 however often it was installed. It now goes by the version that's really installed, and shows the right one in Settings. Beta.17 offers this version by itself; if you pressed **Dismiss** on beta.17, it still does.
+
+---
+
 # Clanker 1.3.0-beta.17
 
 ## Desktop
