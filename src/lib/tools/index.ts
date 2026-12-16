@@ -63,6 +63,7 @@ import { forgetObserved, isObserved, markObserved, requireObserved } from './obs
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { download, htmlToMarkdown, renderPage, SEARCH_PROVIDERS, searchWeb } from './web';
 import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf, SKIP_SEARCH_EXT } from './text';
+import { applyEdit, keepLineEndings } from './textEdit';
 
 export type ToolOutcome = {
   output: string;
@@ -231,6 +232,9 @@ const readFile: Tool = {
 
 // ---- writing -----------------------------------------------------------------------------
 
+/** Files up to this size keep their line endings when overwritten (see keepLineEndings). */
+const KEEP_ENDINGS_MAX_BYTES = 5 * 1024 * 1024;
+
 const writeFile: Tool = {
   name: 'write_file',
   description:
@@ -255,7 +259,12 @@ const writeFile: Tool = {
     ws.ensureParent(path);
     const file = ws.fileAt(path);
     const existed = file.exists;
-    await file.write(content, input.encoding === 'base64' ? { encoding: 'base64' } : undefined);
+    if (input.encoding === 'base64') await file.write(content, { encoding: 'base64' });
+    else {
+      // Over a CRLF file, the model's LF lines keep the file's endings.
+      const previous = existed && file.size <= KEEP_ENDINGS_MAX_BYTES ? await file.text().catch(() => null) : null;
+      await file.write(keepLineEndings(previous, content));
+    }
     return { output: `${existed ? 'Overwrote' : 'Created'} ${path} (${formatSize(file.size)}).`, files: [path] };
   },
 };
@@ -282,13 +291,12 @@ const editFile: Tool = {
     requireObserved(conversationId, path, 'edit');
     const oldString = str(input.old_string, 'old_string');
     const newString = typeof input.new_string === 'string' ? input.new_string : '';
-    const text = await file.text();
-    const count = text.split(oldString).length - 1;
-    if (count === 0) throw new ToolError(`old_string was not found in ${path}. Read the file and copy the text exactly.`);
-    if (count > 1 && !input.replace_all) {
-      throw new ToolError(`old_string occurs ${count} times in ${path}. Add surrounding context to make it unique, or set replace_all.`);
+    const result = applyEdit(await file.text(), oldString, newString, !!input.replace_all);
+    if ('error' in result && result.error === 'missing') throw new ToolError(`old_string was not found in ${path}. Read the file and copy the text exactly.`);
+    if ('error' in result) {
+      throw new ToolError(`old_string occurs ${result.count} times in ${path}. Add surrounding context to make it unique, or set replace_all.`);
     }
-    const next = input.replace_all ? text.split(oldString).join(newString) : text.replace(oldString, () => newString);
+    const { text: next, count } = result;
     await file.write(next);
     return { output: `Edited ${path} (${count} replacement${count === 1 ? '' : 's'}).`, files: [path] };
   },

@@ -78,6 +78,57 @@ fn command_for(script: &str) -> Command {
     }
 }
 
+/// Windows PowerShell 5.1 turns each line a program writes to stderr (git's progress, npm's
+/// notices) into an error record when it's redirected or comes from a script such as npx.ps1:
+/// "git : <line>", then "At line:1 char:1", the code, CategoryInfo and "NativeCommandError".
+/// That reads as a failure when the command worked, so each such record goes back to its line.
+fn unwrap_native_errors(text: &str) -> String {
+    if !text.contains("NativeCommandError") {
+        return text.to_string();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let record = line.find(" : ").and_then(|colon| {
+            let at = lines.get(i + 1)?.trim_end_matches('\r');
+            if !(at.starts_with("At ") && at.contains(" char:")) {
+                return None;
+            }
+            // The code and the CategoryInfo, each "+ ..." (indented or not), up to the error id.
+            let mut j = i + 2;
+            while j < lines.len() && j < i + 14 {
+                let t = lines[j].trim();
+                if t.starts_with("+ FullyQualifiedErrorId") {
+                    return t.ends_with("NativeCommandError").then_some((colon, j));
+                }
+                if !(t.starts_with('+') || lines[j].starts_with(' ')) {
+                    return None;
+                }
+                j += 1;
+            }
+            None
+        });
+        match record {
+            Some((colon, end)) => {
+                let message = &line[colon + 3..];
+                out.push(message.trim_end_matches('\r').trim_end().to_string());
+                i = end + 1;
+                // PowerShell follows a record with a line holding one space.
+                if lines.get(i).is_some_and(|l| l.trim().is_empty() && !l.is_empty()) {
+                    i += 1;
+                }
+            }
+            None => {
+                out.push(line.to_string());
+                i += 1;
+            }
+        }
+    }
+    out.join("\n")
+}
+
 async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut r: R) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut buf = [0u8; 16 * 1024];
@@ -143,9 +194,11 @@ impl Processes {
         self.running.lock().unwrap().remove(&req.id);
         let (out, t1) = stdout.await.unwrap_or_default();
         let (err, t2) = stderr.await.unwrap_or_default();
+        let (stdout, stderr) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
+        let (stdout, stderr) = if cfg!(windows) { (unwrap_native_errors(&stdout), unwrap_native_errors(&stderr)) } else { (stdout, stderr) };
         Ok(ExecResult {
-            stdout: String::from_utf8_lossy(&out).into_owned(),
-            stderr: String::from_utf8_lossy(&err).into_owned(),
+            stdout,
+            stderr,
             exit_code,
             timed_out,
             truncated: t1 || t2,
@@ -167,6 +220,16 @@ impl Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwraps_native_command_errors() {
+        let text = "powershell.exe : npm notice run clanker@1.0.0 npx\r\nAt line:1 char:344\r\n+ ... \"---\"; $x = powershell.exe -NoProfile -Command \"npx tsc --version\" 2> ...\r\n+                 ~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : NotSpecified: (npm notice run clanker@1.0.0 npx:String) [], RemoteException\r\n    + FullyQualifiedErrorId : NativeCommandError\r\n \r\nnpm notice run tsc --version\r\n";
+        assert_eq!(unwrap_native_errors(text), "npm notice run clanker@1.0.0 npx\nnpm notice run tsc --version\r\n");
+        // A real PowerShell error stays as it is.
+        let real = "Get-Item : Cannot find path 'x' because it does not exist.\nAt line:1 char:1\n+ Get-Item x\n+ ~~~~~~~~~~\n    + CategoryInfo          : ObjectNotFound: (x:String) [Get-Item], ItemNotFoundException\n    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand\n";
+        assert_eq!(unwrap_native_errors(real), real);
+        assert_eq!(unwrap_native_errors("plain : text\n"), "plain : text\n");
+    }
 
     #[tokio::test]
     async fn runs_and_times_out() {

@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { desktopConfig } from '@/platform/desktop';
 import { useChats, type Goal } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { compressedKeys, formatTokens, historyTokens, historyUnits } from '../context';
@@ -27,6 +28,10 @@ const lines = (...items: (string | false)[]) => items.filter(Boolean).join('\n')
  */
 export function agentSystemPrompt() {
   const os = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : Platform.OS;
+  // The desktop app runs the web build on the user's computer, with its real shell and folders.
+  const desktop = desktopConfig();
+  const desktopOs = desktop && ({ windows: 'Windows', macos: 'macOS', linux: 'Linux' }[desktop.os] ?? desktop.os);
+  const where = desktop ? `the user's ${desktopOs} computer (the Clanker desktop app)` : Platform.OS === 'web' ? 'a web browser' : `the user's ${os} phone`;
   // The chat-independent tools; the memory ones are covered by the memory section.
   const on = (name: string) => toolOn(name);
   const has = (...names: string[]) => names.some(on);
@@ -61,7 +66,7 @@ export function agentSystemPrompt() {
     deferredApps.length > 1 ? `${deferredApps.slice(0, -1).join(', ')} and ${deferredApps[deferredApps.length - 1]}` : deferredApps[0];
 
   const abilities = [
-    local && `work on files in a private workspace folder on the phone${code ? ' and run code there' : ''}`,
+    local && `work on files in ${desktop ? 'a workspace folder on the computer' : 'a private workspace folder on the phone'}${code ? ' and run code there' : ''}`,
     web && 'search and read the web',
     phone && "operate the phone's apps the way the user would",
     apps.length && `work with the user's files in ${appList}`,
@@ -105,10 +110,12 @@ export function agentSystemPrompt() {
     scripts &&
       '  - When you meet a format with no ready-made library, parse or build it yourself from its specification (most formats are zip, XML, JSON or a documented binary layout).',
     has('run_shell') &&
-      `${scripts ? '  ' : ''}- run_shell runs Android shell utilities for quick file operations; it has no interpreters.`,
-    // Pushing publishes work for others to see, and a push is hard to take back, so it waits for the user.
+      (desktop
+        ? `${scripts ? '  ' : ''}- run_shell runs commands in the computer's own shell (${desktop.shell}) with its installed programs, such as git, node, python or a package manager when they're installed: use it for real builds, tests and tools. Judge a command by its exit code, not by whether it wrote to stderr.`
+        : `${scripts ? '  ' : ''}- run_shell runs Android shell utilities for quick file operations; it has no interpreters.`),
+    // Commits and pushes are the user's to make: a push publishes work and is hard to take back.
     has('run_shell') &&
-      "- Don't push to a git remote on your own (git push, including tags), even when a skill's steps say to: commit if the task calls for it, then say what is ready to push. Push only when the user asks you to in this chat, or a saved memory says they want you to push changes without asking.",
+      "- Don't commit or push with git on your own (git commit, git push, tags), even when a skill's steps say to: leave your changes in the working tree and say they're ready to commit. Commit or push only when the user asks you to in this chat, or a saved memory says they want you to do it without asking; being asked to commit isn't being asked to push.",
     code &&
       '- When a script fails, read the error, fix the script and run it again. Inspect the results (read the output file back) before reporting success.',
     pages &&
@@ -204,7 +211,7 @@ export function agentSystemPrompt() {
   );
 
   const sections = [
-    `You are a capable assistant running inside Clanker, a chat app on the user's ${os} phone. You have tools that ${abilities.join(', and tools that ')}.${
+    `You are a capable assistant running inside Clanker, a chat app on ${where}. You have tools that ${abilities.join(', and tools that ')}.${
       uses.length
         ? ` Use them whenever a task involves ${uses.join(', or ')}, and keep going until the task is done; don't ask the user to run things themselves.`
         : ''

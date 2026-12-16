@@ -5,6 +5,7 @@ import { notifyQuestion } from '@/lib/notifications';
 import { uid } from '@/lib/storage';
 import { extractZipDocument, ZIP_DOCUMENT_EXT } from '@/lib/tools/documents';
 import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf } from '@/lib/tools/text';
+import { applyEdit, keepLineEndings } from '@/lib/tools/textEdit';
 import { formatSize, type Workspace } from '@/lib/workspace';
 import { askEverywhere } from '@/store/asks';
 import { useChats } from '@/store/chats';
@@ -169,7 +170,13 @@ async function writeOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Out
   if (s.dir) throw new Error(`${label(t, resolved)} is a folder.`);
   await requireObserved(ctx.conversationId, t, resolved, 'overwrite');
   await approve(ctx.conversationId, t, `${s.exists ? 'Overwrite' : 'Create'} ${resolved}`);
-  const bytes = input.encoding === 'base64' ? Uint8Array.from(atob(content), (c) => c.charCodeAt(0)) : new TextEncoder().encode(content);
+  // Over a CRLF file, the model's LF lines keep the file's endings.
+  const previous =
+    input.encoding !== 'base64' && s.exists && s.size <= MAX_TEXT_BYTES
+      ? await t.client.read(resolved, ctx.signal).then((b) => new TextDecoder().decode(b), () => null)
+      : null;
+  const bytes =
+    input.encoding === 'base64' ? Uint8Array.from(atob(content), (c) => c.charCodeAt(0)) : new TextEncoder().encode(keepLineEndings(previous, content));
   const parent = resolved.replace(/[\\/][^\\/]*$/, '');
   if (parent && parent !== resolved) await t.client.mkdir(parent);
   await t.client.write(resolved, bytes, ctx.signal);
@@ -186,11 +193,11 @@ async function editOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outc
   if (!oldString) throw new Error('Missing required argument "old_string".');
   const newString = typeof input.new_string === 'string' ? input.new_string : '';
   const text = new TextDecoder().decode(await t.client.read(resolved, ctx.signal));
-  const count = text.split(oldString).length - 1;
-  if (count === 0) throw new Error(`old_string was not found in ${label(t, resolved)}. Read the file and copy the text exactly.`);
-  if (count > 1 && !input.replace_all) throw new Error(`old_string occurs ${count} times in ${label(t, resolved)}. Add surrounding context to make it unique, or set replace_all.`);
+  const result = applyEdit(text, oldString, newString, !!input.replace_all);
+  if ('error' in result && result.error === 'missing') throw new Error(`old_string was not found in ${label(t, resolved)}. Read the file and copy the text exactly.`);
+  if ('error' in result) throw new Error(`old_string occurs ${result.count} times in ${label(t, resolved)}. Add surrounding context to make it unique, or set replace_all.`);
+  const { text: next, count } = result;
   await approve(ctx.conversationId, t, `Edit ${resolved}`);
-  const next = input.replace_all ? text.split(oldString).join(newString) : text.replace(oldString, () => newString);
   await t.client.write(resolved, new TextEncoder().encode(next), ctx.signal);
   await observe(ctx.conversationId, t, resolved);
   return { output: `Edited ${label(t, resolved)} (${count} replacement${count === 1 ? '' : 's'}).` };
