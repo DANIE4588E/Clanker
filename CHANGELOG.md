@@ -1,3 +1,13 @@
+# Clanker 1.3.0-beta.17
+
+## Desktop
+- **Clanker updates itself on Windows.** It looks for a new version when it starts, or once a day, and offers it as the phone app does. **Update** downloads the installer, checks it against GitHub's checksum, then closes Clanker, installs it and opens it again; a reply being written at that moment stops. **Settings → Updates** has the same options as on the phone. Versions before this one can't update themselves, so install this one by hand.
+
+## Updates
+- **A beta offers the next beta.** On a new install of a pre-release, **Include pre-releases** starts on, instead of saying you're up to date until a stable release comes out. A choice you've already saved stays.
+
+---
+
 # Clanker 1.3.0-beta.16
 
 ## Chat
