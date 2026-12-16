@@ -1,3 +1,12 @@
+# Clanker 1.3.0-beta.19
+
+## Devices
+- New messages travel between file chunks, including while an attachment is being copied.
+- Clanker verifies received files before replacing a copy and checks for edits made during transfer. If a folder changes during sync, automatic sync retries it. Update both devices for these checks in both directions.
+- **Settings > Devices** shows progress for the current file, average speed and files left in its folder. **Sync now** compares file contents on both devices even when the folder previously appeared up to date.
+
+---
+
 # Clanker 1.3.0-beta.18
 
 ## Desktop
