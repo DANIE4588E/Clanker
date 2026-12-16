@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
-import { currentVersion, updatesSupported, type Release } from '@/lib/updates';
+import { currentVersion, updateRestartsApp, updatesSupported, type Release } from '@/lib/updates';
+import { isWebClient } from '@/platform/desktop';
 import { useUpdates } from '@/store/updates';
 import { confirm, notify } from './Dialogs';
 import { Row } from './Form';
@@ -17,10 +18,11 @@ function notesPreview(notes: string) {
 
 /** Asks whether to update now, or to skip this version until a newer one comes out. */
 export function offerUpdate(release: Release) {
-  const size = release.apkSize ? `The download is ${(release.apkSize / 1e6).toFixed(0)} MB.` : '';
+  const size = release.size ? `The download is ${(release.size / 1e6).toFixed(0)} MB.` : '';
+  const restart = updateRestartsApp ? 'Clanker then closes to install it and opens again, which stops any reply being written.' : '';
   confirm({
     title: `Clanker ${release.version} is available`,
-    message: [notesPreview(release.notes), size].filter(Boolean).join('\n\n'),
+    message: [notesPreview(release.notes), [size, restart].filter(Boolean).join(' ')].filter(Boolean).join('\n\n'),
     confirmLabel: 'Update',
     cancelLabel: 'Dismiss',
     onCancel: () => useUpdates.getState().dismiss(release.version),
@@ -115,7 +117,8 @@ function autoCheck() {
 export function UpdateCheck() {
   useEffect(() => {
     // Development builds carry whatever version app.json has, so every release would look newer.
-    if (!updatesSupported || __DEV__) return;
+    // The web version leaves it to the desktop app's window, so each of its tabs doesn't ask too.
+    if (!updatesSupported || __DEV__ || isWebClient()) return;
     const timer = setTimeout(autoCheck, LAUNCH_DELAY);
     // Coming back to the app can make the daily check due.
     const subscription = AppState.addEventListener('change', (state) => {

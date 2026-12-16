@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { mirror } from '@/lib/mirror';
 import { jsonFileStorage } from '@/lib/storage';
-import { downloadRelease, fetchNewerRelease, installApk, isNewer, type Release } from '@/lib/updates';
+import { currentVersion, downloadRelease, fetchNewerRelease, installRelease, isNewer, type Release } from '@/lib/updates';
 
 /** How often the automatic check asks GitHub: each time the app starts, or once a day. */
 export type UpdateInterval = 'launch' | 'daily';
@@ -58,7 +58,8 @@ export const useUpdates = create<UpdatesState>()(
       checkOnLaunch: true,
       checkInterval: 'launch',
       dismissedVersion: null,
-      prereleases: false,
+      // Someone on a beta is waiting for the next one, and there may be no stable release to offer.
+      prereleases: currentVersion.includes('-'),
       status: { phase: 'idle' },
       setCheckOnLaunch: (checkOnLaunch) => set({ checkOnLaunch }),
       setCheckInterval: (checkInterval) => set({ checkInterval }),
@@ -115,7 +116,7 @@ export const useUpdates = create<UpdatesState>()(
         const s = get().status;
         if (s.phase !== 'ready' || !downloaded) return;
         try {
-          await installApk(downloaded);
+          await installRelease(s.release, downloaded);
         } catch (e) {
           set({ status: { phase: 'failed', error: message(e), release: s.release } });
         }

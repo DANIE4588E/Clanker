@@ -61,6 +61,10 @@ To try it without the app, build the web version with `npx expo export --platfor
 
 Host tests: `cd desktop; cargo test -p clanker-host -p clanker-p2p`. `cargo test -p clanker-p2p -- --ignored --nocapture` also connects two over the internet.
 
+## Updates
+
+The installed app looks for new versions on GitHub releases, like the phone app (Settings → Updates, `../src/lib/updates.ts`). A release reaches it only if `Clanker_<version>_x64-setup.exe` is attached under the name the build gives it. The window's page downloads the installer, and `app/src/update.rs` checks it against the SHA-256 GitHub lists, runs it and quits; the installer opens the new version. The installer isn't code-signed, so the checksum catches a bad download but not a release someone else put on the repo. Development builds check, but refuse to install.
+
 ## Projects and the workbench
 
 - **Project folders.** A new project is either managed by Clanker, which keeps its files and syncs it, or uses a folder on this computer (New project → A folder on this computer; the picker can also make a new folder). In a folder project, the chats read and write files there, and `run_shell` and terminals start there. New project and Edit project open as a popup. The folder is stored as `Project.folders[deviceId]`. Such a project stays on that computer, and paired devices use it there (see "Devices"). Deleting a project never deletes its folder, and "Delete all files" isn't offered for one. The agent lists such a folder the way git would (`/local/fs/glob`): ignored and hidden files such as `node_modules` and `.git` are left out.

@@ -3,12 +3,18 @@ import * as Device from 'expo-device';
 import { Directory, File, Paths } from 'expo-file-system';
 import { startActivityAsync } from 'expo-intent-launcher';
 import { Platform } from 'react-native';
+import { desktopConfig } from '@/platform/desktop';
+import { invoke } from '@/platform/tauri';
 import { ClankerUpdate } from '../../modules/clanker-update';
 
 /**
- * Updates come from the newest GitHub release that has an APK attached, tagged with the app
- * version it carries (`v1.2.0`, `1.2.0` or `v1.2.0-beta.1`), across all the repos below.
- * Pre-releases count only when asked for. Android only: iOS apps can't install themselves.
+ * Updates come from the newest GitHub release that has a build for this platform attached, tagged
+ * with the app version it carries (`v1.2.0`, `1.2.0` or `v1.2.0-beta.1`), across all the repos below.
+ * Pre-releases count only when asked for. Android and the Windows desktop app only: iOS apps can't
+ * install themselves, and the desktop app isn't released for other systems.
+ *
+ * On Windows the build is the installer, `Clanker_1.2.0_x64-setup.exe`. The desktop app's window
+ * downloads and runs it, for the web version too (store/updates is mirrored).
  *
  * A release can carry one APK per CPU ABI (`clanker-1.2.0-arm64-v8a.apk`, see
  * scripts/build-apk.mjs) beside the universal `clanker-1.2.0.apk`; the one for this device's ABI
@@ -21,7 +27,12 @@ const APK_TYPE = 'application/vnd.android.package-archive';
 // Intent.FLAG_GRANT_READ_URI_PERMISSION, so the installer can read the APK through the content URI.
 const GRANT_READ = 1;
 
-export const updatesSupported = Platform.OS === 'android';
+const onWindows = desktopConfig()?.os === 'windows';
+
+export const updatesSupported = Platform.OS === 'android' || onWindows;
+
+/** Whether installing an update closes the app and opens it again by itself, with nothing more to ask. */
+export const updateRestartsApp = onWindows;
 
 export const currentVersion = Constants.expoConfig?.version ?? '0.0.0';
 
@@ -29,9 +40,11 @@ export type Release = {
   version: string;
   /** Release notes, as written on GitHub (Markdown). */
   notes: string;
-  apkUrl: string;
+  url: string;
   /** In bytes, for progress when the download doesn't report its length. */
-  apkSize: number;
+  size: number;
+  /** The file's SHA-256 in hex, as GitHub worked it out. */
+  sha256?: string;
 };
 
 /**
@@ -73,7 +86,7 @@ type GitHubRelease = {
   tag_name: string;
   body: string | null;
   draft: boolean;
-  assets: { name: string; browser_download_url: string; size: number }[];
+  assets: { name: string; browser_download_url: string; size: number; digest?: string | null }[];
 };
 
 // The ABIs build-apk.mjs splits APKs by, named as the asset's suffix.
@@ -92,11 +105,20 @@ function pickApk(assets: GitHubRelease['assets']) {
   return apks.find((a) => !abiOf(a.name)) ?? apks[0];
 }
 
+/** The Windows installer. The x64 one is the only one built, and runs on ARM computers too. */
+const pickInstaller = (assets: GitHubRelease['assets']) => assets.find((a) => /_x64-setup\.exe$/i.test(a.name));
+
 function toRelease(json: GitHubRelease): Release | null {
-  const apk = pickApk(json.assets);
-  if (!apk) return null;
+  const asset = onWindows ? pickInstaller(json.assets) : pickApk(json.assets);
+  if (!asset) return null;
   const version = json.tag_name.replace(/^v/i, '');
-  return { version, notes: json.body ?? '', apkUrl: apk.browser_download_url, apkSize: apk.size };
+  return {
+    version,
+    notes: json.body ?? '',
+    url: asset.browser_download_url,
+    size: asset.size,
+    sha256: asset.digest?.match(/^sha256:([0-9a-f]{64})$/i)?.[1],
+  };
 }
 
 /** A repo's candidate releases: the recent ones with prereleases, else only the latest stable one. */
@@ -136,20 +158,28 @@ export async function fetchNewerRelease(prereleases = false): Promise<Release | 
   }
 }
 
-/** Downloads the release's APK to the cache, replacing any earlier download. */
+/** Downloads the release's APK or installer to the cache, replacing any earlier download. */
 export async function downloadRelease(release: Release, onProgress: (fraction: number) => void, signal: AbortSignal) {
   const dir = new Directory(Paths.cache, 'updates');
   if (dir.exists) dir.delete();
   dir.create();
   // The version comes from a release tag, so keep only characters safe in a file name.
   const safeVersion = release.version.replace(/[^\w.-]/g, '_').replace(/^\.+/, '') || 'update';
-  return File.downloadFileAsync(release.apkUrl, new File(dir, `clanker-${safeVersion}.apk`), {
+  return File.downloadFileAsync(release.url, new File(dir, `clanker-${safeVersion}${onWindows ? '-setup.exe' : '.apk'}`), {
     signal,
     onProgress: ({ bytesWritten, totalBytes }) => {
-      const total = totalBytes > 0 ? totalBytes : release.apkSize;
+      const total = totalBytes > 0 ? totalBytes : release.size;
       if (total > 0) onProgress(Math.min(1, bytesWritten / total));
     },
   });
+}
+
+/** Installs a downloaded release. On Windows that ends this run of the app, and opens the new version. */
+export async function installRelease(release: Release, file: File) {
+  if (!file.exists) throw new Error('The download is gone. Download the update again.');
+  if (!onWindows) return installApk(file);
+  if (!release.sha256) throw new Error("GitHub lists no checksum for this download, so it can't be checked and won't be installed.");
+  await invoke('install_update', { path: file.uri, sha256: release.sha256 });
 }
 
 /**
@@ -160,8 +190,7 @@ export async function downloadRelease(release: Release, onProgress: (fraction: n
  * download is refused here rather than offered to the installer. Builds made before that check
  * existed have no native side for it and skip it (Android's installer still refuses a mismatch).
  */
-export async function installApk(file: File) {
-  if (!file.exists) throw new Error('The download is gone. Download the update again.');
+async function installApk(file: File) {
   if (ClankerUpdate?.isSignedBySameKey && !(await ClankerUpdate.isSignedBySameKey(file.uri))) {
     try {
       file.delete();

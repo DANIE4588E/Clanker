@@ -3,7 +3,7 @@
 //! The host (desktop/host) starts first. The window then loads the web build with the host's address
 //! and token injected before any page script runs (`window.__CLANKER_DESKTOP__`), and the web build
 //! does everything native through the host's local API. The only Tauri commands the page uses are
-//! the workbench's browsers (browser.rs) and notifications (notify.rs).
+//! the workbench's browsers (browser.rs), notifications (notify.rs) and updates (update.rs).
 //!
 //! The window's page is also what runs the chats, for itself and for the web version in browsers (see
 //! desktop/host/src/link.rs). So the window is never closed while the app runs, only hidden, with
@@ -14,6 +14,7 @@
 
 mod browser;
 mod notify;
+mod update;
 
 use std::sync::Arc;
 
@@ -101,6 +102,7 @@ fn main() {
             browser::browser_keep,
             browser::browser_hide_all,
             notify::notify,
+            update::install_update,
         ])
         .setup(|app| {
             let base = app.path().app_data_dir()?;

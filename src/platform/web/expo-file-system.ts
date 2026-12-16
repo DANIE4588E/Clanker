@@ -133,6 +133,36 @@ const MIME: Record<string, string> = {
   gguf: 'application/octet-stream',
 };
 
+// ---- Downloads ------------------------------------------------------------------------------
+
+type DownloadOptions = {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  /** `totalBytes` is -1 when the server doesn't say. */
+  onProgress?: (progress: { bytesWritten: number; totalBytes: number }) => void;
+};
+
+/**
+ * A download that reports progress or can be stopped, which the host's own (/local/download) can't.
+ * It's held in memory until it's whole, so one that stops leaves no partial file.
+ */
+async function downloadWatched(url: string, target: File, { headers, signal, onProgress }: DownloadOptions) {
+  const res = await fetch(url, { headers, signal, credentials: 'omit' });
+  if (!res.ok || !res.body) throw new Error(`Download failed: HTTP ${res.status}`);
+  const totalBytes = Number(res.headers.get('content-length')) || -1;
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let bytesWritten = 0;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    bytesWritten += value.length;
+    onProgress?.({ bytesWritten, totalBytes });
+  }
+  await localFetch(`/local/fs/write${pathQuery(target.uri)}`, { method: 'PUT', body: new Blob(chunks), signal });
+}
+
 // ---- File -----------------------------------------------------------------------------------
 
 export class File {
@@ -304,10 +334,11 @@ export class File {
     throw new Error('Watching files is not available in the desktop app.');
   }
 
-  static async downloadFileAsync(url: string, destination: Directory | File, options?: { headers?: Record<string, string> }) {
+  static async downloadFileAsync(url: string, destination: Directory | File, options?: DownloadOptions) {
     const target =
       destination instanceof Directory ? new File(destination, decodeURIComponent(new URL(url).pathname.split('/').pop() || 'download')) : destination;
-    await localJson('/local/download', { url, path: target.uri, headers: options?.headers ?? {} });
+    if (options?.signal || options?.onProgress) await downloadWatched(url, target, options);
+    else await localJson('/local/download', { url, path: target.uri, headers: options?.headers ?? {} });
     changed();
     return target;
   }
