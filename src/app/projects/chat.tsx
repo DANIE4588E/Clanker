@@ -1,4 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import { Opening } from '@/components/Opening';
 import { ChatScreen } from '@/components/ChatScreen';
 import { useChatLayer } from '@/lib/useChatLayer';
 
@@ -6,5 +7,9 @@ import { useChatLayer } from '@/lib/useChatLayer';
 export default function ProjectChatScreen() {
   const { project, chat } = useLocalSearchParams<{ project: string; chat?: string }>();
   useChatLayer({ currentId: chat || null, newChatProjectId: chat ? null : project });
-  return <ChatScreen onBack={() => router.back()} />;
+  return (
+    <Opening label="Opening chat…">
+      <ChatScreen onBack={() => router.back()} />
+    </Opening>
+  );
 }

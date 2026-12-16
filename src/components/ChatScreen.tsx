@@ -16,6 +16,7 @@ import { COMPOSER_FADE, ComposerDock } from '@/components/ComposerDock';
 import { EdgeFade } from '@/components/EdgeFade';
 import { DesktopHome } from '@/components/desktop/DesktopHome';
 import { EmptyState } from '@/components/EmptyState';
+import { ItemSync } from '@/components/ItemSync';
 import { MessageList } from '@/components/MessageList';
 import { ModelPicker } from '@/components/ModelPicker';
 import { attachmentsForEdit, branchToNewChat, continueReply, editMessage, regenerate, stopStreaming, submitMessage } from '@/lib/chat';
@@ -59,7 +60,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
 
-  const currentId = useUI((s) => s.currentId);
+  // The drawer stays mounted under project routes (notably on web). Don't load and
+  // render the newly selected history a second time in that hidden screen.
+  const currentId = useUI((s) => !onBack && s.layers.length ? null : s.currentId);
   const open = useUI((s) => s.open);
   const wide = useWideLayout();
   useFocusEffect(useCallback(() => {
@@ -90,6 +93,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         model: c.model,
         pendingRemote: !!c.remote?.submissionId,
         projectId: c.projectId,
+        syncOff: c.sync?.off,
         empty: c.messages.length === 0,
         // On another computer, and not seen here yet: its messages are on their way.
         arriving: c.snapshot === 0,
@@ -504,6 +508,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             }
           />
         )}
+        <ItemSync chatId={currentId} projectId={projectId} off={conversation?.syncOff} />
       </View>
 
       <ContextMenu anchor={menuAnchor} items={menuItems} onClose={() => setMenuAnchor(null)} />

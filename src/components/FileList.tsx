@@ -1,10 +1,10 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState, type ReactElement } from 'react';
-import { ActionSheetIOS, Alert, FlatList, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { ActionSheetIOS, ActivityIndicator, Alert, FlatList, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { openWorkspaceFile, shareWorkspaceFile } from '@/lib/openFile';
 import { useTheme } from '@/lib/theme';
-import { formatSize, type Workspace, type WorkspaceEntry } from '@/lib/workspace';
+import { formatSize, onWorkspaceFilesChanged, workspaceFilesChanged, type Workspace, type WorkspaceEntry } from '@/lib/workspace';
 import { FileIcon } from './FileIcon';
 
 function report(e: unknown) {
@@ -42,18 +42,46 @@ export function FileList({
   const { colors } = useTheme();
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
 
-  const refresh = useCallback(() => {
-    try {
-      const all = workspace.walk(under ?? '');
-      const listed = exclude ? all.filter((e) => e.path !== exclude && !e.path.startsWith(`${exclude}/`)) : all;
-      setEntries(listed.sort((a, b) => b.modified - a.modified));
-    } catch (e) {
-      report(e);
+  const [loading, setLoading] = useState(true);
+  useFocusEffect(useCallback(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reading = false;
+    let changed = false;
+    async function refresh() {
+      timer = undefined;
+      if (reading || signal.aborted) return;
+      reading = true;
+      changed = false;
+      try {
+        const all = await workspace.walkAsync(under, undefined, signal);
+        if (signal.aborted) return;
+        const listed = exclude ? all.filter((e) => e.path !== exclude && !e.path.startsWith(`${exclude}/`)) : all;
+        setEntries(listed.sort((a, b) => b.modified - a.modified));
+      } catch (e) {
+        if (!signal.aborted && !changed) report(e);
+      } finally {
+        reading = false;
+        if (!signal.aborted) setLoading(false);
+        if (changed && !signal.aborted) schedule();
+      }
     }
-    // refreshKey isn't read, but a new one makes a new callback, which useFocusEffect runs again.
+    // At most one scan in flight, even when a peer delivers many files in succession.
+    function schedule() {
+      changed = true;
+      if (!reading && timer === undefined) timer = setTimeout(refresh, 750);
+    }
+    const off = onWorkspaceFilesChanged(schedule);
+    timer = setTimeout(refresh, 0);
+    return () => {
+      off();
+      clearTimeout(timer);
+      controller.abort();
+    };
+    // refreshKey triggers a new listing after adding sources.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspace, under, exclude, refreshKey]);
-  useFocusEffect(refresh);
+  }, [workspace, under, exclude, refreshKey]));
 
   const label = (path: string) => (under && path.startsWith(`${under}/`) ? path.slice(under.length + 1) : path);
 
@@ -69,7 +97,7 @@ export function FileList({
           } catch (e) {
             report(e);
           }
-          refresh();
+          workspaceFilesChanged();
         },
       },
     ]);
@@ -102,7 +130,7 @@ export function FileList({
           } catch (e) {
             report(e);
           }
-          refresh();
+          workspaceFilesChanged();
         },
       },
     ]);
@@ -114,6 +142,8 @@ export function FileList({
       style={{ backgroundColor: colors.background }}
       contentContainerStyle={[styles.content, contentContainerStyle]}
       data={entries}
+      maxToRenderPerBatch={6}
+      windowSize={7}
       keyExtractor={(e) => e.path}
       ListHeaderComponent={
         <>
@@ -125,12 +155,14 @@ export function FileList({
           )}
         </>
       }
-      ListEmptyComponent={
+      ListEmptyComponent={loading ? (
+        <ActivityIndicator accessibilityLabel="Loading files" style={styles.empty} color={colors.textSecondary} />
+      ) : (
         <View style={styles.empty}>
           <Feather name="folder" size={28} color={colors.textTertiary} />
           <Text style={[styles.emptyText, { color: colors.textTertiary }]}>{empty}</Text>
         </View>
-      }
+      )}
       renderItem={({ item, index }) => {
         const name = label(item.path);
         const folder = name.includes('/') ? `${name.slice(0, name.lastIndexOf('/'))}/ · ` : '';

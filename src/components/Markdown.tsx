@@ -1,4 +1,4 @@
-import { cloneElement, Fragment, isValidElement, memo, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { cloneElement, Fragment, isValidElement, memo, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { Alert, StyleSheet, Text, View, type ImageStyle, type TextStyle, type ViewStyle } from 'react-native';
 import { MarkedLexer, MarkedTokenizer, Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked';
 import { FileMentions } from '@/lib/fileMentions';
@@ -379,10 +379,20 @@ const MarkdownBlock = memo(function MarkdownBlock({ value, live }: { value: stri
   const selectable = useSelectable();
   const mark = useFindMarker();
   // Made again when the reply finishes (live turns off), so files written while it streamed are found.
-  const renderer = useMemo(
-    () => new ChatRenderer(live, ws && new FileMentions(ws), colors.link, selectable, mark),
-    [live, ws, colors.link, selectable, mark]
-  );
+  const [revision, setRevision] = useState(0);
+  const { renderer, mentions } = useMemo(() => {
+    const mentions = ws && new FileMentions(ws);
+    return { mentions, renderer: new ChatRenderer(live, mentions, colors.link, selectable, mark) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, ws, colors.link, selectable, mark, revision]);
+  useEffect(() => {
+    if (!mentions || live) return;
+    let disposed = false;
+    void mentions.findMissing().then((found) => {
+      if (found && !disposed) setRevision((n) => n + 1);
+    }).catch(() => {}); // Unreadable folders just leave the name as text.
+    return () => { disposed = true; };
+  }, [mentions, live, value]);
   // useMarkdown parses during this render whenever the text changed.
   renderer.reset();
   const tokenizer = useMemo(() => new ChatTokenizer(), []);

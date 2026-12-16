@@ -43,6 +43,29 @@ const read = (d, key, path) => {
   return f.exists ? f.textSync() : null;
 };
 
+test('deferred workspace scans keep ordering, limits and share one file mention lookup', async () => {
+  const d = makeDevice('Phone');
+  const key = 'project:docs';
+  write(d, key, 'notes/report.pdf', 'a');
+  write(d, key, 'notes/other.txt', 'b');
+  const ws = workspace(d, key);
+  assert.deepEqual(await ws.walkAsync('notes', 1), ws.walk('notes', 1));
+  assert.deepEqual(await ws.walkAsync(), ws.walk());
+  const controller = new AbortController();
+  controller.abort();
+  assert.deepEqual(await ws.walkAsync('', 10, controller.signal), []);
+  const { FileMentions } = d.use('@/lib/fileMentions');
+  const blocks = [new FileMentions(ws), new FileMentions(ws)];
+  let scans = 0;
+  const scan = ws.walkAsync.bind(ws);
+  ws.walkAsync = (...args) => { scans++; return scan(...args); };
+  for (const block of blocks) assert.equal(block.resolve('report.pdf'), null);
+  assert.equal(scans, 0);
+  assert.deepEqual(await Promise.all(blocks.map((block) => block.findMissing())), [true, true]);
+  assert.equal(scans, 1);
+  assert.equal(new FileMentions(ws).resolve('report.pdf'), 'notes/report.pdf');
+});
+
 test('a chat, its changes and its deletion go over, either way', async () => {
   const [a, b] = await two();
   const id = chat(a);
@@ -451,6 +474,32 @@ for (const push of [true, false]) {
   });
 }
 
+test('both peers show the project and its chat, then check, transfer and verify only the changed files', async () => {
+  const [a, b] = await two();
+  const p = store(a, 'projects').create('Docs');
+  const place = `project:${p}`;
+  write(a, place, 'unchanged', 'old');
+  await sync(a, b);
+  const id = chat(a, 'hi', 'hello', { projectId: p });
+  store(a, 'projects').update(p, { instructions: 'Be brief' });
+  write(a, place, 'one', 'x');
+  write(a, place, 'two', 'y');
+  const logs = [[a, b], [b, a]].map(([from, to]) => {
+    const history = [];
+    const off = from.use('@/lib/devices/sync').useSyncStatus.subscribe(({ devices }) => history.push(devices[idOf(to)]));
+    return { history, off };
+  });
+  await sync(a, b);
+  for (const { history, off } of logs) {
+    off();
+    for (const key of [`p:${p}`, `c:${id}`]) assert.ok(history.some((s) => s.batch?.includes(key)));
+    const files = history.filter((s) => s.work?.place === place);
+    assert.deepEqual([...new Set(files.map((s) => s.work.phase))], ['checking', 'transferring', 'verifying']);
+    assert.ok(files.some((s) => s.progress?.total === 2 && s.progress.remaining === 2));
+    for (const field of ['batch', 'work', 'progress']) assert.equal(history.at(-1)[field], undefined);
+  }
+});
+
 test('a chat edit and transfer progress reach both devices before the last chunk', async () => {
   const [a, b] = await two();
   const id = chat(a);
@@ -489,7 +538,14 @@ test('a message from the receiver arrives while a large attachment is still in f
   a.tamper = ({ path }) => {
     if (!path.endsWith('files.put')) return;
     if (++pieces === 1) say(b, other, 'from receiver');
-    else last = said(chats(a)[other]).at(-1);
+    else {
+      last = said(chats(a)[other]).at(-1);
+      for (const [from, to] of [[a, b], [b, a]]) {
+        const { work } = from.use('@/lib/devices/sync').useSyncStatus.getState().devices[idOf(to)];
+        assert.equal(work.place, 'attachments');
+        assert.deepEqual(work.chats, [id]);
+      }
+    }
   };
   await sync(a, b);
   assert.equal(last, 'from receiver');
@@ -518,9 +574,9 @@ test('a file skipped for size on one device does not cause endless retries', asy
   write(a, place, 'big', 'local');
   await sync(a, b);
   const { Workspace } = b.use('@/lib/workspace');
-  const walk = Workspace.prototype.walk;
-  Workspace.prototype.walk = function () {
-    return walk.call(this).map((f) => f.path === 'big' ? { ...f, size: 101 * 1024 * 1024 } : f);
+  const walk = Workspace.prototype.walkAsync;
+  Workspace.prototype.walkAsync = async function () {
+    return (await walk.call(this)).map((f) => f.path === 'big' ? { ...f, size: 101 * 1024 * 1024 } : f);
   };
   write(b, place, 'big', 'oversize');
   write(b, place, 'other', 'small');

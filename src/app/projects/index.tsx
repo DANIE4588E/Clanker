@@ -4,6 +4,8 @@ import { router, Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { deviceIcon } from '@/components/ChatMenu';
+import { ItemSync } from '@/components/ItemSync';
+import { Opening } from '@/components/Opening';
 import { useProjectMenu } from '@/components/ProjectMenu';
 import { usePlaces } from '@/lib/devices/listing';
 import { useTheme } from '@/lib/theme';
@@ -19,6 +21,14 @@ function projectDate(ms: number) {
 
 /** Every project, pinned ones first, then by latest activity. Long-press one for its menu. */
 export default function ProjectsScreen() {
+  return (
+    <Opening label="Opening projects…">
+      <ProjectsList />
+    </Opening>
+  );
+}
+
+function ProjectsList() {
   const { colors } = useTheme();
   const projects = useProjects((s) => s.projects);
   const conversations = useChatList();
@@ -135,6 +145,7 @@ function ProjectRow({ project, at, host, away, onLongPress }: RowProps) {
           )}
         </View>
       </View>
+      <ItemSync compact projectId={project.id} />
       {!!project.pinnedAt && <MaterialCommunityIcons name="pin" size={20} color={colors.textTertiary} />}
     </Pressable>
   );

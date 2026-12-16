@@ -61,20 +61,33 @@ async function hashOf(file: File, at: string, fresh = false) {
   return hash;
 }
 
-const walk = (place: string) => new Workspace(place).walk().filter((f) => !MADE.test(f.path));
+const walk = async (place: string) => (await new Workspace(place).walkAsync()).filter((f) => !MADE.test(f.path));
 
 /** Changes when a workspace's files do. Empty for one with no files. */
-export function signature(place: string): string {
-  const all = walk(place);
+export async function signature(place: string): Promise<string> {
+  const all = await walk(place);
   return all.length ? sha256Hex(all.map((f) => `${f.path}\n${f.size}\n${Math.round(f.modified)}`).sort().join('\n')).slice(0, 16) : '';
 }
 
-export async function listing(place: string, fresh = false): Promise<Listing> {
+type Checking = (checked: number, count: number) => void;
+
+export async function listing(place: string, fresh = false, checking?: Checking): Promise<Listing> {
   if (!syncsPlace(place)) throw new Error('Those files don’t sync.');
   const ws = new Workspace(place);
   const files: FileEntry[] = [];
   const skipped: string[] = [];
-  for (const f of walk(place)) {
+  const entries = await walk(place);
+  let start = Date.now();
+  let reported = start;
+  for (const f of entries) {
+    if (Date.now() - start >= 6) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      start = Date.now();
+      if (start - reported >= 250) {
+        checking?.(files.length + skipped.length, entries.length);
+        reported = start;
+      }
+    }
     if (f.size > MAX_FILE) skipped.push(f.path);
     else files.push({ path: f.path, size: f.size, mtime: f.modified, hash: await hashOf(ws.fileAt(f.path), `${f.size}:${f.modified}`, fresh) });
   }
@@ -175,11 +188,12 @@ export async function pushFile(call: Call, place: string, path: string, version 
  * were; the returned one is for next time. A file that can't be moved (a name the other system
  * doesn't allow) is left for later rather than holding up the rest.
  */
-export async function syncWorkspace(request: Call, place: string, base: Record<string, string>, otherName: string, onError: (error: unknown) => void, fresh = false) {
-  const [here, there] = [await listing(place, fresh), await request<Listing>('files.list', { place, fresh })];
+export async function syncWorkspace(request: Call, place: string, base: Record<string, string>, otherName: string, onError: (error: unknown) => void, fresh = false, checking?: Checking) {
+  const [here, there] = [await listing(place, fresh, checking), await request<Listing>('files.list', { place, fresh })];
   const steps = planFiles(here, there, base);
-  let remaining = steps.filter((step) => step.do !== 'same').length;
-  const call: Call = (method, body) => request(method, { ...(body as object), remaining });
+  const total = steps.filter((step) => step.do !== 'same').length;
+  let remaining = total;
+  const call: Call = (method, body) => request(method, { ...(body as object), remaining, total });
   const l = new Map(here.files.map((f) => [f.path, f]));
   const r = new Map(there.files.map((f) => [f.path, f]));
   const taken = (path: string) => l.has(path) || r.has(path);
@@ -237,7 +251,7 @@ export async function syncWorkspace(request: Call, place: string, base: Record<s
 // ---- Answering -------------------------------------------------------------------------------
 
 export const fileHandlers = {
-  'files.list': ({ place, fresh }: { place: string; fresh?: boolean }) => listing(place, fresh),
+  'files.list': ({ place, fresh }: { place: string; fresh?: boolean }, checking?: Checking) => listing(place, fresh, checking),
   'files.get': async ({ place, path, offset }: { place: string; path: string; offset: number }) => {
     const file = fileAt(place, path);
     if (!file.exists) return null;

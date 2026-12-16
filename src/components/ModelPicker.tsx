@@ -183,7 +183,14 @@ const NO_SECTIONS: never[] = [];
  * one, or a bridge), from chips above the models; once a chat has started its backend is fixed. A remote chat can still switch to another of
  * its backend's models, and the sheet lists that chat's remote files under them.
  */
-export function ModelPicker({ visible, onClose, conversationId, local }: Props) {
+// Keep the sheet's exit animation, but don't subscribe to models or read a chat until first opened.
+export function ModelPicker(props: Props) {
+  const [opened, setOpened] = useState(props.visible);
+  if (!opened && props.visible) setOpened(true);
+  return opened ? <ModelSheet {...props} /> : null;
+}
+
+function ModelSheet({ visible, onClose, conversationId, local }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const side = useSheetInset();

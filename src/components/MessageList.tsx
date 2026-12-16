@@ -74,7 +74,7 @@ const GLIDE_MARGIN = 200;
 // Screens of messages kept rendered (half each way); each one rendered is laid out again as a reply
 // grows above it. The default of 21 kept far more than scrolling needs.
 const WINDOW_SIZE = 9;
-const INITIAL_BATCH = 10;
+const INITIAL_BATCH = Platform.OS === 'web' ? 10 : 5;
 const WEB_ORIGIN = { x: 0, y: 0 };
 // The desktop app (web): no glides, no snap-backs, and the browser's own scroll anchoring.
 const IS_WEB = Platform.OS === 'web';
@@ -583,6 +583,7 @@ export const MessageList = memo(function MessageList({
             // Mount the newest batch first. A contentOffset keeps RN Web from
             // jumping to the first row of that batch after we align the bottom.
             initialNumToRender={INITIAL_BATCH}
+            maxToRenderPerBatch={IS_WEB ? 8 : 4}
             initialScrollIndex={startIndex}
             contentOffset={IS_WEB ? WEB_ORIGIN : undefined}
             data={data}

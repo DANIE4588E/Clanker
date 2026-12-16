@@ -21,6 +21,7 @@ type Index = {
   byName: Map<string, string> | null;
   /** Whether byName lists every file (the listing stops at WALK_LIMIT). */
   complete: boolean;
+  loading?: Promise<void>;
 };
 
 const INDEX_TTL = 10_000;
@@ -44,6 +45,8 @@ function indexOf(ws: Workspace): Index {
 export class FileMentions {
   private found = new Map<string, string | null>();
 
+  private unresolved = new Set<string>();
+
   constructor(readonly ws: Workspace) {}
 
   /** The workspace path `text` names, or null. */
@@ -62,7 +65,11 @@ export class FileMentions {
     try {
       const rel = this.ws.normalizePath(name);
       if (rel && this.isFile(rel)) path = rel;
-      else if (!rel.includes('/')) path = this.names().get(rel.toLowerCase()) ?? null;
+      else if (!rel.includes('/')) {
+        const index = indexOf(this.ws);
+        if (!index.byName) this.unresolved.add(rel.toLowerCase());
+        else path = index.byName.get(rel.toLowerCase()) ?? null;
+      }
     } catch {
       // Paths outside the workspace and unreadable folders just aren't links.
     }
@@ -105,16 +112,20 @@ export class FileMentions {
     return exists;
   }
 
-  // The model often names a file without its folder; the newest file of that name wins.
-  private names() {
+  /** Called after paint. Share one scan, and only reparse blocks that gained a link. */
+  async findMissing() {
+    if (!this.unresolved.size) return false;
     const index = indexOf(this.ws);
     if (!index.byName) {
-      const byName = new Map<string, string>();
-      const files = this.ws.walk('', WALK_LIMIT).sort((a, b) => a.modified - b.modified);
-      for (const f of files) byName.set(f.path.split('/').pop()!.toLowerCase(), f.path);
-      index.byName = byName;
-      index.complete = files.length < WALK_LIMIT;
+      index.loading ??= this.ws.walkAsync('', WALK_LIMIT).then((files) => {
+        const byName = new Map<string, string>();
+        for (const f of files.sort((a, b) => a.modified - b.modified)) byName.set(f.path.split('/').pop()!.toLowerCase(), f.path);
+        index.byName = byName;
+        index.complete = files.length < WALK_LIMIT;
+        index.at = Date.now();
+      });
+      await index.loading;
     }
-    return index.byName;
+    return [...this.unresolved].some((name) => index.byName?.has(name));
   }
 }

@@ -21,7 +21,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePlaces } from '@/lib/devices/listing';
-import { useSyncing, useSyncStatus } from '@/lib/devices/sync';
+import { useSyncing } from '@/lib/devices/sync';
 import { openSection } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import {
@@ -41,6 +41,7 @@ import { useUI } from '@/store/ui';
 import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag';
 import { deviceIcon, useChatMenu } from './ChatMenu';
 import type { MenuAnchor } from './ContextMenu';
+import { ItemSync } from '@/components/ItemSync';
 import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
 
@@ -625,7 +626,6 @@ const ChatRow = memo(function ChatRow({
 }: ChatRowProps) {
   const { colors } = useTheme();
   const [hovered, hover] = useRowHover();
-  const syncing = useSyncStatus((s) => !!s.chats[c.id]);
   const working = isWorking(c) && !away;
   const showUnread = !working && c.unread;
   const pinned = !!c.pinnedAt;
@@ -676,11 +676,7 @@ const ChatRow = memo(function ChatRow({
             </Text>
           )}
         </View>
-        {syncing ? (
-          <SyncIcon size={13} color={colors.textTertiary} />
-        ) : (
-          !!c.sync?.off && <MaterialCommunityIcons name="sync-off" size={15} color={colors.textTertiary} accessibilityLabel="Not synced" />
-        )}
+        <ItemSync compact chatId={c.id} off={c.sync?.off} />
         {desktop && hovered && !away && (
           <View style={styles.rowButtons}>
             <RowButton label={pinned ? 'Unpin' : 'Pin'} onPress={() => useChats.getState().setPinned(c.id, !pinned)}>
@@ -758,6 +754,7 @@ const ProjectRow = memo(function ProjectRow({ project: p, expanded, host, away, 
         <Text numberOfLines={1} style={[styles.itemText, styles.itemTextDesktop, styles.grow, { color: colors.text }]}>
           {p.name}
         </Text>
+        <ItemSync compact projectId={p.id} />
         {host && (
           <View {...({ title: away ? `On ${host.name}, which can’t be reached` : `On ${host.name}` } as object)}>
             <Feather name={deviceIcon(host)} size={13} color={colors.textTertiary} accessibilityLabel={`On ${host.name}`} />

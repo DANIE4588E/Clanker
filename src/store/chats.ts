@@ -784,28 +784,40 @@ export function hydrateAllChats(): Promise<void> {
   return new Promise((resolve) => hydrateChats({ onDone: resolve }));
 }
 
+// Zustand reads the snapshot several times per render. Cache by immutable input,
+// and don't inspect unrelated message counts for a single project's list.
+function chatListSelector(projectId?: string) {
+  let previous: Record<string, Conversation> | undefined;
+  let result: unknown[];
+  return ({ conversations }: { conversations: Record<string, Conversation> }) => {
+    if (previous === conversations) return result;
+    const all = Object.values(conversations);
+    const chats = projectId ? all.filter((c) => c.projectId === projectId) : all;
+    result = chats.flatMap((c) => [
+      c.id,
+      c.title,
+      c.updatedAt,
+      c.pinnedAt,
+      c.archivedAt,
+      c.projectId,
+      c.unread,
+      c.sync?.off,
+      messageCount(c),
+      isWorking(c),
+    ]);
+    previous = conversations;
+    return result;
+  };
+}
+
 /**
  * Every conversation, for lists of chats. It changes when a chat comes or goes or what lists show
  * of it does (title, times, pins, project, syncing, message count, whether it's working), not with every
  * token a reply streams.
  */
-export function useChatList(): Record<string, Conversation> {
-  const signature = useChats(
-    useShallow((s) =>
-      Object.values(s.conversations).flatMap((c) => [
-        c.id,
-        c.title,
-        c.updatedAt,
-        c.pinnedAt,
-        c.archivedAt,
-        c.projectId,
-        c.unread,
-        c.sync?.off,
-        messageCount(c),
-        isWorking(c),
-      ])
-    )
-  );
+export function useChatList(projectId?: string): Record<string, Conversation> {
+  const select = useMemo(() => chatListSelector(projectId), [projectId]);
+  const signature = useChats(useShallow(select));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => useChats.getState().conversations, [signature]);
+  return useMemo(() => useChats.getState().conversations, [signature, projectId]);
 }

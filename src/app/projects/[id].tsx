@@ -10,6 +10,8 @@ import { reportSendError } from '@/components/ChatScreen';
 import { ComposerDock } from '@/components/ComposerDock';
 import { WorkbenchToggle } from '@/components/desktop/workbench';
 import { FileList } from '@/components/FileList';
+import { ItemSync } from '@/components/ItemSync';
+import { Opening } from '@/components/Opening';
 import { ModelPicker } from '@/components/ModelPicker';
 import { openProjectChat, useProjectMenu } from '@/components/ProjectMenu';
 import { submitMessage } from '@/lib/chat';
@@ -43,12 +45,20 @@ const LIST_GAP = 16;
  * composer that starts a new chat in it.
  */
 export default function ProjectScreen() {
-  const { colors } = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   // While this page is up, the chat about to be started is one in this project.
   useChatLayer({ currentId: null, newChatProjectId: id });
+  return (
+    <Opening label="Opening project…">
+      <ProjectContent id={id} />
+    </Opening>
+  );
+}
+
+function ProjectContent({ id }: { id: string }) {
+  const { colors } = useTheme();
   const project = useProjects((s) => s.projects[id]);
-  const conversations = useChatList();
+  const conversations = useChatList(id);
   const tools = useSettings((s) => s.tools);
   const [tab, setTab] = useState<Tab>('chats');
   const [added, setAdded] = useState(0);
@@ -149,6 +159,7 @@ export default function ProjectScreen() {
               </Text>
             </View>
           )}
+          <ItemSync projectId={id} />
           <View style={[styles.tabs, hosted && styles.gone]} accessibilityRole="tablist">
             {TABS.map((t) => (
               <Pressable
@@ -166,6 +177,8 @@ export default function ProjectScreen() {
           {(hosted || tab === 'chats') && (
             <FlatList
               data={chats}
+              maxToRenderPerBatch={6}
+              windowSize={7}
               keyExtractor={(c) => c.id}
               contentContainerStyle={listStyle}
               renderItem={({ item }) => {
@@ -180,6 +193,7 @@ export default function ProjectScreen() {
                       <Text numberOfLines={1} style={[styles.chatTitle, { color: colors.text }]}>
                         {item.title}
                       </Text>
+                      <ItemSync compact chatId={item.id} off={item.sync?.off} />
                       {!!item.pinnedAt && <MaterialCommunityIcons name="pin" size={16} color={colors.textTertiary} />}
                       {!!item.archivedAt && <Feather name="archive" size={15} color={colors.textTertiary} />}
                     </View>

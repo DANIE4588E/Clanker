@@ -1,5 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { desktopConfig, isWebClient, localJsonSync } from '@/platform/desktop';
+import { desktopConfig, isWebClient, localJson, localJsonSync } from '@/platform/desktop';
 import { isEngine, onMessage, post, toClients } from '@/platform/link';
 import { useProjects } from '@/store/projects';
 
@@ -145,18 +145,49 @@ export class Workspace {
         modified: e.mtime,
       }));
     }
-    const out: WorkspaceEntry[] = [];
-    const visit = (dir: Directory, prefix: string) => {
+    return [...this.internalFiles(root, limit)];
+  }
+
+  private *internalFiles(root: string, limit: number) {
+    let left = limit;
+    function* visit(dir: Directory, prefix: string): Generator<WorkspaceEntry> {
       for (const entry of dir.list()) {
-        if (out.length >= limit) return;
+        if (left <= 0) return;
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry instanceof Directory) visit(entry, rel);
-        else out.push({ path: rel, size: entry.size, modified: entry.modificationTime ?? 0 });
+        if (entry instanceof Directory) yield* visit(entry, rel);
+        else {
+          left--;
+          yield { path: rel, size: entry.size, modified: entry.modificationTime ?? 0 };
+        }
       }
-    };
+    }
     const dir = this.dirAt(root);
-    if (dir.exists) visit(dir, root);
-    return out;
+    if (dir.exists) yield* visit(dir, root);
+  }
+
+  /** Same order and cap as walk, but give input and painting time between batches of file stats. */
+  async walkAsync(path = '', limit = 20000, signal?: AbortSignal): Promise<WorkspaceEntry[]> {
+    if (signal?.aborted || !this.dir.exists) return [];
+    const root = this.normalizePath(path);
+    if (this.external) {
+      const dir = this.dirAt(root);
+      if (!dir.exists) return [];
+      const { entries } = await localJson<{ entries: { path: string; size: number; mtime: number }[] }>('/local/fs/glob', {
+        path: dir.uri,
+        limit: Math.min(limit, 20000),
+      });
+      return entries.map((e) => ({ path: root ? `${root}/${e.path}` : e.path, size: e.size, modified: e.mtime }));
+    }
+    const files: WorkspaceEntry[] = [];
+    let start = Date.now();
+    for (const entry of this.internalFiles(root, limit)) {
+      files.push(entry);
+      if (Date.now() - start < 6) continue;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (signal?.aborted) return [];
+      start = Date.now();
+    }
+    return files;
   }
 
   /**
