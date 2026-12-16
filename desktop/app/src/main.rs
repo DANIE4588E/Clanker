@@ -87,7 +87,19 @@ fn web_source(app: &tauri::App) -> clanker_host::web::Source {
     clanker_host::web::Source::Assets(Arc::new(move |path| resolver.get(path.to_string()).map(|a| (a.bytes, a.mime_type))))
 }
 
+/// What the window and tray icon are called, so a development build can be told from the installed app.
+const APP_NAME: &str = if cfg!(debug_assertions) { "Clanker Dev" } else { "Clanker" };
+
 fn main() {
+    let mut context = tauri::generate_context!();
+    let installed_id = context.config().identifier.clone();
+    // Development builds are an app of their own, so they run beside the installed one. The identifier
+    // names the single-instance lock (shared, launching one would only show the other) and the WebView2
+    // profile (shared, both would run in one browser process).
+    if cfg!(debug_assertions) {
+        context.config_mut().identifier = format!("{installed_id}.dev");
+    }
+
     tauri::Builder::default()
         // A second launch shows the first: two hosts would fight over the port and state.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
@@ -104,12 +116,14 @@ fn main() {
             notify::notify,
             update::install_update,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let base = app.path().app_data_dir()?;
             let cache = app.path().app_cache_dir()?;
-            // Development builds keep their own data, so they never touch a release install's chats.
+            // Development builds keep their own data, so they never touch a release install's chats. It's in
+            // a folder inside the installed app's, from when both had the same identifier.
             let (data_dir, cache_dir, service) = if cfg!(debug_assertions) {
-                (base.join("dev"), cache.join("dev"), "Clanker Dev")
+                let dev = |dir: std::path::PathBuf| dir.with_file_name(&installed_id).join("dev");
+                (dev(base), dev(cache), "Clanker Dev")
             } else {
                 (base, cache, "Clanker")
             };
@@ -148,7 +162,7 @@ fn main() {
             notify::register(&data_dir);
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Clanker")
+                .title(APP_NAME)
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(420.0, 560.0)
                 .initialization_script(&script)
@@ -177,7 +191,7 @@ fn main() {
             let menu = Menu::with_items(app, &[&open, &web, &quit])?;
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().cloned().ok_or("no icon")?)
-                .tooltip("Clanker")
+                .tooltip(APP_NAME)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -194,7 +208,7 @@ fn main() {
                 .build(app)?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while starting Clanker")
         .run(|app, event| {
             // The workbench's terminals end with the app rather than lingering without a window.
