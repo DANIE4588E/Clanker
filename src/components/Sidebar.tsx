@@ -248,6 +248,13 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     [desktop, goTo]
   );
 
+  // A desktop project row's new-chat button: over the chat, not whatever page is open, as from its menu.
+  const newProjectChat = useCallback((p: Project) => {
+    openSection('/');
+    useUI.getState().setProjectExpanded(p.id, true);
+    openProjectChat(p.id, null);
+  }, []);
+
   const renderItem = useCallback(
     ({ item, section }: { item: Item; section: Section }) => {
       const chatRow = (c: Conversation, nested: boolean) => (
@@ -281,6 +288,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
                 away={!!awayOf(p.id)}
                 dropping={dropProjectId === p.id}
                 onPress={openProject}
+                onNewChat={newProjectChat}
                 onMenu={showProjectMenu}
               />
               <Collapse open={!!item.expanded}>
@@ -316,7 +324,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       const row = chatRow(item.chat, false);
       return section.recents ? <Collapse open={!recentsShut}>{row}</Collapse> : row;
     },
-    [colors, currentId, projects, select, goTo, openProject, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, recentsShut, hostOf, awayOf]
+    [colors, currentId, projects, select, goTo, openProject, newProjectChat, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, recentsShut, hostOf, awayOf]
   );
 
   const renderSectionHeader = useCallback(
@@ -697,14 +705,15 @@ type ProjectRowProps = {
   /** A chat being dragged would drop into it. */
   dropping: boolean;
   onPress: (project: Project) => void;
+  onNewChat: (project: Project) => void;
   onMenu: (project: Project, anchor: MenuAnchor) => void;
 };
 
 /**
  * A project in the desktop's Projects section: click it to open it, its folder to list its chats
- * under it or hide them again. Hovering it shows buttons to pin it and open its menu.
+ * under it or hide them again. Hovering it shows buttons to start a chat in it, pin it and open its menu.
  */
-const ProjectRow = memo(function ProjectRow({ project: p, expanded, host, away, dropping, onPress, onMenu }: ProjectRowProps) {
+const ProjectRow = memo(function ProjectRow({ project: p, expanded, host, away, dropping, onPress, onNewChat, onMenu }: ProjectRowProps) {
   const { colors } = useTheme();
   const [hovered, hover] = useRowHover();
   const toggle = () => useUI.getState().setProjectExpanded(p.id, !expanded);
@@ -756,6 +765,9 @@ const ProjectRow = memo(function ProjectRow({ project: p, expanded, host, away, 
         )}
         {hovered && !away ? (
           <View style={styles.rowButtons}>
+            <RowButton label="New chat in project" onPress={() => onNewChat(p)}>
+              <Feather name="edit" size={15} color={colors.textSecondary} />
+            </RowButton>
             <RowButton label={p.pinnedAt ? 'Unpin' : 'Pin'} onPress={() => useProjects.getState().setPinned(p.id, !p.pinnedAt)}>
               <MaterialCommunityIcons name={p.pinnedAt ? 'pin-off-outline' : 'pin-outline'} size={16} color={colors.textSecondary} />
             </RowButton>

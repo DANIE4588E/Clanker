@@ -1,5 +1,8 @@
 # Clanker 1.3.0-beta.19
 
+## Desktop
+- **Start a chat in a project from the sidebar.** Hover over a project under **Projects** and click the new-chat button next to the pin to open a new chat in that project.
+
 ## Devices
 - New messages travel between file chunks, including while an attachment is being copied.
 - Clanker verifies received files before replacing a copy and checks for edits made during transfer. If a folder changes during sync, automatic sync retries it. Update both devices for these checks in both directions.
