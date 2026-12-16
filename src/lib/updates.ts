@@ -34,7 +34,9 @@ export const updatesSupported = Platform.OS === 'android' || onWindows;
 /** Whether installing an update closes the app and opens it again by itself, with nothing more to ask. */
 export const updateRestartsApp = onWindows;
 
-export const currentVersion = Constants.expoConfig?.version ?? '0.0.0';
+// On desktop the installed program's own version comes first: it's what an update replaces, so going
+// by it, an update that's been installed is never offered again.
+export const currentVersion = desktopConfig()?.version ?? Constants.expoConfig?.version ?? '0.0.0';
 
 export type Release = {
   version: string;

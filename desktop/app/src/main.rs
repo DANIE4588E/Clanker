@@ -153,6 +153,7 @@ fn main() {
                 "deviceId": device_id,
                 "name": name,
                 "os": std::env::consts::OS,
+                "version": app.package_info().version.to_string(),
                 "shell": clanker_host::exec::shell_name(),
                 "home": home,
                 "variant": if cfg!(debug_assertions) { "dev" } else { "release" },

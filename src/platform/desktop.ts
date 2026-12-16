@@ -15,6 +15,8 @@ export type DesktopConfig = {
   cacheDir: string;
   deviceId: string;
   os: string;
+  /** The installed app's own version. Only the desktop app's window has it. */
+  version?: string;
   shell: string;
   home: string;
   /** "preview" for the side-by-side test build. */

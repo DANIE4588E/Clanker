@@ -1,8 +1,19 @@
 // Learn more https://docs.expo.dev/guides/customizing-metro
+const crypto = require('crypto');
 const path = require('path');
+const { getConfig } = require('expo/config');
 const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
+
+/**
+ * Web builds have the app config (its version, name and so on) written into expo-constants as it's
+ * transformed, but Metro's cache doesn't know the result depends on it: after a version bump, the
+ * desktop app would still be built with the old version. With the config in the cache's key, a change
+ * to it starts a fresh cache.
+ */
+const { exp } = getConfig(__dirname, { isPublicConfig: true, skipSDKVersionRequirement: true });
+config.cacheVersion = crypto.createHash('sha1').update(JSON.stringify([config.cacheVersion, exp])).digest('hex');
 
 /**
  * The desktop app runs the web build (desktop/README.md). There, native-only modules are swapped for
