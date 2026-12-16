@@ -251,20 +251,30 @@ export function absolutePath(workspace: string, path: string) {
 }
 
 let filesVersion = 0;
+const fileListeners = new Set<() => void>();
+export function onWorkspaceFilesChanged(listener: () => void) {
+  fileListeners.add(listener);
+  return () => fileListeners.delete(listener);
+}
+
+function invalidateFiles() {
+  filesVersion++;
+  for (const listener of fileListeners) listener();
+}
 
 /** Bumped whenever files in a workspace may have changed, for caches of what's in them (see fileMentions). */
 export const workspaceFilesVersion = () => filesVersion;
 
 /** Call after writing, moving or deleting workspace files. */
 export function workspaceFilesChanged() {
-  filesVersion++;
+  invalidateFiles();
   // The desktop app's window and the web version's pages work on the same files.
   if (isEngine()) toClients({ t: 'files' });
   else if (isWebClient()) post({ t: 'files' });
 }
 
 onMessage('files', (m) => {
-  filesVersion++;
+  invalidateFiles();
   if (isEngine()) toClients({ t: 'files' }, { except: m.from });
 });
 

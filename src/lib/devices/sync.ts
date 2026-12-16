@@ -7,7 +7,7 @@ import { workspaceKeyOf } from '@/lib/projects';
 import { endpointHeaderSecrets } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
 import { searchKeyId } from '@/lib/tools/web';
-import { allWorkspaces, workspaceFilesVersion } from '@/lib/workspace';
+import { allWorkspaces, onWorkspaceFilesChanged, workspaceFilesVersion } from '@/lib/workspace';
 import { isDesktop } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
 import { allMessages, imagesOf, useChats, type Conversation } from '@/store/chats';
@@ -157,10 +157,30 @@ async function beginTracking() {
   });
   for (const key of Object.keys(revs)) if (sourceOf(key)?.store && !present.has(key)) changes[key] = null;
   setRevs(changes);
-  for (const ws of allWorkspaces()) dirty.add(ws.key);
 }
 
 let filesVersion = -1;
+
+function scanWorkspaces() {
+  filesVersion = workspaceFilesVersion();
+  for (const ws of allWorkspaces()) dirty.add(ws.key);
+  // A removed directory no longer appears in allWorkspaces.
+  for (const [key, print] of Object.entries(useSync.getState().prints)) {
+    if (print && kindOf(key) === 'w') dirty.add(idOf(key));
+  }
+}
+
+/** Finish one folder without rescanning every workspace and secret after each transfer. */
+function refreshWorkspace(place: string) {
+  const key = `w:${place}`;
+  if (!syncsPlace(place)) return null;
+  const print = signature(place);
+  if ((useSync.getState().prints[key] ?? '') !== print) {
+    setRevs({ [key]: nextRev() });
+    useSync.setState((s) => ({ prints: { ...s.prints, [key]: print } }));
+  }
+  return revOf(key) ?? null;
+}
 
 /** Looks at what changes unseen: keys in the keychain, and files. */
 async function lookAround() {
@@ -182,10 +202,7 @@ async function lookAround() {
     found[key] = fingerprint(await apiKeys.get(searchKeyId(id as SearchProvider)));
     if ((print(key) ?? '') !== found[key]) changes[key] = !found[key] ? null : print(key) === undefined ? 1 : nextRev();
   }
-  if (workspaceFilesVersion() !== filesVersion) {
-    filesVersion = workspaceFilesVersion();
-    for (const id of Object.keys(useProjects.getState().projects)) dirty.add(`project:${id}`);
-  }
+  if (workspaceFilesVersion() !== filesVersion) scanWorkspaces();
   for (const place of [...dirty]) {
     dirty.delete(place);
     if (!syncsPlace(place)) continue;
@@ -273,12 +290,12 @@ const untouched = (key: Key, rev: number | null | undefined) => (revOf(key) ?? n
 export const missingFiles = (c: Conversation) => [...new Set(imagesOf(allMessages(c)))].filter((f) => !attachmentExists(f));
 
 /** Brings a chat's attachments here, as far as the other device has them. */
-export async function pullAttachments(call: Call, c: Conversation) {
-  for (const file of missingFiles(c)) await pullFile(call, ATTACHMENTS, file).catch(onlyThisOne);
+export async function pullAttachments(call: Call, c: Conversation, onError = onlyThisOne) {
+  for (const file of missingFiles(c)) await pullFile(call, ATTACHMENTS, file).catch(onError);
 }
 
-export async function pushAttachments(call: Call, files: string[]) {
-  for (const file of files) if (attachmentExists(file)) await pushFile(call, ATTACHMENTS, file).catch(onlyThisOne);
+export async function pushAttachments(call: Call, files: string[], onError = onlyThisOne) {
+  for (const file of files) if (attachmentExists(file)) await pushFile(call, ATTACHMENTS, file).catch(onError);
 }
 
 /** For something a sync can go on without, unless it failed because the device is gone. */
@@ -336,7 +353,7 @@ export const useSyncing = () => useSyncStatus((s) => Object.values(s.devices).so
 const BATCH = 8;
 const batches = <T,>(list: T[]) => Array.from({ length: Math.ceil(list.length / BATCH) }, (_, i) => list.slice(i * BATCH, (i + 1) * BATCH));
 
-type Run = { done: Promise<void>; stop: boolean };
+type Run = { done: Promise<void>; followUp?: Promise<void>; stop: boolean };
 const running = new Map<string, Run>();
 /** When each device last asked something for a sync it started, while that goes on. */
 const answering = new Map<string, number>();
@@ -353,7 +370,8 @@ class Yielded extends Error {
 /** Syncs with one device: everything, or only the items given. One at a time per device. */
 export const syncWith = engineAsync('syncWith', async (id: string, only?: Key[]): Promise<void> => {
   for (let now = running.get(id); now; now = running.get(id)) {
-    if (!only) return now.done;
+    // The current manifest may predate this request. Share one fresh pass between callers.
+    if (!only) return (now.followUp ??= now.done.catch(() => {}).then(() => syncWith(id)));
     await now.done.catch(() => {});
   }
   const device = useDevices.getState().devices.find((d) => d.id === id);
@@ -364,14 +382,21 @@ export const syncWith = engineAsync('syncWith', async (id: string, only?: Key[])
   return run.done;
 });
 
-type Got = { items: Record<Key, unknown>; revs: Record<Key, number> };
+type Got = { items: Record<Key, unknown>; revs: Record<Key, number>; missing?: string[] };
 type PutBody = { items: Record<Key, unknown>; expect: Record<Key, number | null>; deleted: Key[] };
 type PutReply = { revs: Record<Key, number | null>; gone: Key[]; missing: string[] };
-type Outgoing = { key: Key; expect: number | null; /** What to send, when it isn't simply what's here. */ value?: unknown; gone?: boolean };
+type Outgoing = { key: Key; expect: number | null; merged?: { value: unknown; rev: number }; gone?: boolean };
 
 async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
   const updates: Record<Key, Match | null> = {};
   const files: Record<string, Record<string, string>> = {};
+  let failures = 0;
+  const incomplete = new Set<Key>();
+  const failed = (keys: Key[]) => (error: unknown) => {
+    onlyThisOne(error);
+    failures++;
+    for (const key of keys) incomplete.add(key);
+  };
   const client = new RemoteDevice(device);
   const call: Call = <T,>(method: string, body: unknown) => {
     if (run.stop) throw new Yielded();
@@ -401,10 +426,12 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
     for (const keys of batches(incoming)) {
       await showing(keys, async () => {
         const got = await call<Got>('sync.get', { keys });
+        // A prior push may have delivered the chat but failed on its attachments.
+        if (got.missing?.length) await pushAttachments(call, got.missing, failed(keys.filter((k) => kindOf(k) === 'c')));
         for (const key of keys) {
           const theirs = got.items[key];
           if (theirs === undefined) continue;
-          if (kindOf(key) === 'c') await pullAttachments(call, theirs as Conversation);
+          if (kindOf(key) === 'c') await pullAttachments(call, theirs as Conversation, failed([key]));
           // Changed here while it was coming: the next sync compares it again.
           if (!untouched(key, here.items[key])) continue;
           const source = sourceOf(key);
@@ -418,8 +445,9 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
           const newer = newerHere(key, here, there) ? 'here' : 'there';
           const joined = source.merge ? source.merge(ours, theirs, newer) : newer === 'here' ? ours : theirs;
           const rev = canonical(joined) === canonical(ours) ? (revOf(key) ?? null) : await put(key, joined);
-          if (canonical(joined) !== canonical(theirs)) outgoing.push({ key, value: joined, expect: got.revs[key] });
-          else if (rev !== null) updates[key] = [rev, got.revs[key]];
+          if (rev === null) continue;
+          if (canonical(joined) !== canonical(theirs)) outgoing.push({ key, merged: { value: joined, rev }, expect: got.revs[key] });
+          else updates[key] = [rev, got.revs[key]];
         }
       });
     }
@@ -439,17 +467,18 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
       await showing(keys, async () => {
         const body: PutBody = { items: {}, expect: {}, deleted: [] };
         const sent: Record<Key, number> = {};
-        for (const { key, expect, value, gone } of batch) {
+        for (const { key, expect, merged, gone } of batch) {
+          if (!untouched(key, merged ? merged.rev : here.items[key])) continue;
           body.expect[key] = expect;
           const rev = revOf(key);
           if (gone) body.deleted.push(key);
           else if (rev !== undefined) {
-            body.items[key] = value ?? (await sourceOf(key)!.read(idOf(key)));
+            body.items[key] = merged ? merged.value : await sourceOf(key)!.read(idOf(key));
             sent[key] = rev;
           }
         }
         const r = await call<PutReply>('sync.put', body);
-        await pushAttachments(call, r.missing);
+        await pushAttachments(call, r.missing, failed(keys.filter((k) => kindOf(k) === 'c')));
         for (const [key, rev] of Object.entries(r.revs)) if (rev !== null && sent[key]) updates[key] = [sent[key], rev];
         for (const key of r.gone) updates[key] = null;
       });
@@ -459,21 +488,25 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
       const place = idOf(key);
       await showing(place.startsWith('chat:') ? [`c:${place.slice(5)}`] : [], async () => {
         if (!syncsPlace(place)) return;
-        const next = await syncWorkspace(call, place, useFileBase.getState().base[device.id]?.[place] ?? {}, device.name);
-        dirty.add(place);
-        await lookAround();
+        const next = await syncWorkspace(call, place, useFileBase.getState().base[device.id]?.[place] ?? {}, device.name, failed([key]));
+        const local = refreshWorkspace(place);
         const { rev } = await call<{ rev: number | null }>('files.done', { place });
         files[place] = next;
-        updates[key] = [revOf(key) ?? null, rev];
-      }).catch(onlyThisOne);
+        updates[key] = [local, rev];
+      }).catch(failed([key]));
     }
 
+    for (const key of incomplete) delete updates[key];
+    const error = failures ? `Sync incomplete. ${failures} file ${failures === 1 ? 'transfer' : 'transfers'} failed.` : undefined;
     remember(device.id, updates, files);
     const mirrored = Object.fromEntries(Object.entries(updates).map(([key, m]) => [key, m && [m[1], m[0]]]));
-    await call('sync.commit', { updates: mirrored, files });
+    await call('sync.commit', { updates: mirrored, files, error });
+    if (error) throw new Error(error);
+    if (!only) clearRetry(device.id);
     setStatus(device.id, { running: false, moving: false, at: Date.now(), error: undefined });
   } catch (e) {
     // What was done is done; the other device finds it already in step next time.
+    for (const key of incomplete) delete updates[key];
     remember(device.id, updates, files);
     if (e instanceof Yielded) {
       if (!isAnswering(device.id)) setStatus(device.id, { running: false, moving: false });
@@ -482,8 +515,8 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
       if (only) throw e;
       return;
     }
-    const offline = e instanceof DeviceError && !e.status;
-    setStatus(device.id, { running: false, moving: false, error: offline ? undefined : e instanceof Error ? e.message : String(e) });
+    if (!only) retryLater(device.id);
+    setStatus(device.id, { running: false, moving: false, error: e instanceof Error ? e.message : String(e) });
     throw e;
   }
 }
@@ -531,12 +564,14 @@ export const syncHandlers = {
     return manifest();
   },
   'sync.get': moved(async ({ keys }: { keys: Key[] }): Promise<Got> => {
-    const out: Got = { items: {}, revs: {} };
+    const missing: string[] = [];
+    const out: Got = { items: {}, revs: {}, missing };
     for (const key of keys) {
       const rev = revOf(key);
       const source = sourceOf(key);
       if (rev === undefined || !source || source.held?.(idOf(key))) continue;
       out.items[key] = await source.read(idOf(key));
+      if (kindOf(key) === 'c') missing.push(...missingFiles(out.items[key] as Conversation));
       out.revs[key] = rev;
     }
     return out;
@@ -557,14 +592,10 @@ export const syncHandlers = {
     }
     return out;
   }),
-  'files.done': moved(async ({ place }: { place: string }) => {
-    dirty.add(place);
-    await lookAround();
-    return { rev: revOf(`w:${place}`) ?? null };
-  }),
-  'sync.commit': ({ updates, files }: { updates: Record<Key, Match | null>; files: Record<string, Record<string, string>> }, from: From) => {
+  'files.done': moved(({ place }: { place: string }) => ({ rev: refreshWorkspace(place) })),
+  'sync.commit': ({ updates, files, error }: { updates: Record<Key, Match | null>; files: Record<string, Record<string, string>>; error?: string }, from: From) => {
     remember(from.id, updates, files);
-    endAnswering(from.id, { at: Date.now(), error: undefined });
+    endAnswering(from.id, error ? { error } : { at: Date.now(), error: undefined });
     return {};
   },
   ...Object.fromEntries(Object.entries(fileHandlers).map(([name, fn]) => [name, moved(fn as (body: unknown) => unknown)])),
@@ -575,11 +606,34 @@ export const syncHandlers = {
 /** Syncs with every device that can be reached, looking through all files for changes first. */
 export const syncNow = engineAsync('syncNow', async (): Promise<void> => {
   await startTracking();
-  for (const ws of allWorkspaces()) dirty.add(ws.key);
+  scanWorkspaces();
   await checkAll();
   const there = useDevices.getState().devices.filter((d) => isOnline(d.id) && d.platform !== 'server');
-  await Promise.all(there.map((d) => syncWith(d.id).catch(() => {})));
+  const results = await Promise.allSettled(there.map((d) => syncWith(d.id)));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
 });
+
+const retries = new Map<string, { delay: number; timer: ReturnType<typeof setTimeout> }>();
+
+function clearRetry(id: string) {
+  clearTimeout(retries.get(id)?.timer);
+  retries.delete(id);
+}
+
+const awake = () => isDesktop() || AppState.currentState !== 'background' || useDevices.getState().stayReachable;
+
+function retryLater(id: string) {
+  if (!started || !useDevices.getState().autoSync) return;
+  const delay = Math.min((retries.get(id)?.delay ?? 2500) * 2, EVERY_MS);
+  clearRetry(id);
+  const timer = setTimeout(() => {
+    if (!awake() || !useDevices.getState().autoSync || !isOnline(id) || running.has(id)) return;
+    if (isAnswering(id)) soon(ANSWERING_MS / 4);
+    else void syncWith(id).catch(() => {});
+  }, delay);
+  retries.set(id, { delay, timer });
+}
 
 function syncReachable() {
   const { autoSync, devices } = useDevices.getState();
@@ -604,7 +658,7 @@ function soon(ms: number, again = false) {
   due = at;
   timer = setTimeout(() => {
     timer = undefined;
-    if (isDesktop() || AppState.currentState !== 'background' || useDevices.getState().stayReachable) syncReachable();
+    if (awake()) syncReachable();
   }, ms);
 }
 
@@ -616,13 +670,21 @@ let started = false;
 export function startSync() {
   if (started) return;
   started = true;
+  AppState.addEventListener('change', (state) => {
+    if (state === 'active' && useDevices.getState().autoSync) soon(0);
+  });
+  onWorkspaceFilesChanged(() => {
+    if (useDevices.getState().devices.length) soon(SETTLE_MS, true);
+  });
   onReached((d) => {
     if (useDevices.getState().autoSync && d.platform !== 'server') void syncWith(d.id).catch(() => {});
   });
   useDevices.subscribe((s, prev) => {
     if (s.autoSync && !prev.autoSync) soon(0);
+    if (!s.autoSync) for (const id of retries.keys()) clearRetry(id);
     const gone = prev.devices.filter((d) => !s.devices.some((x) => x.id === d.id)).map((d) => d.id);
     if (!gone.length) return;
+    for (const id of gone) clearRetry(id);
     const without = <T,>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([id]) => !gone.includes(id)));
     useSync.setState((x) => ({ peers: without(x.peers) }));
     useFileBase.setState((x) => ({ base: without(x.base) }));

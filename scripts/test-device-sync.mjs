@@ -60,6 +60,44 @@ test('a chat, its changes and its deletion go over, either way', async () => {
   assert.deepEqual([chats(a)[id], chats(b)[id]], [undefined, undefined]);
 });
 
+test('requests during commit share one follow-up that sends the last edit', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  const pending = [];
+  a.tamper = ({ path }) => {
+    if (!path.endsWith('sync.commit')) return;
+    a.tamper = undefined;
+    say(a, id, 'late');
+    pending.push(sync(a, b), sync(a, b));
+  };
+  await sync(a, b);
+  await Promise.all(pending);
+  assert.deepEqual(said(chats(b)[id]), ['hi', 'hello', 'late']);
+  assert.equal(a.requests.filter((r) => r.path.endsWith('sync.manifest')).length, 2);
+});
+
+test('edits between merge batches are never marked as already sent', async () => {
+  const [a, b] = await two();
+  const ids = Array.from({ length: 9 }, () => chat(a));
+  await sync(a, b);
+  for (const id of ids) say(a, id, 'phone', 'ok');
+  await wait(10);
+  for (const id of ids) say(b, id, 'pc', 'sure');
+  let batches = 0;
+  a.tamper = ({ path }) => {
+    if (path.endsWith('sync.get') && ++batches === 2) {
+      for (const id of ids) say(a, id, 'late', 'reply');
+    }
+  };
+  await sync(a, b);
+  assert.equal(batches, 2);
+  await sync(a, b);
+  for (const id of ids) {
+    assert.deepEqual(said(chats(b)[id]), said(chats(a)[id]));
+    assert.ok(said(chats(b)[id]).includes('late'));
+  }
+});
+
 test('a sync with nothing to do moves nothing', async () => {
   const [a, b] = await two();
   chat(a);
@@ -301,6 +339,40 @@ test('files of chats and projects are brought in step, keeping both versions of 
   assert.equal(read(a, `project:${p}`, 'big.bin'), null);
 });
 
+test('a file-only edit triggers auto sync and deleting the file syncs too', async () => {
+  const [a, b] = await two();
+  const place = `chat:${chat(a)}`;
+  write(a, place, 'notes.txt', 'one');
+  await sync(a, b);
+  await a.use('@/lib/devices/reach').checkAll();
+  a.use('@/lib/devices/sync').startSync();
+  await wait(1500);
+  write(a, place, 'notes.txt', 'updated');
+  await until(() => read(b, place, 'notes.txt') === 'updated', 'file-only change');
+  workspace(a, place).fileAt('notes.txt').delete();
+  a.use('@/lib/workspace').workspaceFilesChanged();
+  await sync(a, b);
+  assert.equal(read(b, place, 'notes.txt'), null);
+});
+
+const refuseWrite = ({ path }) => path.endsWith('files.put')
+  ? { status: 500, headers: {}, body: JSON.stringify({ error: 'Write failed' }) }
+  : undefined;
+
+test('file errors are reported on both devices and remain eligible for sync', async () => {
+  const [a, b] = await two();
+  const place = `chat:${chat(a)}`;
+  write(a, place, 'a.txt', 'retry me');
+  a.tamper = refuseWrite;
+  await assert.rejects(a.use('@/lib/devices/sync').syncNow(), /Sync incomplete/);
+  for (const [from, to] of [[a, b], [b, a]]) {
+    assert.match(from.use('@/lib/devices/sync').useSyncStatus.getState().devices[idOf(to)].error, /Sync incomplete/);
+  }
+  a.tamper = undefined;
+  await sync(a, b);
+  assert.equal(read(b, place, 'a.txt'), 'retry me');
+});
+
 test('a file goes on from where it was when the connection drops', async () => {
   const [a, b] = await two();
   const id = chat(a);
@@ -330,6 +402,21 @@ test('attachments come with their chat', async () => {
   assert.equal(new b.storage.module.File('doc:', 'attachments', 'cat.jpg').textSync(), 'meow');
 });
 
+test('a failed attachment retries even when the chat already arrived', async () => {
+  const [a, b] = await two();
+  const { File, Directory, Paths } = a.storage.module;
+  new Directory(Paths.document, 'attachments').create();
+  new File(Paths.document, 'attachments', 'cat.jpg').writeSync('meow');
+  const id = store(a, 'chats').create('ep', 'm');
+  store(a, 'chats').addMessage(id, { role: 'user', content: [{ type: 'image', file: 'cat.jpg', mimeType: 'image/jpeg', width: 1, height: 1 }], status: 'done' });
+  a.tamper = refuseWrite;
+  await assert.rejects(sync(a, b), /Sync incomplete/);
+  assert.ok(chats(b)[id]);
+  a.tamper = undefined;
+  await sync(a, b);
+  assert.equal(new b.storage.module.File('doc:', 'attachments', 'cat.jpg').textSync(), 'meow');
+});
+
 test('a clock that’s hours off doesn’t decide what’s newer', async () => {
   const [a, b] = await two('full', { b: { slow: 5 * 3600_000 } });
   a.use('@/store/settings').useSettings.setState({ customInstructions: 'first' });
@@ -348,6 +435,46 @@ test('both starting at once end up in step', async () => {
   await sync(a, b).catch(() => {});
   await sync(b, a).catch(() => {});
   for (const d of [a, b]) assert.deepEqual(Object.keys(chats(d)).sort(), [x, y].sort());
+});
+
+test('returning to the foreground syncs a peer that stayed online', async () => {
+  const [a, b] = await two();
+  const { AppState } = a.use('react-native');
+  let change;
+  AppState.addEventListener = (event, fn) => {
+    if (event === 'change') change = fn;
+    return { remove() {} };
+  };
+  await a.use('@/lib/devices/reach').checkAll();
+  const engine = a.use('@/lib/devices/sync');
+  engine.startSync();
+  await until(() => engine.useSyncStatus.getState().devices[idOf(b)]?.at, 'initial sync');
+  AppState.currentState = 'background';
+  change('background');
+  const id = chat(b);
+  await wait(1500);
+  assert.equal(chats(a)[id], undefined);
+  AppState.currentState = 'active';
+  change('active');
+  await until(() => chats(a)[id], 'foreground sync');
+});
+
+test('a transient failure retries without a new edit or connectivity change', async () => {
+  const [a, b] = await two();
+  await a.use('@/lib/devices/reach').checkAll();
+  const engine = a.use('@/lib/devices/sync');
+  engine.startSync();
+  await until(() => engine.useSyncStatus.getState().devices[idOf(b)]?.at, 'initial sync');
+  await wait(1500);
+  a.tamper = ({ path }) => {
+    if (!path.endsWith('sync.manifest')) return;
+    return { status: 500, headers: {}, body: JSON.stringify({ error: 'Busy' }) };
+  };
+  const id = chat(a);
+  await until(() => engine.useSyncStatus.getState().devices[idOf(b)]?.error, 'failed sync');
+  a.tamper = undefined;
+  await until(() => chats(b)[id], 'retry');
+  await until(() => !engine.useSyncStatus.getState().devices[idOf(b)].error, 'cleared error');
 });
 
 test('on its own: after a change, and when a device is back', async () => {

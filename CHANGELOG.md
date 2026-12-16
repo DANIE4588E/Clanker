@@ -31,6 +31,10 @@
 - **A project's folder is optional on a computer.** Leave it to Clanker and the project syncs, as on the phone. Pick a folder and the project stays on that computer: other devices use it there while they can reach it, and otherwise see its chats greyed out and read-only, as they last were.
 - **Shared folders.** Under **Settings → Devices → Advanced**, a computer shares the folders paired devices may work in: from a chat running on that computer, the agent reads, writes and runs commands in them. Chats on the computer itself need no sharing.
 - **Stay reachable in background** (off by default) lets other devices sync with a phone and use it while Clanker is closed.
+- **Syncs that hit trouble finish the job.** A file transfer that fails — a write error, a device that went away mid-copy — now says **Sync incomplete** on both devices and stays eligible, so the next pass retries it instead of quietly treating it as done; a chat that arrived without its attachments gets just the missing files next time.
+- **Nothing is lost mid-sync.** An edit made while a sync is on its way is no longer marked as already sent, and requests that arrive during a sync share one fresh pass, so late edits always go over.
+- **File changes sync on their own.** Writing or deleting files in a workspace wakes auto sync the same way editing a chat does, and syncing one folder no longer rescans every workspace after each transfer.
+- **It retries itself.** A sync that fails for a transient reason tries again after a short, growing wait, and bringing Clanker back to the foreground syncs with peers that stayed online — no new edit needed to kick it off.
 
 ## Notifications
 - **Settings → General → Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.

@@ -149,7 +149,7 @@ export async function pushFile(call: Call, place: string, path: string, version 
  * were; the returned one is for next time. A file that can't be moved (a name the other system
  * doesn't allow) is left for later rather than holding up the rest.
  */
-export async function syncWorkspace(call: Call, place: string, base: Record<string, string>, otherName: string): Promise<Record<string, string>> {
+export async function syncWorkspace(call: Call, place: string, base: Record<string, string>, otherName: string, onError: (error: unknown) => void) {
   const [here, there] = [await listing(place), await call<Listing>('files.list', { place })];
   const steps = planFiles(here, there, base);
   const l = new Map(here.files.map((f) => [f.path, f]));
@@ -157,6 +157,10 @@ export async function syncWorkspace(call: Call, place: string, base: Record<stri
   const taken = (path: string) => l.has(path) || r.has(path);
   const next: Record<string, string> = {};
   let changed = false;
+  async function receive(path: string, hash: string, as = path) {
+    if (!(await pullFile(call, place, path, hash, as))) throw new Error(`${path} disappeared during sync.`);
+    changed = true;
+  }
   for (const step of steps) {
     const { path } = step;
     try {
@@ -171,29 +175,25 @@ export async function syncWorkspace(call: Call, place: string, base: Record<stri
         await pushFile(call, place, path, mine);
         next[path] = mine!;
       } else if (step.do === 'pull') {
-        if (await pullFile(call, place, path, theirs)) next[path] = theirs!;
-        changed = true;
+        await receive(path, theirs!);
+        next[path] = theirs!;
       } else if (step.do === 'both' && step.newer === 'here') {
         const kept = keptName(path, otherName, taken);
-        await pullFile(call, place, path, theirs, kept);
+        await receive(path, theirs!, kept);
         await pushFile(call, place, kept, theirs);
         await pushFile(call, place, path, mine);
         next[path] = mine!;
         next[kept] = theirs!;
-        changed = true;
       } else {
         const kept = keptName(path, selfName(), taken);
         await pushFile(call, place, path, mine, kept);
         fileAt(place, path).copySync(fileAt(place, kept));
-        await pullFile(call, place, path, theirs);
+        await receive(path, theirs!);
         next[path] = theirs!;
         next[kept] = mine!;
-        changed = true;
       }
     } catch (e) {
-      // Offline is for the whole sync to stop at; anything else is about this file.
-      if ((e as { code?: string }).code === 'unreachable') throw e;
-      console.warn(`Couldn't sync ${path}:`, e);
+      onError(e);
       if (base[path]) next[path] = base[path];
     }
   }
