@@ -1,12 +1,19 @@
-# Clanker 1.3.0-beta.19
+# Clanker 1.3.0-beta.20
 
 ## Desktop
 - **Start a chat in a project from the sidebar.** Hover over a project under **Projects** and click the new-chat button next to the pin to open a new chat in that project.
 - **Project folders follow AGENTS.md and CLAUDE.md.** In a project kept in a folder on your computer, chats now read the folder's AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md and follow them as Codex or Claude Code would, including files they pull in with **@path**. A CLAUDE.md that only points to AGENTS.md doesn't add it twice. Chats also read the AGENTS.md or CLAUDE.md in a subfolder before working in it. Edits to these files apply from the next message.
-- **Chats don't push to git unless you ask.** With the shell on, a chat commits work when the task calls for it and tells you what's ready to push, but runs `git push` only when you ask in the chat or a saved memory says you want changes pushed automatically.
+- **Chats don't commit or push to git unless you ask.** With the shell on, a chat leaves its changes uncommitted and tells you they're ready. It runs `git commit` or `git push` only when you ask in the chat, or a saved memory says you want that done automatically. Asking for a commit doesn't mean a push.
+- **Edits keep Windows line endings.** Edits to files that use Windows (CRLF) line endings no longer fail when the changed text spans several lines, and new lines match the rest of the file instead of mixing in Unix endings. This applies to edits in a project's folder and on paired computers, and to files a chat rewrites.
+- **Chats know they're on a computer.** On the desktop app, chats are told they run on your computer, with its own shell and installed programs such as git and node, instead of a phone with only basic Android commands.
+- **Command output isn't dressed up as errors.** In Windows PowerShell, progress and notices that git, npm and similar programs print no longer come back as red `NativeCommandError` blocks. Commands that worked look like they worked.
 
 ## Study
 - **Study mode turns itself on when you are learning.** When you ask to be taught a topic, revise for a test, or get help understanding homework rather than the answer, the model can now switch the chat into study mode by itself and tells you it did. The study bar shows it was turned on for you; tap **×** or send **/study off** to leave. When you ask for straight answers again, it switches back off. Once study mode is off in a chat, only you turn it back on with **/study**. Turn this off under **Settings → Tools → Study**. It needs the Study plugin.
+
+---
+
+# Clanker 1.3.0-beta.19
 
 ## Devices
 - New messages travel between file chunks, including while an attachment is being copied.
