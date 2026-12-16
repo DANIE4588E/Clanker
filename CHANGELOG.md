@@ -1,3 +1,12 @@
+# Clanker 1.3.0-beta.21
+
+## Projects and sync
+- **Open large projects and chats with less waiting.** On phones and desktop, a loading indicator appears while the page opens. Files load in batches, and a chat no longer waits for a folder search to show messages that mention files.
+- **See what's syncing.** A rotating icon marks active projects and chats in lists. Open one to see which device is checking, copying or verifying files, how many files are changing and how much of a large file has transferred. Chats with sync turned off say so.
+- **The file list keeps up.** A project or chat listing refreshes itself while another device sends files, instead of waiting for you to leave the page and come back. Only one scan of a folder runs at a time.
+
+---
+
 # Clanker 1.3.0-beta.20
 
 ## Desktop
