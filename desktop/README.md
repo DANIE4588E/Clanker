@@ -50,6 +50,8 @@ npm run desktop:build    # installer: desktop/target/release/bundle/nsis/Clanker
 npm run desktop:host -- --data C:\clanker-host --name "Home PC" --share D:\Projects --lan --pair
 ```
 
+`npm run build:all` builds the installer and the Android APKs, and puts both in `builds/<version>/`.
+
 The scripts take the version from `app.json`, so both apps carry the same one. `desktop:dev` keeps its data in a `dev` subfolder and uses the "Clanker Dev" keychain service, so it never touches the installed app's chats.
 
 In development the web version is the dev server's page, let in by the same link.

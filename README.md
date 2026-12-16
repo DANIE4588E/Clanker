@@ -127,6 +127,16 @@ For a development build on an Android phone, follow the [Clanker Preview build a
 
 For a local Ollama or LM Studio server, use your computer's LAN IP (not `localhost`) and make sure the server listens on all interfaces (`OLLAMA_HOST=0.0.0.0`). The app config allows plain-HTTP endpoints in development and production builds.
 
+## Build everything
+
+On Windows, this builds the Android APKs and the Windows installer into a new folder, `builds/<version>/` (then `builds/<version>-2/`, and so on):
+
+```sh
+npm run build:all
+```
+
+`--only android` or `--only windows` builds just one, and `--dry-run` shows what would be built. Other flags go to the APK build below. It needs what each build needs: the Android SDK and a [release key](#release-signing), and [Rust](desktop/README.md#running-it).
+
 ## Build Android APK
 
 Build release APKs locally and archive them in `builds/` (named after `expo.version` in `app.json`) so Gradle rebuilds don't overwrite earlier APKs: one per CPU ABI, `clanker-<version>-<abi>.apk`, plus the universal `clanker-<version>.apk`. Attach them all to a GitHub release; the in-app updater downloads the one for the phone's ABI, else the universal one.

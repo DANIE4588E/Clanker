@@ -33,8 +33,6 @@ const ROOT = path.resolve(__dirname, '..');
 const ANDROID_DIR = path.join(ROOT, 'android');
 const RELEASE_DIR = path.join(ANDROID_DIR, 'app', 'build', 'outputs', 'apk', 'release');
 const IS_WIN = process.platform === 'win32';
-/** Records which variant android/ was generated for; switching variants needs a clean prebuild. */
-const VARIANT_MARKER = path.join(ANDROID_DIR, '.clanker-variant');
 /** SHA-256 of the React Native template's debug.keystore certificate, which is public. */
 const DEBUG_KEY_SHA256 = 'fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c';
 /** The ABIs split APKs are built for (plugins/withAndroidRelease.js, from reactNativeArchitectures). */
@@ -179,6 +177,17 @@ async function releaseSigningEnv() {
   return picked;
 }
 
+/**
+ * The variant android/ was generated for, from its package id (see app.config.js), or null when
+ * there is none. Read from the project itself, as `expo prebuild` is also run by hand.
+ */
+function generatedVariant() {
+  const gradle = path.join(ANDROID_DIR, 'app', 'build.gradle');
+  if (!fs.existsSync(gradle)) return null;
+  const id = fs.readFileSync(gradle, 'utf8').match(/^\s*applicationId\s*=?\s*['"]([^'"]+)['"]/m)?.[1];
+  return id ? (id.endsWith('.preview') ? 'preview' : 'release') : null;
+}
+
 function androidSdkDirs() {
   const dirs = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT];
   const localProps = path.join(ANDROID_DIR, 'local.properties');
@@ -292,8 +301,8 @@ async function main() {
   console.log(`Release key     : ${signedWith ? signedWith : 'not set up (CLANKER_RELEASE_STORE_FILE); Gradle signs with the debug key'}`);
 
   // android/ generated for the other variant has the other package id baked in.
-  const builtVariant = fs.existsSync(VARIANT_MARKER) ? fs.readFileSync(VARIANT_MARKER, 'utf8').trim() : 'release';
-  const switching = fs.existsSync(ANDROID_DIR) && builtVariant !== variant;
+  const builtVariant = generatedVariant();
+  const switching = builtVariant !== null && builtVariant !== variant;
   if (switching && opts.skipPrebuild) {
     throw new Error(`android/ was generated for the ${builtVariant} variant; drop --skip-prebuild to regenerate it.`);
   }
@@ -304,7 +313,6 @@ async function main() {
     if (switching) console.log(`
 Switching android/ from ${builtVariant} to ${variant}: regenerating it.`);
     run(IS_WIN ? 'npx.cmd' : 'npx', prebuildArgs, { cwd: ROOT, dryRun: opts.dryRun, env });
-    if (!opts.dryRun) fs.writeFileSync(VARIANT_MARKER, variant);
   } else {
     console.log('\nSkipping expo prebuild (--skip-prebuild).');
   }
