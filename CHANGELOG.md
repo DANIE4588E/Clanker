@@ -1,3 +1,21 @@
+# Clanker 1.3.0-beta.16
+
+## Chat
+- **Paste images into a message.** Copy an image or take a screenshot, then press **Ctrl+V** in the message box on desktop, or tap **+ → Paste image** on a phone.
+- **Bold words in diagrams.** Models write **bold** in flowchart labels, where Mermaid used to show the asterisks; such labels now render the bold, and lists or headings starting a label stay as written.
+- **Codex chats hit their prompt cache.** Requests from a chat now carry its chat as a cache key, so the ChatGPT server holding the conversation's cached prompt is found instead of missed — later turns answer faster and cost less.
+
+## Devices
+- **Connect from any network** (experimental, off by default): **Settings → Devices → Experimental** connects your devices without a VPN or the same Wi-Fi. Turn it on on both while they can reach each other. They find each other through public servers of the iroh library, which see when and from where they connect but not what they send.
+- **Syncing over a VPN such as Tailscale works both ways.** A device now keeps the address a paired one calls from, so a computer reaches a phone that can't tell its own address, and an address isn't forgotten because the VPN was off for a moment.
+- **A lost connection doesn't hold up syncing.** When a device goes silent mid-sync, as when a phone leaves Wi-Fi, the sync ends and is tried again instead of waiting forever. A device that can only call, and not be called, no longer flickers between online and offline.
+- **Syncs that hit trouble finish the job.** A file transfer that fails — a write error, a device that went away mid-copy — now says **Sync incomplete** on both devices and stays eligible, so the next pass retries it instead of quietly treating it as done; a chat that arrived without its attachments gets just the missing files next time.
+- **Nothing is lost mid-sync.** An edit made while a sync is on its way is no longer marked as already sent, and requests that arrive during a sync share one fresh pass, so late edits always go over.
+- **File changes sync on their own.** Writing or deleting files in a workspace wakes auto sync the same way editing a chat does, and syncing one folder no longer rescans every workspace after each transfer.
+- **It retries itself.** A sync that fails for a transient reason tries again after a short, growing wait, and bringing Clanker back to the foreground syncs with peers that stayed online — no new edit needed to kick it off.
+
+---
+
 # Clanker 1.3.0-beta.15
 
 ## Chat
@@ -31,10 +49,6 @@
 - **A project's folder is optional on a computer.** Leave it to Clanker and the project syncs, as on the phone. Pick a folder and the project stays on that computer: other devices use it there while they can reach it, and otherwise see its chats greyed out and read-only, as they last were.
 - **Shared folders.** Under **Settings → Devices → Advanced**, a computer shares the folders paired devices may work in: from a chat running on that computer, the agent reads, writes and runs commands in them. Chats on the computer itself need no sharing.
 - **Stay reachable in background** (off by default) lets other devices sync with a phone and use it while Clanker is closed.
-- **Syncs that hit trouble finish the job.** A file transfer that fails — a write error, a device that went away mid-copy — now says **Sync incomplete** on both devices and stays eligible, so the next pass retries it instead of quietly treating it as done; a chat that arrived without its attachments gets just the missing files next time.
-- **Nothing is lost mid-sync.** An edit made while a sync is on its way is no longer marked as already sent, and requests that arrive during a sync share one fresh pass, so late edits always go over.
-- **File changes sync on their own.** Writing or deleting files in a workspace wakes auto sync the same way editing a chat does, and syncing one folder no longer rescans every workspace after each transfer.
-- **It retries itself.** A sync that fails for a transient reason tries again after a short, growing wait, and bringing Clanker back to the foreground syncs with peers that stayed online — no new edit needed to kick it off.
 
 ## Notifications
 - **Settings → General → Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.
