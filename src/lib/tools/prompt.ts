@@ -106,6 +106,9 @@ export function agentSystemPrompt() {
       '  - When you meet a format with no ready-made library, parse or build it yourself from its specification (most formats are zip, XML, JSON or a documented binary layout).',
     has('run_shell') &&
       `${scripts ? '  ' : ''}- run_shell runs Android shell utilities for quick file operations; it has no interpreters.`,
+    // Pushing publishes work for others to see, and a push is hard to take back, so it waits for the user.
+    has('run_shell') &&
+      "- Don't push to a git remote on your own (git push, including tags), even when a skill's steps say to: commit if the task calls for it, then say what is ready to push. Push only when the user asks you to in this chat, or a saved memory says they want you to push changes without asking.",
     code &&
       '- When a script fails, read the error, fix the script and run it again. Inspect the results (read the output file back) before reporting success.',
     pages &&

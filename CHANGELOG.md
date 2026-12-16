@@ -3,6 +3,7 @@
 ## Desktop
 - **Start a chat in a project from the sidebar.** Hover over a project under **Projects** and click the new-chat button next to the pin to open a new chat in that project.
 - **Project folders follow AGENTS.md and CLAUDE.md.** In a project kept in a folder on your computer, chats now read the folder's AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md and follow them as Codex or Claude Code would, including files they pull in with **@path**. A CLAUDE.md that only points to AGENTS.md doesn't add it twice. Chats also read the AGENTS.md or CLAUDE.md in a subfolder before working in it. Edits to these files apply from the next message.
+- **Chats don't push to git unless you ask.** With the shell on, a chat commits work when the task calls for it and tells you what's ready to push, but runs `git push` only when you ask in the chat or a saved memory says you want changes pushed automatically.
 
 ## Study
 - **Study mode turns itself on when you are learning.** When you ask to be taught a topic, revise for a test, or get help understanding homework rather than the answer, the model can now switch the chat into study mode by itself and tells you it did. The study bar shows it was turned on for you; tap **×** or send **/study off** to leave. When you ask for straight answers again, it switches back off. Once study mode is off in a chat, only you turn it back on with **/study**. Turn this off under **Settings → Tools → Study**. It needs the Study plugin.
