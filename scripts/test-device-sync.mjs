@@ -391,6 +391,174 @@ test('a file goes on from where it was when the connection drops', async () => {
   assert.ok(a.requests.filter((r) => r.path.endsWith('files.put')).length <= 3, 'only the rest is sent');
 });
 
+test('new files on either end during a transfer stay eligible for the next pass', async () => {
+  const [a, b] = await two();
+  const place = `chat:${chat(a)}`;
+  write(a, place, 'first', 'first');
+  a.tamper = ({ path }) => {
+    if (!path.endsWith('files.put')) return;
+    a.tamper = undefined;
+    write(a, place, 'late', 'phone');
+    write(b, place, 'other', 'pc');
+  };
+  await assert.rejects(sync(a, b), /Sync incomplete/);
+  await sync(b, a);
+  assert.equal(read(b, place, 'late'), 'phone');
+  assert.equal(read(a, place, 'other'), 'pc');
+});
+
+for (const push of [true, false]) {
+  const method = push ? 'files.put' : 'files.get';
+  test(`${method} rejects mixed chunks and the next pass sends a clean file`, async () => {
+    const [a, b] = await two();
+    const place = `chat:${chat(a)}`;
+    const source = push ? a : b;
+    const target = push ? b : a;
+    write(a, place, 'file', 'original');
+    await sync(a, b);
+    write(source, place, 'file', 'a'.repeat(600000));
+    let pieces = 0;
+    a.tamper = ({ path }) => {
+      if (!path.endsWith(method) || ++pieces !== (push ? 1 : 2)) return;
+      write(source, place, 'file', 'b'.repeat(600000));
+    };
+    await assert.rejects(sync(a, b), /Sync incomplete/);
+    assert.equal(read(target, place, 'file'), 'original');
+    await sync(a, b);
+    assert.ok(read(target, place, 'file') === 'b'.repeat(600000));
+  });
+
+  test(`${method} preserves a concurrent destination edit`, async () => {
+    const [a, b] = await two();
+    const place = `chat:${chat(a)}`;
+    const source = push ? a : b;
+    const target = push ? b : a;
+    write(a, place, 'file', 'original');
+    await sync(a, b);
+    write(source, place, 'file', 'new');
+    a.tamper = ({ path }) => {
+      if (!path.endsWith(method)) return;
+      a.tamper = undefined;
+      write(target, place, 'file', 'local');
+    };
+    await assert.rejects(sync(a, b), /Sync incomplete/);
+    assert.equal(read(target, place, 'file'), 'local');
+    await sync(a, b);
+    for (const d of [a, b]) {
+      const contents = workspace(d, place).walk().map((f) => read(d, place, f.path)).sort();
+      assert.deepEqual(contents, ['local', 'new']);
+    }
+  });
+}
+
+test('a chat edit and transfer progress reach both devices before the last chunk', async () => {
+  const [a, b] = await two();
+  const id = chat(a);
+  const place = `chat:${id}`;
+  write(a, place, 'large', 'a'.repeat(600000));
+  let pieces = 0;
+  let observed;
+  a.tamper = ({ path }) => {
+    if (!path.endsWith('files.put')) return;
+    if (++pieces === 1) say(a, id, 'urgent');
+    else observed = {
+      last: said(chats(b)[id]).at(-1),
+      progress: [[a, b], [b, a]].map(([from, to]) => from.use('@/lib/devices/sync').useSyncStatus.getState().devices[idOf(to)].progress),
+    };
+  };
+  await sync(a, b);
+  assert.equal(observed.last, 'urgent');
+  for (const p of observed.progress) {
+    assert.equal(p.bytes, 512 * 1024);
+    assert.equal(p.size, 600000);
+    assert.equal(p.remaining, 1);
+    assert.ok(p.speed > 0);
+  }
+});
+
+test('a message from the receiver arrives while a large attachment is still in flight', async () => {
+  const [a, b] = await two();
+  const { File, Directory, Paths } = a.storage.module;
+  new Directory(Paths.document, 'attachments').create();
+  new File(Paths.document, 'attachments', 'large.jpg').writeSync('x'.repeat(600000));
+  const id = chat(a);
+  store(a, 'chats').addMessage(id, { role: 'user', content: [{ type: 'image', file: 'large.jpg', mimeType: 'image/jpeg', width: 1, height: 1 }], status: 'done' });
+  const other = chat(b);
+  let pieces = 0;
+  let last;
+  a.tamper = ({ path }) => {
+    if (!path.endsWith('files.put')) return;
+    if (++pieces === 1) say(b, other, 'from receiver');
+    else last = said(chats(a)[other]).at(-1);
+  };
+  await sync(a, b);
+  assert.equal(last, 'from receiver');
+  assert.equal(new b.storage.module.File('doc:', 'attachments', 'large.jpg').size, 600000);
+});
+
+test('deleting a file cannot erase a remote edit made after the listing', async () => {
+  const [a, b] = await two();
+  const place = `chat:${chat(a)}`;
+  write(a, place, 'file', 'original');
+  await sync(a, b);
+  workspace(a, place).fileAt('file').delete();
+  a.use('@/lib/workspace').workspaceFilesChanged();
+  a.tamper = ({ path }) => {
+    if (path.endsWith('files.delete')) write(b, place, 'file', 'revised');
+  };
+  await assert.rejects(sync(a, b), /Sync incomplete/);
+  assert.equal(read(b, place, 'file'), 'revised');
+  await sync(a, b);
+  assert.equal(read(a, place, 'file'), 'revised');
+});
+
+test('a file skipped for size on one device does not cause endless retries', async () => {
+  const [a, b] = await two();
+  const place = `chat:${chat(a)}`;
+  write(a, place, 'big', 'local');
+  await sync(a, b);
+  const { Workspace } = b.use('@/lib/workspace');
+  const walk = Workspace.prototype.walk;
+  Workspace.prototype.walk = function () {
+    return walk.call(this).map((f) => f.path === 'big' ? { ...f, size: 101 * 1024 * 1024 } : f);
+  };
+  write(b, place, 'big', 'oversize');
+  write(b, place, 'other', 'small');
+  await sync(a, b);
+  assert.equal(read(a, place, 'big'), 'local');
+  assert.equal(read(b, place, 'big'), 'oversize');
+  assert.equal(read(a, place, 'other'), 'small');
+});
+
+test('auto sync recovers a file created on the peer while receiving a folder', async () => {
+  const [a, b] = await two();
+  const place = `chat:${chat(a)}`;
+  write(a, place, 'first', 'original');
+  a.tamper = ({ path }) => {
+    if (!path.endsWith('files.put')) return;
+    a.tamper = undefined;
+    write(b, place, 'late', 'late');
+  };
+  await a.use('@/lib/devices/reach').checkAll();
+  const engine = a.use('@/lib/devices/sync');
+  engine.startSync();
+  await until(() => read(a, place, 'late') === 'late', 'automatic reconciliation', 12000);
+  await until(() => !engine.useSyncStatus.getState().devices[idOf(b)].error, 'successful retry');
+});
+
+test('manual sync reconciles matched folders even without a file change notification', async () => {
+  const [a, b] = await two();
+  const place = `chat:${chat(a)}`;
+  write(a, place, 'file', 'before');
+  await sync(a, b);
+  const file = workspace(b, place).fileAt('file');
+  const stamp = file.modificationTime;
+  file.writeSync('after!');
+  b.storage.files.get(file.uri).at = stamp;
+  await a.use('@/lib/devices/sync').syncNow();
+  assert.equal(read(a, place, 'file'), 'after!');
+});
+
 test('attachments come with their chat', async () => {
   const [a, b] = await two();
   const { File, Directory, Paths } = a.storage.module;

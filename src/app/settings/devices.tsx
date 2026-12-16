@@ -13,6 +13,7 @@ import { anywhereRoutes, canAnywhere, canHost, hostSettings, type HostView } fro
 import { devicePairingFromParams, endPairCode, makePairCode, pairDevice, parseDeviceLink, setAccess, unpair, type PairLink } from '@/lib/devices/pairing';
 import { useReach, type Reach } from '@/lib/devices/reach';
 import { syncNow, syncWith, useSyncStatus, type SyncStatus } from '@/lib/devices/sync';
+import { formatBytes } from '@/lib/local/device';
 import { useTheme } from '@/lib/theme';
 import { isDesktop, pickPaths } from '@/platform/desktop';
 import { handleFor, useDevices, type DeviceAccess, type PairedDevice } from '@/store/devices';
@@ -258,6 +259,11 @@ function Button({ icon, label, onPress }: { icon?: 'copy' | 'share'; label: stri
 // ---- Paired devices ----------------------------------------------------------------------------
 
 function statusOf(d: PairedDevice, reach: Reach | undefined, sync: SyncStatus | undefined, autoSync: boolean, route?: 'direct' | 'relay') {
+  if (sync?.running && sync.moving && sync.progress) {
+    const { bytes, size, speed, remaining } = sync.progress;
+    const pending = remaining ? ` · ${remaining} file${remaining === 1 ? '' : 's'} left in folder` : '';
+    return `Syncing ${formatBytes(bytes)} / ${formatBytes(size)} · ${formatBytes(speed)}/s${pending}`;
+  }
   const parts = [
     reach?.problem ?? (reach?.online ? 'Online' : `Offline · last seen ${ago(d.lastSeen)}`),
     ...(reach?.online && route ? [route === 'direct' ? 'Internet, direct' : 'Internet, through a relay'] : []),
@@ -334,7 +340,7 @@ function deviceMenu(d: PairedDevice) {
       label: 'Sync now',
       detail: online ? undefined : 'It can’t be reached right now',
       icon: { feather: 'refresh-cw' },
-      onPress: () => void syncWith(d.id).catch((e) => notify(`Couldn’t sync with ${d.name}`, errorText(e))),
+      onPress: () => void syncWith(d.id, undefined, true).catch((e) => notify(`Couldn’t sync with ${d.name}`, errorText(e))),
     });
   }
   choices.push({

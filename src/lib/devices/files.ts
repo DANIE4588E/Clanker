@@ -51,10 +51,12 @@ function fileAt(place: string, path: string): File {
 /** Hashes by file, good for as long as the file has the same size and time. In memory: they're quick to make again. */
 const hashes = new Map<string, { at: string; hash: string }>();
 
-async function hashOf(file: File, at: string) {
+const checksum = async (file: File) => toHex(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, await file.bytes())));
+
+async function hashOf(file: File, at: string, fresh = false) {
   const known = hashes.get(file.uri);
-  if (known?.at === at) return known.hash;
-  const hash = toHex(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, await file.bytes())));
+  if (!fresh && known?.at === at) return known.hash;
+  const hash = await checksum(file);
   hashes.set(file.uri, { at, hash });
   return hash;
 }
@@ -67,14 +69,14 @@ export function signature(place: string): string {
   return all.length ? sha256Hex(all.map((f) => `${f.path}\n${f.size}\n${Math.round(f.modified)}`).sort().join('\n')).slice(0, 16) : '';
 }
 
-export async function listing(place: string): Promise<Listing> {
+export async function listing(place: string, fresh = false): Promise<Listing> {
   if (!syncsPlace(place)) throw new Error('Those files don’t sync.');
   const ws = new Workspace(place);
   const files: FileEntry[] = [];
   const skipped: string[] = [];
   for (const f of walk(place)) {
     if (f.size > MAX_FILE) skipped.push(f.path);
-    else files.push({ path: f.path, size: f.size, mtime: f.modified, hash: await hashOf(ws.fileAt(f.path), `${f.size}:${f.modified}`) });
+    else files.push({ path: f.path, size: f.size, mtime: f.modified, hash: await hashOf(ws.fileAt(f.path), `${f.size}:${f.modified}`, fresh) });
   }
   return { now: Date.now(), files, skipped };
 }
@@ -103,39 +105,63 @@ function partOf(place: string, path: string, version: string) {
   return new File(dir, sha256Hex(`${place}\n${path}\n${version}`).slice(0, 32));
 }
 
-function settle(part: File, place: string, path: string) {
+/** Recheck the actual destination, including edits with the same size and timestamp. */
+async function guard(file: File, expected?: string | null) {
+  if (expected === undefined) return;
+  const stamp = file.modificationTime;
+  if ((file.exists ? await checksum(file) : null) !== expected || file.modificationTime !== stamp) {
+    throw new Error('The destination changed during sync.');
+  }
+}
+
+async function settle(part: File, place: string, path: string, version: string, size: number, expected?: string | null) {
+  if (part.size !== size || (version && await checksum(part) !== version)) {
+    part.delete();
+    throw new Error('File contents changed during sync.');
+  }
   const target = fileAt(place, path);
   if (place === ATTACHMENTS) {
     const dir = new Directory(Paths.document, 'attachments');
     if (!dir.exists) dir.create({ intermediates: true });
   } else new Workspace(place).ensureParent(path);
-  if (target.exists) target.delete();
-  part.moveSync(target);
+  try {
+    await guard(target, expected);
+    part.moveSync(target, { overwrite: expected !== null });
+  } catch (error) {
+    // A completed part with an outdated destination must not be resumed at EOF.
+    if (part.exists && part.uri !== target.uri) part.delete();
+    hashes.delete(target.uri);
+    throw error;
+  }
+  if (version) hashes.set(target.uri, { at: `${target.size}:${target.modificationTime}`, hash: version });
+  else hashes.delete(target.uri);
 }
 
 /** Brings a file here, under another name with `as`. False when it's no longer there. */
-export async function pullFile(call: Call, place: string, path: string, version = '', as = path): Promise<boolean> {
+export async function pullFile(call: Call, place: string, path: string, version = '', as = path, expected?: string | null): Promise<boolean> {
   const part = partOf(place, path, version);
   for (;;) {
     const offset = part.exists ? part.size : 0;
-    const r = await call<{ base64: string; size: number } | null>('files.get', { place, path, offset });
+    const r = await call<{ base64: string; size: number; hash?: string } | null>('files.get', { place, path, offset });
     if (!r) return false;
     if (r.base64) part.writeSync(r.base64, { encoding: 'base64', append: offset > 0 });
     else if (!part.exists) part.writeSync('');
-    if (part.size >= r.size) break;
+    if (part.size >= r.size) {
+      await settle(part, place, as, version || r.hash || '', r.size, expected);
+      return true;
+    }
     if (!r.base64) throw new Error(`${path} changed while it was being sent.`);
   }
-  settle(part, place, as);
-  return true;
 }
 
-export async function pushFile(call: Call, place: string, path: string, version = '', as = path): Promise<void> {
+export async function pushFile(call: Call, place: string, path: string, version = '', as = path, expected?: string | null): Promise<void> {
   const file = fileAt(place, path);
   const { size } = file;
+  if (!version && place === ATTACHMENTS) version = await checksum(file);
   let { have } = await call<{ have: number }>('files.have', { place, path: as, version });
   for (;;) {
     const piece = await readPiece(file, have);
-    const r = await call<{ have: number }>('files.put', { place, path: as, version, offset: have, size, base64: base64EncodeBytes(piece) });
+    const r = await call<{ have: number }>('files.put', { place, path: as, version, expected, offset: have, size, base64: base64EncodeBytes(piece) });
     if (r.have >= size) return;
     if (r.have === have && !piece.length) throw new Error(`${path} changed while it was being sent.`);
     have = r.have;
@@ -149,16 +175,18 @@ export async function pushFile(call: Call, place: string, path: string, version 
  * were; the returned one is for next time. A file that can't be moved (a name the other system
  * doesn't allow) is left for later rather than holding up the rest.
  */
-export async function syncWorkspace(call: Call, place: string, base: Record<string, string>, otherName: string, onError: (error: unknown) => void) {
-  const [here, there] = [await listing(place), await call<Listing>('files.list', { place })];
+export async function syncWorkspace(request: Call, place: string, base: Record<string, string>, otherName: string, onError: (error: unknown) => void, fresh = false) {
+  const [here, there] = [await listing(place, fresh), await request<Listing>('files.list', { place, fresh })];
   const steps = planFiles(here, there, base);
+  let remaining = steps.filter((step) => step.do !== 'same').length;
+  const call: Call = (method, body) => request(method, { ...(body as object), remaining });
   const l = new Map(here.files.map((f) => [f.path, f]));
   const r = new Map(there.files.map((f) => [f.path, f]));
   const taken = (path: string) => l.has(path) || r.has(path);
   const next: Record<string, string> = {};
   let changed = false;
   async function receive(path: string, hash: string, as = path) {
-    if (!(await pullFile(call, place, path, hash, as))) throw new Error(`${path} disappeared during sync.`);
+    if (!(await pullFile(call, place, path, hash, as, l.get(as)?.hash ?? null))) throw new Error(`${path} disappeared during sync.`);
     changed = true;
   }
   for (const step of steps) {
@@ -168,11 +196,13 @@ export async function syncWorkspace(call: Call, place: string, base: Record<stri
       const theirs = r.get(path)?.hash;
       if (step.do === 'same') next[path] = mine!;
       else if (step.do === 'deleteHere') {
-        fileAt(place, path).delete();
+        const file = fileAt(place, path);
+        await guard(file, mine);
+        file.delete();
         changed = true;
-      } else if (step.do === 'deleteThere') await call('files.delete', { place, path });
+      } else if (step.do === 'deleteThere') await call('files.delete', { place, path, expected: theirs });
       else if (step.do === 'push') {
-        await pushFile(call, place, path, mine);
+        await pushFile(call, place, path, mine, path, theirs ?? null);
         next[path] = mine!;
       } else if (step.do === 'pull') {
         await receive(path, theirs!);
@@ -180,14 +210,15 @@ export async function syncWorkspace(call: Call, place: string, base: Record<stri
       } else if (step.do === 'both' && step.newer === 'here') {
         const kept = keptName(path, otherName, taken);
         await receive(path, theirs!, kept);
-        await pushFile(call, place, kept, theirs);
-        await pushFile(call, place, path, mine);
+        await pushFile(call, place, kept, theirs, kept, null);
+        await pushFile(call, place, path, mine, path, theirs ?? null);
         next[path] = mine!;
         next[kept] = theirs!;
       } else {
         const kept = keptName(path, selfName(), taken);
-        await pushFile(call, place, path, mine, kept);
-        fileAt(place, path).copySync(fileAt(place, kept));
+        await pushFile(call, place, path, mine, kept, null);
+        await guard(fileAt(place, path), mine);
+        fileAt(place, path).copySync(fileAt(place, kept), { overwrite: false });
         await receive(path, theirs!);
         next[path] = theirs!;
         next[kept] = mine!;
@@ -195,27 +226,31 @@ export async function syncWorkspace(call: Call, place: string, base: Record<stri
     } catch (e) {
       onError(e);
       if (base[path]) next[path] = base[path];
+    } finally {
+      if (step.do !== 'same') remaining--;
     }
   }
   if (changed) workspaceFilesChanged();
-  return next;
+  return { next, skipped: [...new Set([...here.skipped, ...there.skipped])] };
 }
 
 // ---- Answering -------------------------------------------------------------------------------
 
 export const fileHandlers = {
-  'files.list': ({ place }: { place: string }) => listing(place),
+  'files.list': ({ place, fresh }: { place: string; fresh?: boolean }) => listing(place, fresh),
   'files.get': async ({ place, path, offset }: { place: string; path: string; offset: number }) => {
     const file = fileAt(place, path);
     if (!file.exists) return null;
-    return { base64: base64EncodeBytes(await readPiece(file, offset)), size: file.size };
+    const base64 = base64EncodeBytes(await readPiece(file, offset));
+    const hash = place === ATTACHMENTS ? await hashOf(file, `${file.size}:${file.modificationTime}`) : undefined;
+    return { base64, size: file.size, hash };
   },
   'files.have': ({ place, path, version }: { place: string; path: string; version: string }) => {
     fileAt(place, path);
     const part = partOf(place, path, version);
     return { have: part.exists ? part.size : 0 };
   },
-  'files.put': ({ place, path, version, offset, size, base64 }: { place: string; path: string; version: string; offset: number; size: number; base64: string }) => {
+  'files.put': async ({ place, path, version, offset, size, base64, expected }: { expected?: string | null; place: string; path: string; version: string; offset: number; size: number; base64: string }) => {
     fileAt(place, path);
     const part = partOf(place, path, version);
     const have = part.exists ? part.size : 0;
@@ -223,14 +258,17 @@ export const fileHandlers = {
     if (base64 || !part.exists) part.writeSync(base64, { encoding: 'base64', append: offset > 0 });
     const now = part.size;
     if (now >= size) {
-      settle(part, place, path);
+      await settle(part, place, path, version, size, expected);
       workspaceFilesChanged();
     }
     return { have: now };
   },
-  'files.delete': ({ place, path }: { place: string; path: string }) => {
+  'files.delete': async ({ place, path, expected }: { place: string; path: string; expected?: string }) => {
     const file = fileAt(place, path);
-    if (place !== ATTACHMENTS && file.exists) file.delete();
+    if (place !== ATTACHMENTS && file.exists) {
+      await guard(file, expected);
+      file.delete();
+    }
     workspaceFilesChanged();
     return {};
   },

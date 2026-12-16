@@ -13,6 +13,8 @@ export type Key = string;
 export type Match = [here: number | null, there: number | null];
 
 export type Manifest = {
+  /** Changes when a chat is ready to sync, so file replies can signal new messages. */
+  chatVersion?: number;
   /** The clock there, to compare times of change by. */
   now: number;
   items: Record<Key, number>;

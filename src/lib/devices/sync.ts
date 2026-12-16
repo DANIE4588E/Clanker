@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { attachmentExists } from '@/lib/attachments';
 import { mirror } from '@/lib/mirror';
+import { sha256Hex } from '@/lib/remote/signing';
 import { workspaceKeyOf } from '@/lib/projects';
 import { endpointHeaderSecrets } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
@@ -16,7 +17,7 @@ import { pluginSecretsReady } from '@/store/plugins';
 import { useProjects } from '@/store/projects';
 import type { SearchProvider } from '@/store/settings';
 import { DeviceError, RemoteDevice } from './client';
-import { ATTACHMENTS, fileHandlers, pullFile, pushFile, signature, syncsPlace, syncWorkspace, type Call } from './files';
+import { ATTACHMENTS, fileHandlers, listing, pullFile, pushFile, signature, syncsPlace, syncWorkspace, type Call } from './files';
 import { canonical } from './merge';
 import { newerHere, planSync, type Key, type Manifest, type Match } from './plan';
 import { checkAll, isOnline, onReached } from './reach';
@@ -77,8 +78,11 @@ const seen = new Map<Key, unknown>();
 /** Workspaces whose files may have changed since they were last looked at. */
 const dirty = new Set<string>();
 
+let chatVersion = 0;
+
 function setRevs(changes: Record<Key, number | null>) {
   if (!Object.keys(changes).length) return;
+  if (Object.keys(changes).some((key) => kindOf(key) === 'c')) chatVersion++;
   useSync.setState((s) => {
     const revs = { ...s.revs };
     for (const [key, rev] of Object.entries(changes)) {
@@ -182,6 +186,19 @@ function refreshWorkspace(place: string) {
   return revOf(key) ?? null;
 }
 
+type Finished = { rev: number | null; hash: string };
+const fileHash = (files: Record<string, string>) => sha256Hex(canonical(files));
+
+async function finishWorkspace(place: string, skipped: string[] = []): Promise<Finished> {
+  if (!syncsPlace(place)) throw new Error('Workspace no longer syncs.');
+  const before = signature(place);
+  const { files } = await listing(place);
+  if (before !== signature(place)) throw new Error('Workspace changed during verification.');
+  const excluded = new Set(skipped);
+  const included = files.filter((f) => !excluded.has(f.path));
+  return { rev: refreshWorkspace(place), hash: fileHash(Object.fromEntries(included.map((f) => [f.path, f.hash]))) };
+}
+
 /** Looks at what changes unseen: keys in the keychain, and files. */
 async function lookAround() {
   const changes: Record<Key, number | null> = {};
@@ -217,7 +234,7 @@ async function lookAround() {
 }
 
 function manifest(): Manifest {
-  const out: Manifest = { now: Date.now(), items: {}, busy: [], held: [], choices: {} };
+  const out: Manifest = { chatVersion, now: Date.now(), items: {}, busy: [], held: [], choices: {} };
   for (const [key, rev] of Object.entries(useSync.getState().revs)) {
     if (kindOf(key) === 'w' ? syncsPlace(idOf(key)) : !sourceOf(key)?.held?.(idOf(key))) out.items[key] = rev;
   }
@@ -324,6 +341,7 @@ export type SyncStatus = {
   moving: boolean;
   at?: number;
   error?: string;
+  progress?: { bytes: number; size: number; speed: number; remaining?: number };
 };
 
 type Status = { devices: Record<string, SyncStatus>; /** Chats being sent or received. */ chats: Record<string, true> };
@@ -332,6 +350,25 @@ mirror('sync-status', useSyncStatus);
 
 const setStatus = (id: string, patch: Partial<SyncStatus>) =>
   useSyncStatus.setState((s) => ({ devices: { ...s.devices, [id]: { ...(s.devices[id] ?? { running: false, moving: false }), ...patch } } }));
+
+// Both ends see the same offsets. Measure only bytes transferred since this run began.
+const meters = new Map<string, { start: number; bytes: number; shown: number }>();
+
+function measure(id: string, method: string, body: unknown, reply: unknown, start: number) {
+  if (!reply || (method !== 'files.get' && method !== 'files.put')) return;
+  const { offset, size, remaining } = body as { offset: number; size?: number; remaining?: number };
+  const result = reply as { have?: number; size?: number; base64?: string };
+  const total = size ?? result.size ?? 0;
+  const bytes = result.have ?? Math.min(total, offset + Math.floor((result.base64?.length ?? 0) * 3 / 4));
+  const meter = meters.get(id) ?? { start, bytes: 0, shown: 0 };
+  meters.set(id, meter);
+  meter.bytes += Math.max(0, bytes - offset);
+  const now = Date.now();
+  if (now - meter.shown < 250) return;
+  meter.shown = now;
+  const speed = Math.round(meter.bytes * 1000 / Math.max(1, now - meter.start));
+  setStatus(id, { progress: { bytes, size: total, speed, remaining } });
+}
 
 /** Shows the chats among `keys` as being synced while `run` does it. */
 async function showing<T>(keys: Key[], run: () => Promise<T>): Promise<T> {
@@ -353,7 +390,7 @@ export const useSyncing = () => useSyncStatus((s) => Object.values(s.devices).so
 const BATCH = 8;
 const batches = <T,>(list: T[]) => Array.from({ length: Math.ceil(list.length / BATCH) }, (_, i) => list.slice(i * BATCH, (i + 1) * BATCH));
 
-type Run = { done: Promise<void>; followUp?: Promise<void>; stop: boolean };
+type Run = { done: Promise<void>; followUp?: Promise<void>; rescan?: boolean; stop: boolean };
 const running = new Map<string, Run>();
 /** When each device last asked something for a sync it started, while that goes on. */
 const answering = new Map<string, number>();
@@ -368,17 +405,20 @@ class Yielded extends Error {
 }
 
 /** Syncs with one device: everything, or only the items given. One at a time per device. */
-export const syncWith = engineAsync('syncWith', async (id: string, only?: Key[]): Promise<void> => {
+export const syncWith = engineAsync('syncWith', async (id: string, only?: Key[], fresh = false): Promise<void> => {
   for (let now = running.get(id); now; now = running.get(id)) {
     // The current manifest may predate this request. Share one fresh pass between callers.
-    if (!only) return (now.followUp ??= now.done.catch(() => {}).then(() => syncWith(id)));
+    if (!only) {
+      if (fresh) now.rescan = true;
+      return (now.followUp ??= now.done.catch(() => {}).then(() => syncWith(id, undefined, now.rescan)));
+    }
     await now.done.catch(() => {});
   }
   const device = useDevices.getState().devices.find((d) => d.id === id);
   if (!device) return;
   const run: Run = { done: Promise.resolve(), stop: false };
   running.set(id, run);
-  run.done = doSync(device, run, only).finally(() => running.delete(id));
+  run.done = doSync(device, run, fresh, only).finally(() => running.delete(id));
   return run.done;
 });
 
@@ -387,7 +427,7 @@ type PutBody = { items: Record<Key, unknown>; expect: Record<Key, number | null>
 type PutReply = { revs: Record<Key, number | null>; gone: Key[]; missing: string[] };
 type Outgoing = { key: Key; expect: number | null; merged?: { value: unknown; rev: number }; gone?: boolean };
 
-async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
+async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key[]) {
   const updates: Record<Key, Match | null> = {};
   const files: Record<string, Record<string, string>> = {};
   let failures = 0;
@@ -398,40 +438,61 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
     for (const key of keys) incomplete.add(key);
   };
   const client = new RemoteDevice(device);
-  const call: Call = <T,>(method: string, body: unknown) => {
+  const call: Call = async <T,>(method: string, body: unknown) => {
     if (run.stop) throw new Yielded();
-    return client.app<T>(method, body);
+    const start = Date.now();
+    const reply = await client.app<T>(method, body);
+    measure(device.id, method, body, reply, start);
+    return reply;
   };
-  setStatus(device.id, { running: true, moving: false });
-  try {
-    await startTracking();
-    await lookAround();
-    const there = await call<Manifest | { waiting: true }>('sync.manifest', { choices: manifest().choices });
+
+  // Deliver message text before copying attachments. A disconnect must leave queued chats eligible.
+  const attachments: { keys: Key[]; send: (transfer: Call) => Promise<void> }[] = [];
+  function queuePush(keys: Key[], missing: string[]) {
+    const chats = keys.filter((key) => kindOf(key) === 'c');
+    attachments.push({ keys: chats, send: (transfer) => pushAttachments(transfer, missing, failed(chats)) });
+  }
+
+  let localChats = chatVersion;
+  let remoteChats: number | undefined;
+  async function exchangeItems(itemsOnly = false) {
+    const there = await call<Manifest | { waiting: true }>('sync.manifest', { choices: manifest().choices, itemsOnly, fresh: fresh && !itemsOnly });
     if ('waiting' in there) throw new Yielded();
     takeChoices(there.choices);
     const here = manifest();
-    const plan = planSync(here, there, useSync.getState().peers[device.id]?.matches ?? {});
+    localChats = chatVersion;
+    remoteChats = there.chatVersion;
+    const matches = { ...useSync.getState().peers[device.id]?.matches };
+    for (const [key, match] of Object.entries(updates)) {
+      if (match) matches[key] = match;
+      else delete matches[key];
+    }
+    // A manual sync also repairs workspaces marked as matched by older builds.
+    if (fresh) for (const key of Object.keys(matches)) if (kindOf(key) === 'w') delete matches[key];
+    const plan = planSync(here, there, matches);
     const wanted = only && new Set(only);
     const pick = (keys: Key[], isFile = false) => keys.filter((k) => (!wanted || wanted.has(k)) && (kindOf(k) === 'w') === isFile);
-    for (const key of plan.forget) updates[key] = null;
+    for (const key of plan.forget) if (!itemsOnly || kindOf(key) !== 'w') updates[key] = null;
 
     const both = new Set(pick(plan.both));
     const incoming = inOrder([...pick(plan.pull), ...both]);
     const outgoing: Outgoing[] = pick(plan.push).map((key) => ({ key, expect: there.items[key] ?? null }));
     const deleteHere = pick(plan.deleteHere);
     const deleteThere = pick(plan.deleteThere);
-    const places = [...plan.pull, ...plan.push, ...plan.both].filter((k) => pick([k], true).length);
+    const places = itemsOnly ? [] : [...plan.pull, ...plan.push, ...plan.both].filter((k) => pick([k], true).length);
     if (incoming.length || outgoing.length || deleteHere.length || deleteThere.length || places.length) setStatus(device.id, { moving: true });
 
     for (const keys of batches(incoming)) {
       await showing(keys, async () => {
         const got = await call<Got>('sync.get', { keys });
         // A prior push may have delivered the chat but failed on its attachments.
-        if (got.missing?.length) await pushAttachments(call, got.missing, failed(keys.filter((k) => kindOf(k) === 'c')));
+        if (got.missing?.length) queuePush(keys, got.missing);
         for (const key of keys) {
           const theirs = got.items[key];
           if (theirs === undefined) continue;
-          if (kindOf(key) === 'c') await pullAttachments(call, theirs as Conversation, failed([key]));
+          if (kindOf(key) === 'c' && missingFiles(theirs as Conversation).length) {
+            attachments.push({ keys: [key], send: (transfer) => pullAttachments(transfer, theirs as Conversation, failed([key])) });
+          }
           // Changed here while it was coming: the next sync compares it again.
           if (!untouched(key, here.items[key])) continue;
           const source = sourceOf(key);
@@ -478,25 +539,61 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
           }
         }
         const r = await call<PutReply>('sync.put', body);
-        await pushAttachments(call, r.missing, failed(keys.filter((k) => kindOf(k) === 'c')));
+        if (r.missing.length) queuePush(keys, r.missing);
         for (const [key, rev] of Object.entries(r.revs)) if (rev !== null && sent[key]) updates[key] = [sent[key], rev];
         for (const key of r.gone) updates[key] = null;
       });
     }
 
+    return places;
+  }
+
+  meters.delete(device.id);
+  setStatus(device.id, { running: true, moving: false, progress: undefined });
+  try {
+    await startTracking();
+    if (fresh) scanWorkspaces();
+    await lookAround();
+    const places = await exchangeItems();
+    // Keep a single writer per peer, but let new messages through between file chunks.
+    let checked = Date.now();
+    const transfer: Call = async <T,>(method: string, body: unknown) => {
+      const result = await call<T>(method, body);
+      const version = (result as { chatVersion?: number } | null)?.chatVersion;
+      const changed = localChats !== chatVersion || (version !== undefined && version !== remoteChats);
+      // Older peers have no change counter, so poll their manifest occasionally.
+      if (!only && (changed || (remoteChats === undefined && Date.now() - checked >= 2000))) {
+        await exchangeItems(true);
+        checked = Date.now();
+      }
+      return result;
+    };
+    async function drainAttachments() {
+      while (attachments.length) {
+        await attachments[0].send(transfer);
+        attachments.shift();
+      }
+    }
+    await drainAttachments();
     for (const key of places) {
       const place = idOf(key);
       await showing(place.startsWith('chat:') ? [`c:${place.slice(5)}`] : [], async () => {
         if (!syncsPlace(place)) return;
-        const next = await syncWorkspace(call, place, useFileBase.getState().base[device.id]?.[place] ?? {}, device.name, failed([key]));
-        const local = refreshWorkspace(place);
-        const { rev } = await call<{ rev: number | null }>('files.done', { place });
+        const base = useFileBase.getState().base[device.id]?.[place] ?? {};
+        const { next, skipped } = await syncWorkspace(transfer, place, base, device.name, failed([key]), fresh);
         files[place] = next;
-        updates[key] = [local, rev];
+        if (incomplete.has(key)) return;
+        const remote = await call<Finished>('files.done', { place, skipped });
+        const local = await finishWorkspace(place, skipped);
+        if (local.hash !== fileHash(next) || (remote.hash !== undefined && remote.hash !== local.hash)) {
+          throw new Error('Workspace changed during sync.');
+        }
+        updates[key] = [local.rev, remote.rev];
       }).catch(failed([key]));
+      await drainAttachments();
     }
 
-    for (const key of incomplete) delete updates[key];
+    for (const key of incomplete) updates[key] = null;
     const error = failures ? `Sync incomplete. ${failures} file ${failures === 1 ? 'transfer' : 'transfers'} failed.` : undefined;
     remember(device.id, updates, files);
     const mirrored = Object.fromEntries(Object.entries(updates).map(([key, m]) => [key, m && [m[1], m[0]]]));
@@ -505,8 +602,9 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
     if (!only) clearRetry(device.id);
     setStatus(device.id, { running: false, moving: false, at: Date.now(), error: undefined });
   } catch (e) {
+    for (const pending of attachments) for (const key of pending.keys) incomplete.add(key);
     // What was done is done; the other device finds it already in step next time.
-    for (const key of incomplete) delete updates[key];
+    for (const key of incomplete) updates[key] = null;
     remember(device.id, updates, files);
     if (e instanceof Yielded) {
       if (!isAnswering(device.id)) setStatus(device.id, { running: false, moving: false });
@@ -518,6 +616,8 @@ async function doSync(device: PairedDevice, run: Run, only?: Key[]) {
     if (!only) retryLater(device.id);
     setStatus(device.id, { running: false, moving: false, error: e instanceof Error ? e.message : String(e) });
     throw e;
+  } finally {
+    meters.delete(device.id);
   }
 }
 
@@ -529,7 +629,7 @@ const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
 function answerTo(id: string, moving: boolean) {
   answering.set(id, Date.now());
   const { running: on, moving: was } = useSyncStatus.getState().devices[id] ?? {};
-  if (!on || (moving && !was)) setStatus(id, { running: true, moving: moving || !!was });
+  if (!on || (moving && !was)) setStatus(id, { running: true, moving: moving || (!!on && !!was), progress: undefined });
   clearTimeout(quietTimers.get(id));
   quietTimers.set(
     id,
@@ -540,6 +640,7 @@ function answerTo(id: string, moving: boolean) {
 function endAnswering(id: string, patch: Partial<SyncStatus> = {}) {
   clearTimeout(quietTimers.get(id));
   answering.delete(id);
+  meters.delete(id);
   if (!running.has(id)) setStatus(id, { running: false, moving: false, ...patch });
 }
 
@@ -552,7 +653,7 @@ const moved =
   };
 
 export const syncHandlers = {
-  'sync.manifest': async ({ choices }: { choices?: Manifest['choices'] }, from: From): Promise<Manifest | { waiting: true }> => {
+  'sync.manifest': async ({ choices, itemsOnly, fresh }: { choices?: Manifest['choices']; itemsOnly?: boolean; fresh?: boolean }, from: From): Promise<Manifest | { waiting: true }> => {
     await startTracking();
     const own = running.get(from.id);
     // Both started at once: the device with the lower id does it.
@@ -560,7 +661,8 @@ export const syncHandlers = {
     if (own) own.stop = true;
     answerTo(from.id, false);
     takeChoices(choices);
-    await lookAround();
+    if (fresh) scanWorkspaces();
+    if (!itemsOnly) await lookAround();
     return manifest();
   },
   'sync.get': moved(async ({ keys }: { keys: Key[] }): Promise<Got> => {
@@ -592,13 +694,19 @@ export const syncHandlers = {
     }
     return out;
   }),
-  'files.done': moved(({ place }: { place: string }) => ({ rev: refreshWorkspace(place) })),
+  'files.done': moved(({ place, skipped }: { place: string; skipped?: string[] }) => finishWorkspace(place, skipped)),
   'sync.commit': ({ updates, files, error }: { updates: Record<Key, Match | null>; files: Record<string, Record<string, string>>; error?: string }, from: From) => {
     remember(from.id, updates, files);
     endAnswering(from.id, error ? { error } : { at: Date.now(), error: undefined });
     return {};
   },
-  ...Object.fromEntries(Object.entries(fileHandlers).map(([name, fn]) => [name, moved(fn as (body: unknown) => unknown)])),
+  ...Object.fromEntries(Object.entries(fileHandlers).map(([name, fn]) => [name, async (body: unknown, from: From) => {
+    answerTo(from.id, true);
+    const start = Date.now();
+    const result = await (fn as (body: unknown) => unknown)(body);
+    measure(from.id, name, body, result, start);
+    return result && typeof result === 'object' ? { ...result, chatVersion } : result;
+  }])),
 };
 
 // ---- On its own --------------------------------------------------------------------------------
@@ -606,10 +714,9 @@ export const syncHandlers = {
 /** Syncs with every device that can be reached, looking through all files for changes first. */
 export const syncNow = engineAsync('syncNow', async (): Promise<void> => {
   await startTracking();
-  scanWorkspaces();
   await checkAll();
   const there = useDevices.getState().devices.filter((d) => isOnline(d.id) && d.platform !== 'server');
-  const results = await Promise.allSettled(there.map((d) => syncWith(d.id)));
+  const results = await Promise.allSettled(there.map((d) => syncWith(d.id, undefined, true)));
   const failed = results.find((result) => result.status === 'rejected');
   if (failed) throw failed.reason;
 });
