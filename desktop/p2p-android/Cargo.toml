@@ -1,0 +1,18 @@
+[package]
+name = "clanker-p2p-android"
+description = "clanker-p2p for the phone app (modules/clanker-host). Built by scripts/build-p2p.mjs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "clanker_p2p"
+crate-type = ["cdylib"]
+
+# Empty on a computer, where the whole workspace may be built.
+[target.'cfg(target_os = "android")'.dependencies]
+anyhow = "1"
+clanker-p2p = { path = "../p2p" }
+iroh = "1.7"
+jni = "0.21"
+tokio = { version = "1", features = ["rt-multi-thread"] }

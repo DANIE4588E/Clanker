@@ -12,7 +12,7 @@ import { BrandIcon, type BrandId } from '@/components/BrandIcon';
 import { showGoalDetails } from '@/components/GoalSheet';
 import { MentionBackdrop } from '@/components/MentionBackdrop';
 import { MentionMenu } from '@/components/MentionMenu';
-import { attachmentUri, deleteAttachment, importFile, pickFiles, pickImages } from '@/lib/attachments';
+import { attachmentUri, deleteAttachment, importBlobs, importFile, pasteImages, pickFiles, pickImages } from '@/lib/attachments';
 import { canCompact } from '@/lib/chat';
 import { compactCommand, goalCommand } from '@/lib/commands';
 import { attachmentFor, type LibraryItem } from '@/lib/library';
@@ -211,7 +211,10 @@ export function Composer({
 }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const [importing, setImporting] = useState(false);
+  // Counted, since an image can be pasted while another is still coming in.
+  const [imports, setImports] = useState(0);
+  const importing = imports > 0;
+  const setImporting = (on: boolean) => setImports((n) => n + (on ? 1 : -1));
   // Send or Continue was tapped and the work is about to start: the button shows it straight
   // away, since starting a reply (tools, system prompt, workspace copies) holds the JS thread.
   const [sending, setSending] = useState(false);
@@ -306,6 +309,19 @@ export function Composer({
     opacity: progress.value,
   }));
 
+  const bringIn = async (load: () => Promise<AttachmentPart[]>, failure = 'Could not attach') => {
+    setImporting(true);
+    try {
+      const parts = await load();
+      setAttachments((prev) => [...prev, ...parts]);
+    } catch (e) {
+      Alert.alert(failure, e instanceof Error ? e.message : String(e));
+    } finally {
+      setImporting(false);
+    }
+  };
+  useWebImagePaste(input, (blobs) => void bringIn(() => importBlobs(blobs), 'Could not paste'));
+
   const attach = async (source: AttachAction) => {
     setPopover(null);
     // The Plugins row lists plugins, skills and commands.
@@ -313,16 +329,9 @@ export function Composer({
       openPopover('browse');
       return;
     }
-    setImporting(true);
-    try {
-      const picked =
-        source === 'files' ? await pickFiles() : await pickImages(source === 'camera' ? 'camera' : 'library');
-      setAttachments((prev) => [...prev, ...picked]);
-    } catch (e) {
-      Alert.alert('Could not attach', e instanceof Error ? e.message : String(e));
-    } finally {
-      setImporting(false);
-    }
+    if (source === 'paste') await bringIn(pasteImages, 'Could not paste');
+    else if (source === 'files') await bringIn(pickFiles);
+    else await bringIn(() => pickImages(source === 'camera' ? 'camera' : 'library'));
   };
 
   // Dismissing the keyboard or folding/unfolding moves the composer out from under an open popover.
@@ -1085,6 +1094,30 @@ function useWebAutoGrow(input: RefObject<TextInputInstance | null>, text: string
     });
     observer.observe(node);
     return () => observer.disconnect();
+  }, [input]);
+}
+
+/**
+ * Hands over images pasted into the web's <textarea>, which takes only text (and react-native-web
+ * has no onPaste). A copy that has text too, as from a spreadsheet, pastes as its text.
+ */
+function useWebImagePaste(input: RefObject<TextInputInstance | null>, onImages: (images: Blob[]) => void) {
+  const latest = useRef(onImages);
+  useEffect(() => {
+    latest.current = onImages;
+  });
+  useEffect(() => {
+    const node = input.current as unknown as HTMLTextAreaElement | null;
+    if (Platform.OS !== 'web' || !node) return;
+    const paste = (e: ClipboardEvent) => {
+      const data = e.clipboardData;
+      const images = Array.from(data?.files ?? []).filter((f) => f.type.startsWith('image/'));
+      if (!images.length || data?.getData('text/plain')) return;
+      e.preventDefault();
+      latest.current(images);
+    };
+    node.addEventListener('paste', paste);
+    return () => node.removeEventListener('paste', paste);
   }, [input]);
 }
 

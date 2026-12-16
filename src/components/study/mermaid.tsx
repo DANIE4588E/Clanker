@@ -12,13 +12,28 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 // Pinned, with its Subresource Integrity hash (sha384 of exactly this file), so a changed copy
 // on the CDN doesn't run.
-export const MERMAID = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js';
-export const MERMAID_INTEGRITY = 'sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I';
+const MERMAID_VERSION = '11.17.2';
+export const MERMAID = `https://cdn.jsdelivr.net/npm/mermaid@${MERMAID_VERSION}/dist/mermaid.min.js`;
+export const MERMAID_INTEGRITY = 'sha384-EOXBFmc3gx5mb+vn0vPvvGqACToJD24hhacX5Yx+8NUUQrHIle/Qi5Bg9o3zKwW2';
 export const MERMAID_SCRIPT = `<script src="${MERMAID}" integrity="${MERMAID_INTEGRITY}" crossorigin="anonymous"></script>`;
 export const MAX_HEIGHT = 520;
 export const MIN_HEIGHT = 80;
 export const LOAD_ERROR = 'Mermaid could not load. Check your connection.';
 export const PAGE_ERROR = 'The page failed to load.';
+
+/**
+ * `source` as it's given to Mermaid. Mermaid reads **bold** only in labels marked as markdown
+ * ("`…`"), but models write it in plain quoted ones, where the asterisks would show, so a
+ * flowchart's are marked. A list or heading marker starting a line is escaped, since Mermaid shows
+ * such a line as it's written, asterisks and all.
+ */
+export function mermaidSource(source: string) {
+  if (!/^\s*(flowchart|graph)\b/m.test(source)) return source;
+  return source.replace(/"([^"`\n]*\*\*[^"`\n]+\*\*[^"`\n]*)"/g, (_, label: string) => {
+    const escaped = label.replace(/(^|<br\s*\/?>)(\s*)(\d+(?=[.)]\s)|(?=(?:[-+*>]|#+)\s))/gi, '$1$2$3\\');
+    return `"\`${escaped}\`"`;
+  });
+}
 
 const foreground = (dark: boolean) => (dark ? '#ECECEC' : '#0D0D0D');
 
@@ -117,7 +132,7 @@ const subscribe = (l: () => void) => {
 // The host's sender while its web view is mounted: sends what's waiting once the page is ready.
 let pump: (() => void) | null = null;
 
-const keyOf = (source: string, dark: boolean, width: number) => `11.4.1|${dark ? 'd' : 'l'}|${width}|${source}`;
+const keyOf = (source: string, dark: boolean, width: number) => `${MERMAID_VERSION}|${dark ? 'd' : 'l'}|${width}|${source}`;
 
 // ---- Disk cache ------------------------------------------------------------------------------------
 
@@ -242,7 +257,7 @@ export function MermaidHost() {
         sent.set(job.id, job);
         setBusy(true);
         ref.current?.injectJavaScript(
-          `window.__render(${JSON.stringify({ id: job.id, source: job.source, dark: job.dark, width: job.width })});true;`
+          `window.__render(${JSON.stringify({ id: job.id, source: mermaidSource(job.source), dark: job.dark, width: job.width })});true;`
         );
       }
     };

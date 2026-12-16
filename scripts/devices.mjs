@@ -146,36 +146,46 @@ const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const network = new Map();
 let count = 0;
 
-/** A phone with the app. `slow` is how many milliseconds its clock runs behind. */
+/** A phone with the app. `slow` is how many milliseconds its clock runs behind. `urls` is where it says it is. */
 export function makeDevice(name, { slow = 0, disk: kept, secrets = new Map() } = {}) {
-  const url = `http://device${++count}:8791`;
+  const ip = `10.0.0.${++count}`;
+  const url = `http://${ip}:8791`;
   class Clock extends Date {
     constructor(...args) { args.length ? super(...args) : super(Date.now() - slow); }
     static now = () => Date.now() - slow;
   }
   const storage = kept ?? disk(Clock.now);
   const host = { on: false, peers: [], listener: null, waiting: new Map(), options: null, seen: new Set() };
-  const device = { name, url, online: true, requests: [], storage, secrets, host };
+  const device = { name, url, number: count, online: true, reachable: true, urls: [url], requests: [], storage, secrets, host };
 
   const ClankerHost = {
     start: async (options) => ((host.options = options), (host.on = true), 8791),
     stop: async () => void (host.on = false),
     setPeers: (peers) => void (host.peers = peers),
     reply: (id, status, body) => (host.waiting.get(id)?.({ status, body }), host.waiting.delete(id)),
-    urls: () => [url],
-    found: () => ({}),
+    urls: () => device.urls,
+    // Stands for iroh: each device has a key, and an address on this one leads to each key it knows.
+    found: () => Object.fromEntries(host.peers.filter((p) => host.node && network.get(`node:${p.node}`)).map((p) => [p.deviceId, [`http://127.0.0.1:${40000 + network.get(`node:${p.node}`).number}`]])),
+    canAnywhere: () => true,
+    setAnywhere: async (on) => {
+      host.node = on ? `key-${ip}` : null;
+      if (on) network.set(host.node && `node:${host.node}`, device);
+      else network.delete(`node:key-${ip}`);
+      return host.node;
+    },
+    routes: () => ({}),
     setForeground: async () => {},
     addListener: (_, fn) => ((host.listener = fn), { remove() {} }),
   };
 
   /** What modules/clanker-host does with a request. */
-  device.receive = async ({ method, path: at, headers, body }) => {
+  device.receive = async ({ method, path: at, headers, body, address }) => {
     const refuse = (status, code, error) => ({ status, headers: { 'x-clanker-error': code, 'x-clanker-auth': 'v1', 'x-clanker-time': String(Clock.now()) }, body: JSON.stringify({ error }) });
     const ask = (m, peerId) =>
       new Promise((resolve) => {
         const id = crypto.randomUUID();
         host.waiting.set(id, resolve);
-        host.listener({ id, method: m, peerId, body });
+        host.listener({ id, method: m, peerId, body, address });
       });
     if (at === '/v1/pair') return { headers: {}, ...(await ask('pair', null)) };
     const h = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
@@ -197,9 +207,11 @@ export function makeDevice(name, { slow = 0, disk: kept, secrets = new Map() } =
 
   const fetch = async (to, { method = 'GET', headers = {}, body, signal } = {}) => {
     const { origin, pathname, search } = new URL(to);
-    const other = network.get(origin);
-    if (!device.online || !other?.online || !other.host.on) throw new TypeError('Network request failed');
-    const request = { method, path: pathname + search, headers, body };
+    const port = /^http:\/\/127\.0\.0\.1:(4\d{4})$/.exec(origin)?.[1];
+    const other = port ? [...network.values()].find((d) => d.number === port - 40000 && d.host.node) : network.get(origin);
+    // `reachable` off: on another network, so only what finds it by its key gets there.
+    if (!device.online || !other?.online || !other.host.on || (!port && !other.reachable)) throw new TypeError('Network request failed');
+    const request = { method, path: pathname + search, headers, body, address: port ? '127.0.0.1' : ip };
     device.requests.push({ to: other.name, ...request });
     const res = await (device.tamper?.(request, other) ?? other.receive(request));
     if (!device.online || !other.online || signal?.aborted) throw new TypeError('Network request failed');

@@ -650,6 +650,7 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
             effort: effort?.level,
             system,
             tools: withTools ? tools : undefined,
+            cacheKey: id,
             messages: withRequest(messages, compactRequest(focus)),
             signal: controller.signal,
             onToken: (token) => {
@@ -910,6 +911,7 @@ async function runCompletion(
             system,
             // Still offered when answering now: some APIs refuse tool calls in the history without them.
             tools,
+            cacheKey: id,
             messages: final ? withAnswerNow(messages) : messages,
             signal: stepSignal,
             onToken: (token) => {

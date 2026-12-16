@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["host", "headless", "app"]
+members = ["host", "headless", "app", "p2p", "p2p-android"]
 
 [workspace.package]
 version = "0.1.0"

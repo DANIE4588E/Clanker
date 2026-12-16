@@ -11,7 +11,7 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-class Request(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray)
+class Request(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray, val address: String)
 
 class Reply(val status: Int, val body: ByteArray, val headers: Map<String, String> = emptyMap())
 
@@ -114,7 +114,7 @@ class HttpServer(
           read += n
         }
         val keep = headers["connection"]?.lowercase() != "close" && first[2] != "HTTP/1.0"
-        write(client, if (method == "OPTIONS") Reply(204, ByteArray(0)) else handle(Request(method, path, headers, body)), keep)
+        write(client, if (method == "OPTIONS") Reply(204, ByteArray(0)) else handle(Request(method, path, headers, body, client.inetAddress?.hostAddress ?: "")), keep)
         if (!keep) return
       }
     } catch (_: IOException) {

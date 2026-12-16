@@ -9,7 +9,7 @@ import { QrCode } from '@/components/QrCode';
 import { QrScanner } from '@/components/QrScanner';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import { SyncIcon } from '@/components/SyncIcon';
-import { canHost, hostSettings, type HostView } from '@/lib/devices/host';
+import { anywhereRoutes, canAnywhere, canHost, hostSettings, type HostView } from '@/lib/devices/host';
 import { devicePairingFromParams, endPairCode, makePairCode, pairDevice, parseDeviceLink, setAccess, unpair, type PairLink } from '@/lib/devices/pairing';
 import { useReach, type Reach } from '@/lib/devices/reach';
 import { syncNow, syncWith, useSyncStatus, type SyncStatus } from '@/lib/devices/sync';
@@ -257,9 +257,10 @@ function Button({ icon, label, onPress }: { icon?: 'copy' | 'share'; label: stri
 
 // ---- Paired devices ----------------------------------------------------------------------------
 
-function statusOf(d: PairedDevice, reach: Reach | undefined, sync: SyncStatus | undefined, autoSync: boolean) {
+function statusOf(d: PairedDevice, reach: Reach | undefined, sync: SyncStatus | undefined, autoSync: boolean, route?: 'direct' | 'relay') {
   const parts = [
     reach?.problem ?? (reach?.online ? 'Online' : `Offline · last seen ${ago(d.lastSeen)}`),
+    ...(reach?.online && route ? [route === 'direct' ? 'Internet, direct' : 'Internet, through a relay'] : []),
     d.access === 'full' ? 'Full access' : 'Sync only',
   ];
   if (d.platform !== 'server') {
@@ -277,6 +278,17 @@ function PairedDevices() {
   const autoSync = useDevices((s) => s.autoSync);
   const reach = useReach();
   const sync = useSyncStatus((s) => s.devices);
+  const anywhere = useDevices((s) => s.anywhere);
+  const [routes, setRoutes] = useState<Awaited<ReturnType<typeof anywhereRoutes>>>({});
+  useFocusEffect(
+    useCallback(() => {
+      if (!anywhere) return setRoutes({});
+      const look = () => void anywhereRoutes().then(setRoutes, () => setRoutes({}));
+      look();
+      const timer = setInterval(look, 5000);
+      return () => clearInterval(timer);
+    }, [anywhere])
+  );
   // "5 min ago" moves on while the screen is open.
   const [, tick] = useState(0);
   useFocusEffect(
@@ -296,7 +308,7 @@ function PairedDevices() {
             key={d.id}
             icon={iconOf(d)}
             title={d.name}
-            detail={statusOf(d, reach[d.id], status, autoSync)}
+            detail={statusOf(d, reach[d.id], status, autoSync, routes[d.id])}
             trailing={
               status?.running && status.moving
                 ? () => <SyncIcon size={17} color={colors.textSecondary} />
@@ -389,10 +401,10 @@ function deviceMenu(d: PairedDevice) {
 
 function Syncing() {
   const { colors } = useTheme();
-  const { autoSync, stayReachable, setAutoSync, setStayReachable } = useDevices();
+  const { autoSync, stayReachable, anywhere, setAutoSync, setStayReachable, setAnywhere } = useDevices();
   const status = useSyncStatus((s) => s.devices);
   const busy = Object.values(status).some((d) => d.running && d.moving);
-  return (
+  const syncing = (
     <Section
       title="Syncing"
       footer="Chats, their files, projects, providers, memories, skills, plugins and agent settings sync directly between your devices. Subscriptions and plugin accounts are signed in on each device, and projects in a folder of your own stay on their computer. A chat’s menu can stop its syncing."
@@ -424,6 +436,18 @@ function Syncing() {
         />
       )}
     </Section>
+  );
+  if (!canAnywhere()) return syncing;
+  return (
+    <>
+      {syncing}
+      <Section
+        title="Experimental"
+        footer="Connects your devices without a VPN or the same network. Turn it on here and on the other device while they can reach each other, so each learns how to find the other. They find each other through public servers of iroh, the library that does this, which see when and from where your devices connect. What your devices send stays encrypted between them, also when it goes through a relay."
+      >
+        <ToggleRow icon="globe" title="Connect from any network" detail="Also when the devices aren’t on the same Wi-Fi or VPN" value={anywhere} onValueChange={setAnywhere} />
+      </Section>
+    </>
   );
 }
 

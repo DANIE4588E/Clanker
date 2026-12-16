@@ -1,0 +1,15 @@
+[package]
+name = "clanker-p2p"
+description = "Reaches paired devices from any network: carries the device API over iroh connections."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+iroh = "1.7"
+n0-error = "1.0"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time", "io-util", "macros"] }
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

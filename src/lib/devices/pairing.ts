@@ -4,8 +4,8 @@ import { hmacSha256, toHex } from '@/lib/remote/signing';
 import { randomBytes } from '@/lib/subscriptions/pkce';
 import { engineAsync, engineSync } from '@/platform/link';
 import { handleFor, selfDeviceId, useDevices, type DeviceAccess, type PairedDevice } from '@/store/devices';
-import { RemoteDevice } from './client';
-import { canHost, contact, letIn, listen, stopListening, type AppAnswer, type Contact } from './host';
+import { MAX_URLS, RemoteDevice } from './client';
+import { callbackUrl, canHost, contact, letIn, listen, stopListening, type AppAnswer, type Contact } from './host';
 
 /**
  * Pairing two devices. One shows a link (or its QR code) with its addresses and a secret code; the
@@ -107,7 +107,7 @@ function stopIfAlone() {
 const no = (status: number, error: string): AppAnswer => ({ status, body: { error } });
 
 /** Answers a device asking to pair (see ./rpc). */
-export async function answerPairing(body: unknown): Promise<AppAnswer> {
+export async function answerPairing(body: unknown, address?: string | null): Promise<AppAnswer> {
   const { payload, proof } = (body ?? {}) as { payload?: unknown; proof?: unknown };
   if (!offer || Date.now() > offer.until) return no(410, 'That code has run out. Make a new one on the other device.');
   const { code, access } = offer;
@@ -116,7 +116,9 @@ export async function answerPairing(body: unknown): Promise<AppAnswer> {
   // The same device may ask again, as when the first answer got lost.
   if (offer.usedBy && offer.usedBy !== them.id) return no(410, 'That code was used already. Make a new one on the other device.');
   offer.usedBy = them.id;
-  keep(them, tokenFor(code, selfDeviceId(), them.id), access);
+  // It may not know its own addresses, but it's calling from one.
+  const from = callbackUrl(address, them);
+  keep({ ...them, urls: [...(them.urls ?? []), ...(from ? [from] : [])] }, tokenFor(code, selfDeviceId(), them.id), access);
   await letIn();
   const reply = JSON.stringify(await contact());
   return { status: 200, body: { payload: reply, proof: proofOfAnswer(code, nonce, reply) } };
@@ -178,7 +180,9 @@ function keep(them: Contact, token: string, access: DeviceAccess): PairedDevice 
     token,
     name,
     handle: before?.handle ?? handleFor(name, devices.map((d) => d.handle)),
-    urls: (them.urls ?? []).filter(httpUrl).slice(0, 12),
+    urls: [...new Set([...(them.urls ?? []).filter(httpUrl), ...(before?.urls ?? [])])].slice(0, MAX_URLS),
+    port: them.port,
+    node: them.node ?? before?.node,
     platform: them.platform,
     os: them.os,
     access,

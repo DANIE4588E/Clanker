@@ -42,6 +42,7 @@ class Peer : Record {
   @Field val name: String = ""
   @Field val permission: String = "read"
   @Field val deviceId: String = ""
+  @Field val node: String? = null
 }
 
 /**
@@ -56,6 +57,7 @@ class ClankerHostModule : Module() {
   private var discovery: Discovery? = null
   private val waiting = ConcurrentHashMap<String, CompletableFuture<Reply>>()
   private var keepAliveTask = -1
+  @Volatile private var anywhere = false
 
   private val context: Context
     get() = appContext.reactContext ?: throw HostException("The app context is gone.")
@@ -79,21 +81,40 @@ class ClankerHostModule : Module() {
       next.start(options.port)
       server = next
       discovery = Discovery(context).also { it.start(options.deviceId, next.port) }
+      openAnywhere()
       next.port
     }
 
     AsyncFunction("stop") { close() }
 
-    Function("setPeers") { list: List<Peer> -> peers = list.associateBy { it.id } }
+    Function("setPeers") { list: List<Peer> ->
+      peers = list.associateBy { it.id }
+      P2p.let(list.mapNotNull { it.node })
+    }
+
+    // Whether this build can be reached from any network (see P2p).
+    Function("canAnywhere") { P2p.available }
+
+    AsyncFunction("setAnywhere") { on: Boolean ->
+      anywhere = on && P2p.available
+      if (!anywhere) P2p.close(context) else if (P2p.id == null) openAnywhere()
+      P2p.id
+    }
+
+    Function("routes") { byDevice(P2p.connected()) }
 
     Function("reply") { id: String, status: Int, body: String ->
       waiting.remove(id)?.complete(Reply(status, body.toByteArray()))
       Unit
     }
 
-    Function("urls") { server?.port?.let { port -> addresses().map { "http://$it:$port" } } ?: emptyList<String>() }
+    Function("urls") { server?.port?.let { port -> addresses(context).map { "http://$it:$port" } } ?: emptyList<String>() }
 
-    Function("found") { discovery?.found?.toMap() ?: emptyMap<String, List<String>>() }
+    Function("found") {
+      val all = discovery?.found?.toMap().orEmpty().toMutableMap()
+      for ((id, url) in byDevice(P2p.urls())) all[id] = all[id].orEmpty() + url
+      all
+    }
 
     AsyncFunction("setForeground") { on: Boolean, title: String, text: String ->
       val intent = Intent(context, ReachableService::class.java).putExtra("title", title).putExtra("text", text)
@@ -106,7 +127,19 @@ class ClankerHostModule : Module() {
     }.runOnQueue(Queues.MAIN)
   }
 
+  private fun openAnywhere() {
+    val port = server?.port ?: return
+    if (!anywhere) return
+    P2p.open(context, port)
+    P2p.let(peers.values.mapNotNull { it.node })
+  }
+
+  /** What's known by a device's node, under the device's id instead. */
+  private fun byDevice(nodes: Map<String, String>) =
+    peers.values.mapNotNull { peer -> nodes[peer.node]?.let { peer.deviceId to it } }.toMap()
+
   private fun close() {
+    appContext.reactContext?.let { P2p.close(it) }
     discovery?.stop()
     discovery = null
     server?.stop()
@@ -130,7 +163,7 @@ class ClankerHostModule : Module() {
     Reply(status, JSONObject().put("error", message).toString().toByteArray(), headers)
 
   private fun answer(request: Request): Reply {
-    if (request.method == "POST" && request.path == "/v1/pair") return ask("pair", null, request.body)
+    if (request.method == "POST" && request.path == "/v1/pair") return ask("pair", null, request)
     val (peerId, nonce) = try {
       Auth.verify(request, me.deviceId) { peers[it]?.token }
     } catch (e: Auth.Refused) {
@@ -156,17 +189,17 @@ class ClankerHostModule : Module() {
         .toString().toByteArray()
       return Reply(200, body, mapOf("x-clanker-response-signature" to Auth.signReply(peer.token, nonce, me.deviceId, body)))
     }
-    if (request.method == "POST" && request.path.startsWith("/v1/app/")) return ask(request.path.removePrefix("/v1/app/"), peerId, request.body)
+    if (request.method == "POST" && request.path.startsWith("/v1/app/")) return ask(request.path.removePrefix("/v1/app/"), peerId, request)
     return error(404, "Files and commands on a phone can't be used from other devices.")
   }
 
   /** Has the app answer, waiting for it on this connection's thread. */
-  private fun ask(method: String, peerId: String?, body: ByteArray): Reply {
+  private fun ask(method: String, peerId: String?, request: Request): Reply {
     val id = UUID.randomUUID().toString()
     val answer = CompletableFuture<Reply>()
     waiting[id] = answer
     return try {
-      sendEvent("onRequest", mapOf("id" to id, "method" to method, "peerId" to peerId, "body" to String(body)))
+      sendEvent("onRequest", mapOf("id" to id, "method" to method, "peerId" to peerId, "body" to String(request.body), "address" to request.address))
       answer.get(ANSWER_SECONDS, TimeUnit.SECONDS)
     } catch (e: TimeoutException) {
       error(504, "Clanker on that device didn't answer in time.")

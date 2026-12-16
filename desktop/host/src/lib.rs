@@ -13,6 +13,7 @@
 //! Requests for the app itself (pairing, syncing, running a chat here) are forwarded to the web UI over a
 //! long-poll channel (`rpc`), so that logic stays in the shared TypeScript.
 
+pub mod anywhere;
 pub mod auth;
 pub mod device;
 pub mod exec;
@@ -82,6 +83,7 @@ pub struct Shared {
     /// How many requests to pair may wait for the app at a time.
     pub pairing: tokio::sync::Semaphore,
     pub discovery: mdns::Discovery,
+    pub anywhere: anywhere::Anywhere,
     lan: Mutex<Option<LanHandle>>,
     pub lan_status: RwLock<LanStatus>,
 }
@@ -143,6 +145,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         code: Mutex::new(None),
         pairing: tokio::sync::Semaphore::new(4),
         discovery: mdns::Discovery::default(),
+        anywhere: Default::default(),
         lan: Mutex::new(None),
         lan_status: RwLock::new(LanStatus::default()),
         opts,
@@ -168,6 +171,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
 /// (Re)starts or stops the LAN listener to match the saved settings.
 pub async fn restart_lan(shared: &AppState) {
     let mut lan = shared.lan.lock().await;
+    shared.anywhere.stop().await;
     if let Some(handle) = lan.take() {
         let _ = handle.stop.send(());
         shared.discovery.stop();
@@ -217,6 +221,7 @@ pub async fn restart_lan(shared: &AppState) {
     *lan = Some(LanHandle { stop });
     shared.discovery.start(&device_id, port, &pairing::lan_addresses());
     *shared.lan_status.write().await = LanStatus { listening: true, port, error: None };
+    anywhere::restart(shared).await;
 }
 
 /// Every route checks its own token or signature, so any origin may call (the desktop UI's origin

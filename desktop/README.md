@@ -7,6 +7,7 @@ The desktop app is the same app as the phone app. The Expo web build of `src/` r
 | Path | What it is |
 | --- | --- |
 | `host/` | The host library (axum). It serves two APIs (see below). |
+| `p2p/`, `p2p-android/` | Reaching devices from any network with iroh, and the same for the phone app (experimental; see "Devices"). |
 | `app/` | The Tauri shell. It starts the host, passes its address and token to the page in `window.__CLANKER_DESKTOP__`, and adds the tray icon. Closing the window exits the app or only hides it, as set in Settings → Desktop (see below). |
 | `headless/` | `clanker-host`: the host without a window, for a computer that only lends its files, and for tests. |
 | `../src/platform/` | The web side: `desktop.ts` talks to the host, and `web/*` stands in for native modules (expo-file-system, secure store, pickers, WebView, …). `metro.config.js` swaps them in for web builds only, so the phone build is unchanged. |
@@ -58,7 +59,7 @@ In development the web version is the dev server's page, let in by the same link
 
 To try it without the app, build the web version with `npx expo export --platform web --output-dir desktop/dist`, run the host with `--web desktop/dist --local-port 8955 --local-token test`, and open `http://127.0.0.1:8791/?desktop=8955:test` as the engine. The host prints a link for the clients.
 
-Host tests: `cd desktop; cargo test -p clanker-host`.
+Host tests: `cd desktop; cargo test -p clanker-host -p clanker-p2p`. `cargo test -p clanker-p2p -- --ignored --nocapture` also connects two over the internet.
 
 ## Projects and the workbench
 
@@ -77,7 +78,7 @@ Host tests: `cd desktop; cargo test -p clanker-host`.
   - Full access: run chats here with this device's models, and on a computer use its shared folders and commands.
   - Sync only: chats, files and settings sync, nothing else.
 - **Shared folders, the port and the handle** are under Advanced. A host without the app (`desktop:host -- --pair`) prints a link and only lends its files and shell.
-- **Finding each other.** Devices tell each other their addresses whenever they talk, and look for each other with mDNS (`_clanker._tcp`) when those stop working. `reach.ts` checks every 15 seconds while the app is open. On a phone, "Stay reachable in background" keeps it answering while Clanker is closed. It's off by default.
+- **Finding each other.** Devices tell each other their addresses when they come online. Those are added to the saved ones, as is the address a device calls from once it answers there. They also look for each other with mDNS (`_clanker._tcp`), which a VPN doesn't carry. `reach.ts` checks every 15 seconds while the app is open. On a phone, "Stay reachable in background" keeps it answering while Clanker is closed. It's off by default.
 - **The agent** writes paths on other devices as `handle:path` (for example `home-pc:D:/Projects/app/README.md`). read_file, write_file, edit_file, list_files, search_files, move_path and delete_path all take them. run_shell takes `device`. transfer_file copies between any two places: two paired computers send to each other directly when they can reach each other, and otherwise through the device running the chat. In the desktop app, the computer itself is a device too, with its own handle, so the agent can reach any path on it.
 - **Syncing** (`sync.ts`) runs a second after a change, when a device can be reached again, every 5 minutes, and with Sync now. "Sync automatically" turns it off everywhere. "Stop syncing" in a chat's menu turns it off for that chat on all devices, until either one starts it again. An icon turns in the chat list, on the chat and on the device while something is moving.
   - What: chats with their attachments, projects, the files Clanker keeps for both, providers with their keys, agent settings, custom instructions, memories, skills, and which plugins are installed.
@@ -88,6 +89,7 @@ Host tests: `cd desktop; cargo test -p clanker-host`.
 - **Chats on another device** (`runs.ts`, `hosted.ts`). Pick a paired device next to its models in the model picker, or use Run on… in the chat's menu. The chat then runs there from whichever device you write on, with that device's model, keys, files and tools. Replies, questions and plans show on both. While the device can't be reached, the chat offers to run on this one.
 - **Projects in a folder** show on paired devices with full access while the computer can be reached, and run there. While it can't, they're greyed out, and chats opened before can be read as they last were.
 - **Away from home.** Both devices must be able to reach each other. Outside the LAN, a VPN such as Tailscale works: the pairing code lists every address of the computer, the VPN's included.
+- **From any network (experimental).** With "Connect from any network" on at both ends, `p2p/` connects the devices with [iroh](https://docs.iroh.computer) by a key each has, directly or through a relay. For every paired device it opens a port on this one's loopback that leads to the other's device API, so to `client.ts` it's one more address, and signing and sealing stay as they are. Only paired keys are let in. Devices learn each other's key when they say hello, so it has to be turned on while they can reach each other. It uses n0's public relays and lookup server, which are meant for development and hobby use: before this stops being experimental, it needs relays of our own (`Node::start` in `p2p/src/lib.rs` picks them). On a phone it needs `npm run build:p2p` before the Android build; without that the setting isn't shown.
 
 ## Limits
 

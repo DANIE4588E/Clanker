@@ -362,14 +362,17 @@ export function startHosted() {
   const refresh = (device: PairedDevice) => {
     if (device.permission === 'full' && device.platform !== 'server') void refreshProjects(device).catch(() => {});
   };
-  onReached((device) => {
+  const reached = (device: PairedDevice) => {
     prints.delete(device.id);
     refresh(device);
     void refreshHostModels(device.id).catch(() => {});
     for (const c of Object.values(useChats.getState().conversations)) {
       if ((c.runsOn || c.projectId) && isWorking(c) && runOf(c)?.id === device.id) void follow(c.id, device, true);
     }
-  });
+  };
+  onReached(reached);
+  // One may have called already while the app was starting.
+  for (const d of useDevices.getState().devices) if (isOnline(d.id)) reached(d);
   setInterval(() => {
     if (!isDesktop() && AppState.currentState === 'background') return;
     for (const d of useDevices.getState().devices) if (isOnline(d.id)) refresh(d);

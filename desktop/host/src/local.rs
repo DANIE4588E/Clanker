@@ -49,6 +49,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))
         .route("/local/host/found", get(found))
+        .route("/local/host/anywhere", get(anywhere_view).post(set_anywhere))
         .route("/local/dialog", post(dialog))
         .route("/local/open", post(open_target))
         .route("/local/rpc/next", get(rpc_next))
@@ -513,6 +514,8 @@ struct PeerRecord {
     device_id: Option<String>,
     #[serde(default)]
     platform: Option<String>,
+    #[serde(default)]
+    node: Option<String>,
 }
 
 /// The devices let in so far, for the app to take over the ones paired before it kept them itself.
@@ -530,6 +533,7 @@ async fn peers(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiRe
             permission: p.permission,
             device_id: p.device_id.clone(),
             platform: p.platform.clone(),
+            node: p.node.clone(),
         })
         .collect();
     Ok(Json(json!({ "peers": list })))
@@ -562,18 +566,54 @@ async fn set_peers(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body
                 permission: x.permission,
                 device_id: x.device_id,
                 platform: x.platform,
+                node: x.node,
                 joined: true,
             }
         })
         .collect();
     st.save()?;
+    drop(st);
+    crate::anywhere::set_peers(&s).await;
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Devices seen on the network, by device id (see `mdns`).
+/// Where else devices may be, by device id: seen on the network (see `mdns`), or reachable from any
+/// (see `anywhere`).
 async fn found(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
-    Ok(Json(json!(s.discovery.found())))
+    let mut all = s.discovery.found();
+    for (id, url) in crate::anywhere::urls(&s).await {
+        all.entry(id).or_default().push(url);
+    }
+    Ok(Json(json!(all)))
+}
+
+/// Whether this computer can be reached from any network, what by, and how devices are connected there.
+async fn anywhere_view(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(crate::anywhere::view(&s).await))
+}
+
+async fn set_anywhere(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct A {
+        on: bool,
+    }
+    let a: A = parse(&body)?;
+    let changed = {
+        let mut st = s.state.write().await;
+        let changed = st.anywhere != a.on;
+        st.anywhere = a.on;
+        if changed {
+            st.save()?;
+        }
+        changed
+    };
+    if changed {
+        crate::anywhere::restart(&s).await;
+    }
+    Ok(Json(crate::anywhere::view(&s).await))
 }
 
 /// Native open/save dialogs, for attaching files and choosing folders to share.

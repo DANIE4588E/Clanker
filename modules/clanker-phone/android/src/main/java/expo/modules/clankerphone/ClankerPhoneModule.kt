@@ -55,6 +55,32 @@ class ClankerPhoneModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ClankerPhone")
 
+    // Only called by the composer's explicit Paste action. No accessibility service needed.
+    AsyncFunction("clipboardFiles") {
+      val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+      val clip = manager.primaryClip
+      val resolver = context.contentResolver
+      val columns = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
+      if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { i ->
+        val uri = clip.getItemAt(i).uri ?: return@mapNotNull null
+        if (uri.scheme != "content") return@mapNotNull null
+        var name: String? = null
+        var size: Long? = null
+        runCatching {
+          resolver.query(uri, columns, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+              val n = cursor.getColumnIndex(columns[0])
+              val s = cursor.getColumnIndex(columns[1])
+              if (n >= 0) name = cursor.getString(n)
+              if (s >= 0 && !cursor.isNull(s)) size = cursor.getLong(s)
+            }
+          }
+        }
+        mapOf<String, Any?>("uri" to uri.toString(), "name" to (name ?: "paste-${i + 1}"),
+          "mimeType" to runCatching { resolver.getType(uri) }.getOrNull(), "size" to size)
+      }
+    }
+
     Events("onStop")
 
     OnCreate {

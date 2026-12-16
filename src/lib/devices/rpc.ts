@@ -42,9 +42,9 @@ const needsFull = (method: string) => method in hostedHandlers;
 const refuse = (status: number, error: string): AppAnswer => ({ status, body: { error } });
 
 export async function answer(request: AppRequest): Promise<AppAnswer> {
-  const { method, peerId, body } = request;
+  const { method, peerId, body, address } = request;
   try {
-    if (peerId === null) return method === 'pair' ? await answerPairing(body) : refuse(401, 'This device isn’t paired.');
+    if (peerId === null) return method === 'pair' ? await answerPairing(body, address) : refuse(401, 'This device isn’t paired.');
     await devicesReady();
     const from = useDevices.getState().devices.find((d) => d.theirId === peerId);
     if (!from?.token) return refuse(401, 'This device was unpaired. Pair it again.');
@@ -53,8 +53,10 @@ export async function answer(request: AppRequest): Promise<AppAnswer> {
     const handler = handlers[method];
     if (!handler) return refuse(404, `Clanker doesn’t know "${method}" here. Update it on both devices.`);
     if (needsFull(method) && from.access !== 'full') return refuse(403, `${from.name} only syncs with this device. To run chats here, give it full access on this device, in Settings → Devices.`);
-    heardFrom(from.id);
-    return { status: 200, body: await sealReply(from.token, method, body, await handler(asked, from)) };
+    const result = await handler(asked, from);
+    // After "hello", which says its port.
+    heardFrom(from.id, address);
+    return { status: 200, body: await sealReply(from.token, method, body, result) };
   } catch (e) {
     return refuse(e instanceof RpcError ? e.status : 500, e instanceof Error ? e.message : String(e));
   }

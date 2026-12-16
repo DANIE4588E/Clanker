@@ -19,6 +19,8 @@ pub struct RpcRequest {
     /// The paired device asking, by its peer id on this host; null for one asking to pair. The app
     /// knows what it lets each one do.
     pub peer_id: Option<String>,
+    /// The address it came from, where that device may be called back.
+    pub address: Option<String>,
     pub body: serde_json::Value,
 }
 

@@ -195,7 +195,7 @@ export const codex: ProviderAdapter = {
     });
   },
 
-  async stream({ endpoint, model, messages, system, effort, tools, signal, onToken, onReasoning, onToolDraft }) {
+  async stream({ endpoint, model, messages, system, effort, tools, cacheKey, signal, onToken, onReasoning, onToolDraft }) {
     const clientVersion = cachedClientVersion?.version ?? DEFAULT_CODEX_CLIENT_VERSION;
     let started = false;
     const emitToken = (t: string) => {
@@ -225,6 +225,7 @@ export const codex: ProviderAdapter = {
           input: toCodexInput(messages),
           store: false,
           stream: true,
+          ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
           ...(maxOutput ? { max_output_tokens: maxOutput } : {}),
           ...(effort ? { reasoning: { effort: effort === 'off' ? 'none' : effort, summary: 'auto' } } : {}),
           ...(tools?.length
@@ -244,7 +245,13 @@ export const codex: ProviderAdapter = {
         let res;
         try {
           res = await request(joinUrl(endpoint.baseUrl, 'responses'), {
-            headers: { Accept: 'text/event-stream', ...codexHeaders(endpoint, creds, clientVersion) },
+            headers: {
+              Accept: 'text/event-stream',
+              // ChatGPT picks the server holding a chat's cached prompt by this header; without it
+              // requests land anywhere and mostly miss.
+              ...(cacheKey ? { 'session-id': cacheKey } : {}),
+              ...codexHeaders(endpoint, creds, clientVersion),
+            },
             body,
             signal,
           });
@@ -331,7 +338,7 @@ export const codex: ProviderAdapter = {
               usage = {
                 input: u.input_tokens,
                 output: u.output_tokens,
-                cached: u.input_tokens_details?.cached_tokens ?? 0,
+                cached: u.input_tokens_details?.cached_tokens,
               };
             }
           }

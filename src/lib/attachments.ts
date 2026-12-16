@@ -1,7 +1,9 @@
+import * as Clipboard from 'expo-clipboard';
 import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
+import { ClankerPhone } from '../../modules/clanker-phone';
 import type { FilePart, ImagePart } from './providers';
 import { uid } from './storage';
 import { workspaceFilesChanged, type Workspace } from './workspace';
@@ -127,6 +129,34 @@ export async function pickImages(source: 'library' | 'camera'): Promise<ImagePar
       : await ImagePicker.launchImageLibraryAsync({ ...options, allowsMultipleSelection: true, selectionLimit: 4 });
   if (result.canceled) return [];
   return Promise.all(result.assets.map(importAsset));
+}
+
+/** Brings in an image that has no file of its own, through a cache file the image tools can read. */
+async function importImageData(data: Uint8Array | { base64: string }, mimeType: string): Promise<ImagePart> {
+  if (!Paths.cache.exists) Paths.cache.create({ intermediates: true });
+  // The desktop host measures an image by the type its extension says.
+  const temp = new File(Paths.cache, `paste-${uid()}.${mimeType.replace(/^image\//, '')}`);
+  try {
+    if (data instanceof Uint8Array) temp.writeSync(data);
+    else temp.writeSync(data.base64, { encoding: 'base64' });
+    return await importAsset({ uri: temp.uri });
+  } finally {
+    if (temp.exists) temp.delete();
+  }
+}
+
+/** Brings in the images of a browser paste event (the desktop app). */
+export function importBlobs(blobs: Blob[]): Promise<ImagePart[]> {
+  return Promise.all(blobs.map(async (blob) => importImageData(new Uint8Array(await blob.arrayBuffer()), blob.type)));
+}
+
+/** Brings in the images on a phone's clipboard: every one copied on Android, the first on iOS. */
+export async function pasteImages(): Promise<ImagePart[]> {
+  const copied = (await ClankerPhone?.clipboardFiles?.())?.filter((f) => f.mimeType?.startsWith('image/'));
+  if (copied?.length) return Promise.all(copied.map((f) => importAsset({ uri: f.uri })));
+  const image = await Clipboard.getImageAsync({ format: 'jpeg' });
+  if (!image) throw new Error('There’s no image on the clipboard.');
+  return [await importImageData({ base64: image.data.slice(image.data.indexOf(',') + 1) }, 'image/jpeg')];
 }
 
 // Extensions whose contents are worth reading as plain text, whatever the system reports as MIME.

@@ -9,6 +9,7 @@ license.workspace = true
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+clanker-p2p = { path = "../p2p" }
 dunce = "1"
 futures-util = "0.3"
 globset = "0.4"

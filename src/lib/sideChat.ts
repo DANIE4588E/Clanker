@@ -258,6 +258,7 @@ async function answer(chatId: string) {
           effort: final && effort ? (endpoint.efforts?.[model]?.[0] ?? effort.level) : effort?.level,
           system,
           tools: withTools ? offered : undefined,
+          cacheKey: chatId,
           messages: final ? withRequest(messages, ANSWER_NOW) : messages,
           signal,
           onToken: (token) => {

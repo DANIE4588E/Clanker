@@ -12,11 +12,11 @@ import { ClankerHost } from '../../../modules/clanker-host';
  */
 
 /** A request from another device. `peerId` is null for one asking to pair. */
-export type AppRequest = { id: string; method: string; peerId: string | null; body: unknown };
+export type AppRequest = { id: string; method: string; peerId: string | null; body: unknown; /** Where it came from, where the listener says. */ address?: string | null };
 export type AppAnswer = { status: number; body: unknown };
 
 /** How a device introduces itself to another. */
-export type Contact = { id: string; name: string; platform: string; os: string; urls: string[] };
+export type Contact = { id: string; name: string; platform: string; os: string; urls: string[]; port?: number; node?: string };
 
 /** What the desktop host has saved, as Settings → Devices shows it. */
 export type HostView = {
@@ -29,6 +29,8 @@ export type HostView = {
 };
 
 const PORT = 8791;
+/** The port a phone's listener got, which is another when PORT was taken. */
+let phonePort: number | undefined;
 const KEEP_ALIVE_TASK = 'ClankerHostKeepAlive';
 
 /** Whether other devices can reach this one at all: not on an iPhone, which has no listener. */
@@ -53,10 +55,54 @@ export async function contact(): Promise<Contact> {
     platform: c ? 'desktop' : Platform.OS,
     os: c?.os ?? Platform.OS,
     urls: host?.addresses ?? ClankerHost?.urls() ?? [],
+    port: host?.lanPort ?? phonePort,
+    node: node ?? undefined,
   };
 }
 
-/** Where a paired device was seen on the local network, for when its saved addresses don't answer. */
+/**
+ * Where a device that just called from `address` may be called back, going by the port it listens on.
+ * Null for one that can't be: this device itself, or a kind of address that isn't saved.
+ */
+export function callbackUrl(address: string | null | undefined, device: { port?: number; urls?: string[]; platform?: string }) {
+  const ip = address?.replace(/^::ffff:/, '');
+  if (!ip || !/^\d+\.\d+\.\d+\.\d+$/.test(ip) || /^(127|0|169\.254)\./.test(ip)) return null;
+  const known = (device.urls ?? []).map((u) => /:(\d+)$/.exec(u)?.[1]).find(Boolean);
+  // One that doesn't say has the usual port.
+  return `http://${ip}:${device.port ?? known ?? (device.platform === 'android' ? PORT : 8790)}`;
+}
+
+// ---- From any network ------------------------------------------------------------------------
+
+/** What other devices find this one by from any network, while that's on. */
+let node: string | null = null;
+
+type AnywhereView = { id: string | null; routes: Record<string, 'direct' | 'relay'>; error?: string | null };
+
+/** Whether this device can be reached from any network at all: not on iPhones, nor in builds without it. */
+export const canAnywhere = () => isDesktop() || !!ClankerHost?.canAnywhere?.();
+
+/** Matches it to the setting. Devices learn what to find this one by the next time they talk (see ./reach). */
+export async function applyAnywhere() {
+  if (!canAnywhere()) return;
+  const { anywhere } = useDevices.getState();
+  if (isDesktop()) {
+    const view = await localJson<AnywhereView>('/local/host/anywhere', { on: anywhere });
+    node = view.id;
+    if (view.error) throw new Error(view.error);
+  } else node = await ClankerHost!.setAnywhere(anywhere);
+}
+
+/** How paired devices are connected that way right now, by device id. */
+export async function anywhereRoutes(): Promise<AnywhereView['routes']> {
+  if (!canAnywhere() || !useDevices.getState().anywhere) return {};
+  return isDesktop() ? (await localJson<AnywhereView>('/local/host/anywhere', undefined, 'GET')).routes : ClankerHost!.routes();
+}
+
+/** An address on this device itself, that leads to another one. New each time the app starts. */
+export const isTunnel = (url: string) => /^http:\/\/127\.0\.0\.1:/.test(url);
+
+/** Where a paired device may be besides its saved addresses: seen on the local network, or reachable from any. */
 export async function foundUrls(id: string): Promise<string[]> {
   try {
     const all = isDesktop() ? await localJson<Record<string, string[]>>('/local/host/found', undefined, 'GET') : ClankerHost?.found();
@@ -69,7 +115,7 @@ export async function foundUrls(id: string): Promise<string[]> {
 // ---- Letting devices in ----------------------------------------------------------------------
 
 /** What the host checks callers against. A computer's host also keeps these, to answer without the app. */
-export type HostPeer = { id: string; token: string; name: string; permission: DevicePermission; deviceId?: string | null; platform?: string | null };
+export type HostPeer = { id: string; token: string; name: string; permission: DevicePermission; deviceId?: string | null; platform?: string | null; node?: string | null };
 
 const peers = () =>
   useDevices
@@ -82,6 +128,7 @@ const peers = () =>
       permission: d.access === 'full' ? ('full' as const) : ('read' as const),
       deviceId: d.id,
       platform: d.platform ?? '',
+      node: d.node,
     }));
 
 /** The devices a computer's host let in before this app kept the pairs. */
@@ -143,12 +190,15 @@ export async function listen() {
     const { lan } = view.lanEnabled ? view : await hostSettings({ lanEnabled: true });
     if (lan.error) throw new Error(lan.error);
   } else if (ClankerHost) {
-    await ClankerHost.start({ deviceId: selfDeviceId(), name: selfName(), os: Platform.OS, port: PORT });
+    phonePort = await ClankerHost.start({ deviceId: selfDeviceId(), name: selfName(), os: Platform.OS, port: PORT });
     await keepReachable();
   }
+  // It leads to the listener, so it only starts now, and stops with it.
+  await applyAnywhere().catch((e) => console.warn('Can’t be reached from other networks:', e));
 }
 
 export async function stopListening() {
+  node = null;
   if (isDesktop()) {
     await hostSettings({ lanEnabled: false });
   } else {

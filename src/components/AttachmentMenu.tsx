@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useState } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   Extrapolation,
@@ -17,7 +17,7 @@ import type { Colors } from '@/lib/theme';
 import { popupRadius, useTheme } from '@/lib/theme';
 import { useWideLayout } from '@/lib/layout';
 
-export type AttachAction = 'camera' | 'photos' | 'files' | 'plugins';
+export type AttachAction = 'camera' | 'photos' | 'files' | 'paste' | 'plugins';
 
 type Icon = keyof typeof Feather.glyphMap;
 
@@ -25,6 +25,8 @@ const ITEMS: { key: AttachAction; icon: Icon; label: string }[] = [
   { key: 'camera', icon: 'camera', label: 'Camera' },
   { key: 'photos', icon: 'image', label: 'Photos' },
   { key: 'files', icon: 'paperclip', label: 'Files' },
+  // On the desktop app, Ctrl+V in the box does it.
+  ...(Platform.OS === 'web' ? [] : [{ key: 'paste', icon: 'clipboard', label: 'Paste image' } as const]),
 ];
 
 // Connected plugins, skills and commands, for browsing without typing "@" or "/" (see MentionMenu).

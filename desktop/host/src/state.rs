@@ -74,6 +74,9 @@ pub struct Peer {
     pub device_id: Option<String>,
     #[serde(default)]
     pub platform: Option<String>,
+    /// What it's found by from any network (see clanker-p2p), when it's on there.
+    #[serde(default)]
+    pub node: Option<String>,
     /// False for one from an older version whose code was never used.
     #[serde(default)]
     pub joined: bool,
@@ -103,6 +106,12 @@ pub struct HostState {
     /// What browsers that were let in to the web version hold (see `web`).
     #[serde(default)]
     pub web_key: String,
+    /// Whether paired devices can reach this one from any network (see `anywhere`).
+    #[serde(default)]
+    pub anywhere: bool,
+    /// The secret key it's found by there, in hex. Made when first turned on.
+    #[serde(default)]
+    pub node_key: String,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -139,6 +148,8 @@ impl HostState {
                 start_in: StartIn::default(),
                 web_port: default_web_port(),
                 web_key: String::new(),
+                anywhere: false,
+                node_key: String::new(),
                 file: PathBuf::new(),
             },
             Err(e) => return Err(e.into()),

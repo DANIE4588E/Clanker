@@ -2,11 +2,12 @@
 //! peer's token (see `auth`), and reaches only the shared folders, for a peer with access to them.
 //! `/v1/pair` is how a device becomes one: it proves that it has the code shown here.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -123,13 +124,13 @@ async fn info(State(s): State<AppState>, method: Method, uri: Uri, headers: Head
 }
 
 /// A device asking to pair: for this host's own code when it made one, else for the app.
-async fn pair(State(s): State<AppState>, body: Bytes) -> ApiResult<Response> {
+async fn pair(State(s): State<AppState>, ConnectInfo(from): ConnectInfo<SocketAddr>, body: Bytes) -> ApiResult<Response> {
     if let Some(answer) = crate::pairing::answer(&s, &body).await? {
         return Ok(Json(answer).into_response());
     }
     // Anyone on the network can ask, so only a few are passed on at a time.
     let _turn = s.pairing.try_acquire().map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "Too many devices are asking to pair. Try again in a moment."))?;
-    let request = crate::rpc::RpcRequest { id: String::new(), method: "pair".into(), peer_id: None, body: parse(&body)? };
+    let request = crate::rpc::RpcRequest { id: String::new(), method: "pair".into(), peer_id: None, address: Some(from.ip().to_string()), body: parse(&body)? };
     answered(s.rpc.call(request, Duration::from_secs(20)).await?)
 }
 
@@ -376,9 +377,17 @@ async fn push(State(s): State<AppState>, method: Method, uri: Uri, headers: Head
     Ok(Json(json!(transfer::push(&path, &p.urls).await?)))
 }
 
-async fn app(State(s): State<AppState>, UrlPath(method_name): UrlPath<String>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+async fn app(
+    State(s): State<AppState>,
+    UrlPath(method_name): UrlPath<String>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
     let (_, peer, _) = authed(&s, &method, &uri, &headers, Some(&body)).await?;
     let value: Value = parse(&body)?;
-    let request = crate::rpc::RpcRequest { id: String::new(), method: method_name, peer_id: Some(peer.id), body: value };
+    let request = crate::rpc::RpcRequest { id: String::new(), method: method_name, peer_id: Some(peer.id), address: Some(from.ip().to_string()), body: value };
     answered(s.rpc.call(request, Duration::from_secs(120)).await?)
 }

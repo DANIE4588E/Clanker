@@ -3,7 +3,7 @@ import { fetch } from '@/lib/net';
 import { bridgeTime, clockOffset, EMPTY_SHA256, setClockOffset, sha256Hex, signRequest, UNSIGNED_PAYLOAD, verifyResponseSignature } from '@/lib/remote/signing';
 import { desktopConfig, localFetch } from '@/platform/desktop';
 import { devicesReady, useDevices, type DeviceFolder, type DevicePermission, type PairedDevice } from '@/store/devices';
-import { foundUrls } from './host';
+import { foundUrls, isTunnel } from './host';
 import { isSealed, openReply, sealRequest } from './seal';
 
 /**
@@ -70,7 +70,24 @@ async function failure(res: Response) {
 /** The address that last answered, per device. In memory only. */
 const working = new Map<string, string>();
 
+/** How many addresses are kept for a device. */
+export const MAX_URLS = 12;
+
 const PROBE_MS = 4000;
+/** For an address not known to work: over a VPN, the first packets can take a while to find their way. */
+const FIRST_PROBE_MS = 8000;
+/** Finding a device from any network can take longer: it's looked up first, then connected to. */
+const FIND_MS = 20_000;
+
+/**
+ * A request to the app there can take as long as it needs, but not once the connection is gone:
+ * switching networks leaves one that never answers and never fails. So while one waits, the device
+ * is asked whether it's still there; its listener answers that even while the app is busy.
+ */
+const WATCH_MS = 8000;
+/** The listeners give up on the app after two minutes. Past that nothing comes, plus time to send the body. */
+const LIMIT_MS = 130_000;
+const SLOWEST_BYTES_PER_MS = 30;
 
 /** Hashing in JS is fine for a small request; a big one (chats, files) would hold up the app. */
 const hashOf = async (body: string) =>
@@ -121,12 +138,12 @@ export class RemoteDevice implements DeviceClient {
   }
 
   /** Checks one address quickly: the host there must sign its answer with this device's token. */
-  private async probe(url: string, signal?: AbortSignal): Promise<DeviceInfo> {
+  private async probe(url: string, signal?: AbortSignal, ms = PROBE_MS): Promise<DeviceInfo> {
     const token = await this.token();
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort);
-    const timer = setTimeout(abort, PROBE_MS);
+    const timer = setTimeout(abort, ms);
     try {
       const path = '/v1/info';
       let nonce = '';
@@ -167,7 +184,7 @@ export class RemoteDevice implements DeviceClient {
       let left = all.length;
       if (!left) resolve(null);
       for (const url of all) {
-        this.probe(url, signal).then(
+        this.probe(url, signal, isTunnel(url) ? FIND_MS : FIRST_PROBE_MS).then(
           (info) => resolve({ url, info }),
           (e) => {
             errors.push(e);
@@ -182,6 +199,11 @@ export class RemoteDevice implements DeviceClient {
     const refused = errors.find((e) => e instanceof DeviceError && e.status && e.status !== 404 && e.code !== 'wrong_host');
     if (refused) throw refused;
     throw new DeviceError(`Can't reach ${this.device.name}. Open Clanker there, and check that both are on the same network (or VPN).`, 0, 'unreachable');
+  }
+
+  /** Checks an address the device may have, and keeps it if it answers there. */
+  async tryAt(url: string) {
+    this.noted(url, await this.probe(url, undefined, FIRST_PROBE_MS));
   }
 
   private saved() {
@@ -199,7 +221,7 @@ export class RemoteDevice implements DeviceClient {
       shell: info.shell,
       folders: info.folders,
       permission: info.permission,
-      urls: now.urls.includes(url) ? now.urls : [url, ...now.urls].slice(0, 12),
+      urls: now.urls.includes(url) || isTunnel(url) ? now.urls : [url, ...now.urls].slice(0, MAX_URLS),
       askFirst: info.permission === 'read' ? false : now.askFirst,
     };
     const changed = (Object.keys(next) as (keyof typeof next)[]).some((k) => JSON.stringify(next[k]) !== JSON.stringify(now[k]));
@@ -282,11 +304,58 @@ export class RemoteDevice implements DeviceClient {
     return this.json<{ bytes: number; url: string }>('/v1/transfer/push', { path, urls }, signal);
   }
 
+  /** Runs a request, and ends it once the device is gone or had all the time it could need. */
+  private watched<T>(bytes: number, run: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    return new Promise<T>((resolve, reject) => {
+      let over = false;
+      let misses = 0;
+      let timer: ReturnType<typeof setTimeout>;
+      const until = Date.now() + LIMIT_MS + bytes / SLOWEST_BYTES_PER_MS;
+      const end = (then: () => void) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancelled);
+        then();
+      };
+      const cancelled = () => {
+        abort();
+        end(() => reject(new DeviceError('Stopped.')));
+      };
+      // Not left to the aborted fetch, which may take its time to notice.
+      const gone = (why: string) => {
+        working.delete(this.device.id);
+        abort();
+        end(() => reject(new DeviceError(why, 0, 'unreachable')));
+      };
+      const look = async () => {
+        if (Date.now() > until) return gone(`${this.device.name} didn’t answer in time.`);
+        const url = working.get(this.device.id);
+        // Without one, the request is still looking for an address, which ends by itself.
+        const there = !url || (await this.probe(url).then(() => true, (e) => e instanceof DeviceError && !!e.status));
+        if (over) return;
+        // Twice, as one may just have been lost on the way.
+        misses = there ? 0 : misses + 1;
+        if (misses > 1) return gone(`Lost the connection to ${this.device.name}.`);
+        timer = setTimeout(look, misses ? 1000 : WATCH_MS);
+      };
+      timer = setTimeout(look, WATCH_MS);
+      if (signal?.aborted) return cancelled();
+      signal?.addEventListener('abort', cancelled);
+      run(controller.signal).then(
+        (value) => end(() => resolve(value)),
+        (e) => end(() => reject(e))
+      );
+    });
+  }
+
   /** A request for the Clanker app running on the device (sync, chats that run there), encrypted. */
   async app<T>(method: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
     const token = await this.token();
     const request = await sealRequest(token, method, body);
-    const reply = await this.json<unknown>(`/v1/app/${method}`, request, signal);
+    const reply = await this.watched(request.sealed.length, (s) => this.json<unknown>(`/v1/app/${method}`, request, s), signal);
     if (!isSealed(reply)) throw new DeviceError(`${this.device.name} has an older version of Clanker. Update it there.`, 426, 'old');
     return openReply<T>(token, method, request, reply);
   }

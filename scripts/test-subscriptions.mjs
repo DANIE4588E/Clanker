@@ -357,6 +357,49 @@ test('toCodexInput maps messages, images, tool calls and tool results to Respons
   assert.equal(items[3].output, 'hello');
 });
 
+test('codex requests carry the chat as their cache key and report cached tokens', async () => {
+  const sent = [];
+  let details = { cached_tokens: 900 };
+  const codexMod = loadSrc('lib/providers/codex', {
+    '@/store/subscriptionUsage': { useSubscriptionUsage: { getState: () => ({ byAccount: {}, setAccountUsage() {} }) } },
+    '../storage': { uid: () => 'u1' },
+    '../subscriptions': {
+      accountUsageKey: (e, a) => `${e}:${a}`,
+      getValidCredentials: async () => ({ accessToken: 'token' }),
+      parseCodexUsageHeaders: () => undefined,
+    },
+    './subscriptionRoute': { withSubscriptionAccount: (_endpoint, _opts, run) => run({ id: 'a1' }) },
+    './http': {
+      ...loadSrc('lib/providers/http'),
+      request: async (_url, init) => {
+        sent.push(init);
+        const usage = { input_tokens: 1000, output_tokens: 5, ...(details ? { input_tokens_details: details } : {}) };
+        return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: { usage } })}\n\n`);
+      },
+    },
+  });
+  const opts = {
+    endpoint: { id: 'ep1', name: 'Codex', type: 'codex', baseUrl: 'https://example.test', models: ['m'] },
+    model: 'm',
+    messages: [{ role: 'user', text: 'Hi', images: [] }],
+    signal: new AbortController().signal,
+    onToken() {},
+  };
+
+  const { usage } = await codexMod.codex.stream({ ...opts, cacheKey: 'chat1' });
+  assert.equal(sent[0].body.prompt_cache_key, 'chat1');
+  assert.equal(sent[0].headers['session-id'], 'chat1');
+  assert.equal(usage.input, 1000);
+  assert.equal(usage.cached, 900);
+
+  // A one-off request has no chat to share a cache with, and an unreported count isn't a 0% hit.
+  details = undefined;
+  const oneOff = await codexMod.codex.stream(opts);
+  assert.equal('prompt_cache_key' in sent[1].body, false);
+  assert.equal('session-id' in sent[1].headers, false);
+  assert.equal(oneOff.usage.cached, undefined);
+});
+
 test('auto load balancing prefers highest bottleneck usage, skips cooled-down accounts, and LRU-ties', () => {
   const router = loadSrc('lib/subscriptions/router');
   const now = 1_700_000_000_000;

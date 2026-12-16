@@ -46,5 +46,8 @@ yarn-error.*
 # Native module build output
 modules/*/android/build/
 
+# Built by npm run build:p2p
+modules/clanker-host/android/src/main/jniLibs/
+
 # Archived local APK builds
 /builds/

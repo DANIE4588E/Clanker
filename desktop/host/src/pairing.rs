@@ -131,6 +131,7 @@ pub async fn answer(s: &Shared, body: &[u8]) -> ApiResult<Option<Value>> {
         last_seen: now_ms(),
         device_id: Some(guest.id),
         platform: guest.platform,
+        node: None,
         joined: true,
     });
     st.save()?;
@@ -140,6 +141,7 @@ pub async fn answer(s: &Shared, body: &[u8]) -> ApiResult<Option<Value>> {
         "platform": "server",
         "os": std::env::consts::OS,
         "urls": urls(st.lan_port),
+        "port": st.lan_port,
     })
     .to_string();
     let proof = proof_of_answer(&made.code, &guest.nonce, &payload);

@@ -28,6 +28,10 @@ export type PairedDevice = {
   /** What the agent writes before a path on this device: "pc" in "pc:C:/notes.txt". */
   handle: string;
   urls: string[];
+  /** The port it listens on, to call it back at an address it called from. */
+  port?: number;
+  /** What it's found by from any network, when that's on there (see `anywhere`). */
+  node?: string;
   /** "android", "ios", "desktop", or "server" for a computer running only the host. */
   platform?: string;
   os?: string;
@@ -53,8 +57,11 @@ interface DevicesState {
   autoSync: boolean;
   /** On a phone: go on answering paired devices while the app is in the background. */
   stayReachable: boolean;
+  /** Reach paired devices, and be reached, from any network (experimental). */
+  anywhere: boolean;
   setAutoSync: (on: boolean) => void;
   setStayReachable: (on: boolean) => void;
+  setAnywhere: (on: boolean) => void;
   save: (device: PairedDevice) => void;
   update: (id: string, patch: Partial<PairedDevice>) => void;
   remove: (id: string) => void;
@@ -81,8 +88,10 @@ export const useDevices = create<DevicesState>()(
       devices: [],
       autoSync: true,
       stayReachable: false,
+      anywhere: false,
       setAutoSync: (autoSync) => set({ autoSync }),
       setStayReachable: (stayReachable) => set({ stayReachable }),
+      setAnywhere: (anywhere) => set({ anywhere }),
       save: (device) =>
         set((s) => ({
           devices: s.devices.some((d) => d.id === device.id) ? s.devices.map((d) => (d.id === device.id ? device : d)) : [...s.devices, device],
@@ -115,6 +124,7 @@ export const useDevices = create<DevicesState>()(
         selfId: s.selfId,
         autoSync: s.autoSync,
         stayReachable: s.stayReachable,
+        anywhere: s.anywhere,
         devices: s.devices.map(({ token, ...d }) =>
           token && deviceSecrets.isSaved(secretKey('device', d.id), token) ? d : { ...d, ...(token ? { token } : {}) }
         ),

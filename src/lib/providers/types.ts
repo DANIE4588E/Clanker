@@ -271,6 +271,11 @@ export interface StreamOptions {
   effort?: string;
   /** Tools the model may call; when it does, the calls come back in the StreamResult. */
   tools?: ToolSpec[];
+  /**
+   * The same for every request that continues one chat, so a server that routes by it (Codex) sends
+   * them where the chat's prompt is already cached. Left out for one-off requests.
+   */
+  cacheKey?: string;
   signal: AbortSignal;
   onToken: (text: string) => void;
   /** Streams the model's reasoning/thinking output, when the provider exposes it. */

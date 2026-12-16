@@ -7,12 +7,12 @@ import { DesktopCard } from '@/components/desktop/DesktopDialog';
 import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { CodeBlock } from '../CodeBlock';
-import { MERMAID_SCRIPT, mermaidFailures, PAGE_ERROR, pageHead, svgPage, useMermaid } from './mermaid';
+import { MERMAID_SCRIPT, mermaidFailures, mermaidSource, PAGE_ERROR, pageHead, svgPage, useMermaid } from './mermaid';
 
 /** The page that draws `source` full screen, where it can be zoomed. */
 function page(source: string, dark: boolean) {
   // As a JSON string, with "<" escaped so the diagram can't close the script.
-  const src = JSON.stringify(source).replace(/</g, '\\u003c');
+  const src = JSON.stringify(mermaidSource(source)).replace(/</g, '\\u003c');
   return `${pageHead(dark, true)}<body><div id="d"></div>
 ${MERMAID_SCRIPT}
 <script>

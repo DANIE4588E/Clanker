@@ -1,12 +1,17 @@
 package expo.modules.clankerhost
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.util.Log
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 
 private const val TYPE = "_clanker._tcp."
+private const val TAG = "ClankerHost"
 
 /**
  * Finds paired devices again after their addresses changed: each one announces its port and device
@@ -85,14 +90,45 @@ class Discovery(context: Context) {
   }
 }
 
-/** This phone's IPv4 addresses, home networks first, then others (VPNs such as Tailscale). */
-fun addresses(): List<String> {
-  val all = runCatching { NetworkInterface.getNetworkInterfaces().toList() }.getOrDefault(emptyList())
-    // Mobile data gives an address nobody else can reach.
-    .filter { it.isUp && !it.isLoopback && !it.name.startsWith("rmnet") && !it.name.startsWith("ccmni") }
-    .flatMap { it.inetAddresses.toList() }
+/**
+ * This phone's IPv4 addresses, home networks first, then others (VPNs such as Tailscale). Asked of
+ * both Android's network list and Java's: either can leave some out, depending on the phone.
+ */
+fun addresses(context: Context): List<String> {
+  val all = (fromNetworks(context) + fromInterfaces())
     .filterIsInstance<Inet4Address>()
-    .filter { !it.isLinkLocalAddress }
+    .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && !it.isAnyLocalAddress }
     .mapNotNull { it.hostAddress }
-  return all.distinct().sortedBy { if (it.startsWith("192.168.")) 0 else if (it.startsWith("10.")) 1 else 2 }
+    // What a phone on an IPv6-only mobile network gives itself.
+    .filter { !it.startsWith("192.0.0.") }
+    .distinct()
+  if (all.isEmpty()) Log.w(TAG, "This phone has no address other devices could reach it at.")
+  return all.sortedBy { if (it.startsWith("192.168.")) 0 else if (it.startsWith("10.")) 1 else 2 }
+}
+
+// Mobile data gives an address nobody else can reach.
+private fun isMobile(name: String?) = name != null && listOf("rmnet", "ccmni", "v4-rmnet", "v4-ccmni").any { name.startsWith(it) }
+
+private fun fromNetworks(context: Context): List<InetAddress> = try {
+  val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+  @Suppress("DEPRECATION")
+  manager.allNetworks.flatMap { network ->
+    val can = manager.getNetworkCapabilities(network)
+    val link = manager.getLinkProperties(network)
+    // A VPN over mobile data counts as both.
+    val mobile = can != null && can.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !can.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    if (link == null || mobile || isMobile(link.interfaceName)) emptyList() else link.linkAddresses.map { it.address }
+  }
+} catch (e: Exception) {
+  Log.w(TAG, "Couldn't read Android's networks", e)
+  emptyList()
+}
+
+private fun fromInterfaces(): List<InetAddress> = try {
+  NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+    .filter { !isMobile(it.name) && runCatching { it.isUp && !it.isLoopback }.getOrDefault(true) }
+    .flatMap { it.inetAddresses.toList() }
+} catch (e: Exception) {
+  Log.w(TAG, "Couldn't read this phone's network interfaces", e)
+  emptyList()
 }
