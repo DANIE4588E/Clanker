@@ -1,3 +1,20 @@
+# Clanker 1.3.0-beta.25
+
+## Schedules
+- **Make and change schedules yourself.** **New schedule** on the Schedules page, or **+** next to **Schedules** in the desktop sidebar, opens a form: an optional name, the instruction, how often it runs and at what time. It can run every day, on weekdays, on the days of the week you pick, on a day of the month, every hour, once on a date you pick from a calendar, or on a cron expression. As you change it, the form says when it runs next. Under **Advanced** you choose its model, what happens to missed runs, its time zone and a run limit. A schedule's page has **Edit** (the pencil at the top) to change it in the same form, which also has **Delete**. On the desktop the form opens as a dialog. You can still ask a chat to set one up.
+- **Stop after a number of runs.** Set **Run limit** to have a schedule stop after that many runs, for example a reminder on the next five mornings. Only runs at their set time count, not **Run now**. The schedule's page shows how many it has made, and **Start counting again** sets it going for another round. Raising the limit lets it carry on from its next time. Chats can set a limit too. Update all your devices: older versions don't know about the limit and could keep running the schedule.
+- **Runs go to the same chat by default.** New schedules now add every run to one chat, so each run can build on the ones before. Pick **Starts a new chat** to get a fresh chat each time. Schedules you already have keep their setting.
+- **Moving a schedule to another project moves its runs.** A schedule that adds to one chat starts a new chat in the new project at its next run, instead of carrying on in the old project's chat.
+- **Changing the time zone doesn't run it at once.** Before, a new time zone could make a time that had just passed count as missed, so the schedule ran straight away.
+
+## Task board
+- **Paste images into tasks.** While adding or editing a task, paste an image anywhere in it, or add some with the image button. Cards show them small; click one to see it full size. **Start** gives the chat that works on the task its own copy of the images, along with the task. Images sync with the board. Deleting a task, or taking an image off one, deletes the image. When auto-start picks up a task whose images are still coming from another device, it waits up to two minutes for them.
+
+## Subagents
+- **Picking a default subagent model no longer blanks the screen.** After you chose a model under Settings → Agent → Subagents → **Default subagent model**, the Subagents screen went black and stayed that way. It now shows the model you chose.
+
+---
+
 # Clanker 1.3.0-beta.24
 
 ## Task board
