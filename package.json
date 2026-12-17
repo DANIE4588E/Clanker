@@ -81,6 +81,7 @@
     "test:mirror": "node --test scripts/test-mirror.mjs",
     "test:tools": "node --test scripts/test-deferred-tools.mjs",
     "test:pagecheck": "node --test scripts/test-page-check.mjs",
+    "test:widgets": "node --test scripts/test-widget-bridge.mjs",
     "test:plugins": "node --test scripts/test-google-plugin.mjs scripts/test-plugin-catalog.mjs scripts/test-plugin-auth.mjs scripts/test-plugin-mcp.mjs",
     "build:apk": "node scripts/build-apk.mjs",
     "build:p2p": "node scripts/build-p2p.mjs",

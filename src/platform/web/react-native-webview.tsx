@@ -11,10 +11,12 @@
 import { createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { displayUrl, folderUrl } from '../desktop';
+import { frameActivated } from './activation';
 
 type Source = { html?: string; baseUrl?: string; uri?: string; headers?: Record<string, string> };
-type MessageEvent = { nativeEvent: { data: string; url: string } };
-type NavigationRequest = { url: string; navigationType: string; isTopFrame: boolean; mainDocumentURL?: string };
+/** userActivated (desktop only): the user just clicked or typed in the frame (see ./activation). */
+type MessageEvent = { nativeEvent: { data: string; url: string; userActivated?: boolean } };
+type NavigationRequest = { url: string; navigationType: string; isTopFrame: boolean; mainDocumentURL?: string; userActivated?: boolean };
 
 export type WebViewMessageEvent = MessageEvent;
 export type WebViewNavigation = NavigationRequest;
@@ -117,13 +119,16 @@ export const WebView = forwardRef<WebViewHandle, WebViewProps>(function WebView(
     const listener = (e: globalThis.MessageEvent) => {
       const m = e.data;
       if (!m || m.__clankerWebView !== id || e.source !== frame.current?.contentWindow) return;
+      // Clicks in the frame never reach the app's own touch handlers, so the page's host learns here
+      // whether the user just acted in it (a widget's clanker.send, copy and links need that).
+      const userActivated = frameActivated(frame.current, document, navigator as { userActivation?: { isActive: boolean } });
       if (typeof m.navigate === 'string') {
-        const allow = handlers.current.onShouldStartLoadWithRequest?.({ url: m.navigate, navigationType: 'click', isTopFrame: true });
+        const allow = handlers.current.onShouldStartLoadWithRequest?.({ url: m.navigate, navigationType: 'click', isTopFrame: true, userActivated });
         // Nobody decided: links leave the app, as they do from a widget on the phone.
         if (allow === undefined) window.open(m.navigate, '_blank');
         return;
       }
-      if (typeof m.data === 'string') handlers.current.onMessage?.({ nativeEvent: { data: m.data, url: uri ?? 'about:srcdoc' } });
+      if (typeof m.data === 'string') handlers.current.onMessage?.({ nativeEvent: { data: m.data, url: uri ?? 'about:srcdoc', userActivated } });
     };
     window.addEventListener('message', listener);
     return () => window.removeEventListener('message', listener);

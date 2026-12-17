@@ -17,6 +17,7 @@ import { usePlugins, type InstalledPlugin, type McpConnection, type PluginAccoun
 import { useProjects, type Project } from '@/store/projects';
 import { useSettings, type SearchProvider } from '@/store/settings';
 import { useSkills, type Skill } from '@/store/skills';
+import { useWidgetState, WIDGET_STATE_MAX, type SavedWidget } from '@/store/widgets';
 import { mergeChats } from './merge';
 import { projectHost, staysHere } from './owner';
 
@@ -378,6 +379,40 @@ const plugins: Source = {
   },
 };
 
+// ---- Widgets ---------------------------------------------------------------------------------
+
+const widgetOf = (key: string) => useWidgetState.getState().saved[key];
+
+/**
+ * What the user put into the chats' widgets (clanker.save: a quiz's answers, a checklist's ticks), by
+ * widget key. One saved in a temporary chat, a side chat or outside a chat stays here, as does one
+ * from before widgets synced (it can't say which chat it's from), and one whose chat doesn't sync.
+ * A folder project's chats don't sync but are used from every device (see ./hosted), so what's put
+ * into their widgets does.
+ */
+const widgets: Source = {
+  store: useWidgetState,
+  items: () => useWidgetState.getState().saved,
+  held: (key) => {
+    const w = widgetOf(key);
+    if (!w) return false;
+    if (w.local || !w.chat) return true;
+    const c = chatOf(w.chat);
+    return !!c && (c.memory === false || !!c.sync?.off);
+  },
+  changedAt: (key) => widgetOf(key)?.at,
+  read: (key) => {
+    const { local: _l, ...w } = widgetOf(key);
+    return w;
+  },
+  write: (key, w: SavedWidget) => {
+    // From outside: only what a widget could have saved here.
+    if (typeof w?.json !== 'string' || w.json.length > WIDGET_STATE_MAX || typeof w.at !== 'number') return;
+    useWidgetState.getState().put(key, { json: w.json, at: w.at, ...(typeof w.chat === 'string' ? { chat: w.chat } : {}) });
+  },
+  remove: (key) => useWidgetState.getState().remove(key),
+};
+
 // ----------------------------------------------------------------------------------------------
 
 /** In the order they're put in place: what others refer to comes first. */
@@ -391,6 +426,8 @@ export const SOURCES: Record<string, Source> = {
   p: projects,
   m: memories,
   c: chats,
+  // Not "w": that's workspaces' files (see ./sync).
+  g: widgets,
 };
 
 export const kindOf = (key: string) => key.slice(0, key.indexOf(':'));

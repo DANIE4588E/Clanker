@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
-import { memo, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native';
 import { DrawerGestureContext } from 'react-native-drawer-layout';
 import { Gesture, GestureDetector, type GestureType, type TouchData } from 'react-native-gesture-handler';
 import { useSharedValue } from 'react-native-reanimated';
@@ -11,6 +11,8 @@ import { submitMessage } from '@/lib/chat';
 import * as Haptics from '@/lib/haptics';
 import { useTheme } from '@/lib/theme';
 import { WIDGET_BASE_URL, widgetPage } from '@/lib/widget';
+import { checkWidgetCopy, checkWidgetSend, widgetUserActed } from '@/lib/widgetActions';
+import { useChats } from '@/store/chats';
 import { useWidgetState, WIDGET_STATE_MAX } from '@/store/widgets';
 import { ChatListGestures } from './chatGestures';
 import { hashKey, useStudyReply } from './study/shared';
@@ -18,11 +20,10 @@ import { hashKey, useStudyReply } from './study/shared';
 // Tall enough for a long quiz or answer sheet; past this the page is clipped.
 const MAX_HEIGHT = 5000;
 const MIN_HEIGHT = 24;
-// Room for a whole exam paper's written answers.
-const MAX_SEND = 16000;
 /** How long after a touch the widget may send, copy or open a link for the user. */
 const GESTURE_MS = 4000;
-const SEND_GAP_MS = 1500;
+/** How long a refused or failed send or copy stays under the card. */
+const ACTION_ERROR_MS = 6000;
 /** How far outside a slider or other drag zone a finger still lands on it, in dp. */
 const ZONE_SLOP = 6;
 const MAX_ZONES = 200;
@@ -127,16 +128,45 @@ function WidgetInner({ source }: { source: string }) {
   const dark = scheme === 'dark';
   const conversationId = useStudyReply()?.conversationId;
   const key = useMemo(() => hashKey('w', source), [source]);
-  // The saved state is read when the page is made; later saves don't remake it.
-  const html = useMemo(
-    () => widgetPage(source, { dark, state: useWidgetState.getState().saved[key]?.json ?? null }),
-    [source, dark, key]
-  );
+  // The state the page has: what it was made with, or saved since.
+  const known = useRef<string | null>(null);
+  const [arrived, setArrived] = useState(0);
+  // The saved state is read when the page is made; the page's own saves don't remake it.
+  const page = useMemo(() => {
+    const state = useWidgetState.getState().saved[key]?.json ?? null;
+    return { state, html: widgetPage(source, { dark, state }) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `arrived` remakes it with what came in
+  }, [source, dark, key, arrived]);
+  const html = page.html;
+  useEffect(() => {
+    known.current = page.state;
+  }, [page]);
+  // State the page doesn't have came from another device (see lib/devices/sources): the page is
+  // made again with it, so what was put in there shows here.
+  const stored = useWidgetState((s) => s.saved[key]?.json);
+  useEffect(() => {
+    if (stored !== undefined && stored !== known.current) setArrived((n) => n + 1);
+  }, [stored]);
   const [height, setHeight] = useState<number | null>(() => heights.get(key) ?? null);
   const [error, setError] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
   const [relay] = useState(() => new TouchRelay());
   const sentAt = useRef(0);
+  // A send or copy the app refused or that failed, shown under the card for a while.
+  const [actionError, setActionError] = useState<string | null>(null);
+  const actionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showActionError = useCallback((message: string | null) => {
+    if (actionTimer.current) clearTimeout(actionTimer.current);
+    actionTimer.current = null;
+    setActionError(message);
+    if (message) actionTimer.current = setTimeout(() => setActionError(null), ACTION_ERROR_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (actionTimer.current) clearTimeout(actionTimer.current);
+    },
+    []
+  );
 
   // Drags. The chat list and the drawer both take an up-and-down or sideways drag for themselves
   // once the finger drifts, so a slider in the page would lose it. The page reports where its
@@ -159,12 +189,17 @@ function WidgetInner({ source }: { source: string }) {
   const drawer = useContext(DrawerGestureContext) as unknown as GestureType | undefined;
   const list = useContext(ChatListGestures);
   const touch = relay.send;
+  const touched = relay.touched;
   const attachWeb = useCallback((web: WebView<object> | null) => relay.attach(web), [relay]);
 
   const gesture = useMemo(() => {
     const manual = Gesture.Manual()
       .onTouchesDown((e, manager) => {
         'worklet';
+        // Every finger on the card counts as the user's touch (a send, copy or link may follow). The
+        // View's onTouchStart below can't be relied on for this: the WebView takes the touch natively
+        // and the JS touch event doesn't always come.
+        scheduleOnRN(touched);
         if (mode.get() !== IDLE) return; // another finger joining in
         const t = e.changedTouches[0];
         if (!t) return;
@@ -220,7 +255,7 @@ function WidgetInner({ source }: { source: string }) {
       });
     const held = drawer ? [drawer, ...list] : [...list];
     return held.length ? manual.blocksExternalGesture(...held) : manual;
-  }, [drawer, list, zones, mode, finger, startX, startY, touch]);
+  }, [drawer, list, zones, mode, finger, startX, startY, touch, touched]);
 
   const openUrl = useCallback((url: string) => {
     if (!/^(https?:|mailto:|tel:)/i.test(url)) return;
@@ -245,6 +280,9 @@ function WidgetInner({ source }: { source: string }) {
       } catch {
         return;
       }
+      // The desktop's WebView (an iframe, whose clicks never reach this view) says whether the user
+      // just acted in the page; on the phone the touch the gesture saw counts.
+      const userActed = () => widgetUserActed((e.nativeEvent as { userActivated?: unknown }).userActivated, relay.justTouched);
       switch (msg.type) {
         case 'height': {
           const h = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.ceil(Number(msg.height) || 0)));
@@ -256,44 +294,67 @@ function WidgetInner({ source }: { source: string }) {
           zones.set({ drag: toRects(msg.drag), side: toRects(msg.side) });
           break;
         case 'save':
-          if (typeof msg.json === 'string' && msg.json.length <= WIDGET_STATE_MAX) useWidgetState.getState().save(key, msg.json);
-          else setError('Its state is too large to save.');
+          if (typeof msg.json === 'string' && msg.json.length <= WIDGET_STATE_MAX) {
+            known.current = msg.json;
+            // A temporary chat's widgets, and ones outside a chat (a side chat's, a plan's), stay on this device.
+            const local = !conversationId || useChats.getState().conversations[conversationId]?.memory === false;
+            useWidgetState.getState().save(key, msg.json, { chat: conversationId, local });
+          } else setError('Its state is too large to save.');
           break;
         case 'send': {
-          const text = (msg.text ?? '').trim().slice(0, MAX_SEND);
           // Only for the user's own tap, so a widget can't talk to the model by itself, and never
-          // as a slash command.
-          if (!text || !conversationId || !relay.justTouched() || Date.now() - sentAt.current < SEND_GAP_MS) return;
-          if (text.startsWith('/')) return;
-          sentAt.current = Date.now();
+          // as a slash command (see lib/widgetActions). A refusal shows under the card.
+          const now = Date.now();
+          const verdict = checkWidgetSend({ text: msg.text, conversationId, userActed: userActed(), now, lastSentAt: sentAt.current });
+          if (!verdict.ok) {
+            if (verdict.error) showActionError(verdict.error);
+            break;
+          }
+          sentAt.current = now;
           Haptics.selectionAsync();
           try {
-            submitMessage(conversationId, text, []);
+            submitMessage(conversationId!, verdict.text, []);
+            showActionError(null);
           } catch (err) {
-            Alert.alert('Couldn’t send', err instanceof Error ? err.message : String(err));
+            // Inline rather than an Alert, which does nothing on the desktop.
+            showActionError(`Couldn’t send: ${err instanceof Error ? err.message : String(err)}`);
           }
           break;
         }
-        case 'copy':
-          if (typeof msg.text === 'string' && relay.justTouched()) {
-            void Clipboard.setStringAsync(msg.text.slice(0, 100_000));
-            Haptics.selectionAsync();
+        case 'copy': {
+          const verdict = checkWidgetCopy({ text: msg.text, userActed: userActed() });
+          if (!verdict.ok) {
+            if (verdict.error) showActionError(verdict.error);
+            break;
           }
+          // Called while the click's user activation lasts, which the desktop's clipboard needs. The
+          // page can't write the clipboard itself: a sandboxed frame isn't allowed to.
+          Clipboard.setStringAsync(verdict.text).then(
+            (done) => {
+              if (done === false) showActionError('Couldn’t copy: the clipboard refused the text.');
+              else {
+                showActionError(null);
+                Haptics.selectionAsync();
+              }
+            },
+            (err: unknown) => showActionError(`Couldn’t copy: ${err instanceof Error ? err.message : String(err)}`)
+          );
           break;
+        }
         case 'haptic':
           if (msg.kind === 'heavy') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
           else if (msg.kind === 'medium' || msg.kind === 'success' || msg.kind === 'error') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
           else Haptics.selectionAsync();
           break;
         case 'open':
-          if (typeof msg.url === 'string' && relay.justTouched()) openUrl(msg.url);
+          if (typeof msg.url === 'string' && userActed()) openUrl(msg.url);
           break;
         case 'error':
           if (typeof msg.message === 'string') setError(msg.message.slice(0, 200));
           break;
       }
     },
-    [key, conversationId, openUrl, zones, relay]
+    [key, conversationId, openUrl, zones, relay, showActionError]
   );
 
   // The page stays put: links go to the browser (after a tap) and nothing else may load in it.
@@ -301,7 +362,7 @@ function WidgetInner({ source }: { source: string }) {
     (req: ShouldStartLoadRequest) => {
       if (req.url.startsWith(WIDGET_BASE_URL) || req.url === 'about:blank' || req.url.startsWith('data:')) return true;
       if ('isTopFrame' in req && req.isTopFrame === false) return true;
-      if (relay.justTouched()) openUrl(req.url);
+      if (widgetUserActed((req as { userActivated?: unknown }).userActivated, relay.justTouched)) openUrl(req.url);
       return false;
     },
     [openUrl, relay]
@@ -352,6 +413,11 @@ function WidgetInner({ source }: { source: string }) {
       {error && (
         <Text style={[styles.error, { color: colors.textTertiary }]} numberOfLines={2}>
           Widget error: {error}
+        </Text>
+      )}
+      {actionError && (
+        <Text style={[styles.error, { color: colors.danger }]} numberOfLines={3} accessibilityRole="alert">
+          {actionError}
         </Text>
       )}
     </View>

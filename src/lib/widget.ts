@@ -171,8 +171,9 @@ button.block{display:block;width:100%;margin:8px 0}
 `;
 
 // Runs before the widget's own markup and scripts. Messages go to the app as JSON; the app checks
-// them (a send or a copy is only honoured right after the user touched the widget).
-const BRIDGE = `
+// them (a send or a copy is only honoured right after the user touched the widget) and shows an
+// error under the card when it can't honour one.
+export const BRIDGE = `
 (function(){
   var post=function(m){try{window.ReactNativeWebView.postMessage(JSON.stringify(m))}catch(e){}};
   var boot=window.__clankerBoot||{};
@@ -206,8 +207,8 @@ const BRIDGE = `
         post({type:'save',json:json===undefined?'null':json});
       },120);
     },
-    send:function(text){post({type:'send',text:String(text)})},
-    copy:function(text){post({type:'copy',text:String(text)})},
+    send:function(text){post({type:'send',text:text==null?'':String(text)})},
+    copy:function(text){post({type:'copy',text:text==null?'':String(text)})},
     haptic:function(kind){post({type:'haptic',kind:String(kind||'light')})},
     open:function(url){post({type:'open',url:String(url)})},
     renderMath:function(el){
@@ -226,8 +227,10 @@ const BRIDGE = `
   window.addEventListener('unhandledrejection',function(e){
     var r=e.reason;post({type:'error',message:'Unhandled: '+(r&&r.message||String(r))});
   });
-  // Links open in the browser, not in the card.
+  // Links open in the browser, not in the card. On the desktop its WebView has already handed the
+  // link to the app (and prevented the click), so it isn't opened twice.
   document.addEventListener('click',function(e){
+    if(e.defaultPrevented)return;
     var a=e.target&&e.target.closest&&e.target.closest('a[href]');
     if(!a)return;
     var href=a.getAttribute('href');
@@ -382,7 +385,7 @@ export const WIDGET_GUIDE = [
   "  - Touch: use <input type=\"range\"> for sliders. For anything else dragged by finger (a point on an SVG plot, a draggable card), use pointer events and give the element style=\"touch-action:none\", so the drag stays in the widget instead of scrolling the chat. Keep tap targets at least 36px.",
   "  - Math: TeX between \\( \\) or $$ $$ is typeset with KaTeX; after adding math to the page from script, call clanker.renderMath(element). Inside JavaScript strings, double every backslash (\"\\\\(\\\\hat y = 30 + 5x\\\\)\"), or the TeX loses them.",
   '  - Libraries (Chart.js, D3 and so on) load only from cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com or esm.sh, and every other network request is blocked, so put the data in the widget. Plain SVG and JavaScript are often enough.',
-  "  - window.clanker connects it to the chat: clanker.send(text) sends text to you as the user's next message when they tap a button (\"Submit for marking\" sending their answers with the questions, \"Explain this step\"), so you can mark or continue; clanker.save(value) keeps JSON state that comes back as clanker.state when the card reloads (it reloads whenever it scrolls away), so save progress such as ticked items, answers and settings and restore it on load; clanker.copy(text) copies; clanker.haptic('light' | 'success' | 'error') taps the phone; clanker.dark says whether dark mode is on.",
+  "  - window.clanker connects it to the chat: clanker.send(text) sends text to you as the user's next message when they tap a button (\"Submit for marking\" sending their answers with the questions, \"Explain this step\"), so you can mark or continue; clanker.save(value) keeps JSON state that comes back as clanker.state when the card reloads (it reloads whenever it scrolls away, and when the user's other device saves new state), so save progress such as ticked items, answers and settings and restore it on load; clanker.copy(text) copies; clanker.haptic('light' | 'success' | 'error') taps the phone; clanker.dark says whether dark mode is on.",
   "  - No alert(), prompt() or submitting forms; links open in the browser. Don't repeat the widget's content in your text: a sentence before it is enough. For a plain chart, the ```chart block is simpler.",
   '- Quizzes, tests and mock exams are always widgets, designed for the request: there is no fixed format. Choose the shape that suits the request: a short practice quiz that marks each answer the moment it is chosen and explains it (.option.right / .wrong, the explanation revealed underneath), a one-question-at-a-time drill, a paged exam paper with sections, marks per question, structured parts (a), (b)… with a shared stem or data in a .panel, calculations with workings, code to trace, or whatever else the subject and the user ask for. Keep the questions in a JS array and render from it rather than writing markup for each, save the answers and the current page with clanker.save on every change, and restore them from clanker.state.',
   '  - For a paper or anything longer than a handful of questions, build it like an exam app inside one .card: a header with the progress (answered/total as .big, the percentage, a .progress bar); .pills to jump between pages or sections, with answered ones .done and the current one .on; the current page\'s questions under a section title with its marks as a .badge (radio label.option rows for choices, a textarea with a placeholder like "Enter your answer and workings here…" for written parts, [n marks] beside each part); a footer .between with Previous, "N of M" and Next (button.primary). Finish on a Review page: answered counts per section in .stat boxes, an "N unanswered" .badge.amber, a .pills grid of every question and part (answered .done) that jumps back to it, then button.primary.block "Submit for marking" and button.block "Copy my answers". A paper for marking shows no answers or explanations before it is submitted; you may keep a marking key for yourself in a JS comment.',

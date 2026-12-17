@@ -25,7 +25,7 @@ import { fingerprint, idOf, inOrder, isQuiet, kindOf, searchKeyIds, sourceOf, SO
 
 /**
  * Keeps paired devices in step, directly between them: chats, projects, their files, providers,
- * settings, memories, skills and plugins (see ./sources). Each item has a revision here that moves
+ * settings, memories, skills, plugins and what was put into widgets (see ./sources). Each item has a revision here that moves
  * when it changes. A sync compares both devices' revisions with those of the last sync (./plan),
  * copies what changed on one side, and joins what changed on both: a chat becomes one with versions
  * (./merge), and of anything else the newer is kept. Deleting on one side deletes on the other,

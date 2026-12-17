@@ -256,6 +256,34 @@ test('temporary chats and ones being answered wait', async () => {
   assert.ok(chats(a)[temporary]);
 });
 
+test('what was put into a widget goes over with its chat, but not a temporary chat’s', async () => {
+  const [a, b] = await two();
+  const widgets = (d) => d.use('@/store/widgets').useWidgetState.getState();
+  const id = chat(a);
+  const temporary = chat(a, 'secret', 'yes', { memory: false });
+  widgets(a).save('w:1:1', '{"ticked":[1]}', { chat: id });
+  widgets(a).save('w:2:2', '{"answer":"B"}', { chat: temporary, local: true });
+  widgets(a).save('w:3:3', '{"side":true}', { local: true });
+  await sync(a, b);
+  assert.equal(widgets(b).saved['w:1:1'].json, '{"ticked":[1]}');
+  assert.equal(widgets(b).saved['w:1:1'].chat, id);
+  assert.deepEqual(Object.keys(widgets(b).saved), ['w:1:1']);
+  // Answered on the other device, it comes back; cleared there, it goes here too.
+  await wait(5);
+  widgets(b).save('w:1:1', '{"ticked":[1,2]}', { chat: id });
+  await sync(a, b);
+  assert.equal(widgets(a).saved['w:1:1'].json, '{"ticked":[1,2]}');
+  widgets(b).remove('w:1:1');
+  await sync(b, a);
+  assert.equal(widgets(a).saved['w:1:1'], undefined);
+  // A chat that stopped syncing keeps its widgets' state to itself.
+  a.use('@/lib/devices/sync').setChatSync(id, false);
+  await sync(a, b);
+  widgets(a).save('w:4:4', '{"x":1}', { chat: id });
+  await sync(a, b);
+  assert.equal(widgets(b).saved['w:4:4'], undefined);
+});
+
 test('projects, memories and settings go over; how the app looks doesn’t', async () => {
   const [a, b] = await two();
   const p = store(a, 'projects').create('Trip');
