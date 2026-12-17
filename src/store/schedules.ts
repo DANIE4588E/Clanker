@@ -4,8 +4,8 @@ import { mirror } from '@/lib/mirror';
 import { jsonFileStorage, uid } from '@/lib/storage';
 
 /**
- * Schedules: a prompt the agent runs on its own at set times, made and changed from chat (the
- * schedule_* tools) or the Schedules page. They sync to every paired device, and whichever device
+ * Schedules: a prompt the agent runs on its own at set times, made and changed on the Schedules page
+ * or from chat (the schedule_* tools). They sync to every paired device, and whichever device
  * is online when one is due runs it (see lib/schedules/runner).
  */
 
@@ -53,10 +53,30 @@ export interface Schedule {
   /** When it was last turned back on: runs missed while it was off aren't caught up. */
   resumedAt?: number;
   lastRun?: ScheduleRun;
+  /** How many runs it makes before it stops; unset for no limit. Run now doesn't count. */
+  maxRuns?: number;
+  /** Runs it has made since `runsSince` (or since it was made), toward `maxRuns`. */
+  runCount?: number;
+  /** When the count last started again from 0, so two devices' counts can be told apart. */
+  runsSince?: number;
 }
 
-export type ScheduleInput = Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'chatId'>;
-export type SchedulePatch = Partial<Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun'>>;
+/** How new schedules run unless said: each run adds to one chat, and a missed one is caught up. */
+export const SCHEDULE_DEFAULTS = { target: 'same', missed: 'catchUp' } as const;
+export const MAX_SCHEDULE_PROMPT = 8000;
+export const MAX_SCHEDULE_TITLE = 80;
+
+export type ScheduleInput = Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'chatId' | 'runCount' | 'runsSince'>;
+export type SchedulePatch = Partial<Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'runCount' | 'runsSince'>>;
+
+/** Whether it has made all the runs its limit allows. */
+export const limitReached = (s: Pick<Schedule, 'maxRuns' | 'runCount'>) => !!s.maxRuns && (s.runCount ?? 0) >= s.maxRuns;
+
+/** A run limit as given: a whole number of at least 1, or undefined for none (0, empty or not a number). */
+export function runLimit(v: unknown): number | undefined {
+  const n = typeof v === 'string' ? Number(v.trim() || NaN) : typeof v === 'number' ? v : NaN;
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : undefined;
+}
 
 interface SchedulesState {
   schedules: Record<string, Schedule>;
@@ -64,8 +84,10 @@ interface SchedulesState {
   update: (id: string, patch: SchedulePatch) => void;
   setEnabled: (id: string, enabled: boolean) => void;
   remove: (id: string) => void;
-  /** Records a run (or its outcome); with target "same", also the chat it went to. */
+  /** Records a run (or its outcome); with target "same", also the chat it went to. A new scheduled run counts toward its limit. */
   recordRun: (id: string, run: ScheduleRun) => void;
+  /** Starts counting its runs from 0 again, so a schedule that reached its limit runs again. */
+  resetRuns: (id: string) => void;
 }
 
 /** Slots are compared as numbers; manual runs sort by when they were asked for. */
@@ -91,8 +113,16 @@ export const useSchedules = create<SchedulesState>()(
           patch(id, (s) => ({
             ...changes,
             updatedAt: Date.now(),
-            // A new time starts counting from now, and turning it on is a resumption.
-            ...(('when' in changes && JSON.stringify(changes.when) !== JSON.stringify(s.when)) || (changes.enabled && !s.enabled) ? { resumedAt: Date.now() } : {}),
+            // Its chat stays in the project it's in, so in another project the next run starts a new one.
+            ...('projectId' in changes && changes.projectId !== s.projectId ? { chatId: undefined } : {}),
+            // A new time starts counting from now, and turning it on is a resumption, as is a higher
+            // limit for one that had reached its limit: runs due meanwhile aren't caught up.
+            ...(('when' in changes && JSON.stringify(changes.when) !== JSON.stringify(s.when)) ||
+            ('timezone' in changes && changes.timezone !== s.timezone) ||
+            (changes.enabled && !s.enabled) ||
+            ('maxRuns' in changes && limitReached(s) && !limitReached({ ...s, maxRuns: changes.maxRuns }))
+              ? { resumedAt: Date.now() }
+              : {}),
           })),
         setEnabled: (id, enabled) =>
           patch(id, (s) => (s.enabled === enabled ? {} : { enabled, updatedAt: Date.now(), ...(enabled ? { resumedAt: Date.now() } : {}) })),
@@ -106,7 +136,9 @@ export const useSchedules = create<SchedulesState>()(
           patch(id, (s) => ({
             lastRun: run,
             ...(s.target === 'same' && run.chatId && run.chatId !== s.chatId ? { chatId: run.chatId } : {}),
+            ...(run.status === 'running' && !run.slot.startsWith('manual:') && run.slot !== s.lastRun?.slot ? { runCount: (s.runCount ?? 0) + 1 } : {}),
           })),
+        resetRuns: (id) => patch(id, () => ({ runCount: 0, runsSince: Date.now(), updatedAt: Date.now(), resumedAt: Date.now() })),
       };
     },
     { name: 'schedules', storage: jsonFileStorage, partialize: (s) => ({ schedules: s.schedules }) }
@@ -114,3 +146,25 @@ export const useSchedules = create<SchedulesState>()(
 );
 
 mirror('schedules', useSchedules);
+
+/**
+ * One schedule from two devices' copies that changed apart: the settings of the one changed last,
+ * the later run, and the count of runs of the later restart of the count (the higher, when both
+ * count from the same time). `newer` is the side whose settings changed last.
+ */
+export function mergeSchedules(here: Schedule, there: Schedule, newer: 'here' | 'there'): Schedule {
+  const [top, under] = newer === 'here' ? [here, there] : [there, here];
+  const runs = [top.lastRun, under.lastRun].filter((r): r is ScheduleRun => !!r);
+  const lastRun = runs.sort((a, b) => slotTime(b.slot) - slotTime(a.slot) || Number(b.status !== 'running') - Number(a.status !== 'running') || b.at - a.at)[0];
+  const chatId = top.chatId ?? under.chatId;
+  const since = (s: Schedule) => s.runsSince ?? 0;
+  const counted = since(top) === since(under) ? (top.runCount ?? 0) >= (under.runCount ?? 0) ? top : under : since(top) > since(under) ? top : under;
+  const { runCount: _c, runsSince: _s, ...settings } = top;
+  return {
+    ...settings,
+    ...(lastRun ? { lastRun } : {}),
+    ...(chatId ? { chatId } : {}),
+    ...(counted.runCount ? { runCount: counted.runCount } : {}),
+    ...(counted.runsSince ? { runsSince: counted.runsSince } : {}),
+  };
+}

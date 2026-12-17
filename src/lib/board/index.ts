@@ -59,6 +59,7 @@ export function boardText(key: string, opts: { full?: boolean; self?: string } =
           : ` [chat: ${chats[t.chatId]?.title ?? 'deleted'}]`
         : '';
       lines.push(`- [${shortId(t.id)}] ${t.title}${who}`);
+      if (t.images?.length) lines.push(`  images: ${t.images.length} (the chat started on it sees them)`);
       if (t.notes) lines.push(`  notes: ${opts.full ? t.notes : clip(t.notes.replace(/\s+/g, ' '), MAX_NOTES)}`);
       if (t.result && (opts.full || id === 'review')) lines.push(`  result: ${opts.full ? t.result : clip(t.result.replace(/\s+/g, ' '), MAX_NOTES)}`);
     }

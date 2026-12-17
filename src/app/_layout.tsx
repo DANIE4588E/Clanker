@@ -187,6 +187,8 @@ export default function RootLayout() {
               <Stack.Screen name="projects/edit" options={{ title: 'Edit project', ...dialog }} />
               <Stack.Screen name="projects/instructions" options={{ title: 'Instructions' }} />
               <Stack.Screen name="schedules/index" options={{ title: 'Schedules', ...top }} />
+              {/* A popup on a desktop, as the project form is. */}
+              <Stack.Screen name="schedules/edit" options={{ title: 'New schedule', ...dialog }} />
               <Stack.Screen name="schedules/[id]" options={{ title: '' }} />
               <Stack.Screen name="skills/index" options={{ title: 'Skills', headerShown: !wide, ...full }} />
               <Stack.Screen name="skills/skill" options={{ title: '' }} />

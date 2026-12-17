@@ -1,11 +1,15 @@
 import { Feather } from '@expo/vector-icons';
-import { useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from 'react-native';
+import { Image } from 'expo-image';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type HostInstance, type ViewStyle } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { openChat } from '@/components/ReplyNotifications';
+import { useWebImagePaste } from '@/components/useWebImagePaste';
+import { attachmentUri, deleteAttachment, importBlobs, pickImages } from '@/lib/attachments';
 import { boardKeyFor, boardProject } from '@/lib/board';
 import { startTask } from '@/lib/chat';
 import { projectHost } from '@/lib/devices/owner';
+import type { ImagePart } from '@/lib/providers';
 import { useTheme } from '@/lib/theme';
 import { columnTasks, COLUMNS, DEFAULT_MAX_RUNNING, EMPTY_BOARD, useBoards, type Column, type Task } from '@/store/boards';
 import { isWorking, useChats } from '@/store/chats';
@@ -54,6 +58,7 @@ export function BoardTab() {
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; task: Task } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [hint, setHint] = useState<Drag>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const dragged = useRef(false);
 
   if (!screen) {
@@ -200,22 +205,24 @@ export function BoardTab() {
             editing={editing}
             remote={remote}
             onAdd={() => setAdding(id)}
-            onAdded={(t, notes) => {
-              if (t) run(() => boards().addTask(key, { title: t, notes, column: id, by: 'user' }));
+            onAdded={(draft) => {
+              if (draft) run(() => boards().addTask(key, { ...draft, column: id, by: 'user' }));
               setAdding(null);
             }}
             onEdit={setEditing}
-            onSave={(task, t, notes) => {
-              run(() => boards().updateTask(key, task.id, { title: t, notes }));
+            onSave={(task, draft) => {
+              run(() => boards().updateTask(key, task.id, draft));
               setEditing(null);
             }}
             onStart={start}
+            onView={setViewing}
             onMenu={(task, anchor) => setMenu({ task, anchor })}
             onDragStart={startDrag}
             wasDragged={() => dragged.current}
           />
         ))}
       </ScrollView>
+      <ImageViewer file={viewing} onClose={() => setViewing(null)} />
       <ContextMenu anchor={menu?.anchor ?? null} items={menu ? menuItems(menu.task) : []} onClose={() => setMenu(null)} />
     </View>
   );
@@ -254,6 +261,9 @@ function IconButton({ icon, label, onPress, disabled }: { icon: keyof typeof Fea
   );
 }
 
+/** What a task's editor gives back. */
+type Draft = { title: string; notes: string; images: ImagePart[] };
+
 type ColumnProps = {
   column: Column;
   title: string;
@@ -264,10 +274,13 @@ type ColumnProps = {
   editing: string | null;
   remote: boolean;
   onAdd: () => void;
-  onAdded: (title: string, notes: string) => void;
+  /** Null when it was cancelled. */
+  onAdded: (draft: Draft | null) => void;
   onEdit: (id: string | null) => void;
-  onSave: (task: Task, title: string, notes: string) => void;
+  onSave: (task: Task, draft: Draft) => void;
   onStart: (task: Task) => void;
+  /** Shows one of a task's images large, by its file. */
+  onView: (file: string) => void;
   onMenu: (task: Task, anchor: MenuAnchor) => void;
   onDragStart: (e: unknown, task: Task) => void;
   wasDragged: () => boolean;
@@ -290,7 +303,7 @@ function BoardColumn(props: ColumnProps) {
           <View key={task.id}>
             {hint === i && caret}
             {props.editing === task.id ? (
-              <TaskEditor initial={task} onDone={(t, n) => (t ? props.onSave(task, t, n) : props.onEdit(null))} />
+              <TaskEditor initial={task} onView={props.onView} onDone={(draft) => (draft ? props.onSave(task, draft) : props.onEdit(null))} />
             ) : (
               <Card task={task} {...props} />
             )}
@@ -298,7 +311,7 @@ function BoardColumn(props: ColumnProps) {
         ))}
         {hint != null && hint >= tasks.length && caret}
         {adding ? (
-          <TaskEditor onDone={props.onAdded} />
+          <TaskEditor onView={props.onView} onDone={props.onAdded} />
         ) : (
           !tasks.length && <Text style={[styles.none, { color: colors.textTertiary }]}>{EMPTY_TEXT[column]}</Text>
         )}
@@ -315,7 +328,7 @@ const EMPTY_TEXT: Record<Column, string> = {
   done: 'Checked and done.',
 };
 
-function Card({ task, remote, onStart, onMenu, onDragStart, onEdit, wasDragged }: ColumnProps & { task: Task }) {
+function Card({ task, remote, onStart, onView, onMenu, onDragStart, onEdit, wasDragged }: ColumnProps & { task: Task }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
   const chat = useChats((s) => (task.chatId ? s.conversations[task.chatId] : undefined));
@@ -341,6 +354,7 @@ function Card({ task, remote, onStart, onMenu, onDragStart, onEdit, wasDragged }
           {task.notes}
         </Text>
       )}
+      {!!task.images?.length && <Thumbs images={task.images} onView={(file) => !wasDragged() && onView(file)} />}
       {open && !!task.result && (
         <View style={[styles.result, { backgroundColor: colors.surface }]}>
           <Text style={[styles.cardNotes, { color: colors.textSecondary }]} selectable>
@@ -392,16 +406,111 @@ function Card({ task, remote, onStart, onMenu, onDragStart, onEdit, wasDragged }
   );
 }
 
-/** Title and notes of a new task, or of one being edited. Enter in the title saves; Escape (or an empty title) cancels. */
-function TaskEditor({ initial, onDone }: { initial?: Task; onDone: (title: string, notes: string) => void }) {
+/** A task's images, small; pressing one shows it large. With `onRemove`, each can be taken off. */
+function Thumbs({ images, onView, onRemove, loading }: { images: ImagePart[]; onView: (file: string) => void; onRemove?: (image: ImagePart) => void; loading?: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.thumbs}>
+      {images.map((img, i) => (
+        <View key={img.file}>
+          <Pressable accessibilityRole="imagebutton" accessibilityLabel={`Image ${i + 1}`} onPress={() => onView(img.file)}>
+            <Image source={{ uri: attachmentUri(img.file) }} style={[styles.thumb, { backgroundColor: colors.surface, borderColor: colors.border }]} contentFit="cover" />
+          </Pressable>
+          {onRemove && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Remove image ${i + 1}`}
+              onPress={() => onRemove(img)}
+              style={[styles.unthumb, { backgroundColor: colors.text }]}
+              {...({ title: 'Remove image' } as object)}
+            >
+              <Feather name="x" size={10} color={colors.background} />
+            </Pressable>
+          )}
+        </View>
+      ))}
+      {loading && (
+        <View style={[styles.thumb, styles.center, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <ActivityIndicator size="small" color={colors.textTertiary} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** An image over the whole window; a press anywhere, or Escape, closes it. */
+function ImageViewer({ file, onClose }: { file: string | null; onClose: () => void }) {
+  return (
+    <Modal visible={!!file} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={styles.viewer} onPress={onClose} accessibilityLabel="Close image">
+        {file && <Image source={{ uri: attachmentUri(file) }} style={styles.viewed} contentFit="contain" />}
+      </Pressable>
+    </Modal>
+  );
+}
+
+const discard = (images: ImagePart[]) => {
+  for (const i of images) deleteAttachment(i.file);
+};
+
+/**
+ * Title, notes and images of a new task, or of one being edited. Enter in the title saves; Escape
+ * cancels. Images are pasted in anywhere, or picked. One that's added and not saved is deleted here;
+ * one taken off a saved task is deleted by the store, once that's saved.
+ */
+function TaskEditor({ initial, onDone, onView }: { initial?: Task; onDone: (draft: Draft | null) => void; onView: (file: string) => void }) {
   const { colors } = useTheme();
   const [title, setTitle] = useState(initial?.title ?? '');
   const [notes, setNotes] = useState(initial?.notes ?? '');
-  const save = () => onDone(title.trim(), notes.trim());
-  const cancel = () => onDone('', '');
+  const [images, setImages] = useState<ImagePart[]>(initial?.images ?? []);
+  const [importing, setImporting] = useState(0);
+  const [failed, setFailed] = useState<string | null>(null);
+  const box = useRef<HostInstance>(null);
+  /** Images brought in here and not saved yet. */
+  const added = useRef<ImagePart[]>([]);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      discard(added.current);
+      added.current = [];
+    };
+  }, []);
+
+  const bringIn = async (load: () => Promise<ImagePart[]>) => {
+    setFailed(null);
+    setImporting((n) => n + 1);
+    try {
+      const parts = await load();
+      // Closed meanwhile: nothing is left to hold them.
+      if (gone.current) return discard(parts);
+      added.current = [...added.current, ...parts];
+      setImages((now) => [...now, ...parts]);
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImporting((n) => n - 1);
+    }
+  };
+  useWebImagePaste(box, (blobs) => void bringIn(() => importBlobs(blobs)));
+  const remove = (image: ImagePart) => {
+    setImages((now) => now.filter((i) => i.file !== image.file));
+    if (!added.current.includes(image)) return;
+    added.current = added.current.filter((i) => i !== image);
+    discard([image]);
+  };
+
+  const canSave = !!title.trim() && !importing;
+  const save = () => {
+    if (!canSave) return;
+    added.current = [];
+    onDone({ title: title.trim(), notes: notes.trim(), images });
+  };
+  const cancel = () => onDone(null);
   const keys = { onKeyPress: (e: { nativeEvent: { key: string } }) => e.nativeEvent.key === 'Escape' && cancel() };
   return (
-    <View style={[styles.card, { backgroundColor: colors.background, borderColor: colors.accent }]}>
+    <View ref={box} style={[styles.card, { backgroundColor: colors.background, borderColor: colors.accent }]}>
       <TextInput
         autoFocus
         value={title}
@@ -416,21 +525,24 @@ function TaskEditor({ initial, onDone }: { initial?: Task; onDone: (title: strin
         value={notes}
         onChangeText={setNotes}
         multiline
-        placeholder="Notes: context, files, how to tell it's done"
+        placeholder="Notes: context, files, how to tell it's done. Paste images here too."
         placeholderTextColor={colors.textTertiary}
         style={[styles.input, styles.notesInput, { color: colors.text, borderColor: colors.border }]}
         {...keys}
       />
+      {(images.length > 0 || importing > 0) && <Thumbs images={images} onView={onView} onRemove={remove} loading={importing > 0} />}
+      {failed && <Text style={[styles.cardNotes, { color: colors.danger }]}>{failed}</Text>}
       <View style={styles.cardFoot}>
+        <IconButton icon="image" label="Add images (or paste them)" onPress={() => void bringIn(() => pickImages('library'))} />
         <View style={styles.flexRow} />
         <Pressable accessibilityRole="button" onPress={cancel} style={({ hovered }: { hovered?: boolean }) => [styles.start, { borderColor: colors.border }, hovered && { backgroundColor: colors.surfaceHover }]}>
           <Text style={[styles.startText, { color: colors.textSecondary }]}>Cancel</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          disabled={!title.trim()}
+          disabled={!canSave}
           onPress={save}
-          style={[styles.start, { backgroundColor: colors.accent, borderColor: colors.accent }, !title.trim() && { opacity: 0.5 }]}
+          style={[styles.start, { backgroundColor: colors.accent, borderColor: colors.accent }, !canSave && { opacity: 0.5 }]}
         >
           <Text style={[styles.startText, { color: colors.accentFg }]}>{initial ? 'Save' : 'Add'}</Text>
         </Pressable>
@@ -461,6 +573,13 @@ const styles = StyleSheet.create({
   card: { borderRadius: 8, borderWidth: 1, padding: 8, gap: 4 },
   cardTitle: { fontSize: 13, lineHeight: 18 },
   cardNotes: { fontSize: 12, lineHeight: 16 },
+  thumbs: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+  // Presses go to what's around it, so dragging a card by its image drags the card, not the picture.
+  thumb: { width: 48, height: 48, borderRadius: 6, borderWidth: StyleSheet.hairlineWidth, pointerEvents: 'none' },
+  unthumb: { position: 'absolute', top: -4, right: -4, width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  center: { alignItems: 'center', justifyContent: 'center' },
+  viewer: { flex: 1, padding: 32, backgroundColor: 'rgba(0,0,0,0.8)', cursor: 'zoom-out' } as object,
+  viewed: { flex: 1 },
   result: { borderRadius: 6, padding: 6 },
   cardFoot: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2, minHeight: 24 },
   chatLink: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 22, paddingHorizontal: 6, borderRadius: 6, maxWidth: 120 },

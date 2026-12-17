@@ -1,9 +1,11 @@
+import Feather from '@expo/vector-icons/Feather';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Row, Section, ToggleRow } from '@/components/Form';
 import {
   confirmDeleteSchedule,
+  editSchedule,
   editScheduleInChat,
   openScheduleChat,
   runNow,
@@ -15,7 +17,7 @@ import { describeWhen, nextRuns } from '@/lib/schedules/cron';
 import { useTheme } from '@/lib/theme';
 import { useChatList } from '@/store/chats';
 import { useProjects } from '@/store/projects';
-import { useSchedules } from '@/store/schedules';
+import { limitReached, useSchedules } from '@/store/schedules';
 
 const RUN_CHATS_SHOWN = 20;
 
@@ -47,7 +49,7 @@ export default function ScheduleScreen() {
 
   let next: number[] = [];
   try {
-    if (s.enabled) next = nextRuns(s.when, s.timezone, now, 3);
+    if (s.enabled && !limitReached(s)) next = nextRuns(s.when, s.timezone, now, 3);
   } catch {
     // A cron this version can't read: shown as it is above.
   }
@@ -64,7 +66,16 @@ export default function ScheduleScreen() {
 
   return (
     <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
-      <Stack.Screen options={{ title: s.title }} />
+      <Stack.Screen
+        options={{
+          title: s.title,
+          headerRight: () => (
+            <Pressable onPress={() => editSchedule(s.id)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Edit schedule">
+              <Feather name="edit-2" size={20} color={colors.text} />
+            </Pressable>
+          ),
+        }}
+      />
 
       <Section title="Prompt">
         <View style={styles.prompt}>
@@ -83,23 +94,25 @@ export default function ScheduleScreen() {
         {next.map((t, i) => (
           <Row key={t} icon={i === 0 ? 'chevrons-right' : undefined} title={shortTime(t)} muted={i > 0} detail={i === 0 ? 'Next run' : undefined} />
         ))}
-        {s.enabled && !next.length && <Row icon="check" title="Won’t run again" muted />}
+        {s.enabled && !next.length && (
+          <Row icon="check" title="Won’t run again" detail={limitReached(s) ? 'It has made all the runs its limit allows.' : undefined} muted />
+        )}
       </Section>
 
       <Section title="Each run">
-        <Row
-          icon="plus-square"
-          title="Starts a new chat"
-          selected={s.target === 'new'}
-          onPress={() => update(s.id, { target: 'new' })}
-          accessibilityRole="radio"
-        />
         <Row
           icon="message-square"
           title="Adds to the same chat"
           detail="Each run can build on the ones before"
           selected={s.target === 'same'}
           onPress={() => update(s.id, { target: 'same' })}
+          accessibilityRole="radio"
+        />
+        <Row
+          icon="plus-square"
+          title="Starts a new chat"
+          selected={s.target === 'new'}
+          onPress={() => update(s.id, { target: 'new' })}
           accessibilityRole="radio"
         />
       </Section>
@@ -114,6 +127,19 @@ export default function ScheduleScreen() {
         />
         <Row icon="skip-forward" title="Skip it" selected={s.missed === 'skip'} onPress={() => update(s.id, { missed: 'skip' })} accessibilityRole="radio" />
       </Section>
+
+      {!!s.maxRuns && (
+        <Section title="Run limit" footer="Only runs at their set time count; Run now doesn’t.">
+          <Row
+            icon="hash"
+            title={`Stops after ${s.maxRuns} run${s.maxRuns === 1 ? '' : 's'}`}
+            value={`${Math.min(s.runCount ?? 0, s.maxRuns)} done`}
+          />
+          {(s.runCount ?? 0) > 0 && (
+            <Row icon="rotate-ccw" title="Start counting again" tint="link" onPress={() => useSchedules.getState().resetRuns(s.id)} />
+          )}
+        </Section>
+      )}
 
       <Section title="Runs with">
         <Row icon="cpu" title="Model" value={s.model} />
@@ -141,7 +167,8 @@ export default function ScheduleScreen() {
 
       <Section footer={why ? `Run now isn’t available here: ${why}` : 'Schedules run on whichever of your devices has Clanker open, computers first. A phone counts while it’s open or has “Stay reachable” on.'}>
         <Row icon="play" title="Run now" tint="link" disabled={!!why || last?.status === 'running'} onPress={() => runNow(s)} />
-        <Row icon="edit-3" title="Change in chat" tint="link" onPress={() => editScheduleInChat(s)} />
+        <Row icon="edit-2" title="Edit" tint="link" onPress={() => editSchedule(s.id)} />
+        <Row icon="message-circle" title="Change in chat" tint="link" onPress={() => editScheduleInChat(s)} />
         <Row icon="trash-2" title="Delete schedule" tint="danger" onPress={() => confirmDeleteSchedule(s, () => router.back())} />
       </Section>
     </ScrollView>

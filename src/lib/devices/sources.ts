@@ -11,12 +11,12 @@ import { subscriptionAuth, type SubscriptionCredentials } from '@/lib/subscripti
 import { base64EncodeBytes } from '@/lib/subscriptions/pkce';
 import { SEARCH_PROVIDERS, searchKeyId } from '@/lib/tools/web';
 import { useBackends } from '@/store/backends';
-import { isColumn, mergeBoards, useBoards, type Board } from '@/store/boards';
+import { isColumn, isTaskImage, mergeBoards, useBoards, type Board } from '@/store/boards';
 import { isWorking, useChats, type Conversation } from '@/store/chats';
 import { normalize, useMemory, type Memory } from '@/store/memory';
 import { usePlugins, type InstalledPlugin, type McpConnection, type PluginAccount, type PluginClient } from '@/store/plugins';
 import { useProjects, type Project } from '@/store/projects';
-import { slotTime, useSchedules, type Schedule } from '@/store/schedules';
+import { mergeSchedules, useSchedules, type Schedule } from '@/store/schedules';
 import { useSettings, type SearchProvider } from '@/store/settings';
 import { useSkills, type Skill } from '@/store/skills';
 import { useWidgetState, WIDGET_STATE_MAX, type SavedWidget } from '@/store/widgets';
@@ -117,15 +117,9 @@ const schedules: Source = {
   write: (id, s: Schedule) =>
     useSchedules.setState((st) => ({ schedules: { ...st.schedules, [id]: { ...s, endpointId: resolveEndpoint(s.endpointId) } } })),
   remove: (id) => useSchedules.getState().remove(id),
-  // Settings from the one changed last; the run from whichever ran later, so one device editing a
-  // schedule while another runs it keeps both.
-  merge: (here: Schedule, there: Schedule, newer) => {
-    const [top, under] = newer === 'here' ? [here, there] : [there, here];
-    const runs = [top.lastRun, under.lastRun].filter((r): r is NonNullable<Schedule['lastRun']> => !!r);
-    const lastRun = runs.sort((a, b) => slotTime(b.slot) - slotTime(a.slot) || Number(b.status !== 'running') - Number(a.status !== 'running') || b.at - a.at)[0];
-    const chatId = top.chatId ?? under.chatId;
-    return { ...top, ...(lastRun ? { lastRun } : {}), ...(chatId ? { chatId } : {}) };
-  },
+  // Settings from the one changed last; the run, and the count of runs, from whichever ran later, so
+  // one device editing a schedule while another runs it keeps both.
+  merge: (here: Schedule, there: Schedule, newer) => mergeSchedules(here, there, newer),
 };
 
 // ---- Providers -------------------------------------------------------------------------------
@@ -466,7 +460,14 @@ const boards: Source = {
     // From outside: only what a board could be.
     if (!b || typeof b !== 'object' || typeof b.updatedAt !== 'number' || !b.tasks || typeof b.tasks !== 'object') return;
     const tasks = Object.fromEntries(
-      Object.entries(b.tasks).filter(([id, t]) => t && t.id === id && typeof t.title === 'string' && isColumn(t.column) && typeof t.updatedAt === 'number')
+      Object.entries(b.tasks)
+        .filter(([id, t]) => t && t.id === id && typeof t.title === 'string' && isColumn(t.column) && typeof t.updatedAt === 'number')
+        .map(([id, t]) => {
+          if (!('images' in t)) return [id, t];
+          const { images, ...rest } = t;
+          const good = Array.isArray(images) ? images.filter(isTaskImage) : [];
+          return [id, good.length ? { ...rest, images: good } : rest];
+        })
     );
     useBoards.getState().put(key, { ...b, tasks });
   },

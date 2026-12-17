@@ -2,14 +2,14 @@ import Feather from '@expo/vector-icons/Feather';
 import { router, Stack } from 'expo-router';
 import { useMemo } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { newScheduleInChat, nextOf, statusOf, useMinute } from '@/components/ScheduleActions';
+import { editSchedule, newScheduleInChat, nextOf, statusOf, useMinute } from '@/components/ScheduleActions';
 import { Toggle } from '@/components/Toggle';
 import * as Haptics from '@/lib/haptics';
 import { describeWhen } from '@/lib/schedules/cron';
 import { useTheme } from '@/lib/theme';
 import { useSchedules, type Schedule } from '@/store/schedules';
 
-/** Every schedule, those running soonest first; paused ones last. Made and changed from chat. */
+/** Every schedule, those running soonest first; paused ones last. */
 export default function SchedulesScreen() {
   const { colors } = useTheme();
   const schedules = useSchedules((s) => s.schedules);
@@ -25,7 +25,7 @@ export default function SchedulesScreen() {
       <Stack.Screen
         options={{
           headerRight: () => (
-            <Pressable onPress={newScheduleInChat} hitSlop={10} accessibilityLabel="New schedule">
+            <Pressable onPress={() => editSchedule()} hitSlop={10} accessibilityLabel="New schedule">
               <Feather name="plus" size={24} color={colors.text} />
             </Pressable>
           ),
@@ -40,7 +40,7 @@ export default function SchedulesScreen() {
           list.length ? (
             <Text style={[styles.footer, { color: colors.textTertiary }]}>
               Schedules run on whichever of your devices has Clanker open, computers first. A phone counts while it’s open or has “Stay
-              reachable” on. Ask in any chat to add, change or delete one.
+              reachable” on. You can also ask in any chat to add, change or delete one.
             </Text>
           ) : undefined
         }
@@ -51,11 +51,14 @@ export default function SchedulesScreen() {
             </View>
             <Text style={[styles.emptyTitle, { color: colors.text }]}>Let tasks run on their own</Text>
             <Text style={[styles.emptyText, { color: colors.textTertiary }]}>
-              Ask in a chat, like “every weekday at 8am, summarise the news” or “remind me on Friday to send the report”. It runs on
+              Write an instruction and pick when it runs, or ask in a chat: “every weekday at 8am, summarise the news”. It runs on
               whichever of your devices is online.
             </Text>
-            <Pressable onPress={newScheduleInChat} style={[styles.cta, { backgroundColor: colors.sendBg }]}>
+            <Pressable onPress={() => editSchedule()} accessibilityRole="button" style={[styles.cta, { backgroundColor: colors.sendBg }]}>
               <Text style={[styles.ctaText, { color: colors.sendFg }]}>New schedule</Text>
+            </Pressable>
+            <Pressable onPress={newScheduleInChat} accessibilityRole="button" hitSlop={8}>
+              <Text style={[styles.ctaText, { color: colors.link }]}>Ask in a chat</Text>
             </Pressable>
           </View>
         }

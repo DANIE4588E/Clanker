@@ -58,6 +58,11 @@ export function duplicateAttachment(file: string) {
   return name;
 }
 
+/** Copies of the images that are stored here, for a message of their own; those still to come from another device are left out. */
+export function duplicateImages(images: ImagePart[] = []): ImagePart[] {
+  return images.filter((i) => attachmentExists(i.file)).map((i) => ({ ...i, file: duplicateAttachment(i.file) }));
+}
+
 /** Copies an attachment into the agent workspace under its own name, returning the workspace path. */
 export function saveToWorkspace(ws: Workspace, part: FilePart | ImagePart) {
   ws.ensure();

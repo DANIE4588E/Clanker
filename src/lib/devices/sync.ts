@@ -11,6 +11,7 @@ import { searchKeyId } from '@/lib/tools/web';
 import { allWorkspaces, onWorkspaceFilesChanged, workspaceFilesVersion } from '@/lib/workspace';
 import { isDesktop } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
+import { boardFiles, useBoards, type Board } from '@/store/boards';
 import { allMessages, imagesOf, useChats, type Conversation } from '@/store/chats';
 import { devicesReady, selfDeviceId, useDevices, type PairedDevice } from '@/store/devices';
 import { pluginSecretsReady } from '@/store/plugins';
@@ -309,13 +310,29 @@ const isBusy = (source: Source | undefined, id: string) => !!source?.busy && id 
 /** Whether an item can be replaced: it's still as it was when the sync compared it, and nothing is writing in it. */
 const untouched = (key: Key, rev: number | null | undefined) => (revOf(key) ?? null) === (rev ?? null) && !isBusy(sourceOf(key), idOf(key));
 
+const notHere = (files: string[]) => [...new Set(files)].filter((f) => !attachmentExists(f));
+
 /** Attachments a chat has that aren't stored here. */
-export const missingFiles = (c: Conversation) => [...new Set(imagesOf(allMessages(c)))].filter((f) => !attachmentExists(f));
+export const missingFiles = (c: Conversation) => notHere(imagesOf(allMessages(c)));
 
 /** Brings a chat's attachments here, as far as the other device has them. */
-export async function pullAttachments(call: Call, c: Conversation, onError = onlyThisOne) {
-  for (const file of missingFiles(c)) await pullFile(call, ATTACHMENTS, file).catch(onError);
+export const pullAttachments = (call: Call, c: Conversation, onError = onlyThisOne) => pullFiles(call, missingFiles(c), onError);
+
+async function pullFiles(call: Call, files: string[], onError: (e: unknown) => void) {
+  for (const file of files) await pullFile(call, ATTACHMENTS, file).catch(onError);
 }
+
+/** The attachments an item uses: a chat's, or the images on a board's tasks. */
+function filesOf(key: Key, value: unknown): string[] {
+  if (!value) return [];
+  if (kindOf(key) === 'c') return imagesOf(allMessages(value as Conversation));
+  return kindOf(key) === 'n' ? boardFiles(value as Board) : [];
+}
+const missingOf = (key: Key, value: unknown) => notHere(filesOf(key, value));
+
+/** The item as it is here, where it can have attachments. */
+const withFiles = (key: Key): unknown =>
+  kindOf(key) === 'c' ? useChats.getState().conversations[idOf(key)] : kindOf(key) === 'n' ? useBoards.getState().boards[idOf(key)] : undefined;
 
 export async function pushAttachments(call: Call, files: string[], onError = onlyThisOne) {
   for (const file of files) if (attachmentExists(file)) await pushFile(call, ATTACHMENTS, file).catch(onError);
@@ -486,19 +503,17 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
   // Deliver message text before copying attachments. A disconnect must leave queued chats eligible.
   const attachments: { keys: Key[]; send: (transfer: Call) => Promise<void> }[] = [];
   function queuePush(keys: Key[], missing: string[]) {
-    const chats = keys.filter((key) => kindOf(key) === 'c');
+    const holders = keys.filter((key) => kindOf(key) === 'c' || kindOf(key) === 'n');
     // A batch can include unrelated chats. Attribute each attachment only to its owners.
     const owners = new Map<string, Key[]>();
-    for (const key of chats) {
-      const chat = useChats.getState().conversations[idOf(key)];
-      if (!chat) continue;
-      for (const file of new Set(imagesOf(allMessages(chat)))) {
+    for (const key of holders) {
+      for (const file of new Set(filesOf(key, withFiles(key)))) {
         owners.set(file, [...(owners.get(file) ?? []), key]);
       }
     }
     for (const file of new Set(missing)) {
       const keys = owners.get(file) ?? [];
-      attachments.push({ keys, send: (transfer) => pushAttachments(transfer, [file], failed(keys.length ? keys : chats)) });
+      attachments.push({ keys, send: (transfer) => pushAttachments(transfer, [file], failed(keys.length ? keys : holders)) });
     }
   }
 
@@ -539,8 +554,9 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
         for (const key of keys) {
           const theirs = got.items[key];
           if (theirs === undefined) continue;
-          if (kindOf(key) === 'c' && missingFiles(theirs as Conversation).length) {
-            attachments.push({ keys: [key], send: (transfer) => pullAttachments(transfer, theirs as Conversation, failed([key])) });
+          if (missingOf(key, theirs).length) {
+            // Looked up again when its turn comes: another item may have brought them.
+            attachments.push({ keys: [key], send: (transfer) => pullFiles(transfer, missingOf(key, theirs), failed([key])) });
           }
           // Changed here while it was coming: the next sync compares it again.
           if (!untouched(key, here.items[key])) continue;
@@ -620,7 +636,7 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
     async function drainAttachments() {
       while (attachments.length) {
         const { keys, send } = attachments[0];
-        const chats = keys.map(idOf);
+        const chats = keys.filter((key) => kindOf(key) === 'c').map(idOf);
         beginFiles(device.id, ATTACHMENTS, 'transferring', chats);
         await send((method, body) => transfer(method, { ...(body as object), chats }));
         attachments.shift();
@@ -744,7 +760,7 @@ export const syncHandlers = {
       const source = sourceOf(key);
       if (rev === undefined || !source || source.held?.(idOf(key))) continue;
       out.items[key] = await source.read(idOf(key));
-      if (kindOf(key) === 'c') missing.push(...missingFiles(out.items[key] as Conversation));
+      missing.push(...missingOf(key, out.items[key]));
       out.revs[key] = rev;
     }
     return out;
@@ -754,7 +770,7 @@ export const syncHandlers = {
     for (const key of inOrder(Object.keys(items))) {
       // Changed here since it was compared: left for the next sync.
       out.revs[key] = untouched(key, expect[key]) ? await put(key, items[key]) : null;
-      if (kindOf(key) === 'c') out.missing.push(...missingFiles(items[key] as Conversation));
+      out.missing.push(...missingOf(key, items[key]));
     }
     for (const key of deleted) {
       if (revOf(key) !== undefined) {

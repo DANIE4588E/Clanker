@@ -37,9 +37,11 @@ const storage = {
   removeItem: (k) => void memory.delete(k),
 };
 let n = 0;
+const deleted = [];
 const store = load('store/boards.ts', {
   zustand: { create },
   'zustand/middleware': middleware,
+  '@/lib/attachments': { deleteAttachment: (f) => void deleted.push(f) },
   '@/lib/mirror': { mirror: () => {} },
   '@/lib/storage': { jsonFileStorage: storage, uid: () => `task${String(++n).padStart(4, '0')}` },
 });
@@ -196,4 +198,36 @@ test('the board reads as text with short ids, and as a context note line', () =>
   assert.match(note, /- Review: \[task\d{4}\] Do it/);
   const found = board.findTask(K, text.match(/\[(task\d{4})\] Orphan/)[1]);
   assert.equal(found.title, 'Orphan');
+});
+
+const image = (file) => ({ type: 'image', file, mimeType: 'image/jpeg' });
+
+test('a task\u2019s images are deleted once nothing on the board uses them', () => {
+  const B = 'project:pics';
+  const s = useBoards.getState();
+  deleted.length = 0;
+  const id = s.addTask(B, { title: 'Pics', by: 'user', images: [image('a.jpg'), image('b.jpg'), image('c.jpg')] });
+  assert.match(board.boardText(B), /images: 3/);
+  s.updateTask(B, id, { images: [image('a.jpg'), image('c.jpg')] });
+  assert.deepEqual(deleted, ['b.jpg']);
+  // Moving and editing keep them.
+  s.moveTask(B, id, 'ready');
+  s.updateTask(B, id, { title: 'Pictures' });
+  assert.deepEqual(deleted, ['b.jpg']);
+  // Another device took one off.
+  const there = structuredClone(useBoards.getState().boards[B]);
+  there.tasks[id].images = [image('a.jpg')];
+  s.put(B, there);
+  assert.deepEqual(deleted, ['b.jpg', 'c.jpg']);
+  s.updateTask(B, id, { images: [] });
+  assert.equal('images' in useBoards.getState().boards[B].tasks[id], false);
+  s.addTask(B, { title: 'Two', by: 'user', images: [image('d.jpg')] });
+  s.removeBoard(B);
+  assert.deepEqual(deleted, ['b.jpg', 'c.jpg', 'a.jpg', 'd.jpg']);
+});
+
+test('an image\u2019s name can\u2019t lead out of the attachments folder', () => {
+  assert.ok(store.isTaskImage(image('a-1.jpg')));
+  for (const file of ['../settings.json', 'a/b.jpg', '..', '.x', '', null]) assert.equal(store.isTaskImage(image(file)), false);
+  assert.equal(store.isTaskImage(null), false);
 });

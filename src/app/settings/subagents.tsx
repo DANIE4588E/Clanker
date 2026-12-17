@@ -16,7 +16,8 @@ export default function SubagentsScreen() {
   const parallelism = useSettings((s) => s.subagentParallelism);
   const setParallelism = useSettings((s) => s.setSubagentParallelism);
   const friendly = useSettings((s) => s.friendlyModelNames);
-  const defaultModel = useSettings((s) => resolveTaskModel(s.endpoints, s.subagentModel));
+  // The name only: a selector that makes a new object each time would re-render forever.
+  const defaultModel = useSettings((s) => resolveTaskModel(s.endpoints, s.subagentModel)?.model);
   const choices = useSettings((s) => s.subagentModels.filter((r) => resolveTaskModel(s.endpoints, r)).length);
   const active = tools && parallelism > 0;
 
@@ -60,7 +61,7 @@ export default function SubagentsScreen() {
         <Row
           icon="cpu"
           title="Default subagent model"
-          value={defaultModel ? (friendly ? friendlyModelName(defaultModel.model) || defaultModel.model : defaultModel.model) : 'The chat’s model'}
+          value={defaultModel ? (friendly ? friendlyModelName(defaultModel) || defaultModel : defaultModel) : 'The chat’s model'}
           onPress={() => router.push({ pathname: '/settings/subagent-models', params: { mode: 'default' } })}
           disabled={!active}
         />

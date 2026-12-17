@@ -130,9 +130,10 @@ export function DialogHost() {
               {dialog.kind === 'choose' && (
                 <>
                   <ScrollView style={[styles.choices, wide && styles.scrollWide]} bounces={false}>
-                    {dialog.choices.map((c) => (
+                    {dialog.choices.map((c, i) => (
                       <Pressable
-                        key={c.label}
+                        // Two can share a label: one model from two providers.
+                        key={`${i}-${c.label}`}
                         onPress={() => act(c.onPress)}
                         style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
                           styles.choice,

@@ -1,7 +1,7 @@
 import { describeWhen, deviceTimeZone, nextRuns, parseCron, validTimeZone, type When } from '@/lib/schedules/cron';
 import { useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
-import { useSchedules, type Schedule, type ScheduleMissed, type SchedulePatch, type ScheduleTarget } from '@/store/schedules';
+import { MAX_SCHEDULE_PROMPT as MAX_PROMPT, MAX_SCHEDULE_TITLE as MAX_TITLE, runLimit, SCHEDULE_DEFAULTS, limitReached, useSchedules, type Schedule, type ScheduleMissed, type SchedulePatch, type ScheduleTarget } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
 import type { Tool } from './index';
 
@@ -11,7 +11,6 @@ import type { Tool } from './index';
  */
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-const MAX_PROMPT = 8000;
 
 function when(input: Record<string, unknown>): When | undefined {
   const cron = text(input.cron);
@@ -89,13 +88,14 @@ function stamp(t: number, tz: string) {
 /** A schedule as the model reads it. */
 function show(s: Schedule, upcoming = 3) {
   const projectName = s.projectId ? useProjects.getState().projects[s.projectId]?.name : undefined;
-  const next = s.enabled ? nextRuns(s.when, s.timezone, Date.now(), upcoming) : [];
+  const next = s.enabled && !limitReached(s) ? nextRuns(s.when, s.timezone, Date.now(), upcoming) : [];
   const last = s.lastRun;
   return [
     `- id: ${s.id}`,
     `  title: ${s.title}`,
     `  when: ${'cron' in s.when ? `cron "${s.when.cron}"` : `once at ${new Date(s.when.at).toISOString()}`} (${describeWhen(s.when, s.timezone)}), time zone ${s.timezone}`,
     `  enabled: ${s.enabled}`,
+    ...(s.maxRuns ? [`  run limit: ${s.maxRuns} (${s.runCount ?? 0} done${limitReached(s) ? ', so it won\u2019t run again' : ''})`] : []),
     `  each run: ${s.target === 'new' ? 'starts a new chat' : 'adds to the same chat'}; missed runs: ${s.missed === 'catchUp' ? 'caught up once' : 'skipped'}`,
     `  model: ${s.model}${projectName ? `; project: ${projectName}` : ''}`,
     `  next: ${next.length ? next.map((t) => stamp(t, s.timezone)).join('; ') : s.enabled ? 'never again' : 'paused'}`,
@@ -112,7 +112,7 @@ const WHEN_PROPS = {
   },
   at: { type: 'string', description: 'Instead of cron, for a one-off run: ISO 8601 date and time with offset, e.g. "2026-12-18T09:00:00+08:00".' },
   timezone: { type: 'string', description: 'IANA time zone the cron is read in. Default: this device\'s.' },
-  target: { type: 'string', enum: ['new', 'same'], description: '"new": each run starts a fresh chat (default). "same": every run adds to one chat, so it can build on earlier runs.' },
+  target: { type: 'string', enum: ['new', 'same'], description: '"same": every run adds to one chat, so it can build on earlier runs (default for a new schedule). "new": each run starts a fresh chat.' },
   missed: {
     type: 'string',
     enum: ['catchUp', 'skip'],
@@ -120,6 +120,7 @@ const WHEN_PROPS = {
   },
   project: { type: 'string', description: 'Project name or id its runs go in, or "none". Default: this chat\'s project.' },
   model: { type: 'string', description: 'Model name to run it with. Default: this chat\'s model.' },
+  max_runs: { type: 'integer', description: 'Stop after this many runs at their set time (Run now doesn\'t count). 0 removes the limit. Default: no limit.' },
 };
 
 export const scheduleList: Tool = {
@@ -148,7 +149,7 @@ export const scheduleCreate: Tool = {
     required: ['title', 'prompt'],
   },
   async run(input, { conversationId }) {
-    const title = text(input.title).slice(0, 80);
+    const title = text(input.title).slice(0, MAX_TITLE);
     const prompt = text(input.prompt);
     if (!title) throw new Error('Pass a "title".');
     if (!prompt) throw new Error('Pass the "prompt" to run.');
@@ -165,9 +166,10 @@ export const scheduleCreate: Tool = {
       when: w,
       timezone: tz,
       enabled: true,
-      target: choice<ScheduleTarget>(input.target, ['new', 'same'], 'target') ?? 'new',
-      missed: choice<ScheduleMissed>(input.missed, ['catchUp', 'skip'], 'missed') ?? 'catchUp',
+      target: choice<ScheduleTarget>(input.target, ['new', 'same'], 'target') ?? SCHEDULE_DEFAULTS.target,
+      missed: choice<ScheduleMissed>(input.missed, ['catchUp', 'skip'], 'missed') ?? SCHEDULE_DEFAULTS.missed,
       ...(projectId ? { projectId } : {}),
+      ...(runLimit(input.max_runs) ? { maxRuns: runLimit(input.max_runs) } : {}),
       ...model(input.model, conversationId),
     });
     return { output: `Created the schedule:\n${show(useSchedules.getState().schedules[id])}` };
@@ -191,7 +193,7 @@ export const scheduleUpdate: Tool = {
   async run(input, { conversationId }) {
     const s = find(input);
     const patch: SchedulePatch = {};
-    if (text(input.title)) patch.title = text(input.title).slice(0, 80);
+    if (text(input.title)) patch.title = text(input.title).slice(0, MAX_TITLE);
     if (text(input.prompt)) {
       if (text(input.prompt).length > MAX_PROMPT) throw new Error(`The prompt is too long (at most ${MAX_PROMPT} characters).`);
       patch.prompt = text(input.prompt);
@@ -207,6 +209,7 @@ export const scheduleUpdate: Tool = {
     const p = project(input.project);
     if (p !== undefined) patch.projectId = p ?? undefined;
     if (text(input.model)) Object.assign(patch, model(input.model, conversationId));
+    if (input.max_runs !== undefined && input.max_runs !== null) patch.maxRuns = runLimit(input.max_runs);
     if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
     if (!Object.keys(patch).length) throw new Error('Nothing to change: pass the fields that change.');
     useSchedules.getState().update(s.id, patch);

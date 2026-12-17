@@ -51,6 +51,7 @@ import { measureInOverlay } from '@/components/OverlayHost';
 import { QUOTA_METER_WIDTH, QuotaMeter, QuotaPopover, quotaMeterLabel } from '@/components/QuotaUsage';
 import type { AttachmentPart, FilePart, ImagePart } from '@/lib/providers';
 import { describeEffort } from '@/lib/providers/effort';
+import { useWebImagePaste } from '@/components/useWebImagePaste';
 import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import type { ContextUsage } from '@/lib/usage';
@@ -1094,30 +1095,6 @@ function useWebAutoGrow(input: RefObject<TextInputInstance | null>, text: string
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [input]);
-}
-
-/**
- * Hands over images pasted into the web's <textarea>, which takes only text (and react-native-web
- * has no onPaste). A copy that has text too, as from a spreadsheet, pastes as its text.
- */
-function useWebImagePaste(input: RefObject<TextInputInstance | null>, onImages: (images: Blob[]) => void) {
-  const latest = useRef(onImages);
-  useEffect(() => {
-    latest.current = onImages;
-  });
-  useEffect(() => {
-    const node = input.current as unknown as HTMLTextAreaElement | null;
-    if (Platform.OS !== 'web' || !node) return;
-    const paste = (e: ClipboardEvent) => {
-      const data = e.clipboardData;
-      const images = Array.from(data?.files ?? []).filter((f) => f.type.startsWith('image/'));
-      if (!images.length || data?.getData('text/plain')) return;
-      e.preventDefault();
-      latest.current(images);
-    };
-    node.addEventListener('paste', paste);
-    return () => node.removeEventListener('paste', paste);
   }, [input]);
 }
 

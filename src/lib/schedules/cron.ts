@@ -130,7 +130,7 @@ function offsetAt(t: number, tz: string): number {
 }
 
 /** The instant a wall-clock time in `tz` happens. In a gap (clocks going forward) it's moved on by the gap. */
-function wallToInstant(wall: number, tz: string): number {
+export function wallToInstant(wall: number, tz: string): number {
   let t = wall - offsetAt(wall, tz);
   // Twice settles it across an offset change.
   t = wall - offsetAt(t, tz);
@@ -139,7 +139,7 @@ function wallToInstant(wall: number, tz: string): number {
 }
 
 /** The wall-clock time in `tz` at instant `t`, as a UTC-based number for date arithmetic. */
-const instantToWall = (t: number, tz: string) => t + offsetAt(t, tz);
+export const instantToWall = (t: number, tz: string) => t + offsetAt(t, tz);
 
 // ---- Finding times ---------------------------------------------------------------------------
 

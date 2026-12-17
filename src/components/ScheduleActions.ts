@@ -3,14 +3,14 @@ import { useEffect, useState } from 'react';
 import { nextRun } from '@/lib/schedules/cron';
 import { runScheduleNow } from '@/lib/schedules/runner';
 import { useChats } from '@/store/chats';
-import { useSchedules, type Schedule } from '@/store/schedules';
+import { limitReached, useSchedules, type Schedule } from '@/store/schedules';
 import { useUI } from '@/store/ui';
 import { confirm, notify } from './Dialogs';
 import { openProjectChat } from './ProjectMenu';
 
-/** When a schedule runs next, or null when it won't (paused, or a one-off that has run). */
+/** When a schedule runs next, or null when it won't (paused, a one-off that has run, or done all its runs). */
 export function nextOf(s: Schedule, from = Date.now()): number | null {
-  if (!s.enabled) return null;
+  if (!s.enabled || limitReached(s)) return null;
   try {
     return nextRun(s.when, s.timezone, from);
   } catch {
@@ -49,6 +49,7 @@ export function shortTime(t: number, now = Date.now()) {
 export function statusOf(s: Schedule) {
   if (s.lastRun?.status === 'running') return `Running${s.lastRun.deviceName ? ` on ${s.lastRun.deviceName}` : ''}`;
   if (!s.enabled) return 'Paused';
+  if (limitReached(s)) return `Done: ran ${s.maxRuns} time${s.maxRuns === 1 ? '' : 's'}`;
   const next = nextOf(s);
   if (next === null) return s.lastRun ? 'Done' : 'Not due again';
   return `Next ${shortTime(next)}`;
@@ -62,6 +63,9 @@ export function openScheduleChat(chatId: string) {
   useUI.getState().open(chatId);
   router.dismissTo('/');
 }
+
+/** Opens the form for a new schedule, or to change one. */
+export const editSchedule = (id?: string) => router.push({ pathname: '/schedules/edit', params: id ? { id } : {} });
 
 /** Starts a new chat with `text` in the box, to set up or change a schedule there. */
 export function scheduleInChat(text: string) {

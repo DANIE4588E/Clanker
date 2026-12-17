@@ -46,7 +46,7 @@ import type { MenuAnchor } from './ContextMenu';
 import { ItemSync } from '@/components/ItemSync';
 import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
-import { newScheduleInChat, nextOf, statusOf, useMinute } from './ScheduleActions';
+import { nextOf, statusOf, useMinute } from './ScheduleActions';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -251,6 +251,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         | '/plugins'
         | '/usage'
         | '/schedules'
+        | '/schedules/edit'
         | { pathname: '/schedules/[id]'; params: { id: string } }
         | { pathname: '/projects/[id]'; params: { id: string } }
         | '/projects/edit'
@@ -313,7 +314,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
               icon={item.count ? 'list' : 'plus'}
               label={item.count ? 'All schedules' : 'Schedule a task'}
               muted
-              onPress={() => goTo('/schedules')}
+              onPress={() => goTo(item.count ? '/schedules' : '/schedules/edit')}
             />
           </Collapse>
         );
@@ -388,10 +389,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
           onToggle={() => useUI.getState().toggleSchedulesFolded()}
           newLabel="New schedule"
           newIcon="plus"
-          onNew={() => {
-            openSection('/');
-            newScheduleInChat();
-          }}
+          onNew={() => goTo('/schedules/edit')}
         />
       ) : section.recents ? (
         <FoldHeader

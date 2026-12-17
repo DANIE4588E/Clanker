@@ -8,7 +8,7 @@ import { engineAsync, engineSync } from '@/platform/link';
 import { needReachable, sendThere } from './devices/hosted';
 import { chatActions, newChatModel, newChatRun, runOf, setRunsHere, whereItRuns, type Run } from './devices/runs';
 import { untilAborted } from './abort';
-import { deleteAttachment, duplicateAttachment, readAttachmentBase64, saveToWorkspace } from './attachments';
+import { deleteAttachment, duplicateAttachment, duplicateImages, readAttachmentBase64, saveToWorkspace } from './attachments';
 import { killChatJobs } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, unitsOf } from './context';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
@@ -306,12 +306,15 @@ export const startTask = engineSync('startTask', (key: string, taskId: string, m
   boards.moveTask(key, taskId, 'progress');
   const prompt = task.notes ? `${task.title}\n\n${task.notes}` : task.title;
   if (toolOn('goal_done', id)) startGoal(id, task.title, 'user');
+  const images = duplicateImages(task.images);
+  const lost = (task.images?.length ?? 0) - images.length;
   const note =
     `This message is a task from the ${project ? `project's` : `chat's`} task board, started ${model ? 'by another chat' : 'from the board'}; its card is [${shortId(taskId)}]. ` +
     'The user may not be watching: work on your own with sensible defaults rather than waiting on them. ' +
     'When it is done and checked, end with a short report of what you did (the card then moves to Review for the user). ' +
-    'If it can’t be done, or only the user can unblock it, say why: with a goal, call goal_done with achieved: false.';
-  postUserMessage(id, prompt, [], undefined, 'task', note);
+    'If it can’t be done, or only the user can unblock it, say why: with a goal, call goal_done with achieved: false.' +
+    (lost ? ` ${lost} image${lost === 1 ? '' : 's'} on the card couldn’t be included: ${lost === 1 ? 'it hasn’t' : 'they haven’t'} reached this device.` : '');
+  postUserMessage(id, prompt, images, undefined, 'task', note);
   void runCompletion(id);
   return id;
 });

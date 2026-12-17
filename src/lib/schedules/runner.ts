@@ -9,7 +9,7 @@ import { isDesktop, isWebClient } from '@/platform/desktop';
 import { engineSync } from '@/platform/link';
 import { selfDeviceId, useDevices, type PairedDevice } from '@/store/devices';
 import { useProjects } from '@/store/projects';
-import { slotTime, useSchedules, type Schedule, type ScheduleRun } from '@/store/schedules';
+import { limitReached, slotTime, useSchedules, type Schedule, type ScheduleRun } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
 import { claimKey, claiming, compareRank, markTaken, ranFor, runningHere, selfRanked, takenElsewhere, type ClaimAnswer } from './claims';
 import { dueSlot } from './cron';
@@ -65,7 +65,7 @@ function placeInLine(s: Schedule) {
 
 /** The slot a schedule is due to run for now, or null. */
 export function dueNow(s: Schedule, now = Date.now()): string | null {
-  if (!s.enabled) return null;
+  if (!s.enabled || limitReached(s)) return null;
   const since = Math.max(slotTime(s.lastRun?.slot), s.createdAt, s.resumedAt ?? 0);
   try {
     const due = dueSlot(s.when, s.timezone, since, now, s.missed === 'catchUp' ? CATCH_UP_MS : ON_TIME_MS);

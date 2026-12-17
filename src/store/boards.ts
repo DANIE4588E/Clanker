@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { deleteAttachment } from '@/lib/attachments';
 import { mirror } from '@/lib/mirror';
+import type { ImagePart } from '@/lib/providers';
 import { jsonFileStorage, uid } from '@/lib/storage';
 
 /**
@@ -25,6 +27,8 @@ export interface Task {
   id: string;
   title: string;
   notes?: string;
+  /** Pictures that go with it, in files of its own: the chat started on it gets copies. */
+  images?: ImagePart[];
   column: Column;
   /** Its place in its column: lower first. */
   order: number;
@@ -65,8 +69,18 @@ export function columnTasks(board: Board | undefined, column: Column): Task[] {
     .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
 }
 
-export type NewTask = { title: string; notes?: string; column?: Column; by: 'user' | 'agent'; from?: string };
-export type TaskPatch = Partial<Pick<Task, 'title' | 'notes' | 'result' | 'chatId'>>;
+/** Whether `v` is an image a task could have: boards come from other devices too, and its name is a path. */
+export const isTaskImage = (v: unknown): v is ImagePart => {
+  const i = v as ImagePart | null;
+  return !!i && typeof i === 'object' && i.type === 'image' && typeof i.file === 'string' && /^\w[\w.-]*$/.test(i.file) && typeof i.mimeType === 'string';
+};
+
+/** The attachment files a board's tasks use. */
+export const boardFiles = (board: Board | undefined): string[] =>
+  Object.values(board?.tasks ?? {}).flatMap((t) => (t.images ?? []).filter(isTaskImage).map((i) => i.file));
+
+export type NewTask = { title: string; notes?: string; images?: ImagePart[]; column?: Column; by: 'user' | 'agent'; from?: string };
+export type TaskPatch = Partial<Pick<Task, 'title' | 'notes' | 'images' | 'result' | 'chatId'>>;
 
 interface BoardsState {
   boards: Record<string, Board>;
@@ -91,19 +105,36 @@ function trimTombstones(deleted: Record<string, number> | undefined, now: number
   return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
+/** Deletes the images a board no longer uses, after it changed. */
+function dropUnused(before: Board | undefined, after: Board | undefined) {
+  if (!before || before === after) return;
+  const kept = new Set(boardFiles(after));
+  for (const file of boardFiles(before)) {
+    if (kept.has(file)) continue;
+    try {
+      deleteAttachment(file);
+    } catch {
+      // The file stays behind; the board is what counts.
+    }
+  }
+}
+
 export const useBoards = create<BoardsState>()(
   persist(
     (set, get) => {
-      const change = (key: string, fn: (b: Board, now: number) => Board | null) =>
+      const change = (key: string, fn: (b: Board, now: number) => Board | null) => {
+        const before = get().boards[key];
         set((s) => {
           const now = Date.now();
           const next = fn(s.boards[key] ?? EMPTY_BOARD, now);
           return next ? { boards: { ...s.boards, [key]: { ...next, updatedAt: now } } } : s;
         });
+        dropUnused(before, get().boards[key]);
+      };
 
       return {
         boards: {},
-        addTask: (key, { title, notes, column = 'backlog', by, from }) => {
+        addTask: (key, { title, notes, images, column = 'backlog', by, from }) => {
           const id = uid();
           change(key, (b, now) => {
             if (Object.keys(b.tasks).length >= MAX_TASKS) throw new Error(`The board is full (${MAX_TASKS} tasks). Delete some done ones first.`);
@@ -112,6 +143,7 @@ export const useBoards = create<BoardsState>()(
               id,
               title: title.trim(),
               ...(notes?.trim() ? { notes: notes.trim() } : {}),
+              ...(images?.length ? { images } : {}),
               column,
               order: (last?.order ?? -1) + 1,
               by,
@@ -128,7 +160,7 @@ export const useBoards = create<BoardsState>()(
             const t = b.tasks[id];
             if (!t) return null;
             const next: Task = { ...t, ...patch, updatedAt: now };
-            for (const k of Object.keys(patch) as (keyof TaskPatch)[]) if (patch[k] === undefined || patch[k] === '') delete next[k];
+            for (const k of Object.keys(patch) as (keyof TaskPatch)[]) if (!patch[k]?.length) delete next[k];
             if (!next.title) next.title = t.title;
             return { ...b, tasks: { ...b.tasks, [id]: next } };
           }),
@@ -165,13 +197,19 @@ export const useBoards = create<BoardsState>()(
             return error ? { ...rest, autoError: error } : rest;
           }),
         removeBoard: (key) => {
-          if (!get().boards[key]) return;
+          const before = get().boards[key];
+          if (!before) return;
           set((s) => {
             const { [key]: _gone, ...boards } = s.boards;
             return { boards };
           });
+          dropUnused(before, undefined);
         },
-        put: (key, board) => set((s) => ({ boards: { ...s.boards, [key]: board } })),
+        put: (key, board) => {
+          const before = get().boards[key];
+          set((s) => ({ boards: { ...s.boards, [key]: board } }));
+          dropUnused(before, board);
+        },
       };
     },
     { name: 'boards', storage: jsonFileStorage, partialize: (s) => ({ boards: s.boards }) }

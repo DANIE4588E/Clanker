@@ -654,6 +654,25 @@ test('attachments come with their chat', async () => {
   assert.equal(new b.storage.module.File('doc:', 'attachments', 'cat.jpg').textSync(), 'meow');
 });
 
+test('images on a board\u2019s tasks go over with it, either way, and go when the task does', async () => {
+  const [a, b] = await two();
+  const file = (d, name) => new d.storage.module.File('doc:', 'attachments', name);
+  for (const d of [a, b]) new d.storage.module.Directory('doc:', 'attachments').create();
+  const image = (name) => ({ type: 'image', file: name, mimeType: 'image/jpeg' });
+  const key = 'project:p1';
+  file(a, 'one.jpg').writeSync('first');
+  const id = store(a, 'boards').addTask(key, { title: 'Look', by: 'user', images: [image('one.jpg')] });
+  await sync(a, b);
+  assert.equal(file(b, 'one.jpg').textSync(), 'first');
+  file(b, 'two.jpg').writeSync('second');
+  store(b, 'boards').updateTask(key, id, { images: [image('one.jpg'), image('two.jpg')] });
+  await sync(a, b);
+  assert.equal(file(a, 'two.jpg').textSync(), 'second');
+  store(a, 'boards').deleteTask(key, id);
+  await sync(a, b);
+  assert.deepEqual([a, b].flatMap((d) => [file(d, 'one.jpg').exists, file(d, 'two.jpg').exists]), [false, false, false, false]);
+});
+
 test('a failed attachment retries even when the chat already arrived', async () => {
   const [a, b] = await two();
   const { File, Directory, Paths } = a.storage.module;

@@ -26,6 +26,24 @@ function load(file, stubs = {}) {
 }
 
 const cron = load('schedules/cron.ts');
+const form = load('schedules/form.ts', { './cron': cron });
+const { create } = nodeRequire('zustand');
+const middleware = nodeRequire('zustand/middleware');
+const memory = new Map();
+let ids = 0;
+const schedules = (() => {
+  const source = readFileSync(path.join(root, 'src/store/schedules.ts'), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const stubs = {
+    zustand: { create },
+    'zustand/middleware': middleware,
+    '@/lib/mirror': { mirror: () => {} },
+    '@/lib/storage': { jsonFileStorage: { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => void memory.set(k, v), removeItem: (k) => void memory.delete(k) }, uid: () => `s${++ids}` },
+  };
+  const module = { exports: {} };
+  vm.runInThisContext(`(function(require,module,exports){${code}\n})`, { filename: 'schedules.ts' })((n) => stubs[n], module, module.exports);
+  return module.exports;
+})();
 const iso = (t) => new Date(t).toISOString();
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -185,4 +203,79 @@ test('time zones: valid and invalid', () => {
   assert.equal(cron.validTimeZone('Asia/Singapore'), true);
   assert.equal(cron.validTimeZone('Mars/Olympus'), false);
   assert.equal(typeof cron.deviceTimeZone(), 'string');
+});
+
+test('the form reads times as people type them', () => {
+  const t = (s) => { const m = form.parseTime(s); return m === null ? null : form.timeText(m); };
+  for (const [typed, want] of [['8', '08:00'], ['8:30', '08:30'], ['0830', '08:30'], ['830', '08:30'], ['20.15', '20:15'], ['8pm', '20:00'], ['8:05 p.m.', '20:05'], ['12am', '00:00'], ['12 PM', '12:00'], [' 23:59 ', '23:59']])
+    assert.equal(t(typed), want, typed);
+  for (const bad of ['', '24:00', '8:60', '13pm', '0am', 'noon', '8:3', '8m', '-1']) assert.equal(t(bad), null, bad);
+});
+
+test('the form gives back the time it was opened with', () => {
+  const now = Date.UTC(2026, 11, 18, 1, 20);
+  const tz = 'Asia/Singapore';
+  for (const [text, repeat] of [['30 6 * * *', 'daily'], ['0 8 * * 1-5', 'weekdays'], ['15 9 * * 0,3', 'weekly'], ['0 7 31 * *', 'monthly'], ['5 * * * *', 'hourly'], ['*/15 * * * *', 'custom'], ['0 8 1 1 *', 'custom'], ['0 8,20 * * *', 'custom'], ['0 8 1 * 1', 'custom']]) {
+    const f = form.formOf({ cron: text }, tz, now);
+    assert.equal(f.repeat, repeat, text);
+    assert.deepEqual(form.whenOf(f, tz, now), { cron: text });
+  }
+  const at = Date.UTC(2026, 11, 24, 23, 45);
+  const once = form.formOf({ at }, tz, now);
+  assert.deepEqual([once.repeat, once.date, once.time], ['once', '2026-12-25', '07:45']);
+  assert.deepEqual(form.whenOf(once, tz, now), { at });
+});
+
+test('a new schedule starts at the next whole hour; what can\u2019t run says why', () => {
+  const now = Date.UTC(2026, 11, 18, 15, 20); // 23:20 in Singapore: the next hour is tomorrow.
+  const tz = 'Asia/Singapore';
+  const f = form.newWhen(now, tz);
+  assert.deepEqual([f.repeat, f.time, f.date], ['daily', '00:00', '2026-12-19']);
+  assert.throws(() => form.whenOf({ ...f, repeat: 'once', date: '2026-12-18', time: '23:00' }, tz, now), /passed/);
+  assert.throws(() => form.whenOf({ ...f, time: 'soon' }, tz, now), /time such as/);
+  assert.throws(() => form.whenOf({ ...f, repeat: 'weekly', days: [] }, tz, now), /one day/);
+  assert.throws(() => form.whenOf({ ...f, repeat: 'hourly', minute: '60' }, tz, now), /0 to 59/);
+  assert.throws(() => form.whenOf({ ...f, repeat: 'custom', cron: '* *' }, tz, now), /5 fields/);
+  assert.throws(() => form.whenOf(f, 'Mars/Base', now), /time zone/);
+});
+
+test('a run limit counts runs at their set time, once each, and stops it', () => {
+  const st = () => schedules.useSchedules.getState();
+  const id = st().add({ title: 't', prompt: 'p', when: { cron: '0 8 * * *' }, timezone: 'UTC', enabled: true, target: 'same', missed: 'catchUp', endpointId: 'e', model: 'm', maxRuns: 2 });
+  const run = (slot, status = 'running') => st().recordRun(id, { slot, at: 1, deviceId: 'd', status });
+  const s = () => st().schedules[id];
+  run('100');
+  run('100');
+  run('100', 'done');
+  run('manual:150');
+  run('manual:150', 'done');
+  assert.equal(s().runCount, 1);
+  assert.equal(schedules.limitReached(s()), false);
+  run('200');
+  assert.equal(s().runCount, 2);
+  assert.equal(schedules.limitReached(s()), true);
+  // A higher limit lets it go on from now, without catching up on what it missed.
+  st().update(id, { maxRuns: 5 });
+  assert.equal(schedules.limitReached(s()), false);
+  assert.ok(s().resumedAt);
+  st().update(id, { maxRuns: undefined });
+  assert.equal(schedules.limitReached(s()), false);
+  st().update(id, { maxRuns: 2 });
+  st().resetRuns(id);
+  assert.equal(s().runCount, 0);
+  assert.equal(schedules.limitReached(s()), false);
+  for (const [v, want] of [['3', 3], [4.7, 4], ['', undefined], [0, undefined], ['x', undefined], [-2, undefined], [null, undefined]]) assert.equal(schedules.runLimit(v), want, String(v));
+});
+
+test('two devices\u2019 run counts come together', () => {
+  const base = { id: 'a', title: 't', prompt: 'p', when: { cron: '0 8 * * *' }, timezone: 'UTC', enabled: true, target: 'same', missed: 'catchUp', endpointId: 'e', model: 'm', createdAt: 1, updatedAt: 1, maxRuns: 5 };
+  // One ran it more while the other changed its settings: the settings and the higher count.
+  const here = { ...base, runCount: 3, lastRun: { slot: '300', at: 3, deviceId: 'x', status: 'done' } };
+  const there = { ...base, title: 'renamed', updatedAt: 2, runCount: 2, lastRun: { slot: '200', at: 2, deviceId: 'y', status: 'done' } };
+  const m = schedules.mergeSchedules(here, there, 'there');
+  assert.deepEqual([m.title, m.runCount, m.lastRun.slot], ['renamed', 3, '300']);
+  // A count started again wins over an older one, however high.
+  const reset = { ...base, runCount: 1, runsSince: 50 };
+  assert.equal(schedules.mergeSchedules(here, reset, 'here').runCount, 1);
+  assert.equal(schedules.mergeSchedules(reset, here, 'here').runsSince, 50);
 });

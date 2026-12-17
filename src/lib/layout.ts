@@ -29,7 +29,7 @@ export const PAGE_DIALOG_HEIGHT = 780;
  * Pages that slide up over the app on a phone. A desktop window shows them as dialogs over the
  * dimmed window instead, so they don't fill it.
  */
-export const DIALOG_ROUTES = ['settings/backend', 'settings/endpoint', 'settings/subscription', 'skills/install', 'plugins/connect', 'projects/edit'];
+export const DIALOG_ROUTES = ['settings/backend', 'settings/endpoint', 'settings/subscription', 'skills/install', 'plugins/connect', 'projects/edit', 'schedules/edit'];
 export const isDialogPath = (path: string) => DIALOG_ROUTES.includes(path.replace(/^\//, ''));
 
 /**
