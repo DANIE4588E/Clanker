@@ -2,7 +2,7 @@
   "expo": {
     "name": "Clanker",
     "slug": "Clanker",
-    "version": "1.3.0-beta.21",
+    "version": "1.3.0-beta.22",
     "scheme": "clanker",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

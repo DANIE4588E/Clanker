@@ -1,3 +1,12 @@
+# Clanker 1.3.0-beta.22
+
+## Widgets
+- **Widget buttons that send or copy work.** A widget's **Submit for marking**, **Explain this step** or **Copy my answers** button now sends its text as your next message, or copies it, on the desktop and on phones. On the desktop, clicks inside a widget never reached the app, so it treated every send and copy as one you hadn't asked for and dropped it. Links in widgets open in the browser on the desktop again too, and only once.
+- **A widget says why it can't send or copy.** When a send or copy is refused or fails, a red note under the widget says why for a few seconds: the message is over 16,000 characters, it's a slash command, the widget isn't in a chat, or the clipboard refused the text. Before, nothing happened. Messages that are too long are no longer cut off without warning.
+- **What you put into a widget follows you to your other devices.** Answers, ticked items, slider settings and other input a widget saves now sync with its chat, so a quiz you start on your phone carries on from the same place on the desktop. A widget that's already open reloads when new input arrives from another device. Widgets in temporary chats, side chats and chats with sync turned off stay on the device you used them on. Input saved before this update stays on its device until you change it again. Update both devices for this to work.
+
+---
+
 # Clanker 1.3.0-beta.21
 
 ## Projects and sync
