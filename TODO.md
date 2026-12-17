@@ -6,7 +6,7 @@ Add permissions for projects.
 Allow community plugins.
 Optimise chat loading.
 Desktop app.
-~~KanBan.~~ Done: task board in the desktop side panel (1.3.0-beta.23). Still to do: a board on phones.
+~~KanBan.~~ Done: task board in the desktop side panel (1.3.0-beta.24). Still to do: a board on phones.
 
 ## Harness issues
 - The Python tool can't open some files that are in the project folder. It said an APK in `builds/` didn't exist, but the shell could open it fine. The Python tool probably works on a copy of the folder that skips big files. Fix: let it open those files too, or at least say "this file was skipped" instead of "file not found".

@@ -1,4 +1,4 @@
-# Clanker 1.3.0-beta.23
+# Clanker 1.3.0-beta.24
 
 ## Task board
 - **A Kanban board in the side panel.** On the desktop, open **Board** from the right side panel's tab launcher or a chat's **⋯** menu → **Task board**. It has five columns: **Backlog**, **Ready**, **In progress**, **Review** and **Done**. All the chats in a project share the project's board, and a chat outside a project has a board of its own. Add tasks with **+**, edit one by double-clicking it, and drag cards between columns or up and down. Right-click a card, or use its **⋯** button, to move, edit, start or delete it.
