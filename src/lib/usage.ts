@@ -30,10 +30,11 @@ function useThrottledConversation(id: string | null) {
       setConversation(read());
     };
     refresh();
+    if (!id) return;
     const shape = (c?: Conversation) => `${c?.messages.length}:${c?.messages.at(-1)?.status}`;
     const unsubscribe = useChats.subscribe((s, prev) => {
-      const c = id ? s.conversations[id] : undefined;
-      const before = id ? prev.conversations[id] : undefined;
+      const c = s.conversations[id];
+      const before = prev.conversations[id];
       if (c === before) return;
       if (shape(c) !== shape(before)) refresh();
       else timer ??= setTimeout(refresh, STREAM_REFRESH_MS);
@@ -61,7 +62,7 @@ export function useContextUsage(conversationId: string | null, enabled: boolean)
   const customInstructions = useSettings((s) => s.customInstructions);
   const memories = useMemory((s) => s.memories);
   const newChatMemoryOff = useUI((s) => s.newChatMemoryOff);
-  const conversation = useThrottledConversation(conversationId);
+  const conversation = useThrottledConversation(enabled ? conversationId : null);
   const selectedBackend = useBackends((s) => s.selected);
   const backendId = useChats((s) => conversationId ? s.conversations[conversationId]?.backendId ?? 'local' : selectedBackend);
   const remote = !run && backendId !== 'local';

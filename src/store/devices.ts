@@ -35,6 +35,8 @@ export type PairedDevice = {
   /** "android", "ios", "desktop", or "server" for a computer running only the host. */
   platform?: string;
   os?: string;
+  /** What its version can do that older ones can't, as it said when it last said hello (see lib/devices/host). */
+  features?: string[];
   shell?: string;
   folders: DeviceFolder[];
   /** What it may do here, as picked on this device. */

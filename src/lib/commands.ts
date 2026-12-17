@@ -123,6 +123,9 @@ const CHANGING_TOOLS = new Set([
   'goal_edit',
   'goal_delete',
   'goal_done',
+  'schedule_create',
+  'schedule_update',
+  'schedule_delete',
 ]);
 const PHONE_LOOKING = new Set(['phone_screen', 'phone_list_apps']);
 

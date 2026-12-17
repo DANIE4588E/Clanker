@@ -52,6 +52,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/host/anywhere", get(anywhere_view).post(set_anywhere))
         .route("/local/dialog", post(dialog))
         .route("/local/open", post(open_target))
+        .route("/local/openwith/{op}", post(open_with))
         .route("/local/rpc/next", get(rpc_next))
         .route("/local/rpc/reply", post(rpc_reply))
         .route("/local/link/engine", get(link_engine))
@@ -681,13 +682,43 @@ async fn open_target(State(s): State<AppState>, headers: HeaderMap, uri: Uri, bo
     if !(target.starts_with("http://") || target.starts_with("https://") || target.starts_with("mailto:") || std::path::Path::new(&target).exists()) {
         return Err(ApiError::bad("Only web links and existing files can be opened."));
     }
-    let to_open = if o.reveal {
-        std::path::Path::new(&target).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or(target)
-    } else {
-        target
-    };
-    open::that_detached(&to_open).map_err(|e| ApiError::internal(e.to_string()))?;
+    if o.reveal {
+        // A folder's own window, or the folder a file is in with the file selected.
+        let path = std::path::Path::new(&target);
+        if path.is_file() {
+            crate::openwith::reveal(path).map_err(ApiError::internal)?;
+            return Ok(Json(json!({ "ok": true })));
+        }
+    }
+    open::that_detached(&target).map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// "Open with": `list` the apps that can open a file, `open` it in one (by its id from the list),
+/// or `choose` one in the system's own dialog.
+async fn open_with(State(s): State<AppState>, headers: HeaderMap, uri: Uri, UrlPath(op): UrlPath<String>, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct O {
+        target: String,
+        #[serde(default)]
+        app: String,
+    }
+    let o: O = parse(&body)?;
+    let path = crate::paths::from_input(&o.target);
+    if !path.is_file() {
+        return Err(ApiError::bad("Only existing files can be opened."));
+    }
+    // Shell calls that load other apps' code: off the async workers.
+    let done = tokio::task::spawn_blocking(move || match op.as_str() {
+        "list" => Ok(json!({ "apps": crate::openwith::handlers(&path) })),
+        "open" => crate::openwith::open_in(&path, &o.app).map(|_| json!({ "ok": true })),
+        "choose" => crate::openwith::choose(&path).map(|_| json!({ "ok": true })),
+        _ => Err(format!("Unknown operation {op}.")),
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    done.map(Json).map_err(ApiError::internal)
 }
 
 async fn rpc_next(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Response> {

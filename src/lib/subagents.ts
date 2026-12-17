@@ -1,0 +1,792 @@
+import { messageText, useChats, withDrafts, withReasoning, withText, type Message } from '@/store/chats';
+import { engineSync } from '@/platform/link';
+import { whereItRuns } from './devices/runs';
+import { resolveBudget, resolveEffort, useSettings } from '@/store/settings';
+import { useSubscriptionUsage } from '@/store/subscriptionUsage';
+import { localToolsOn } from '@/store/localModels';
+import { untilAborted } from './abort';
+import { readAttachmentBase64 } from './attachments';
+import { ANSWER_NOW, draftInput, isOverflow, withRequest } from './chat';
+import { interruptContent, isDraft } from './chatIndex';
+import { buildWire, CHARS_PER_TOKEN, unitsOf } from './context';
+import {
+  getAdapter,
+  isSubscriptionType,
+  type AgentRun,
+  type ContentPart,
+  type Endpoint,
+  type StreamResult,
+  type ToolCallDraft,
+  type ToolPart,
+} from './providers';
+import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
+import { firstLine } from './quotes';
+import { stepStats } from './stats';
+import { apiKeys, uid } from './storage';
+import { availableTools, executeTool, type ToolContext, type ToolOutcome } from './tools';
+import { agentChoices, defaultAgentModel, setAgentRunner, SPAWN_AGENT, startsInBackground } from './tools/agents';
+import { forgetAgent, observerFor } from './tools/observe';
+import { subagentSystemPrompt } from './tools/prompt';
+import { clip } from './tools/text';
+
+/**
+ * Subagents: spawn_agent hands a task to another agent with a fresh context (only the brief), its
+ * own tool loop and model, in the chat's workspace, up to the parallelism setting across the whole
+ * app; subagents may start their own down to the maximum depth.
+ *
+ * The chat's own model starts them in the background: the call returns at once, the model may go on
+ * working (or message them, see messageAgent), and their reports reach the chat as a message from
+ * the app between steps, or, once the model has ended its turn, as soon as one comes in (see
+ * lib/chat): it reviews each report while the others work on. A subagent's own subagents run while its call waits, side by side when it makes several
+ * calls in one response (see runToolCalls), and the call's output is the report.
+ *
+ * What a subagent does shows on its spawn_agent call (ToolPart.agent), so it is saved and synced
+ * with the chat; the nearest agent above keeps its subagents' runs on its own calls, and only the
+ * chat's reply is written to the store. The desktop app's page runs all this for the web version too.
+ */
+
+// ---- Slots -----------------------------------------------------------------------------------
+
+/**
+ * How many subagents may work at once, across the app, is read as it changes. An agent waiting on
+ * its own subagents gives its slot up meanwhile, so nesting can't use up every slot and stall.
+ * Models running on the phone itself go one at a time on top of that.
+ */
+class Slots {
+  private busy = 0;
+  private queue: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  constructor(private limit: () => number) {}
+
+  acquire(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(new Error('Stopped'));
+    if (this.busy < this.limit() && !this.queue.length) {
+      this.busy++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const entry = {
+        resolve: () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        reject,
+      };
+      const onAbort = () => {
+        this.queue = this.queue.filter((e) => e !== entry);
+        reject(new Error('Stopped'));
+      };
+      signal.addEventListener('abort', onAbort);
+      this.queue.push(entry);
+    });
+  }
+
+  release() {
+    this.busy = Math.max(0, this.busy - 1);
+    this.pump();
+  }
+
+  /** Lets queued agents in while there's room (also after the limit was raised). */
+  pump() {
+    while (this.busy < this.limit() && this.queue.length) {
+      this.busy++;
+      this.queue.shift()!.resolve();
+    }
+  }
+}
+
+const slots = new Slots(() => Math.max(1, useSettings.getState().subagentParallelism));
+const onDevice = new Slots(() => 1);
+useSettings.subscribe((s, before) => {
+  if (s.subagentParallelism !== before.subagentParallelism) slots.pump();
+});
+
+/** A running agent's hold on its slots, given up while it waits on its own subagents. */
+export class Hold {
+  private held = false;
+  constructor(
+    private local: boolean,
+    private signal: AbortSignal
+  ) {}
+  async take() {
+    if (this.held) return;
+    await slots.acquire(this.signal);
+    if (this.local) {
+      try {
+        await onDevice.acquire(this.signal);
+      } catch (e) {
+        slots.release();
+        throw e;
+      }
+    }
+    this.held = true;
+  }
+  give() {
+    if (!this.held) return;
+    this.held = false;
+    if (this.local) onDevice.release();
+    slots.release();
+  }
+}
+
+// ---- Running agents ----------------------------------------------------------------------------
+
+type Runtime = {
+  /** Who it is for read-before-write (see tools/observe) and for its own subagents' calls. */
+  id: string;
+  /** The reply's id and the spawn_agent call ids down to this agent's, joined by "/" (see agentKey). */
+  key: string;
+  conversationId: string;
+  /** The chat's reply the whole tree of agents works for. */
+  messageId: string;
+  callId: string;
+  parent?: Runtime;
+  run: Omit<AgentRun, 'content'>;
+  /** Its work in full, as its model sees it; what's kept is clipped (see kept). */
+  content: ContentPart[];
+  /** Its subagents' runs as they last reported, by the id of the call that started each. */
+  children: Map<string, AgentRun>;
+  controller: AbortController;
+  stepController: AbortController;
+  wrapUp: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Started in the background by the chat's model (see startsInBackground), and the id it goes by. */
+  background: boolean;
+  handle: string;
+  /** Messages from the agent above not yet read; they join its history at its next step. */
+  inbox: string[];
+  /** Stopped because the chat's reply ended: nobody is left to read its report. */
+  orphaned: boolean;
+};
+
+const running = new Map<string, Runtime>();
+const byId = new Map<string, Runtime>();
+
+// ---- A chat's background subagents ----------------------------------------------------------------
+
+/** A background subagent's report, waiting to reach the chat. */
+export type AgentReport = { handle: string; description: string; status: AgentRun['status']; output: string };
+
+type Box = { working: Map<string, Runtime>; reports: AgentReport[]; listeners: Set<() => void> };
+const boxes = new Map<string, Box>();
+
+function boxOf(conversationId: string): Box {
+  let box = boxes.get(conversationId);
+  if (!box) boxes.set(conversationId, (box = { working: new Map(), reports: [], listeners: new Set() }));
+  return box;
+}
+
+const changed = (box: Box) => box.listeners.forEach((l) => l());
+
+/** Whether the chat has subagents working in the background, or reports not yet delivered. */
+export function hasAgentWork(conversationId: string) {
+  const box = boxes.get(conversationId);
+  return !!box && (box.working.size > 0 || box.reports.length > 0);
+}
+
+/** Whether reports from the chat's background subagents are waiting to reach it. */
+export const hasReports = (conversationId: string) => (boxes.get(conversationId)?.reports.length ?? 0) > 0;
+
+/** How many of the chat's background subagents are still working. */
+export const workingAgents = (conversationId: string) => boxes.get(conversationId)?.working.size ?? 0;
+
+/** The reports that came in since the last call, for the chat to deliver. */
+export function takeReports(conversationId: string): AgentReport[] {
+  const box = boxes.get(conversationId);
+  if (!box?.reports.length) return [];
+  const reports = box.reports;
+  box.reports = [];
+  return reports;
+}
+
+/** Calls `listener` whenever a background subagent of the chat finishes; returns how to stop listening. */
+export function onAgentsChange(conversationId: string, listener: () => void) {
+  const box = boxOf(conversationId);
+  box.listeners.add(listener);
+  return () => box.listeners.delete(listener);
+}
+
+/** Stops the chat's background subagents as its reply ends; their reports have nowhere to go. */
+export function stopChatAgents(conversationId: string) {
+  const box = boxes.get(conversationId);
+  if (!box) return;
+  for (const rt of box.working.values()) {
+    rt.orphaned = true;
+    rt.controller.abort();
+  }
+  box.reports = [];
+}
+
+/** The message that brings reports to the chat's model; `still` is how many are still working. */
+export function reportsMessage(reports: AgentReport[], still: number) {
+  const STATUS: Record<AgentRun['status'], string> = { queued: 'not started', running: 'working', done: 'finished', error: 'failed', stopped: 'stopped' };
+  return [
+    `[Subagent report${reports.length === 1 ? '' : 's'}. The app sends this, not the user.]`,
+    ...reports.map((r) => `## ${r.handle}: ${r.description} (${STATUS[r.status]})\n\n${r.output}`),
+    still
+      ? `${still} other subagent${still === 1 ? ' is' : 's are'} still working; each report comes to you as it finishes, so end your response when you're done with this one to wait for theirs.`
+      : 'All your subagents have finished.',
+  ].join('\n\n');
+}
+
+function listWorking(conversationId: string): string[] {
+  const box = boxes.get(conversationId);
+  if (!box) return [];
+  return [...box.working.values()].map((rt) => {
+    const secs = Math.round((Date.now() - rt.run.startedAt) / 1000);
+    const state = rt.run.status === 'queued' ? 'waiting for a slot' : `working for ${secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`}`;
+    return `${rt.handle} "${rt.run.description}" (${rt.run.model}): ${state}, ${callsSoFar(rt)} tool calls so far`;
+  });
+}
+
+const callsSoFar = (rt: Runtime) => rt.content.filter((p) => p.type === 'tool').length;
+
+/** message_agent: a message for a background subagent, read at its next step. */
+async function messageAgent(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
+  const handle = typeof input.agent === 'string' ? input.agent.trim() : '';
+  const text = typeof input.message === 'string' ? input.message.trim() : '';
+  if (!handle || !text) return { output: 'Pass agent (the id spawn_agent returned) and message.', isError: true };
+  const box = boxes.get(ctx.conversationId);
+  const rt = box?.working.get(handle);
+  if (!rt) {
+    const ids = box ? [...box.working.keys()] : [];
+    return {
+      output: `No subagent "${handle}" is working. ${ids.length ? `Working now: ${ids.join(', ')}.` : 'None are working now; any that finished have reported or will report shortly.'}`,
+      isError: true,
+    };
+  }
+  if (rt.wrapUp) return { output: `${handle} is already writing its report; the message would arrive too late.`, isError: true };
+  rt.inbox.push(text);
+  return { output: `Sent to ${handle}. It reads it before its next step.` };
+}
+
+/** How a subagent is found from the UI: the reply's id and the spawn_agent call ids down to it. */
+export const agentKey = (messageId: string, callIds: string[]) => [messageId, ...callIds].join('/');
+
+const PUBLISH_MS = 200;
+const KEPT_OUTPUT = 4000;
+const KEPT_THOUGHT = 8000;
+
+/** Its work as kept with the chat: long outputs clipped, provider-only fields left out. */
+function kept(rt: Runtime): ContentPart[] {
+  return rt.content.map((p): ContentPart => {
+    if (p.type === 'thought') return p.text.length > KEPT_THOUGHT ? { ...p, text: p.text.slice(0, KEPT_THOUGHT) + '…' } : p;
+    if (p.type !== 'tool') return p;
+    const { thinking: _, signature: __, reasoningField: ___, ...rest } = p;
+    const agent = rt.children.get(p.id) ?? p.agent;
+    return {
+      ...rest,
+      ...(p.output && p.output.length > KEPT_OUTPUT ? { output: p.output.slice(0, KEPT_OUTPUT) + '\n…' } : {}),
+      ...(agent ? { agent } : {}),
+    };
+  });
+}
+
+/** Shows where it's at: on the reply for an agent the chat's model started, else on the agent above's call. */
+function publish(rt: Runtime, now = false) {
+  if (!now) {
+    rt.timer ??= setTimeout(() => publish(rt, true), PUBLISH_MS);
+    return;
+  }
+  if (rt.timer) clearTimeout(rt.timer);
+  rt.timer = null;
+  const run: AgentRun = { ...rt.run, content: kept(rt) };
+  if (rt.parent) {
+    rt.parent.children.set(rt.callId, run);
+    publish(rt.parent, rt.run.status !== 'running');
+    return;
+  }
+  useChats.getState().patchTool(rt.conversationId, rt.messageId, rt.callId, { agent: run });
+}
+
+/** The chat's agent with that key; another chat's never answers to it. */
+const agentIn = (conversationId: string, key: string) => {
+  const rt = running.get(key);
+  return rt?.conversationId === conversationId ? rt : undefined;
+};
+
+/**
+ * Stops one subagent (and those it started) at once, with the commands it's running; the agent
+ * that started it, the chat's reply and every other chat carry on. Done on the device the chat
+ * runs on, where the agent is.
+ */
+export const stopAgent = engineSync('stopAgent', whereItRuns('stopAgent', (conversationId: string, key: string) => {
+  agentIn(conversationId, key)?.controller.abort();
+}, 'tell'));
+
+/** Has a subagent stop working and report from what it has. */
+export const answerAgentNow = engineSync('answerAgentNow', whereItRuns('answerAgentNow', (conversationId: string, key: string) => {
+  const rt = agentIn(conversationId, key);
+  if (!rt || rt.wrapUp || rt.controller.signal.aborted) return;
+  rt.wrapUp = true;
+  rt.run.answerNow = true;
+  publish(rt, true);
+  rt.stepController.abort();
+}, 'tell'));
+
+// ---- Calls in a step ---------------------------------------------------------------------------
+
+/**
+ * Runs a response's tool calls: one at a time, as calls in a batch often depend on each other,
+ * except spawn_agent calls next to each other, which run together. `hold` is the slot of the
+ * agent making them, given up while its subagents work.
+ */
+export async function runToolCalls<T extends { name: string }>(
+  calls: T[],
+  run: (call: T) => Promise<void>,
+  opts: { signal: AbortSignal; hold?: Hold }
+) {
+  for (let i = 0; i < calls.length; ) {
+    if (opts.signal.aborted) break;
+    if (calls[i].name !== SPAWN_AGENT) {
+      await run(calls[i++]);
+      continue;
+    }
+    let end = i;
+    while (end < calls.length && calls[end].name === SPAWN_AGENT) end++;
+    const group = calls.slice(i, end);
+    i = end;
+    opts.hold?.give();
+    try {
+      await Promise.all(group.map(run));
+    } finally {
+      // Taken back even after "report now", for the report; only stopping the agent ends its hold.
+      if (opts.hold) await opts.hold.take().catch(() => {});
+    }
+  }
+}
+
+// ---- A subagent's run --------------------------------------------------------------------------
+
+const ELIDED = '[Output elided to save context. Run the tool again if you need it.]';
+
+/** Characters of history, roughly as the model reads it. */
+function sizeOf(content: ContentPart[]) {
+  let n = 0;
+  for (const p of content) {
+    if (p.type === 'text' || p.type === 'thought') n += p.text.length;
+    else if (p.type === 'tool') n += JSON.stringify(p.input).length + (p.output?.length ?? 0) + (p.images?.length ?? 0) * 3000;
+  }
+  return n / CHARS_PER_TOKEN;
+}
+
+/**
+ * Over `trigger` tokens, swaps the oldest tool outputs (the newest stays) for a note until it's
+ * down to `target`. Returns whether anything was left out.
+ */
+function trim(rt: Runtime, trigger: number, target: number) {
+  if (sizeOf(rt.content) <= trigger) return false;
+  const tools = rt.content.flatMap((p, i) => (p.type === 'tool' && p.output && p.output !== ELIDED ? [i] : []));
+  let changed = false;
+  rt.content = [...rt.content];
+  for (const i of tools.slice(0, -1)) {
+    if (sizeOf(rt.content) <= target) break;
+    const p = rt.content[i] as ToolPart;
+    rt.content[i] = { ...p, output: ELIDED, images: undefined };
+    changed = true;
+  }
+  return changed;
+}
+
+/** The report: the text of its last response, without inline thinking. */
+function reportOf(content: ContentPart[]) {
+  return messageText({ content })
+    .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
+    .replace(/<note>[\s\S]*?<\/note>/g, '')
+    .trim();
+}
+
+type Picked = { endpoint: Endpoint; model: string };
+
+async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, hold: Hold): Promise<ToolOutcome> {
+  const { endpoint, model } = picked;
+  const settings = useSettings.getState();
+  const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
+  // On-device models only get tools when they're turned on for the model, as in chats.
+  const tools = endpoint.type !== 'local' || localToolsOn(model) ? availableTools(rt.conversationId, { agentDepth: depth }) : [];
+  const system = subagentSystemPrompt(rt.conversationId, depth);
+  const effort = resolveEffort(settings, { endpointId: endpoint.id, model });
+  const budget = resolveBudget(endpoint, model);
+  const { compression } = settings;
+  // Its history: the brief, then its work, split where messages from the agent above came in.
+  const history = (): Message[] => {
+    const at = (m: { text: string }[]) => m.map((x) => `[Message from the agent that started you]\n${x.text}`).join('\n\n');
+    const groups = new Map<number, { text: string }[]>();
+    for (const m of rt.run.messages ?? []) groups.set(m.at, [...(groups.get(m.at) ?? []), m]);
+    const early = groups.get(0);
+    const turns: Message[] = [
+      { id: `${rt.id}-brief`, role: 'user', content: [{ type: 'text', text: early ? `${prompt}\n\n${at(early)}` : prompt }], createdAt: rt.run.startedAt, status: 'done' },
+    ];
+    let from = 0;
+    for (const [index, msgs] of [...groups.entries()].filter(([i]) => i > 0).sort((a, b) => a[0] - b[0])) {
+      turns.push({ id: `${rt.id}-a${index}`, role: 'assistant', content: rt.content.slice(from, index), createdAt: rt.run.startedAt, status: 'done' });
+      turns.push({ id: `${rt.id}-m${index}`, role: 'user', content: [{ type: 'text', text: at(msgs) }], createdAt: rt.run.startedAt, status: 'done' });
+      from = index;
+    }
+    turns.push({ id: `${rt.id}-reply`, role: 'assistant', content: rt.content.slice(from), createdAt: rt.run.startedAt, status: 'streaming' });
+    return turns;
+  };
+  // Messages from the agent above join its history between steps.
+  const readInbox = () => {
+    if (!rt.inbox.length) return false;
+    const sentAt = Date.now();
+    rt.run = { ...rt.run, messages: [...(rt.run.messages ?? []), ...rt.inbox.map((text) => ({ at: rt.content.length, text, sentAt }))] };
+    rt.inbox = [];
+    publish(rt);
+    return true;
+  };
+  const base64Cache = new Map<string, string | null>();
+  const readBase64 = async (file: string) => {
+    if (!base64Cache.has(file)) base64Cache.set(file, await readAttachmentBase64(file).catch(() => null));
+    return base64Cache.get(file)!;
+  };
+  const wire = { endpointType: endpoint.type, mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)), withTools: tools.length > 0, tagged: false, readBase64 };
+  const files = new Set<string>();
+  const drafts = new Map<number, { draft: ToolCallDraft; partId: string }>();
+  let thinkingSince = 0;
+  const thoughtDone = () => {
+    if (!thinkingSince) return;
+    const ms = Date.now() - thinkingSince;
+    thinkingSince = 0;
+    const at = rt.content.findLastIndex((p) => p.type === 'thought');
+    rt.content = rt.content.map((p, i) => (i === at ? { ...p, ms } : p));
+  };
+  const show = () => {
+    if (drafts.size) {
+      rt.content = withDrafts(
+        rt.content,
+        [...drafts.values()].map(({ draft, partId }) => ({ type: 'tool', id: partId, name: draft.name, input: draftInput(draft.args), status: 'writing' }))
+      );
+    }
+    publish(rt);
+  };
+
+  let reportFrom = 0;
+  let interrupted: string | undefined;
+  for (let step = 1; ; step++) {
+    if (rt.controller.signal.aborted) throw new Error('Stopped');
+    trim(rt, (budget * compression.trigger) / 100, (budget * compression.target) / 100);
+    readInbox();
+    const final = rt.wrapUp;
+    rt.stepController = new AbortController();
+    const signal = final ? rt.controller.signal : rt.stepController.signal;
+    const before = rt.content.length;
+    const taken = new Set(rt.content.flatMap((p) => (p.type === 'tool' ? [p.id] : [])));
+    let firstChunkAt = 0;
+    let chars = 0;
+    let streamed = false;
+    const chunk = (n: number) => {
+      streamed = true;
+      firstChunkAt ||= Date.now();
+      chars += n;
+      show();
+    };
+    let result: StreamResult | undefined;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const messages = await buildWire(unitsOf(history()), [], wire);
+        // Raced against its signal, so Stop and Report now don't wait on a provider slow to notice.
+        result = await untilAborted(getAdapter(endpoint.type).stream({
+          endpoint,
+          apiKey,
+          model,
+          effort: final && effort ? (endpoint.efforts?.[model]?.[0] ?? effort.level) : effort?.level,
+          system,
+          tools: tools.length ? tools : undefined,
+          cacheKey: `${rt.conversationId}:agent:${depth}`,
+          messages: final ? withRequest(messages, ANSWER_NOW) : messages,
+          signal,
+          onToken: (token) => {
+            if (signal.aborted) return;
+            thoughtDone();
+            rt.content = withText(rt.content, token);
+            chunk(token.length);
+          },
+          onReasoning: (token) => {
+            if (signal.aborted) return;
+            thinkingSince ||= Date.now();
+            rt.content = withReasoning(rt.content, token);
+            chunk(token.length);
+          },
+          onToolDraft: (draft) => {
+            if (signal.aborted) return;
+            thoughtDone();
+            const partId = drafts.get(draft.index)?.partId ?? (taken.has(draft.id) ? `${draft.id}_${uid()}` : draft.id);
+            drafts.set(draft.index, { draft, partId });
+            chunk(0);
+          },
+        }), signal);
+        break;
+      } catch (e) {
+        // Cut short to report now; the report follows as the next response.
+        if (!final && rt.wrapUp && !rt.controller.signal.aborted) break;
+        // Over the model's real window: leave out more and try again.
+        const retry = attempt < 3 && !streamed && !rt.controller.signal.aborted && isOverflow(e) && trim(rt, 0, sizeOf(rt.content) / 2);
+        if (!retry) throw e;
+      }
+    }
+    if (rt.controller.signal.aborted) throw new Error('Stopped');
+    thoughtDone();
+    const drafted = new Map([...drafts.values()].map((d) => [d.draft.id, d.partId]));
+    drafts.clear();
+    rt.content = rt.content.filter((p) => !isDraft(p));
+    if (!result) {
+      // The step's thoughts stay; text the report will replace goes.
+      rt.content = rt.content.filter((p, i) => i < before || p.type !== 'text');
+      publish(rt);
+      continue;
+    }
+
+    const toolChars = result.toolCalls.reduce((n, c) => n + c.name.length + JSON.stringify(c.input).length, 0);
+    const stats = stepStats(result.usage, chars + toolChars, firstChunkAt ? Date.now() - firstChunkAt : 0);
+    if (stats) rt.run.steps = [...(rt.run.steps ?? []), { ...stats, at: Date.now() }];
+    // A message that came in while it was finishing gets read, and answered, first.
+    if (!final && !result.toolCalls.length && rt.inbox.length) continue;
+    if (final || !tools.length || !result.toolCalls.length) {
+      reportFrom = before;
+      if (final && !reportOf(rt.content.slice(before))) interrupted = 'Stopped without a report';
+      break;
+    }
+    const { maxSteps } = useSettings.getState();
+    if (maxSteps && step >= maxSteps) {
+      reportFrom = before;
+      interrupted = `Stopped after ${maxSteps} rounds of tool calls`;
+      break;
+    }
+
+    const stepId = uid();
+    const { toolCalls, thinking, reasoningField } = result;
+    const calls = toolCalls.map((c, i): ToolPart => ({
+      type: 'tool',
+      id: drafted.get(c.id) ?? (taken.has(c.id) ? `${c.id}_${uid()}` : c.id),
+      name: c.name,
+      input: c.input,
+      status: 'running',
+      step: stepId,
+      ...(c.signature ? { signature: c.signature } : {}),
+      ...(i === 0 && thinking ? { thinking } : {}),
+      ...(i === 0 && reasoningField ? { reasoningField } : {}),
+    }));
+    rt.content = [...rt.content, ...calls];
+    publish(rt);
+    const settle = (call: ToolPart, patch: Partial<ToolPart>) => {
+      rt.content = rt.content.map((p) => (p.type === 'tool' && p.id === call.id ? { ...p, ...patch } : p));
+      publish(rt);
+    };
+    await runToolCalls(
+      calls,
+      async (call) => {
+        if (signal.aborted) {
+          settle(call, { status: 'error', output: 'Not run: asked to report now.' });
+          return;
+        }
+        const started = Date.now();
+        const outcome = await executeTool(call, {
+          signal,
+          conversationId: rt.conversationId,
+          messageId: rt.messageId,
+          step: stepId,
+          budget,
+          agent: { id: rt.id, depth },
+        });
+        for (const f of outcome.files ?? []) files.add(f);
+        settle(call, {
+          status: outcome.isError ? 'error' : 'done',
+          output: outcome.output,
+          durationMs: Date.now() - started,
+          ...(outcome.images?.length ? { images: outcome.images } : {}),
+          ...(outcome.files?.length ? { files: outcome.files } : {}),
+          ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
+        });
+      },
+      { signal, hold }
+    );
+    if (rt.controller.signal.aborted) throw new Error('Stopped');
+    // Calls cut off by "report now" stay as not run.
+    rt.content = rt.content.map((p) =>
+      p.type === 'tool' && p.status === 'running' ? { ...p, status: 'error', output: 'Not run: asked to report now.' } : p
+    );
+  }
+
+  const report = reportOf(rt.content.slice(reportFrom)) || reportOf(rt.content);
+  const touched = [...files];
+  const output = [
+    report || 'The subagent finished without writing a report.',
+    interrupted && `[${interrupted}.]`,
+    touched.length && `Files it created or changed: ${touched.join(', ')}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return { output: clip(output), files: touched, isError: !report };
+}
+
+/**
+ * spawn_agent: starts a subagent on the brief. The chat's model gets its id back at once and the
+ * report later (see AgentReport); a subagent waits for the report as the call's output.
+ */
+async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
+  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+  if (!prompt) return { output: 'Pass prompt: the complete brief for the subagent.', isError: true };
+  const description = (typeof input.description === 'string' && input.description.trim()) || firstLine(prompt).slice(0, 60) || 'Subagent';
+  const depth = (ctx.agent?.depth ?? 0) + 1;
+
+  let picked: Picked | null;
+  const asked = typeof input.model === 'string' ? input.model.trim() : '';
+  if (asked) {
+    const choices = agentChoices();
+    const choice = choices.find((c) => c.key === asked) ?? choices.find((c) => c.ref.model === asked);
+    if (!choice) {
+      return {
+        output: choices.length
+          ? `There's no model "${asked}" to pick. Pick one of ${choices.map((c) => c.key).join(', ')}, or leave model out for the default.`
+          : 'Models can’t be picked for subagents here: leave model out.',
+        isError: true,
+      };
+    }
+    picked = { endpoint: choice.endpoint, model: choice.ref.model };
+  } else picked = defaultAgentModel(ctx.conversationId);
+  if (!picked) return { output: 'There’s no model for subagents: the chat’s model and the default subagent model are gone.', isError: true };
+  const chosen: Picked = picked;
+
+  const parent = ctx.agent ? byId.get(ctx.agent.id) : undefined;
+  const background = startsInBackground(ctx.agent?.depth ?? 0) && !ctx.side;
+  const box = boxOf(ctx.conversationId);
+  let handle = '';
+  do handle = `agent-${Math.random().toString(36).slice(2, 6)}`;
+  while (box.working.has(handle));
+  const controller = new AbortController();
+  const rt: Runtime = {
+    id: uid(),
+    key: parent ? `${parent.key}/${ctx.callId}` : agentKey(ctx.messageId, [ctx.callId]),
+    conversationId: ctx.conversationId,
+    messageId: ctx.messageId,
+    callId: ctx.callId,
+    parent,
+    run: {
+      endpointId: chosen.endpoint.id,
+      model: chosen.model,
+      depth,
+      description,
+      status: 'queued',
+      startedAt: Date.now(),
+      ...(background ? { background: true as const, handle } : {}),
+    },
+    content: [],
+    children: new Map(),
+    controller,
+    stepController: new AbortController(),
+    wrapUp: false,
+    timer: null,
+    background,
+    handle,
+    inbox: [],
+    orphaned: false,
+  };
+  running.set(rt.key, rt);
+  byId.set(rt.id, rt);
+  // Stopping, or "answer now" on, the agent above stops this one too. Background ones are stopped
+  // when the chat's reply ends instead (see stopChatAgents): the step that started them is long over.
+  const onAbove = () => controller.abort();
+  if (!background) {
+    ctx.signal.addEventListener('abort', onAbove);
+    if (ctx.signal.aborted) controller.abort();
+  }
+  controller.signal.addEventListener('abort', () => rt.stepController.abort());
+  publish(rt, true);
+
+  const life = async (): Promise<ToolOutcome> => {
+    const hold = new Hold(chosen.endpoint.type === 'local', controller.signal);
+    let outcome: ToolOutcome;
+    try {
+      await hold.take();
+      rt.run = { ...rt.run, status: 'running', startedAt: Date.now() };
+      publish(rt, true);
+      outcome = await work(rt, chosen, prompt, depth, hold);
+      rt.run = { ...rt.run, status: outcome.isError ? 'error' : 'done', ...(outcome.isError ? { error: 'No report' } : {}) };
+    } catch (e) {
+      rt.content = interruptContent(rt.content);
+      const sofar = reportOf(rt.content);
+      if (controller.signal.aborted) {
+        rt.run = { ...rt.run, status: 'stopped' };
+        const why = rt.orphaned
+          ? 'The subagent was stopped when the reply ended.'
+          : !background && ctx.signal.aborted
+            ? 'The subagent was stopped along with your step.'
+            : 'The user stopped this subagent before it finished.';
+        outcome = { output: clip(sofar ? `${why} What it had written so far:\n\n${sofar}` : why), isError: true };
+      } else {
+        const error = e instanceof Error ? e.message : String(e);
+        rt.run = { ...rt.run, status: 'error', error };
+        outcome = { output: clip(`The subagent failed: ${error}${sofar ? `\n\nWhat it had written so far:\n\n${sofar}` : ''}`), isError: true };
+      }
+    } finally {
+      hold.give();
+    }
+    rt.run = { ...rt.run, report: outcome.output };
+    return outcome;
+  };
+
+  const done = () => {
+    ctx.signal.removeEventListener('abort', onAbove);
+    rt.run = { ...rt.run, finishedAt: Date.now(), answerNow: undefined };
+    publish(rt, true);
+    running.delete(rt.key);
+    byId.delete(rt.id);
+    forgetAgent(observerFor(rt.conversationId, rt.id));
+    if (isSubscriptionType(chosen.endpoint.type)) {
+      const usage = useSubscriptionUsage.getState();
+      const accountId = usage.lastUsedAccount[chosen.endpoint.id];
+      void usage.refresh(chosen.endpoint, { force: true, ...(accountId ? { accountId } : {}) });
+    }
+  };
+
+  if (background) {
+    box.working.set(handle, rt);
+    void life()
+      .then((outcome) => {
+        if (!rt.orphaned) box.reports.push({ handle, description, status: rt.run.status, output: outcome.output });
+      })
+      .finally(() => {
+        box.working.delete(handle);
+        done();
+        changed(box);
+      });
+    return {
+      output: `Started subagent ${handle} ("${description}") in the background on ${chosen.model}. Its report comes back to you in a message when it finishes. Message it with message_agent only if its task must change.`,
+    };
+  }
+  try {
+    return await life();
+  } finally {
+    done();
+  }
+
+}
+
+setAgentRunner(spawn, messageAgent, listWorking);
+
+// ---- Reading runs back ---------------------------------------------------------------------------
+
+/** A subagent found in a reply, with the key to stop it by and the agents it started. */
+export type AgentNode = { key: string; part: ToolPart & { agent: AgentRun }; children: AgentNode[] };
+
+/** The subagents in some content, as a tree; `base` is the key of the agent (or reply) it belongs to. */
+export function agentTree(content: ContentPart[], base: string): AgentNode[] {
+  return content.flatMap((p): AgentNode[] => {
+    if (p.type !== 'tool' || p.name !== SPAWN_AGENT || !p.agent) return [];
+    const key = `${base}/${p.id}`;
+    return [{ key, part: p as AgentNode['part'], children: agentTree(p.agent.content, key) }];
+  });
+}
+
+/**
+ * An agent's run as it should show: one the app lost track of (closed mid-run) counts as stopped.
+ * Agents only work while the chat's reply does (`chatWorking`, when known); one a subagent waited
+ * on is over once its call is.
+ */
+export function shownStatus(part: ToolPart & { agent: AgentRun }, chatWorking?: boolean): AgentRun['status'] {
+  const s = part.agent.status;
+  if (s !== 'running' && s !== 'queued') return s;
+  if (chatWorking === false) return 'stopped';
+  if (!part.agent.background && (part.status === 'done' || part.status === 'error')) return 'stopped';
+  return s;
+}

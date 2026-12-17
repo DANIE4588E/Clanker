@@ -36,10 +36,11 @@ import Animated, {
   type LayoutAnimationFunction,
   type SharedValue,
 } from 'react-native-reanimated';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, PointerType } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
 import * as Haptics from '@/lib/haptics';
 import { useWithOutgoing } from '@/lib/devices/sending';
+import { createMessageRows } from '@/lib/messageList';
 import { setStorageWriteDeferred } from '@/lib/storage';
 import { useTheme } from '@/lib/theme';
 import { useChats, type Message } from '@/store/chats';
@@ -50,7 +51,6 @@ import { ChatListGestures } from './chatGestures';
 import { ChatScrollContext, useJsScrollRelay, type ChatScrollHandle } from './NestedScroll';
 import { PULL_MAX, PULL_RESISTANCE, PULL_THRESHOLD, PullNewChat } from './PullNewChat';
 
-const NO_MESSAGES: Message[] = [];
 const LIST_PADDING_TOP = 12;
 const BOTTOM_STICK_THRESHOLD = 24;
 // Always keep maintainVisibleContentPosition non-null from mount so ScrollView sets
@@ -169,7 +169,11 @@ export const MessageList = memo(function MessageList({
   const findCurrent = useMemo<FindTarget>(() => (needle ? { needle, current: true } : null), [needle]);
   const findOther = useMemo<FindTarget>(() => (needle ? { needle, current: false } : null), [needle]);
   const { colors } = useTheme();
-  const messages = useWithOutgoing(conversationId, useChats((s) => s.conversations[conversationId]?.messages ?? NO_MESSAGES));
+  const selectRows = useMemo(() => {
+    const rows = createMessageRows();
+    return (s: ReturnType<typeof useChats.getState>) => rows(s.conversations[conversationId]?.messages);
+  }, [conversationId]);
+  const messages = useWithOutgoing(conversationId, useChats(selectRows));
   const webTouch = useUI((s) => s.webTouch);
   const listRef = useRef<FlatList<Message>>(null);
   const [scrollState, setScrollState] = useState({ id: conversationId, pinned: true, showJump: false });
@@ -500,7 +504,8 @@ export const MessageList = memo(function MessageList({
         pullFrom.set(-1);
       })
       .onUpdate((e) => {
-        if (!atEndSV.get()) {
+        // A mouse dragging up through the chat is selecting text (on the desktop), not pulling.
+        if (!atEndSV.get() || e.pointerType === PointerType.MOUSE) {
           pullFrom.set(-1);
           pull.set(0);
           return;

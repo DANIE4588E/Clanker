@@ -156,7 +156,7 @@ export const antigravity: ProviderAdapter = {
     });
   },
 
-  async stream({ endpoint, model, messages, system, effort, tools, signal, onToken, onReasoning, onToolDraft }) {
+  async stream({ endpoint, model, messages, system, effort, tools, cacheKey, signal, onToken, onReasoning, onToolDraft }) {
     let started = false;
     const emitToken = (t: string) => {
       started = true;
@@ -175,7 +175,7 @@ export const antigravity: ProviderAdapter = {
         }
       : undefined;
 
-    return withSubscriptionAccount(endpoint, { model, signal, hasStarted: () => started }, (account) => {
+    return withSubscriptionAccount(endpoint, { model, signal, cacheKey, hasStarted: () => started }, (account) => {
       const run = async (forceRefresh: boolean): Promise<{ toolCalls: ToolCall[]; usage?: StreamUsage }> => {
         const creds = await getValidCredentials(endpoint, { accountId: account.id, forceRefresh });
         const projectId = await ensureProject(endpoint, account, creds);

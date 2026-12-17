@@ -11,9 +11,10 @@ import { uid } from '@/lib/storage';
 
 /**
  * new: an empty tab offering what to open, which becomes what's chosen. side: the side chat, for
- * asking about the chat on screen without adding to it (one per chat).
+ * asking about the chat on screen without adding to it (one per chat). agents: the subagents the
+ * chat on screen started, and what each is doing (one per chat).
  */
-export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'new';
+export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agents' | 'board' | 'new';
 
 export type WorkbenchTab = {
   id: string;
@@ -27,6 +28,8 @@ export type WorkbenchTab = {
   workspace?: string;
   /** browser: the page it was last on. */
   url?: string;
+  /** agents: the subagent shown, by its key (see agentKey in lib/subagents). */
+  agent?: string;
   /** terminal: the shell ("powershell", "cmd", "bash", ...), the folder it started in, and its session in the desktop host. */
   shell?: string;
   cwd?: string;
@@ -548,12 +551,16 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
             // The Files that follows the screen: a pinned one showing another chat's is another thing.
             (tab.kind === 'files' && t.kind === 'files' && !t.workspace && !tab.workspace) ||
             (tab.kind === 'side' && t.kind === 'side') ||
+            (tab.kind === 'agents' && t.kind === 'agents') ||
+            (tab.kind === 'board' && t.kind === 'board') ||
             (tab.kind === 'file' && t.kind === 'file' && t.uri === tab.uri)
         );
       // The sidebar opens for what's in it; a floating window shows anyway.
       const opens = (paneId: string) => get().open || !floatOf(floats, paneId);
       if (existing) {
-        commit({ open: opens(existing.p.id), ...mapEvery({ root, floats }, (p) => (p.id === existing.p.id ? { ...p, active: existing.t.id } : p)) });
+        // The Subagents tab shows the agent it was opened for.
+        const tabs = (p: PaneNode) => (tab.kind === 'agents' && tab.agent ? p.tabs.map((t) => (t.id === existing.t.id ? { ...t, agent: tab.agent } : t)) : p.tabs);
+        commit({ open: opens(existing.p.id), ...mapEvery({ root, floats }, (p) => (p.id === existing.p.id ? { ...p, tabs: tabs(p), active: existing.t.id } : p)) });
         get().focus(existing.p.id);
         return existing.t.id;
       }

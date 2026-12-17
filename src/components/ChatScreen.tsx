@@ -79,8 +79,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       useUI.setState({ visibleChatId: null });
     };
   }, [currentId, sidebarOpen]));
-  // Only what this screen shows itself. MessageList reads the messages, so a streaming reply
-  // re-renders the list rather than the header and composer with every token.
+  // Only what this screen shows itself. The streaming bubble reads its own updates.
   const conversation = useChats(
     useShallow((s) => {
       const c = currentId ? s.conversations[currentId] : undefined;
@@ -97,7 +96,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         empty: c.messages.length === 0,
         // On another computer, and not seen here yet: its messages are on their way.
         arriving: c.snapshot === 0,
-        streaming: c.messages.some((m) => m.status === 'streaming'),
+        streaming: last?.status === 'streaming' || c.messages.some((m) => m.status === 'streaming'),
         interrupted: !!last && last.role === 'assistant' && (last.status === 'error' || !!last.interrupted),
       };
     })

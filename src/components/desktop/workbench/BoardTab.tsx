@@ -1,0 +1,476 @@
+import { Feather } from '@expo/vector-icons';
+import { useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from 'react-native';
+import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
+import { openChat } from '@/components/ReplyNotifications';
+import { boardKeyFor, boardProject } from '@/lib/board';
+import { startTask } from '@/lib/chat';
+import { projectHost } from '@/lib/devices/owner';
+import { useTheme } from '@/lib/theme';
+import { columnTasks, COLUMNS, DEFAULT_MAX_RUNNING, EMPTY_BOARD, useBoards, type Column, type Task } from '@/store/boards';
+import { isWorking, useChats } from '@/store/chats';
+import { selfDeviceId } from '@/store/devices';
+import { useProjects } from '@/store/projects';
+import { useWorkbench } from '@/store/workbench';
+import { TOOLBAR } from './shared';
+
+/**
+ * The workbench's Board tab: the task board (Kanban) of what's on screen. A project's chats and its
+ * page share the project's board; a chat outside one has its own (see lib/board). Cards are dragged
+ * between columns, edited in place, and Ready ones started in a chat of their own.
+ */
+
+const COLUMN_WIDTH = 232;
+
+/** The board of what's on screen, by the workbench's key: null for a chat not started yet outside a project. */
+function useScreenBoard(): { key: string; label: string; projectId?: string } | null {
+  const wbKey = useWorkbench((s) => s.key);
+  const chatId = wbKey.startsWith('chat:') ? wbKey.slice('chat:'.length) : null;
+  const projectFromKey = wbKey.match(/(?:^|:)project:(.+)$/)?.[1];
+  const key = useChats((s) => {
+    const c = chatId ? s.conversations[chatId] : undefined;
+    if (c) return boardKeyFor(c);
+    return projectFromKey ? `project:${projectFromKey}` : null;
+  });
+  const projectId = key ? boardProject(key) : undefined;
+  const projectName = useProjects((s) => (projectId ? s.projects[projectId]?.name : undefined));
+  const chatTitle = useChats((s) => (key?.startsWith('chat:') ? s.conversations[key.slice(5)]?.title : undefined));
+  return useMemo(
+    () => (key ? { key, label: projectName ?? chatTitle ?? 'This chat', ...(projectId ? { projectId } : {}) } : null),
+    [key, projectName, chatTitle, projectId]
+  );
+}
+
+type Drag = { id: string; column: Column; index: number } | null;
+
+export function BoardTab() {
+  const { colors } = useTheme();
+  const screen = useScreenBoard();
+  const board = useBoards((s) => (screen ? s.boards[screen.key] : undefined)) ?? EMPTY_BOARD;
+  const host = useProjects((s) => (screen?.projectId ? projectHost(s.projects[screen.projectId]) : undefined));
+  // What went wrong, with the board it went wrong on: another board on screen doesn't show it.
+  const [failed, setFailed] = useState<{ key: string; text: string } | null>(null);
+  const [adding, setAdding] = useState<Column | null>(null);
+  const [menu, setMenu] = useState<{ anchor: MenuAnchor; task: Task } | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [hint, setHint] = useState<Drag>(null);
+  const dragged = useRef(false);
+
+  if (!screen) {
+    return (
+      <View style={styles.empty}>
+        <Feather name="trello" size={22} color={colors.textTertiary} />
+        <Text style={[styles.emptyText, { color: colors.textSecondary }]}>Start the chat to use its task board, or open a project to see the board its chats share.</Text>
+      </View>
+    );
+  }
+  const key = screen.key;
+  const boards = () => useBoards.getState();
+  const autoOn = !!board.autoStart;
+  const max = board.maxRunning ?? DEFAULT_MAX_RUNNING;
+  // A folder project's tasks start on its computer, which runs auto-start for it.
+  const runner = host ?? selfDeviceId();
+  const remote = !!host && host !== selfDeviceId();
+
+  const error = failed?.key === key ? failed.text : null;
+  const setError = (text: string | null) => setFailed(text ? { key, text } : null);
+  const run = (fn: () => void) => {
+    try {
+      setError(null);
+      fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const start = (task: Task) => run(() => void startTask(key, task.id));
+
+  const menuItems = (task: Task): MenuItem[] => [
+    { label: 'Edit', icon: { feather: 'edit-2' }, onPress: () => setEditing(task.id) },
+    ...(task.column !== 'progress' && !remote ? [{ label: 'Start in a new chat', icon: { feather: 'play' as const }, onPress: () => start(task) }] : []),
+    ...(task.chatId ? [{ label: 'Open its chat', icon: { feather: 'message-square' as const }, onPress: () => openChat(task.chatId!) }] : []),
+    ...COLUMNS.filter((c) => c.id !== task.column).map(
+      (c, i): MenuItem => ({ label: `Move to ${c.title}`, icon: { feather: 'corner-down-right' }, onPress: () => run(() => boards().moveTask(key, task.id, c.id)), separated: i === 0 })
+    ),
+    { label: 'Delete', icon: { feather: 'trash-2' }, destructive: true, separated: true, onPress: () => run(() => boards().deleteTask(key, task.id)) },
+  ];
+
+  /** Drags a card by the pointer: past a few pixels a ghost follows it and the column under it shows where it lands. */
+  const startDrag = (e: unknown, task: Task) => {
+    const down = (e as { nativeEvent?: PointerEvent }).nativeEvent ?? (e as PointerEvent);
+    if (typeof document === 'undefined' || down.button !== 0) return;
+    if (down.target instanceof Element && down.target.closest('[role="button"], input, textarea')) return;
+    const sx = down.clientX;
+    const sy = down.clientY;
+    let ghost: HTMLElement | null = null;
+    let drop: Drag = null;
+    let frame = 0;
+    let at = { x: sx, y: sy };
+    const body = document.body.style;
+    const before = { cursor: body.cursor, userSelect: body.userSelect };
+    const paint = () => {
+      frame = 0;
+      if (!ghost) {
+        if (Math.hypot(at.x - sx, at.y - sy) < 5) return;
+        ghost = document.createElement('div');
+        ghost.textContent = task.title;
+        Object.assign(ghost.style, {
+          position: 'fixed', zIndex: '9999', pointerEvents: 'none', maxWidth: `${COLUMN_WIDTH - 24}px`, padding: '8px 10px',
+          borderRadius: '8px', font: '13px system-ui, sans-serif', color: colors.text, background: colors.popover,
+          border: `1px solid ${colors.border}`, boxShadow: '0 6px 20px rgba(0,0,0,0.25)', opacity: '0.95',
+          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        });
+        document.body.appendChild(ghost);
+        body.cursor = 'grabbing';
+        body.userSelect = 'none';
+      }
+      ghost.style.left = `${at.x + 10}px`;
+      ghost.style.top = `${at.y + 6}px`;
+      drop = dropAt(at.x, at.y, task.id);
+      setHint((h) => (h?.column === drop?.column && h?.index === drop?.index ? h : drop));
+    };
+    const onMove = (m: PointerEvent) => {
+      at = { x: m.clientX, y: m.clientY };
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    const onEnd = (event: Event) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('blur', onEnd);
+      cancelAnimationFrame(frame);
+      if (!ghost) return;
+      (ghost as HTMLElement).remove();
+      body.cursor = before.cursor;
+      body.userSelect = before.userSelect;
+      setHint(null);
+      dragged.current = true;
+      setTimeout(() => (dragged.current = false), 0);
+      if (event.type === 'pointerup' && drop) {
+        const target = drop;
+        run(() => boards().moveTask(key, task.id, target.column, target.index));
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('blur', onEnd);
+  };
+
+  return (
+    <View style={styles.flex}>
+      <View style={[styles.toolbar, { borderBottomColor: colors.border }]}>
+        <Text numberOfLines={1} style={[styles.about, { color: colors.textSecondary }]}>
+          {screen.projectId ? `${screen.label} · shared by its chats` : `“${screen.label}”`}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ checked: autoOn }}
+          onPress={() => run(() => boards().setAutoStart(key, autoOn ? null : runner))}
+          style={({ hovered }: { hovered?: boolean }) => [styles.chip, { borderColor: autoOn ? colors.accent : colors.border }, hovered && { backgroundColor: colors.surfaceHover }]}
+          {...({ title: 'Start Ready tasks on their own, each in a new chat' } as object)}
+        >
+          <Feather name="zap" size={12} color={autoOn ? colors.accentText : colors.textTertiary} />
+          <Text style={[styles.chipText, { color: autoOn ? colors.accentText : colors.textSecondary }]}>Auto-start</Text>
+        </Pressable>
+        {autoOn && (
+          <View style={[styles.stepper, { borderColor: colors.border }]} {...({ title: 'How many tasks run at once' } as object)}>
+            <IconButton icon="minus" label="Fewer at once" onPress={() => run(() => boards().setMaxRunning(key, max - 1))} disabled={max <= 1} />
+            <Text style={[styles.chipText, { color: colors.text }]}>{max}</Text>
+            <IconButton icon="plus" label="More at once" onPress={() => run(() => boards().setMaxRunning(key, max + 1))} disabled={max >= 10} />
+          </View>
+        )}
+        <IconButton icon="plus" label="Add a task" onPress={() => setAdding('backlog')} />
+      </View>
+      {(error || board.autoError) && (
+        <View style={[styles.banner, { backgroundColor: colors.dangerBg }]}>
+          <Feather name="alert-circle" size={13} color={colors.danger} />
+          <Text style={[styles.bannerText, { color: colors.danger }]}>{error ?? `Auto-start: ${board.autoError}`}</Text>
+          <IconButton icon="x" label="Dismiss" onPress={() => (error ? setError(null) : boards().setAutoError(key, undefined))} />
+        </View>
+      )}
+      <ScrollView horizontal style={styles.flex} contentContainerStyle={styles.columns}>
+        {COLUMNS.map(({ id, title }) => (
+          <BoardColumn
+            key={id}
+            column={id}
+            title={title}
+            tasks={columnTasks(board, id)}
+            hint={hint?.column === id ? hint.index : null}
+            adding={adding === id}
+            editing={editing}
+            remote={remote}
+            onAdd={() => setAdding(id)}
+            onAdded={(t, notes) => {
+              if (t) run(() => boards().addTask(key, { title: t, notes, column: id, by: 'user' }));
+              setAdding(null);
+            }}
+            onEdit={setEditing}
+            onSave={(task, t, notes) => {
+              run(() => boards().updateTask(key, task.id, { title: t, notes }));
+              setEditing(null);
+            }}
+            onStart={start}
+            onMenu={(task, anchor) => setMenu({ task, anchor })}
+            onDragStart={startDrag}
+            wasDragged={() => dragged.current}
+          />
+        ))}
+      </ScrollView>
+      <ContextMenu anchor={menu?.anchor ?? null} items={menu ? menuItems(menu.task) : []} onClose={() => setMenu(null)} />
+    </View>
+  );
+}
+
+/** Where a card dropped at (x, y) lands: the column under the pointer, before the first card whose middle is below it. */
+function dropAt(x: number, y: number, dragging: string): Drag {
+  const col = document.elementsFromPoint(x, y).map((el) => (el as HTMLElement).closest<HTMLElement>('[data-kb-col]')).find(Boolean);
+  const column = col?.dataset.kbCol as Column | undefined;
+  if (!col || !column) return null;
+  const cards = [...col.querySelectorAll<HTMLElement>('[data-kb-card]')].filter((c) => c.dataset.kbCard !== dragging);
+  let index = cards.length;
+  for (let i = 0; i < cards.length; i++) {
+    const r = cards[i].getBoundingClientRect();
+    if (y < r.top + r.height / 2) {
+      index = i;
+      break;
+    }
+  }
+  return { id: dragging, column, index };
+}
+
+function IconButton({ icon, label, onPress, disabled }: { icon: keyof typeof Feather.glyphMap; label: string; onPress: () => void; disabled?: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ hovered }: { hovered?: boolean }) => [styles.icon, hovered && !disabled && { backgroundColor: colors.surfaceHover }, disabled && { opacity: 0.4 }]}
+      {...({ title: label } as object)}
+    >
+      <Feather name={icon} size={14} color={colors.textSecondary} />
+    </Pressable>
+  );
+}
+
+type ColumnProps = {
+  column: Column;
+  title: string;
+  tasks: Task[];
+  /** Where a dragged card would land in this column, or null. */
+  hint: number | null;
+  adding: boolean;
+  editing: string | null;
+  remote: boolean;
+  onAdd: () => void;
+  onAdded: (title: string, notes: string) => void;
+  onEdit: (id: string | null) => void;
+  onSave: (task: Task, title: string, notes: string) => void;
+  onStart: (task: Task) => void;
+  onMenu: (task: Task, anchor: MenuAnchor) => void;
+  onDragStart: (e: unknown, task: Task) => void;
+  wasDragged: () => boolean;
+};
+
+function BoardColumn(props: ColumnProps) {
+  const { colors } = useTheme();
+  const { column, title, tasks, hint, adding } = props;
+  const caret = <View style={[styles.caret, { backgroundColor: colors.accent }]} />;
+  return (
+    <View style={[styles.column, { backgroundColor: colors.sidebar, borderColor: hint != null ? colors.accent : colors.border }]} {...({ dataSet: { kbCol: column } } as object)}>
+      <View style={styles.columnHead}>
+        <Text style={[styles.columnTitle, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.count, { color: colors.textTertiary }]}>{tasks.length}</Text>
+        <View style={styles.flexRow} />
+        <IconButton icon="plus" label={`Add a task to ${title}`} onPress={props.onAdd} />
+      </View>
+      <ScrollView style={styles.flex} contentContainerStyle={styles.cards}>
+        {tasks.map((task, i) => (
+          <View key={task.id}>
+            {hint === i && caret}
+            {props.editing === task.id ? (
+              <TaskEditor initial={task} onDone={(t, n) => (t ? props.onSave(task, t, n) : props.onEdit(null))} />
+            ) : (
+              <Card task={task} {...props} />
+            )}
+          </View>
+        ))}
+        {hint != null && hint >= tasks.length && caret}
+        {adding ? (
+          <TaskEditor onDone={props.onAdded} />
+        ) : (
+          !tasks.length && <Text style={[styles.none, { color: colors.textTertiary }]}>{EMPTY_TEXT[column]}</Text>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+const EMPTY_TEXT: Record<Column, string> = {
+  backlog: 'Ideas and tasks still being decided.',
+  ready: 'Clear tasks wait here to be started in a chat of their own.',
+  progress: 'Tasks a chat is working on.',
+  review: 'Finished work to check.',
+  done: 'Checked and done.',
+};
+
+function Card({ task, remote, onStart, onMenu, onDragStart, onEdit, wasDragged }: ColumnProps & { task: Task }) {
+  const { colors } = useTheme();
+  const [open, setOpen] = useState(false);
+  const chat = useChats((s) => (task.chatId ? s.conversations[task.chatId] : undefined));
+  const working = !!chat && isWorking(chat);
+  const startable = (task.column === 'ready' || task.column === 'backlog') && !remote;
+  return (
+    <View
+      {...({ dataSet: { kbCard: task.id } } as object)}
+      onPointerDown={(e: unknown) => onDragStart(e, task)}
+      style={[styles.card, { backgroundColor: colors.background, borderColor: colors.border }, { cursor: 'grab' } as ViewStyle]}
+      {...({ onContextMenu: (e: MouseEvent) => (e.preventDefault(), onMenu(task, { x: e.clientX, y: e.clientY })) } as object)}
+    >
+      <Text
+        onPress={() => !wasDragged() && setOpen((o) => !o)}
+        {...({ onDoubleClick: () => onEdit(task.id) } as object)}
+        style={[styles.cardTitle, { color: colors.text }]}
+        numberOfLines={open ? undefined : 3}
+      >
+        {task.title}
+      </Text>
+      {!!task.notes && (
+        <Text style={[styles.cardNotes, { color: colors.textSecondary }]} numberOfLines={open ? undefined : 2}>
+          {task.notes}
+        </Text>
+      )}
+      {open && !!task.result && (
+        <View style={[styles.result, { backgroundColor: colors.surface }]}>
+          <Text style={[styles.cardNotes, { color: colors.textSecondary }]} selectable>
+            {task.result}
+          </Text>
+        </View>
+      )}
+      <View style={styles.cardFoot}>
+        {task.chatId ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => chat && openChat(task.chatId!)}
+            style={({ hovered }: { hovered?: boolean }) => [styles.chatLink, hovered && { backgroundColor: colors.surfaceHover }]}
+            {...({ title: chat ? 'Open its chat' : 'Its chat is on another device or gone' } as object)}
+          >
+            <View style={[styles.dot, { backgroundColor: working ? colors.success : colors.textTertiary }]} />
+            <Text numberOfLines={1} style={[styles.chatText, { color: colors.textSecondary }]}>
+              {chat ? (working ? 'Working' : 'Chat') : 'Chat elsewhere'}
+            </Text>
+          </Pressable>
+        ) : task.by === 'agent' ? (
+          <Text style={[styles.by, { color: colors.textTertiary }]}>Added by an agent</Text>
+        ) : null}
+        <View style={styles.flexRow} />
+        {startable && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => onStart(task)}
+            style={({ hovered }: { hovered?: boolean }) => [styles.start, { borderColor: colors.border }, hovered && { backgroundColor: colors.surfaceHover }]}
+            {...({ title: 'Start it in a new chat' } as object)}
+          >
+            <Feather name="play" size={11} color={colors.accentText} />
+            <Text style={[styles.startText, { color: colors.accentText }]}>Start</Text>
+          </Pressable>
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="More"
+          onPress={(e) => {
+            const n = e.nativeEvent as unknown as { pageX?: number; pageY?: number; clientX?: number; clientY?: number };
+            onMenu(task, { x: n.clientX ?? n.pageX ?? 0, y: n.clientY ?? n.pageY ?? 0 });
+          }}
+          style={({ hovered }: { hovered?: boolean }) => [styles.icon, hovered && { backgroundColor: colors.surfaceHover }]}
+        >
+          <Feather name="more-horizontal" size={14} color={colors.textSecondary} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+/** Title and notes of a new task, or of one being edited. Enter in the title saves; Escape (or an empty title) cancels. */
+function TaskEditor({ initial, onDone }: { initial?: Task; onDone: (title: string, notes: string) => void }) {
+  const { colors } = useTheme();
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [notes, setNotes] = useState(initial?.notes ?? '');
+  const save = () => onDone(title.trim(), notes.trim());
+  const cancel = () => onDone('', '');
+  const keys = { onKeyPress: (e: { nativeEvent: { key: string } }) => e.nativeEvent.key === 'Escape' && cancel() };
+  return (
+    <View style={[styles.card, { backgroundColor: colors.background, borderColor: colors.accent }]}>
+      <TextInput
+        autoFocus
+        value={title}
+        onChangeText={setTitle}
+        onSubmitEditing={save}
+        placeholder="Task title"
+        placeholderTextColor={colors.textTertiary}
+        style={[styles.input, styles.cardTitle, { color: colors.text }]}
+        {...keys}
+      />
+      <TextInput
+        value={notes}
+        onChangeText={setNotes}
+        multiline
+        placeholder="Notes: context, files, how to tell it's done"
+        placeholderTextColor={colors.textTertiary}
+        style={[styles.input, styles.notesInput, { color: colors.text, borderColor: colors.border }]}
+        {...keys}
+      />
+      <View style={styles.cardFoot}>
+        <View style={styles.flexRow} />
+        <Pressable accessibilityRole="button" onPress={cancel} style={({ hovered }: { hovered?: boolean }) => [styles.start, { borderColor: colors.border }, hovered && { backgroundColor: colors.surfaceHover }]}>
+          <Text style={[styles.startText, { color: colors.textSecondary }]}>Cancel</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!title.trim()}
+          onPress={save}
+          style={[styles.start, { backgroundColor: colors.accent, borderColor: colors.accent }, !title.trim() && { opacity: 0.5 }]}
+        >
+          <Text style={[styles.startText, { color: colors.accentFg }]}>{initial ? 'Save' : 'Add'}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1, minHeight: 0 },
+  flexRow: { flex: 1 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, height: TOOLBAR, paddingLeft: 12, paddingRight: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  about: { flex: 1, fontSize: 12.5 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 24, paddingHorizontal: 8, borderRadius: 12, borderWidth: 1 },
+  chipText: { fontSize: 12 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 24, borderRadius: 12, borderWidth: 1, paddingHorizontal: 2 },
+  icon: { width: 24, height: 24, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  banner: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6, paddingVertical: 4 },
+  bannerText: { flex: 1, fontSize: 12 },
+  columns: { flexDirection: 'row', gap: 8, padding: 8, alignItems: 'stretch', flexGrow: 1 },
+  column: { width: COLUMN_WIDTH, borderRadius: 10, borderWidth: 1, paddingTop: 4, minHeight: 0 },
+  columnHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 10, paddingRight: 4, height: 30 },
+  columnTitle: { fontSize: 12.5, fontWeight: '600' },
+  count: { fontSize: 12 },
+  cards: { gap: 6, paddingHorizontal: 6, paddingBottom: 8 },
+  none: { fontSize: 12, paddingHorizontal: 6, paddingVertical: 4, lineHeight: 17 },
+  caret: { height: 2, borderRadius: 1, marginVertical: -4 },
+  card: { borderRadius: 8, borderWidth: 1, padding: 8, gap: 4 },
+  cardTitle: { fontSize: 13, lineHeight: 18 },
+  cardNotes: { fontSize: 12, lineHeight: 16 },
+  result: { borderRadius: 6, padding: 6 },
+  cardFoot: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2, minHeight: 24 },
+  chatLink: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 22, paddingHorizontal: 6, borderRadius: 6, maxWidth: 120 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  chatText: { fontSize: 11.5 },
+  by: { fontSize: 11.5 },
+  start: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 22, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1 },
+  startText: { fontSize: 11.5, fontWeight: '500' },
+  input: { padding: 0, outlineStyle: 'none' } as object,
+  notesInput: { fontSize: 12, lineHeight: 16, minHeight: 48, borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, padding: 6 },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },
+  emptyText: { fontSize: 13, textAlign: 'center', lineHeight: 18 },
+});

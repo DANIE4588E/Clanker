@@ -2,6 +2,7 @@ import { whereCallRuns, whereItRuns } from '@/lib/devices/runs';
 import { engineSync } from '@/platform/link';
 import { useChats, type Todo, type TodoStatus } from '@/store/chats';
 import { useSettings } from '@/store/settings';
+import { taskGoalDone } from '../board';
 import { notifyQuestion } from '../notifications';
 import { clearGoal, goalMaxTurns, startGoal, todoSummary } from '../planning';
 import type { Tool } from './index';
@@ -328,6 +329,8 @@ export const goalDone: Tool = {
     const goal = goalOf(conversationId);
     if (!goal) throw new Error('No goal is set in this chat.');
     clearGoal(conversationId);
+    // A chat working on a task board card moves the card along with it.
+    taskGoalDone(conversationId, text(input.summary) || goal.text, input.achieved !== false);
     return {
       output:
         input.achieved === false

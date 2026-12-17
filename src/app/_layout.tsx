@@ -167,6 +167,8 @@ export default function RootLayout() {
               <Stack.Screen name="pair" options={{ headerShown: false, animation: 'none' }} />
               <Stack.Screen name="settings/workspace" options={{ title: 'Workspace files' }} />
               <Stack.Screen name="settings/tools" options={{ title: 'Files & code' }} />
+              <Stack.Screen name="settings/subagents" options={{ title: 'Subagents' }} />
+              <Stack.Screen name="settings/subagent-models" options={{ title: '' }} />
               <Stack.Screen name="settings/context" options={{ title: 'Auto-compression' }} />
               <Stack.Screen name="settings/task-model" options={{ title: '' }} />
               <Stack.Screen name="settings/search" options={{ title: 'Web access' }} />
@@ -174,6 +176,7 @@ export default function RootLayout() {
               <Stack.Screen name="settings/files" options={{ title: 'Files' }} />
               <Stack.Screen name="usage" options={{ title: 'Usage', ...top }} />
               <Stack.Screen name="chats/files" options={{ title: 'Uploaded files', ...top }} />
+              <Stack.Screen name="chats/agents" options={{ title: 'Subagents' }} />
               <Stack.Screen name="library/index" options={{ headerShown: false, ...full }} />
               <Stack.Screen name="library/file" options={{ headerShown: false, ...full }} />
               <Stack.Screen name="library/deleted" options={{ title: 'Deleted', ...top }} />
@@ -183,6 +186,8 @@ export default function RootLayout() {
               {/* A popup on a desktop, as its form is short; a page on a phone. */}
               <Stack.Screen name="projects/edit" options={{ title: 'Edit project', ...dialog }} />
               <Stack.Screen name="projects/instructions" options={{ title: 'Instructions' }} />
+              <Stack.Screen name="schedules/index" options={{ title: 'Schedules', ...top }} />
+              <Stack.Screen name="schedules/[id]" options={{ title: '' }} />
               <Stack.Screen name="skills/index" options={{ title: 'Skills', headerShown: !wide, ...full }} />
               <Stack.Screen name="skills/skill" options={{ title: '' }} />
               <Stack.Screen name="skills/edit" options={{ title: '' }} />

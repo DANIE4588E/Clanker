@@ -1,0 +1,95 @@
+import { router } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { nextRun } from '@/lib/schedules/cron';
+import { runScheduleNow } from '@/lib/schedules/runner';
+import { useChats } from '@/store/chats';
+import { useSchedules, type Schedule } from '@/store/schedules';
+import { useUI } from '@/store/ui';
+import { confirm, notify } from './Dialogs';
+import { openProjectChat } from './ProjectMenu';
+
+/** When a schedule runs next, or null when it won't (paused, or a one-off that has run). */
+export function nextOf(s: Schedule, from = Date.now()): number | null {
+  if (!s.enabled) return null;
+  try {
+    return nextRun(s.when, s.timezone, from);
+  } catch {
+    return null;
+  }
+}
+
+const DAY = 86_400_000;
+
+/** The time now, as of the last minute: re-renders every minute so "Next …" and "Today …" stay right. */
+export function useMinute() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+}
+
+/** A time soon in few words: "Today 08:00", "Tomorrow 08:00", "Mon 08:00", "18 Dec 08:00". */
+export function shortTime(t: number, now = Date.now()) {
+  const d = new Date(t);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const today = new Date(now).setHours(0, 0, 0, 0);
+  const day = new Date(t).setHours(0, 0, 0, 0);
+  const days = Math.round((day - today) / DAY);
+  if (days === 0) return `Today ${time}`;
+  if (days === 1) return `Tomorrow ${time}`;
+  if (days === -1) return `Yesterday ${time}`;
+  if (days > 1 && days < 7) return `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  return `${d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })} ${time}`;
+}
+
+/** What a schedule's row says under its name: running, paused, or when it runs next. */
+export function statusOf(s: Schedule) {
+  if (s.lastRun?.status === 'running') return `Running${s.lastRun.deviceName ? ` on ${s.lastRun.deviceName}` : ''}`;
+  if (!s.enabled) return 'Paused';
+  const next = nextOf(s);
+  if (next === null) return s.lastRun ? 'Done' : 'Not due again';
+  return `Next ${shortTime(next)}`;
+}
+
+/** Opens one of a schedule's chats. */
+export function openScheduleChat(chatId: string) {
+  const c = useChats.getState().conversations[chatId];
+  if (!c) return notify('That chat was deleted');
+  if (c.projectId) return openProjectChat(c.projectId, chatId);
+  useUI.getState().open(chatId);
+  router.dismissTo('/');
+}
+
+/** Starts a new chat with `text` in the box, to set up or change a schedule there. */
+export function scheduleInChat(text: string) {
+  useUI.getState().startWith({ attachments: [], text, send: false });
+  if (router.canDismiss()) router.dismissTo('/');
+}
+
+export const newScheduleInChat = () => scheduleInChat('Schedule a task: ');
+
+export const editScheduleInChat = (s: Schedule) => scheduleInChat(`Change my schedule "${s.title}" (id ${s.id}): `);
+
+export function runNow(s: Schedule) {
+  try {
+    void Promise.resolve(runScheduleNow(s.id)).catch((e) => notify('Couldn’t run it', e instanceof Error ? e.message : String(e)));
+  } catch (e) {
+    notify('Couldn’t run it', e instanceof Error ? e.message : String(e));
+  }
+}
+
+export function confirmDeleteSchedule(s: Schedule, onDeleted?: () => void) {
+  confirm({
+    title: `Delete "${s.title}"?`,
+    message: 'It stops running on all your devices. Chats its runs made stay.',
+    confirmLabel: 'Delete',
+    destructive: true,
+    onConfirm: () => {
+      useSchedules.getState().remove(s.id);
+      onDeleted?.();
+    },
+  });
+}

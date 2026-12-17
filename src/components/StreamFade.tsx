@@ -341,25 +341,23 @@ export function useStreamFade(
 
   const endAt = !reduceMotion && state.runs.length > 0 ? fadeEndTime(state.runs) : 0;
   const endAtRef = useRef(endAt);
+  const lastFrame = useRef(now);
   useEffect(() => {
     endAtRef.current = endAt;
-  }, [endAt]);
+    // A new chunk already advanced the fade. Count that render toward the frame limit too.
+    lastFrame.current = now;
+  }, [endAt, now]);
 
   const animating = endAt > 0;
   useEffect(() => {
     if (!animating) return;
     let rafId = 0;
-    let last = 0;
     const step = () => {
       const t = monotonicNow();
-      if (t >= endAtRef.current) {
-        setState((s) => pruneFadeState(s, t));
-        last = t;
-        setNow(t);
-      } else if (t - last >= FADE_FRAME_MS) {
-        // Each step re-renders the block and lays its text out again, and while a reply streams
-        // there is always something fading: every other frame looks the same and costs half.
-        last = t;
+      const finished = t >= endAtRef.current;
+      if (finished || t - lastFrame.current >= FADE_FRAME_MS) {
+        if (finished) setState((s) => pruneFadeState(s, t));
+        lastFrame.current = t;
         setNow(t);
       }
       rafId = requestAnimationFrame(step);

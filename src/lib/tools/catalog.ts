@@ -44,6 +44,27 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    title: 'Schedules',
+    footer: 'Schedules run a prompt on their own at set times, on whichever of your devices has Clanker open. You find them in the sidebar.',
+    tools: [
+      { names: ['schedule_list'], title: 'List schedules', detail: 'See your schedules and when they run next' },
+      { names: ['schedule_create'], title: 'Create schedules', detail: 'Set up a task to run regularly or later' },
+      { names: ['schedule_update'], title: 'Edit schedules', detail: 'Change, pause or resume a schedule' },
+      { names: ['schedule_delete'], title: 'Delete schedules', detail: 'Remove a schedule from every device' },
+    ],
+  },
+  {
+    title: 'Task board',
+    footer:
+      "Every chat in a project shares the project's task board; a chat outside one has its own. You find it in the desktop app's side panel. Ready tasks start in chats of their own, with Start or auto-start.",
+    tools: [
+      { names: ['board_view'], title: 'Read the board', detail: 'See the tasks and who works on them' },
+      { names: ['board_add', 'board_update'], title: 'Add & move tasks', detail: 'Line up work, edit tasks and move them between columns' },
+      { names: ['board_delete'], title: 'Delete tasks', detail: 'Remove tasks from the board' },
+      { names: ['board_start'], title: 'Delegate tasks', detail: 'Start a task in a new chat that works on it' },
+    ],
+  },
+  {
     title: 'Files',
     footer: "Models only see files in Clanker's private workspace.",
     tools: [

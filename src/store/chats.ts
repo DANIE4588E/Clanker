@@ -1,10 +1,9 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { useShallow } from 'zustand/react/shallow';
 import { deleteAttachment } from '@/lib/attachments';
 import type { AttachmentPart, ContentPart, Role, ToolPart } from '@/lib/providers';
-import { interruptContent, isDraft, previewOf, summarize, type ChatSummary } from '@/lib/chatIndex';
+import { interruptContent, isDraft, previewOf, summarize, waitingOn, type ChatSummary, type Waiting } from '@/lib/chatIndex';
 import { chatWire } from '@/lib/chatWire';
 import { mirror } from '@/lib/mirror';
 import { CHAT_ACTIONS, tellOwner } from '@/lib/devices/passing';
@@ -53,8 +52,14 @@ export interface Message {
   stats?: ReplyStats;
   /** Set on the first message of each version of a fork: the key of the fork in `forks`. */
   fork?: string;
-  /** A user message the app sent on the user's behalf: 'goal' keeps a goal going (see lib/chat). */
-  auto?: 'goal';
+  /**
+   * A user message the app sent on the user's behalf: 'goal' keeps a goal going, 'agents' brings
+   * the reports of subagents that worked in the background, 'schedule' is a schedule's prompt sent
+   * when it came due (see lib/schedules), 'task' starts a chat on a task board card (see lib/board).
+   */
+  auto?: 'goal' | 'agents' | 'schedule' | 'task';
+  /** Set while a reply waits for its subagents to finish working in the background. */
+  awaitingAgents?: true;
 }
 
 /**
@@ -112,6 +117,8 @@ export interface ContextNote {
   todos?: string;
   /** Study mode's rules as the note showed them (empty: off); shown only when they changed. */
   study?: string;
+  /** The task board as the note showed it (empty: nothing on it); shown only when it changed (see lib/board). */
+  board?: string;
 }
 
 /** A message the user sent while a reply was running, waiting to go out. */
@@ -195,6 +202,10 @@ export interface Conversation {
   studyOff?: boolean;
   /** The agent's todo list for the task in hand (see the todo_write tool). */
   todos?: Todo[];
+  /** The schedule whose run started it (see store/schedules). */
+  scheduleId?: string;
+  /** The task board card it was started to work on, by board key and task id (see lib/board). */
+  task?: { board: string; taskId: string };
 }
 
 /** A goal: replies keep going on their own until the model calls goal_done (see lib/chat). */
@@ -237,7 +248,7 @@ export interface Todo {
 
 interface ChatsState {
   conversations: Record<string, Conversation>;
-  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession }) => string;
+  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession; scheduleId?: string; task?: Conversation['task'] }) => string;
   setRemote: (id: string, patch: Partial<RemoteSession>) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string, titled?: boolean) => void;
@@ -489,6 +500,8 @@ export const useChats = create<ChatsState>()(
                 messages: [],
                 ...(opts?.memory === false ? { memory: false as const } : {}),
                 ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+                ...(opts?.scheduleId ? { scheduleId: opts.scheduleId } : {}),
+                ...(opts?.task ? { task: opts.task } : {}),
               },
             },
           }));
@@ -731,6 +744,13 @@ export function isWorking(c: Pick<Conversation, 'messages' | 'backendId'>) {
   return c.messages[c.messages.length - 1]?.status === 'streaming';
 }
 
+/** What the reply being written in the chat waits on the user for, if anything (see isWorking, waitingOn). */
+export function chatWaiting(c: Pick<Conversation, 'messages' | 'backendId'>): Waiting | undefined {
+  if (!isWorking(c)) return undefined;
+  const s = unloadedSummary(c);
+  return s ? s.q : waitingOn(c.messages);
+}
+
 // Reading chats in the background takes turns with the UI: this long at a time.
 const HYDRATE_SLICE_MS = 8;
 
@@ -788,23 +808,33 @@ export function hydrateAllChats(): Promise<void> {
 // and don't inspect unrelated message counts for a single project's list.
 function chatListSelector(projectId?: string) {
   let previous: Record<string, Conversation> | undefined;
-  let result: unknown[];
+  let result: unknown[] = [];
   return ({ conversations }: { conversations: Record<string, Conversation> }) => {
     if (previous === conversations) return result;
-    const all = Object.values(conversations);
-    const chats = projectId ? all.filter((c) => c.projectId === projectId) : all;
-    result = chats.flatMap((c) => [
-      c.id,
-      c.title,
-      c.updatedAt,
-      c.pinnedAt,
-      c.archivedAt,
-      c.projectId,
-      c.unread,
-      c.sync?.off,
-      messageCount(c),
-      isWorking(c),
-    ]);
+    // Compare in order rather than using useShallow, which builds two Maps of all ten
+    // fields of every chat on every token. Reuse the signature until a field changes.
+    let i = 0;
+    let next: unknown[] | undefined;
+    const field = (value: unknown) => {
+      if (!next && !Object.is(result[i], value)) next = result.slice(0, i);
+      next?.push(value);
+      i++;
+    };
+    for (const c of Object.values(conversations)) {
+      if (projectId && c.projectId !== projectId) continue;
+      field(c.id);
+      field(c.title);
+      field(c.updatedAt);
+      field(c.pinnedAt);
+      field(c.archivedAt);
+      field(c.projectId);
+      field(c.unread);
+      field(c.sync?.off);
+      field(messageCount(c));
+      field(isWorking(c));
+    }
+    if (next) result = next;
+    else if (i !== result.length) result = result.slice(0, i);
     previous = conversations;
     return result;
   };
@@ -817,7 +847,7 @@ function chatListSelector(projectId?: string) {
  */
 export function useChatList(projectId?: string): Record<string, Conversation> {
   const select = useMemo(() => chatListSelector(projectId), [projectId]);
-  const signature = useChats(useShallow(select));
+  const signature = useChats(select);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => useChats.getState().conversations, [signature, projectId]);
 }

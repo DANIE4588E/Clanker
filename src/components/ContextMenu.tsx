@@ -1,14 +1,15 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Fragment, useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useWideLayout } from '@/lib/layout';
 import { popupRadius, useTheme } from '@/lib/theme';
 
-export type MenuIcon = { feather: keyof typeof Feather.glyphMap } | { mci: keyof typeof MaterialCommunityIcons.glyphMap };
+/** A glyph, or a picture (an app's icon, by URL or data URL). */
+export type MenuIcon = { feather: keyof typeof Feather.glyphMap } | { mci: keyof typeof MaterialCommunityIcons.glyphMap } | { image: string };
 
 export type MenuItem = {
   label: string;
@@ -40,7 +41,9 @@ const ENTER = { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) };
 const EXIT = { duration: 120, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
 
 export function MenuGlyph({ icon, size, color }: { icon: MenuIcon; size: number; color: string }) {
-  return 'feather' in icon ? (
+  return 'image' in icon ? (
+    <Image source={{ uri: icon.image }} style={{ width: size + 2, height: size + 2 }} resizeMode="contain" />
+  ) : 'feather' in icon ? (
     <Feather name={icon.feather} size={size} color={color} />
   ) : (
     <MaterialCommunityIcons name={icon.mci} size={size} color={color} />

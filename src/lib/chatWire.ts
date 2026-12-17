@@ -1,6 +1,6 @@
 import type { Conversation } from '@/store/chats';
 import { callSync, currentCaller, handle, isEngine } from '@/platform/link';
-import { summarize, type ChatSummary } from './chatIndex';
+import { summarize, waitingOn, type ChatSummary } from './chatIndex';
 import { onClientGone, revision, sendChanges, type Wire } from './mirror';
 import { diff, patched, type Path, type Step } from './patch';
 import { forgetMirrored, isStub, listedFields, mirrorEntry, pickHeavy, stubLoaded, stubSummary } from './storage';
@@ -29,8 +29,8 @@ export function chatWire(heavy: readonly string[], isWorking: (c: Conversation) 
 
   // Whether it's working is settled here: a reply cut off when the app closed only looks like it.
   const summaryOf = (c: Conversation): ChatSummary => {
-    const { w: _, r: __, ...s } = unread(c) ? (stubSummary<ChatSummary>(c) ?? { n: 0 }) : summarize(c.messages);
-    return isWorking(c) ? { ...s, w: 1 } : s;
+    const { w: _, r: __, q, ...s } = unread(c) ? (stubSummary<ChatSummary>(c) ?? { n: 0 }) : summarize(c.messages);
+    return isWorking(c) ? { ...s, w: 1, ...(q ? { q } : {}) } : s;
   };
   const listed = (c: Conversation): Listed => ({ e: listedFields(c, heavySet), s: summaryOf(c) });
 
@@ -65,8 +65,13 @@ export function chatWire(heavy: readonly string[], isWorking: (c: Conversation) 
     const before = unread(from) ? undefined : from.messages;
     const after = to.messages;
     const last = after[after.length - 1];
-    // Summing up a chat takes a moment, and nothing the list shows of it changes as a reply streams.
-    const streaming = last?.status === 'streaming' && before?.length === after.length && before[before.length - 1]?.status === 'streaming';
+    // Summing up a chat takes a moment, and little the list shows of it changes as a reply streams:
+    // only whether it's waiting on the user (questions or a plan to approve).
+    const streaming =
+      last?.status === 'streaming' &&
+      before?.length === after.length &&
+      before[before.length - 1]?.status === 'streaming' &&
+      waitingOn(before) === waitingOn(after);
     if (before !== after && !streaming) out.push([[...at, 's'], 's', summaryOf(to)]);
     if (!opened.has(id)) return;
     const a = pickHeavy(from, heavy);

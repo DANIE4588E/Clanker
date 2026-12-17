@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { openInWorkbench } from '@/lib/openFile';
 import { useTheme } from '@/lib/theme';
 import { useUI } from '@/store/ui';
 import type { Workspace } from '@/lib/workspace';
@@ -12,9 +13,18 @@ const HEIGHT = 260;
 
 const release = () => useUI.getState().setWebTouch(false);
 
-/** The Library's full-screen preview of a workspace file. */
-export const openWorkspacePreview = (ws: Workspace, path: string) =>
+/**
+ * The Library's full-screen preview of a workspace file; on a desktop, the file in the workbench
+ * beside the chat instead of over it.
+ */
+export function openWorkspacePreview(ws: Workspace, path: string) {
+  try {
+    if (openInWorkbench(ws.fileAt(path).uri)) return;
+  } catch {
+    // No such path: the Library's page says so.
+  }
   router.push({ pathname: '/library/file', params: { key: `f:${ws.key}:${path}` } });
+}
 
 /**
  * A web page an agent handed over, live and usable in the chat: a game, an app, a chart. Its

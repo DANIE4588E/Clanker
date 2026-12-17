@@ -37,6 +37,8 @@ const IS_WIN = process.platform === 'win32';
 const DEBUG_KEY_SHA256 = 'fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c';
 /** The ABIs split APKs are built for (plugins/withAndroidRelease.js, from reactNativeArchitectures). */
 const ABIS = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'];
+/** Where scripts/build-p2p.mjs puts libclanker_p2p.so, one folder per ABI. */
+const P2P_DIR = path.join(ROOT, 'modules', 'clanker-host', 'android', 'src', 'main', 'jniLibs');
 
 function printHelp() {
   console.log(`Build local Clanker release APKs: clanker-<version>-<abi>.apk for each CPU ABI,
@@ -59,6 +61,8 @@ Options:
   --install          Run \`adb install -r\` on the APK for the connected device's ABI after copying
   --allow-debug-key  Copy APKs even when they are signed with the public debug key (for one final
                      transitional release before switching to a release key; see README)
+  --no-p2p           Build even though libclanker_p2p.so (npm run build:p2p) is missing, leaving
+                     "Connect from any network" out of the app
   --dry-run          Print planned commands and output paths without building
   -h, --help         Show this help message
 
@@ -78,6 +82,7 @@ function parseArgs(argv) {
     install: false,
     preview: false,
     allowDebugKey: false,
+    p2p: true,
     dryRun: false,
     help: false,
   };
@@ -92,6 +97,7 @@ function parseArgs(argv) {
     else if (arg === '--install') opts.install = true;
     else if (arg === '--preview') opts.preview = true;
     else if (arg === '--allow-debug-key') opts.allowDebugKey = true;
+    else if (arg === '--no-p2p') opts.p2p = false;
     else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--out' || arg.startsWith('--out=')) {
       const value = arg.includes('=') ? arg.slice('--out='.length) : argv[++i];
@@ -271,6 +277,26 @@ function nameOutputs(outputs, arch) {
   return outputs.map((o) => (o.abi || outputs.length > 1 || !only ? o : { ...o, abi: only }));
 }
 
+/**
+ * The library behind "Connect from any network" (P2p.kt) is built by scripts/build-p2p.mjs into a
+ * gitignored folder, so a fresh clone has none, and Gradle quietly builds an APK without it: the app
+ * then hides the setting. Refuses when no ABI being built has it, and says which ones lack it.
+ */
+function checkP2p(abis, required) {
+  const lib = (abi) => path.join(P2P_DIR, abi, 'libclanker_p2p.so');
+  const missing = abis.filter((abi) => !fs.existsSync(lib(abi)));
+  if (!missing.length) return;
+  const fix = `npm run build:p2p -- --abi ${missing.join(',')}`;
+  if (missing.length === abis.length && required) {
+    throw new Error(
+      `libclanker_p2p.so isn't built for ${missing.join(', ')} (${P2P_DIR} is gitignored, so each machine builds its own). ` +
+        `Without it the app has no "Connect from any network". Run \`${fix}\` first (needs Rust and the Android NDK), ` +
+        'or pass --no-p2p to build without it.'
+    );
+  }
+  console.warn(`\nWARNING: no libclanker_p2p.so for ${missing.join(', ')}: APKs for ${missing.length > 1 ? 'those ABIs' : 'that ABI'} won't offer "Connect from any network". \`${fix}\` adds it.`);
+}
+
 /** The APK to install on the connected device: its primary ABI's, else the universal one. */
 function pickForDevice(copies) {
   const result = spawnSync('adb', ['shell', 'getprop', 'ro.product.cpu.abi'], { encoding: 'utf8' });
@@ -299,6 +325,7 @@ async function main() {
   console.log(`Clanker version : ${version}${opts.preview ? ' (preview)' : ''}`);
   console.log(`Output APKs     : ${plannedPaths.join('\n                  ')}`);
   console.log(`Release key     : ${signedWith ? signedWith : 'not set up (CLANKER_RELEASE_STORE_FILE); Gradle signs with the debug key'}`);
+  checkP2p(opts.arch ? opts.arch.split(',').map((a) => a.trim()).filter(Boolean) : ABIS, opts.p2p);
 
   // android/ generated for the other variant has the other package id baked in.
   const builtVariant = generatedVariant();

@@ -3,6 +3,7 @@ import { engineSync } from '@/platform/link';
 import { localToolsOn } from '@/store/localModels';
 import { resolveBudget, resolveEffort, useSettings } from '@/store/settings';
 import { useSideChats, type SideMessage } from '@/store/sideChats';
+import { untilAborted } from './abort';
 import { readAttachmentBase64 } from './attachments';
 import { ANSWER_NOW, draftInput, withRequest } from './chat';
 import { interruptContent, isDraft } from './chatIndex';
@@ -250,7 +251,8 @@ async function answer(chatId: string) {
       };
       let result: StreamResult | undefined;
       try {
-        result = await getAdapter(endpoint.type).stream({
+        // Raced against the step's signal, so Stop and Answer now don't wait on a slow provider.
+        result = await untilAborted(getAdapter(endpoint.type).stream({
           endpoint,
           apiKey,
           model,
@@ -262,22 +264,25 @@ async function answer(chatId: string) {
           messages: final ? withRequest(messages, ANSWER_NOW) : messages,
           signal,
           onToken: (token) => {
+            if (signal.aborted) return;
             thoughtDone();
             content = withText(content, token);
             chunk(token.length);
           },
           onReasoning: (token) => {
+            if (signal.aborted) return;
             thinkingSince ||= Date.now();
             content = withReasoning(content, token);
             chunk(token.length);
           },
           onToolDraft: (draft) => {
+            if (signal.aborted) return;
             thoughtDone();
             const partId = drafts.get(draft.index)?.partId ?? (taken.has(draft.id) ? `${draft.id}_${uid()}` : draft.id);
             drafts.set(draft.index, { draft, partId });
             chunk(0);
           },
-        });
+        }), signal);
       } catch (e) {
         // Cut short to answer now; the answer follows as the next response.
         if (final || !wrapUp || controller.signal.aborted) throw e;

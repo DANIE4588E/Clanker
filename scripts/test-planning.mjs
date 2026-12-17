@@ -37,6 +37,7 @@ const state = {
 const settings = { disabledTools: [], goalMaxTurns: 20 };
 const stubs = {
   ...onePage,
+  '../board': { taskGoalDone() {} },
   '@/store/chats': { useChats: { getState: () => state } },
   '@/store/settings': { useSettings: { getState: () => settings } },
 };

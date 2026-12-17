@@ -34,6 +34,8 @@ import { BrowserTab } from './BrowserTab';
 import { FilesTab, IconButton } from './FilesTab';
 import { FileTab } from './FileTab';
 import { SideChatTab } from './SideChatTab';
+import { SubagentsTab } from './SubagentsTab';
+import { BoardTab } from './BoardTab';
 import { browserLabel, closePane, closeTab, displayPath, nameOf, useCover, useCovered, useScreenWorkspace } from './shared';
 import { TerminalTab } from './TerminalTab';
 
@@ -406,6 +408,10 @@ function tabTitle(tab: WorkbenchTab) {
     }
     case 'side':
       return 'Side chat';
+    case 'agents':
+      return 'Subagents';
+    case 'board':
+      return 'Board';
     case 'new':
       return 'New tab';
   }
@@ -419,7 +425,7 @@ function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
   if (tab.kind === 'terminal') {
     return <MaterialCommunityIcons name={tab.shell === 'powershell' ? 'powershell' : tab.shell === 'cmd' ? 'console-line' : 'bash'} size={15} color={color} />;
   }
-  const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : 'globe';
+  const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : tab.kind === 'agents' ? 'git-branch' : tab.kind === 'board' ? 'trello' : 'globe';
   return <Feather name={icon} size={13} color={color} />;
 }
 
@@ -588,8 +594,8 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
   const hover = scheme === 'dark' ? colors.chrome : colors.surfaceHover;
 
   // From an empty tab these fill it in place (see openTab).
-  // Files and the side chat open once per chat.
-  const openOnce = (kind: 'files' | 'side') => () => {
+  // Files, the side chat and the subagents open once per chat.
+  const openOnce = (kind: 'files' | 'side' | 'agents' | 'board') => () => {
     const wb = useWorkbench.getState();
     const empty = pane.tabs.find((t) => t.id === pane.active && t.kind === 'new');
     const shown = wb.openTab({ kind }, pane.id);
@@ -599,6 +605,8 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
   const open = {
     files: openOnce('files'),
     side: openOnce('side'),
+    agents: openOnce('agents'),
+    board: openOnce('board'),
     browser: () => newBrowser(pane.id),
     terminal: () => void defaultShell().then((s) => newTerminal(s, cwd(), pane.id)),
   };
@@ -811,6 +819,10 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
                 <BrowserTab tab={tab} visible={visible && !covered} layer={layer} />
               ) : tab.kind === 'side' ? (
                 <SideChatTab visible={visible} />
+              ) : tab.kind === 'agents' ? (
+                <SubagentsTab tab={tab} />
+              ) : tab.kind === 'board' ? (
+                <BoardTab />
               ) : tab.kind === 'new' ? (
                 <Launcher open={open} title="Open in this tab" />
               ) : (
@@ -855,11 +867,13 @@ function tabMenuItems(tab: WorkbenchTab, screen: string | null, where: { float: 
 }
 
 /** An empty pane or tab: what it can show, each a click away, with the keys that open it from anywhere. */
-function Launcher({ open, title }: { open: Record<'files' | 'side' | 'browser' | 'terminal', () => void>; title: string }) {
+function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 'board' | 'browser' | 'terminal', () => void>; title: string }) {
   const { colors } = useTheme();
   const rows = [
     { key: 'files', icon: 'folder', label: 'Files', detail: 'The folder of what’s on screen' },
     { key: 'side', icon: 'message-circle', label: 'Side chat', detail: 'Ask about this chat without adding to it' },
+    { key: 'agents', icon: 'git-branch', label: 'Subagents', detail: 'Watch the work this chat delegated' },
+    { key: 'board', icon: 'trello', label: 'Board', detail: 'Tasks to line up and hand to agents' },
     { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you' },
     { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: 'Ctrl+`' },
   ] as const;

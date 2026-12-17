@@ -126,7 +126,18 @@ export function killJob(id: string) {
   if (!job || job.status !== 'running') return false;
   job.status = 'killed';
   job.controller.abort();
+  // Shown as stopped at once; its output, if any, follows once the process has gone.
+  useChats.getState().patchTool(job.conversationId, job.messageId, job.toolId, { background: { job: id, status: 'killed' } });
   return true;
+}
+
+/** Kills every job still running in the chat (the user stopped its reply); returns how many. */
+export function killChatJobs(conversationId: string) {
+  let killed = 0;
+  for (const job of jobs.values()) {
+    if (job.conversationId === conversationId && killJob(job.id)) killed++;
+  }
+  return killed;
 }
 
 /** Resolves when the job finishes, or after `ms`, or when `signal` aborts. */

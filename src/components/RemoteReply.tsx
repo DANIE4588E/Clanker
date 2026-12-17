@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, Text, View } from 'react-native';
-import * as Sharing from 'expo-sharing';
 import { Input, Row } from './Form';
+import { openFileExternally, openInWorkbench } from '@/lib/openFile';
 import { adapterForChat, resumeRemoteChat } from '@/lib/remote/chat';
 import { type RemoteControl, type RemoteFile, type RemoteReply as Reply } from '@/lib/remote/types';
 import { useChats } from '@/store/chats';
@@ -41,8 +41,7 @@ export function RemoteFileRows({ chatId, files }: { chatId: string; files: Remot
     setBusy(artifact.id);
     try {
       const file = await adapterForChat(chatId).download(chatId, sessionId, artifact);
-      try { if (await file.canPreview()) { await file.preview({ title: artifact.name }); return; } } catch {}
-      await Sharing.shareAsync(file.uri, { dialogTitle: artifact.name });
+      if (!openInWorkbench(file.uri)) await openFileExternally(file, artifact.name);
     } catch (error) { Alert.alert('Could not open remote file', error instanceof Error ? error.message : String(error)); }
     finally { setBusy(null); }
   };

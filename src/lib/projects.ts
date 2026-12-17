@@ -1,6 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import { desktopConfig } from '@/platform/desktop';
+import { useBoards } from '@/store/boards';
 import { useChats, type Conversation } from '@/store/chats';
 import { useMemory } from '@/store/memory';
 import { useProjects, type Project } from '@/store/projects';
@@ -73,6 +74,7 @@ export function deleteProject(id: string) {
   const chats = useChats.getState();
   for (const c of Object.values(chats.conversations)) if (c.projectId === id) chats.remove(c.id);
   useMemory.getState().clear(id);
+  useBoards.getState().removeBoard(`project:${id}`);
   try {
     projectWorkspace(id).remove();
   } catch {

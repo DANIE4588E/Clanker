@@ -83,6 +83,16 @@ function detectEffortParam(endpoint: Endpoint, models: OpenAIModel[]): EffortPar
   return llamaCpp ? 'chat_template_kwargs' : 'reasoning_effort';
 }
 
+/**
+ * Prompt caching, where it has to be asked for. OpenRouter caches Claude only with `cache_control`,
+ * which then follows the end of the chat; OpenAI's older models find a chat's cache by its key.
+ */
+function cacheBody(endpoint: Endpoint, model: string, cacheKey?: string) {
+  if (!cacheKey) return {};
+  if (isOpenRouter(endpoint) && /^~?anthropic\//.test(model)) return { cache_control: { type: 'ephemeral' } };
+  return isOpenAINative(endpoint.baseUrl) ? { prompt_cache_key: cacheKey } : {};
+}
+
 function effortBody(endpoint: Endpoint, effort: string) {
   switch (endpoint.effortParam ?? detectEffortParam(endpoint, [])) {
     case 'reasoning':
@@ -114,7 +124,7 @@ export const openai: ProviderAdapter = {
     return { models, effortParam };
   },
 
-  async stream({ endpoint, apiKey, model, messages, system, effort, tools, signal, onToken, onReasoning, onToolDraft }) {
+  async stream({ endpoint, apiKey, model, messages, system, effort, tools, cacheKey, signal, onToken, onReasoning, onToolDraft }) {
     const maxOutput = optionsForModel(endpoint, model)?.maxOutputTokens;
     const outputField = isOpenAINative(endpoint.baseUrl) ? 'max_completion_tokens' : 'max_tokens';
     const body = {
@@ -124,6 +134,7 @@ export const openai: ProviderAdapter = {
       stream_options: { include_usage: true },
       ...(maxOutput ? { [outputField]: maxOutput } : {}),
       ...(effort ? effortBody(endpoint, effort) : {}),
+      ...cacheBody(endpoint, model, cacheKey),
       ...(tools?.length
         ? {
             tools: tools.map((t) => ({

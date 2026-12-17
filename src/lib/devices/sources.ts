@@ -11,10 +11,12 @@ import { subscriptionAuth, type SubscriptionCredentials } from '@/lib/subscripti
 import { base64EncodeBytes } from '@/lib/subscriptions/pkce';
 import { SEARCH_PROVIDERS, searchKeyId } from '@/lib/tools/web';
 import { useBackends } from '@/store/backends';
+import { isColumn, mergeBoards, useBoards, type Board } from '@/store/boards';
 import { isWorking, useChats, type Conversation } from '@/store/chats';
 import { normalize, useMemory, type Memory } from '@/store/memory';
 import { usePlugins, type InstalledPlugin, type McpConnection, type PluginAccount, type PluginClient } from '@/store/plugins';
 import { useProjects, type Project } from '@/store/projects';
+import { slotTime, useSchedules, type Schedule } from '@/store/schedules';
 import { useSettings, type SearchProvider } from '@/store/settings';
 import { useSkills, type Skill } from '@/store/skills';
 import { useWidgetState, WIDGET_STATE_MAX, type SavedWidget } from '@/store/widgets';
@@ -96,6 +98,34 @@ const projects: Source = {
   write: (id, p: Project) => useProjects.setState((s) => ({ projects: { ...s.projects, [id]: p } })),
   // Its chats went on their own; this clears its files and its own memories.
   remove: (id) => deleteProject(id),
+};
+
+// ---- Schedules -------------------------------------------------------------------------------
+
+const scheduleOf = (id: string) => useSchedules.getState().schedules[id];
+
+const schedules: Source = {
+  store: useSchedules,
+  items: () => useSchedules.getState().schedules,
+  // One in a folder project stays with the project, on its computer.
+  held: (id) => {
+    const projectId = scheduleOf(id)?.projectId;
+    return !!projectId && !!projectHost(useProjects.getState().projects[projectId]);
+  },
+  changedAt: (id) => scheduleOf(id)?.updatedAt,
+  read: (id) => scheduleOf(id),
+  write: (id, s: Schedule) =>
+    useSchedules.setState((st) => ({ schedules: { ...st.schedules, [id]: { ...s, endpointId: resolveEndpoint(s.endpointId) } } })),
+  remove: (id) => useSchedules.getState().remove(id),
+  // Settings from the one changed last; the run from whichever ran later, so one device editing a
+  // schedule while another runs it keeps both.
+  merge: (here: Schedule, there: Schedule, newer) => {
+    const [top, under] = newer === 'here' ? [here, there] : [there, here];
+    const runs = [top.lastRun, under.lastRun].filter((r): r is NonNullable<Schedule['lastRun']> => !!r);
+    const lastRun = runs.sort((a, b) => slotTime(b.slot) - slotTime(a.slot) || Number(b.status !== 'running') - Number(a.status !== 'running') || b.at - a.at)[0];
+    const chatId = top.chatId ?? under.chatId;
+    return { ...top, ...(lastRun ? { lastRun } : {}), ...(chatId ? { chatId } : {}) };
+  },
 };
 
 // ---- Providers -------------------------------------------------------------------------------
@@ -237,7 +267,7 @@ export const searchKeyIds = Object.keys(SEARCH_PROVIDERS).filter((p) => SEARCH_P
 const SETTINGS = [
   'efforts', 'tools', 'disabledTools', 'maxSteps', 'goalMaxTurns', 'web', 'search', 'compression', 'customInstructions', 'memory',
   'memoryAuto', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'skillModel',
-  'suggestionRefresh', 'followUp',
+  'suggestionRefresh', 'followUp', 'subagentMaxDepth', 'subagentParallelism', 'subagentModel', 'subagentModels',
 ] as const;
 type SettingKey = (typeof SETTINGS)[number];
 
@@ -413,6 +443,37 @@ const widgets: Source = {
   remove: (key) => useWidgetState.getState().remove(key),
 };
 
+// ---- Task boards -----------------------------------------------------------------------------
+
+const boardOf = (key: string) => useBoards.getState().boards[key];
+
+/**
+ * The task boards (store/boards), by board key: a project's, which syncs also for a folder project
+ * (its chats don't, but are used from every device, like its widgets), or a chat's own, which stays
+ * here when its chat does. Two devices' changes come together task by task.
+ */
+const boards: Source = {
+  store: useBoards,
+  items: () => useBoards.getState().boards,
+  held: (key) => {
+    if (!key.startsWith('chat:')) return false;
+    const c = chatOf(key.slice('chat:'.length));
+    return !!c && staysHere(c);
+  },
+  changedAt: (key) => boardOf(key)?.updatedAt,
+  read: (key) => boardOf(key),
+  write: (key, b: Board) => {
+    // From outside: only what a board could be.
+    if (!b || typeof b !== 'object' || typeof b.updatedAt !== 'number' || !b.tasks || typeof b.tasks !== 'object') return;
+    const tasks = Object.fromEntries(
+      Object.entries(b.tasks).filter(([id, t]) => t && t.id === id && typeof t.title === 'string' && isColumn(t.column) && typeof t.updatedAt === 'number')
+    );
+    useBoards.getState().put(key, { ...b, tasks });
+  },
+  remove: (key) => useBoards.getState().removeBoard(key),
+  merge: (here: Board, there: Board, newer) => mergeBoards(here, there, newer),
+};
+
 // ----------------------------------------------------------------------------------------------
 
 /** In the order they're put in place: what others refer to comes first. */
@@ -426,8 +487,11 @@ export const SOURCES: Record<string, Source> = {
   p: projects,
   m: memories,
   c: chats,
+  // After the projects and chats they point at.
+  j: schedules,
   // Not "w": that's workspaces' files (see ./sync).
   g: widgets,
+  n: boards,
 };
 
 export const kindOf = (key: string) => key.slice(0, key.indexOf(':'));

@@ -1,3 +1,5 @@
+import { startBoards } from '@/lib/board/auto';
+import { startSchedules } from '@/lib/schedules/runner';
 import { startHosted } from './hosted';
 import { adoptOldPairs } from './legacy';
 import { watchDevices } from './reach';
@@ -12,4 +14,6 @@ export async function startDevices() {
   startHosted();
   // Last, as the others wait to hear from it which devices can be reached.
   watchDevices();
+  startSchedules();
+  startBoards();
 }

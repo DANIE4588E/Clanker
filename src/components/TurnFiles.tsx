@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { looksScratch, presentedIn, touchedIn } from '@/lib/library';
 import { openWorkspaceFile, shareWorkspaceFile } from '@/lib/openFile';
@@ -7,6 +7,7 @@ import { useTheme } from '@/lib/theme';
 import { useWorkspace } from '@/lib/useWorkspace';
 import { formatSize, type Workspace } from '@/lib/workspace';
 import { FileIcon } from './FileIcon';
+import { OpenWithButton } from './OpenWithButton';
 import { openWorkspacePreview, WebPreview } from './WebPreview';
 
 // A script or shell command can touch many files; past this many the rest wait behind a toggle.
@@ -54,26 +55,33 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const embeds = (text: string, path: string) => new RegExp(`\\]\\((\\.?/)?${escapeRe(path)}\\)`).test(text);
 
 /**
- * Cards for the files a reply produced, under its answer: tap to open, long-press to share. A web
+ * Cards for the files a reply produced, under its answer: tap to open (on a desktop, in the
+ * workbench beside the chat), long-press to share, and the button at the right to open in another
+ * app. A web
  * page among them also shows live above them, to use in place, unless the reply's text (`text`)
  * already shows it.
  */
-export function TurnFiles({ files, text = '' }: { files: string[]; text?: string }) {
+export const TurnFiles = memo(function TurnFiles({ files, text = '', autoPreview }: { files: string[]; text?: string; autoPreview: boolean }) {
   const { colors } = useTheme();
   const ws = useWorkspace();
-  const [all, setAll] = useState(false);
-  // Files the reply deleted or moved away again aren't worth a card.
-  const present = files.filter((p) => {
+  const [offset, setOffset] = useState(0);
+  const [preview, setPreview] = useState<boolean>();
+  // Desktop file stats are synchronous host requests. Slice BEFORE checking the disk, even
+  // when all paths are gone. A tool can report thousands of temporary browser files.
+  const start = offset < files.length ? offset : 0;
+  const end = Math.min(start + SHOWN, files.length);
+  const exists = (p: string) => {
     try {
       return !ws || ws.fileAt(p).exists;
     } catch {
       return false;
     }
-  });
-  if (!present.length) return null;
-  const shown = all ? present : present.slice(0, SHOWN);
-  const main = ws ? mainPage(present) : undefined;
-  const page = main && !embeds(text, main) ? main : undefined;
+  };
+  const shown = files.slice(start, end).filter(exists);
+  const main = ws ? mainPage(files) : undefined;
+  const page = main && !embeds(text, main) && exists(main) ? main : undefined;
+  const live = preview ?? autoPreview;
+  if (!shown.length && !page && files.length <= SHOWN) return null;
 
   const run = (fn: (ws: Workspace, p: string) => Promise<void>, path: string) =>
     (ws ? fn(ws, path) : Promise.reject(new Error('This chat has no workspace.'))).catch((e) =>
@@ -82,7 +90,15 @@ export function TurnFiles({ files, text = '' }: { files: string[]; text?: string
 
   return (
     <View style={styles.list}>
-      {page && ws && <WebPreview ws={ws} path={page} />}
+      {page && ws && (
+        <>
+          {live && <WebPreview ws={ws} path={page} />}
+          <Pressable accessibilityRole="button" onPress={() => setPreview(!live)} style={styles.more}>
+            <Text style={[styles.moreText, { color: colors.accentText }]}>{live ? 'Close preview' : `Preview ${page}`}</Text>
+          </Pressable>
+        </>
+      )}
+      {!shown.length && files.length > SHOWN && <Text style={{ color: colors.textSecondary }}>Files on this page are no longer available.</Text>}
       {shown.map((path) => {
         const name = path.split('/').pop() ?? path;
         return (
@@ -110,19 +126,24 @@ export function TurnFiles({ files, text = '' }: { files: string[]; text?: string
                 {detail(ws, path)}
               </Text>
             </View>
+            <OpenWithButton uri={uriOf(ws, path)} name={name} />
           </Pressable>
         );
       })}
-      {present.length > SHOWN && (
-        <Pressable onPress={() => setAll(!all)} hitSlop={6} style={({ pressed }) => [styles.more, pressed && { opacity: 0.6 }]}>
-          <Text style={[styles.moreText, { color: colors.textSecondary }]}>
-            {all ? 'Show fewer' : `Show ${present.length - SHOWN} more file${present.length - SHOWN === 1 ? '' : 's'}`}
-          </Text>
-        </Pressable>
+      {files.length > SHOWN && (
+        <View style={styles.pager}>
+          <Pressable accessibilityRole="button" disabled={!start} onPress={() => setOffset(start - SHOWN)} style={styles.more}>
+            <Text style={{ color: start ? colors.accentText : colors.textTertiary }}>Previous</Text>
+          </Pressable>
+          <Text style={{ color: colors.textSecondary }}>{start + 1}–{end} of {files.length}</Text>
+          <Pressable accessibilityRole="button" disabled={end === files.length} onPress={() => setOffset(end)} style={styles.more}>
+            <Text style={{ color: end < files.length ? colors.accentText : colors.textTertiary }}>Next</Text>
+          </Pressable>
+        </View>
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   list: { gap: 8, marginTop: 8, marginBottom: 4 },
@@ -137,6 +158,7 @@ const styles = StyleSheet.create({
   text: { flex: 1, gap: 2 },
   name: { fontSize: 16, fontWeight: '600' },
   detail: { fontSize: 13 },
-  more: { alignSelf: 'flex-start', paddingVertical: 4, marginLeft: 2 },
+  pager: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' },
+  more: { alignSelf: 'flex-start', paddingVertical: 10, marginLeft: 2 },
   moreText: { fontSize: 14, fontWeight: '500' },
 });

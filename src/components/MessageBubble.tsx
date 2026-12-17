@@ -15,6 +15,7 @@ import { onlyNote, splitNotes, withoutNotes } from '@/lib/notes';
 import { splitQuotes } from '@/lib/quotes';
 import { sitesOf, sourcesOf, type Site } from '@/lib/sources';
 import { formatStats } from '@/lib/stats';
+import { liveMessage } from '@/lib/messageList';
 import { useTheme } from '@/lib/theme';
 import { useActivityLabel } from '@/lib/local/useActivityLabel';
 import { useWorkspace } from '@/lib/useWorkspace';
@@ -38,6 +39,7 @@ import { QuestionCard } from './QuestionCard';
 import { SiteChips, SourcesButton } from './Sources';
 import { useFadeText } from './StreamFade';
 import { ThinkingIndicator } from './ThinkingIndicator';
+import { AgentReports, AgentsWaiting } from './Subagents';
 import { ToolCall, toolIcon } from './ToolCall';
 import { filesOf, TurnFiles } from './TurnFiles';
 
@@ -328,14 +330,15 @@ function tail(text: string) {
  * What the model is doing right now, in one line: the running call, the end of its streaming
  * thoughts or note, or "Thinking…" between steps. Tapping it opens the steps.
  */
-function CurrentStep({ seg, onPress }: { seg: Segment | null; onPress: () => void }) {
+function CurrentStep({ seg, onPress, agents = 0 }: { seg: Segment | null; onPress: () => void; agents?: number }) {
   const { colors } = useTheme();
   let icon: keyof typeof Feather.glyphMap = 'activity';
   let text = 'Thinking…';
   let running = false;
   if (seg?.kind === 'tool') {
     icon = toolIcon(seg.part.name, seg.part.input);
-    text = describeCall(seg.part.name, seg.part.input);
+    // Subagents working side by side are counted rather than named one by one.
+    text = seg.part.name === 'spawn_agent' && agents > 1 ? `${agents} subagents working` : describeCall(seg.part.name, seg.part.input);
     running = seg.part.status === 'writing' || seg.part.status === 'running';
   } else if (seg) {
     if (seg.kind === 'text') icon = 'edit-3';
@@ -446,7 +449,10 @@ function StepGroup({
   const label = summarizeCalls(tools) || 'Thought';
   const running =
     live || tools.some((p) => p.status === 'writing' || p.status === 'running' || p.background?.status === 'running');
-  const failed = tools.filter((p) => p.status === 'error' || p.background?.status === 'error').length;
+  // A subagent the user stopped isn't a failure, though its tool call ends as one.
+  const failed = tools.filter(
+    (p) => (p.status === 'error' && p.agent?.status !== 'stopped') || p.background?.status === 'error',
+  ).length;
   return (
     <>
       <Pressable
@@ -572,7 +578,11 @@ const Thoughts = memo(function Thoughts({
   );
 });
 
-function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onEdit, onBranch, busy, side, onAnswerNow }: Props) {
+function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate, onEdit, onBranch, busy, side, onAnswerNow }: Props) {
+  const message = useChats((s) => {
+    if (side || row.status !== 'streaming') return row;
+    return liveMessage(row, s.conversations[conversationId]?.messages.at(-1));
+  });
   const { colors } = useTheme();
   const [copied, setCopied] = useState(false);
   const showSpeed = useSettings((s) => s.decodeSpeed);
@@ -638,6 +648,9 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   };
 
   // The app's own nudge to keep a /goal going: a quiet line rather than a message from the user.
+  // Subagents' reports, brought in by the app: folded, as they're for the model.
+  if (message.role === 'user' && message.auto === 'agents') return <AgentReports text={text} />;
+
   if (message.role === 'user' && message.auto === 'goal') {
     return (
       <View style={styles.autoRow} accessibilityRole="text">
@@ -654,6 +667,20 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
     const mentions = message.content.flatMap((p) => (p.type === 'text' ? (p.mentions ?? []) : []));
     return (
       <View style={styles.userRow}>
+        {message.auto === 'schedule' && (
+          // Sent by a schedule when it came due, not typed by the user.
+          <View style={[styles.autoRow, { alignSelf: 'flex-end' }]} accessibilityRole="text">
+            <Feather name="clock" size={13} color={colors.textTertiary} />
+            <Text style={[styles.autoText, { color: colors.textTertiary }]}>Sent by a schedule</Text>
+          </View>
+        )}
+        {message.auto === 'task' && (
+          // A card of the task board, started in this chat.
+          <View style={[styles.autoRow, { alignSelf: 'flex-end' }]} accessibilityRole="text">
+            <Feather name="trello" size={13} color={colors.textTertiary} />
+            <Text style={[styles.autoText, { color: colors.textTertiary }]}>Task from the board</Text>
+          </View>
+        )}
         <Images images={images} align="flex-end" />
         <Files files={files} align="flex-end" />
         {quotes.map((q, i) => (
@@ -724,8 +751,12 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
   const showSteps = !split || workOpen;
   // Folded work that's still under way shows its current step in one line, except when compact.
   const workStep =
-    split && working && !workOpen && detail !== 'compact' ? (
-      <CurrentStep seg={waiting ? null : (noteStep(segments[split.end + 1]) ?? segments[split.end])} onPress={() => setWorkOverride(true)} />
+    split && working && !workOpen && detail !== 'compact' && !message.awaitingAgents ? (
+      <CurrentStep
+        seg={waiting ? null : (noteStep(segments[split.end + 1]) ?? segments[split.end])}
+        onPress={() => setWorkOverride(true)}
+        agents={message.content.filter((p) => p.type === 'tool' && p.name === 'spawn_agent' && p.status === 'running').length}
+      />
     ) : null;
   // From the start of the reply to the start of its answer; replies saved without that time add up their steps.
   const workedMs =
@@ -808,7 +839,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
     if (!steps && !path) return null;
     return (
       <Fragment key={`tool-${part.id}`}>
-        {steps && <ToolCall part={part} showImages={!readPreviews || !isImageRead(part)} />}
+        {steps && <ToolCall part={part} showImages={!readPreviews || !isImageRead(part)} conversationId={side ? undefined : conversationId} agentBase={side ? undefined : message.id} />}
         {path && part.images?.map((img) => (
           <ChatImage key={img.file} src={attachmentUri(img.file)} alt={path.split('/').pop()} link={path} fit="contain" />
         ))}
@@ -846,6 +877,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
         );
       })}
       {workStep}
+      {streaming && message.awaitingAgents && <AgentsWaiting conversationId={conversationId} />}
       {asking.map((part) => (
         <QuestionCard key={part.id} part={part} />
       ))}
@@ -891,7 +923,7 @@ function MessageBubbleInner({ conversationId, message, isLast, onRegenerate, onE
           </Text>
         </Pressable>
       )}
-      {!!made.length && <TurnFiles files={made} text={text} />}
+      {!!made.length && <TurnFiles files={made} text={text} autoPreview={isLast && !busy && made.length <= 4} />}
       {!onRegenerate && !side && <RemoteReply chatId={conversationId} reply={message.remote} reconnect={!!message.error} />}
       {message.error && message.status !== 'error' && <Text style={{ color: colors.textSecondary }}>{message.error}</Text>}
 

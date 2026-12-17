@@ -1,3 +1,4 @@
+import { scheduleHandlers } from '@/lib/schedules/claims';
 import { devicesReady, useDevices, type PairedDevice } from '@/store/devices';
 import { hostedHandlers } from './hosted';
 import { contact, onRequests, type AppAnswer, type AppRequest, type Contact } from './host';
@@ -34,6 +35,7 @@ const handlers: Record<string, Handler> = {
   },
   ...syncHandlers,
   ...hostedHandlers,
+  ...scheduleHandlers,
 };
 
 /** Running chats here uses this device's files, shell and keys. */

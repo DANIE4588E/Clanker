@@ -7,7 +7,9 @@ import { isWebClient } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
 import { needReachable, sendThere } from './devices/hosted';
 import { chatActions, newChatModel, newChatRun, runOf, setRunsHere, whereItRuns, type Run } from './devices/runs';
+import { untilAborted } from './abort';
 import { deleteAttachment, duplicateAttachment, readAttachmentBase64, saveToWorkspace } from './attachments';
+import { killChatJobs } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, unitsOf } from './context';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
@@ -43,8 +45,16 @@ import { endPhoneRun, onPhoneStop } from './tools/phone';
 import { markObserved } from './tools/observe';
 import { isRemoteChat, remoteEffortForChat, sendRemoteMessage, sendRemoteQueue, stopRemoteChat } from './remote/chat';
 import { systemPrompt, writeContextNote } from './tools/prompt';
+import { hasAgentWork, hasReports, onAgentsChange, reportsMessage, runToolCalls, stopChatAgents, takeReports, workingAgents } from './subagents';
 import { currentView, underView } from './view';
 import { chatWorkspace } from './workspace';
+import { describeWhen } from './schedules/cron';
+import { useProjects } from '@/store/projects';
+import type { Schedule } from '@/store/schedules';
+import { useBoards } from '@/store/boards';
+import { selfDeviceId } from '@/store/devices';
+import { boardProject, setTaskStarter, shortId, taskReplyEnded } from './board';
+import { projectHost } from './devices/owner';
 
 // What's below runs in one place: the functions the interface calls are passed to engineSync or
 // engineAsync, so that in the web version the desktop app's page runs them (platform/link).
@@ -82,7 +92,7 @@ const DRAFT_FREE_CHARS = 2000;
 const DRAFT_PARSE_MS = 250;
 
 /** Whether a request failed because the prompt is longer than the model's context window. */
-function isOverflow(e: unknown) {
+export function isOverflow(e: unknown) {
   if (!(e instanceof Error)) return false;
   if (e instanceof ProviderError && e.status && ![400, 413, 422, 500].includes(e.status)) return false;
   return /context.{0,20}(length|window|limit|size)|too long|too many tokens|maximum.{0,30}(tokens|length)|token limit|exceeds?.{0,40}(context|tokens)|input length/i.test(
@@ -105,7 +115,7 @@ function fallbackTitle(text: string) {
  * Adds the user's message to the conversation, or with `replacing`, a new version of that message.
  * `auto` marks a message the app sends for the user (see keepGoalGoing).
  */
-function postUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal') {
+function postUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task', note?: string) {
   const { tools } = useSettings.getState();
   // With tools on, attachments are also copied into the workspace so the agent can work on them,
   // unless they're there already (an edited message keeping its files).
@@ -129,8 +139,10 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   // /goal and /plan change the chat's mode as they are sent; anything else the user sends starts
   // the count of automatic turns over and picks up a goal the app paused.
   const chats = useChats.getState();
-  const goalCmd = goalCommand(text);
-  const planCmd = planCommand(text);
+  // Subagents' reports are the app's, not commands, whatever they say.
+  const commands = auto !== 'agents' && auto !== 'task';
+  const goalCmd = commands ? goalCommand(text) : null;
+  const planCmd = commands ? planCommand(text) : null;
   if (goalCmd) {
     applyGoalCommand(id, goalCmd);
     // Setting a goal means getting on with it, which plan mode would refuse.
@@ -146,7 +158,7 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
     if ('exit' in planCmd) leavePlanMode(id);
     else enterPlanMode(id);
   }
-  const studyCmd = studyCommand(text);
+  const studyCmd = commands ? studyCommand(text) : null;
   if (studyCmd) {
     if ('exit' in studyCmd) leaveStudyMode(id);
     else enterStudyMode(id);
@@ -161,11 +173,14 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
     resolved =
       auto === 'goal' && goal
         ? { context: goalNudgeContext(goal, useChats.getState().conversations[id]?.todos, goalMaxTurns()), mentions: [], grants: [] }
-        : resolveMentions(id, text, attached);
+        : auto === 'agents'
+          ? { mentions: [], grants: [] }
+          : resolveMentions(id, text, attached);
   } catch {
     // The message goes as typed.
   }
-  const { context, mentions, grants } = resolved;
+  const { mentions, grants } = resolved;
+  const context = [note, resolved.context].filter(Boolean).join('\n\n') || undefined;
 
   const message = {
     role: 'user' as const,
@@ -231,6 +246,76 @@ export const sendMessage = engineSync('sendMessage', (conversationId: string | n
   void runCompletion(id);
   return id;
 });
+
+/**
+ * Sends a schedule's prompt now, on this device (see lib/schedules/runner): in a new chat, or in the
+ * schedule's own one. Returns the chat at once, with `done` for when the reply is over: undefined, or
+ * what went wrong.
+ */
+export function startScheduledRun(s: Schedule): { chatId: string; done: Promise<string | undefined> } {
+  const endpoint = useSettings.getState().endpoints.find((e) => e.id === s.endpointId);
+  if (!endpoint) throw new Error('Its model’s provider isn’t set up on this device.');
+  const chats = useChats.getState();
+  const project = s.projectId ? useProjects.getState().projects[s.projectId] : undefined;
+  const reuse = s.target === 'same' && s.chatId && chats.conversations[s.chatId] ? s.chatId : null;
+  if (reuse && controllers.has(reuse)) throw new Error('Its chat is still busy with the run before.');
+  const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const id = reuse ?? chats.create(s.endpointId, s.model, { ...(project ? { projectId: project.id } : {}), scheduleId: s.id });
+  if (!reuse) chats.rename(id, s.target === 'same' ? s.title : `${s.title} – ${day}`, true);
+  chats.setModel(id, s.endpointId, s.model);
+  dismissCompactionError(id);
+  const note =
+    `This message is the prompt of the schedule "${s.title}" (${describeWhen(s.when, s.timezone)}), sent on its own when it came due, not typed by the user just now. ` +
+    'The user isn’t watching: don’t wait on them (ask_user answers at once that they’re away). Do the task with sensible defaults, ' +
+    'and end with a short report of what you did and found, noting anything you had to assume or that needs them.';
+  postUserMessage(id, s.prompt, [], undefined, 'schedule', note);
+  const done = runCompletion(id).then(
+    () => {
+      const messages = useChats.getState().conversations[id]?.messages ?? [];
+      const last = messages[messages.length - 1];
+      return last?.status === 'error' ? last.error || 'The reply failed.' : undefined;
+    },
+    (e) => (e instanceof Error ? e.message : String(e))
+  );
+  return { chatId: id, done };
+}
+
+/**
+ * Starts a new chat working on the task `taskId` of the board `key` (see lib/board): in the board's
+ * project, titled after the task, with the task as its first message and its goal, so it keeps going
+ * until it's done. The card moves to In progress and links to the chat. `model` is the one to use,
+ * else the one picked on the page that asked. Returns the chat.
+ */
+export const startTask = engineSync('startTask', (key: string, taskId: string, model?: { endpointId: string; model: string }): string => {
+  const boards = useBoards.getState();
+  const task = boards.boards[key]?.tasks[taskId];
+  if (!task) throw new Error('That task is no longer on the board.');
+  if (task.chatId && useChats.getState().conversations[task.chatId] && task.column === 'progress') throw new Error('A chat is already working on that task.');
+  const projectId = boardProject(key);
+  const project = projectId ? useProjects.getState().projects[projectId] : undefined;
+  if (projectId && !project) throw new Error('That project is gone.');
+  const host = projectHost(project);
+  if (host && host !== selfDeviceId()) throw new Error('This project lives in a folder on another computer: its tasks start there, with auto-start on.');
+  const picked = model ?? currentView().active;
+  if (!picked || !useSettings.getState().endpoints.some((e) => e.id === picked.endpointId)) throw new Error('Add an endpoint in Settings to start chatting.');
+
+  const chats = useChats.getState();
+  const id = chats.create(picked.endpointId, picked.model, { ...(project ? { projectId: project.id } : {}), task: { board: key, taskId } });
+  chats.rename(id, task.title.length > 60 ? `${task.title.slice(0, 60).trimEnd()}…` : task.title, true);
+  boards.updateTask(key, taskId, { chatId: id, result: undefined });
+  boards.moveTask(key, taskId, 'progress');
+  const prompt = task.notes ? `${task.title}\n\n${task.notes}` : task.title;
+  if (toolOn('goal_done', id)) startGoal(id, task.title, 'user');
+  const note =
+    `This message is a task from the ${project ? `project's` : `chat's`} task board, started ${model ? 'by another chat' : 'from the board'}; its card is [${shortId(taskId)}]. ` +
+    'The user may not be watching: work on your own with sensible defaults rather than waiting on them. ' +
+    'When it is done and checked, end with a short report of what you did (the card then moves to Review for the user). ' +
+    'If it can’t be done, or only the user can unblock it, say why: with a goal, call goal_done with achieved: false.';
+  postUserMessage(id, prompt, [], undefined, 'task', note);
+  void runCompletion(id);
+  return id;
+});
+setTaskStarter(startTask);
 
 /**
  * Asks the model again for the reply `messageId`, as a new version of the chat from there on; the
@@ -643,7 +728,7 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
             notes: withTools ? current.notes : undefined,
             readBase64,
           });
-          await getAdapter(endpoint.type).stream({
+          await untilAborted(getAdapter(endpoint.type).stream({
             endpoint,
             apiKey,
             model: conversation.model,
@@ -660,7 +745,7 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
             onReasoning: () => {
               streamed = true;
             },
-          });
+          }), controller.signal);
           return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
         } catch (e) {
           // Over the model's real window: compress the oldest history mechanically and try again.
@@ -753,11 +838,21 @@ async function runCompletion(
   let wrapUp = false;
   let stepController = new AbortController();
   controller.signal.addEventListener('abort', () => stepController.abort());
+  // Stop ends everything the reply set going, at once: its background subagents and the commands
+  // and scripts it started as background jobs. (Foreground calls stop through the step's signal.)
+  // Only this chat's: other chats, and ones it started, carry on.
+  controller.signal.addEventListener('abort', () => {
+    stopChatAgents(id);
+    killChatJobs(id);
+  });
+  // Ends a wait for subagents early (see waitForAgents).
+  let wake: (() => void) | null = null;
   wrapUps.set(id, () => {
     if (wrapUp || controller.signal.aborted) return;
     wrapUp = true;
     useChats.getState().updateMessage(id, replyId, { answerNow: true });
     stepController.abort();
+    wake?.();
   });
   void askToNotify();
   let buffer = '';
@@ -846,6 +941,39 @@ async function runCompletion(
     replyId = startReply();
     return true;
   };
+  // Reports from subagents working in the background join the same way, as a message from the app.
+  const deliverReports = () => {
+    const reports = takeReports(id);
+    if (!reports.length) return false;
+    useChats.getState().updateMessage(id, replyId, { status: 'done', answerNow: undefined, steered: true });
+    postUserMessage(id, reportsMessage(reports, workingAgents(id)), [], undefined, 'agents');
+    replyId = startReply();
+    return true;
+  };
+  // Once the model ends its turn with subagents still working, the reply waits for the next report
+  // (the model reviews each as it comes, while the others work on), unless the user steers it, asks
+  // for an answer now or stops it.
+  const waitForAgents = () =>
+    new Promise<void>((resolve) => {
+      useChats.getState().updateMessage(id, replyId, { awaitingAgents: true });
+      const check = () => {
+        const waiting = workingAgents(id) && !hasReports(id);
+        if (waiting && !wrapUp && !controller.signal.aborted && !queueOf(id).some((m) => m.steer)) return;
+        stopListening();
+        unsubscribe();
+        controller.signal.removeEventListener('abort', check);
+        wake = null;
+        useChats.getState().updateMessage(id, replyId, { awaitingAgents: undefined });
+        resolve();
+      };
+      const stopListening = onAgentsChange(id, check);
+      const unsubscribe = useChats.subscribe((state, before) => {
+        if (state.conversations[id]?.queue !== before.conversations[id]?.queue) check();
+      });
+      controller.signal.addEventListener('abort', check);
+      wake = check;
+      check();
+    });
 
   // Attachments and tool images are re-sent every step; read each file once per reply.
   const base64Cache = new Map<string, string | null>();
@@ -902,7 +1030,9 @@ async function runCompletion(
       for (let attempt = 0; ; attempt++) {
         try {
           const messages = await buildMessages();
-          result = await getAdapter(endpoint.type).stream({
+          // Raced against the step's signal, so Stop and Answer now don't wait on a provider (or a
+          // model still loading on the phone) that's slow to notice; anything it sends after is dropped.
+          result = await untilAborted(getAdapter(endpoint.type).stream({
             endpoint,
             apiKey,
             model: conversation.model,
@@ -915,6 +1045,7 @@ async function runCompletion(
             messages: final ? withAnswerNow(messages) : messages,
             signal: stepSignal,
             onToken: (token) => {
+              if (stepSignal.aborted) return;
               chunk(token.length);
               answered ||= !!token.trim();
               markThoughtDone();
@@ -922,12 +1053,14 @@ async function runCompletion(
               timer ??= setTimeout(flush, FLUSH_MS);
             },
             onReasoning: (token) => {
+              if (stepSignal.aborted) return;
               chunk(token.length);
               thinkingStartedAt ||= Date.now();
               reasoningBuffer += token;
               timer ??= setTimeout(flush, FLUSH_MS);
             },
             onToolDraft: (draft) => {
+              if (stepSignal.aborted) return;
               chunk(0);
               markThoughtDone();
               const partId =
@@ -936,7 +1069,7 @@ async function runCompletion(
               changedDrafts.add(draft.index);
               timer ??= setTimeout(flush, FLUSH_MS);
             },
-          });
+          }), stepSignal);
           break;
         } catch (e) {
           // Cut short to answer now; the answer follows as the next response.
@@ -980,6 +1113,16 @@ async function runCompletion(
           step = 0;
           continue;
         }
+        // Subagents still at work: wait for the next report, and carry on with it.
+        if (!wrapUp && hasAgentWork(id)) {
+          await waitForAgents();
+          if (controller.signal.aborted) throw new Error('Stopped');
+          if (wrapUp) continue;
+          if (steer() || deliverReports()) {
+            step = 0;
+            continue;
+          }
+        }
         break;
       }
       // Read every step, so setting a limit mid-reply can rein in a model that's spinning.
@@ -1006,9 +1149,10 @@ async function runCompletion(
         ...(i === 0 && result.reasoningField ? { reasoningField: result.reasoningField } : {}),
       }));
       settleDrafts(calls);
-      // One at a time: calls in a batch often depend on each other's files.
-      for (const call of calls) {
-        if (stepSignal.aborted) break;
+      // One at a time, as calls in a batch often depend on each other's files; spawn_agent calls
+      // next to each other run together (see lib/subagents).
+      await runToolCalls(calls, async (call) => {
+        if (stepSignal.aborted) return;
         const started = Date.now();
         const outcome = await executeTool(call, {
           signal: stepSignal,
@@ -1025,7 +1169,7 @@ async function runCompletion(
           ...(outcome.files?.length ? { files: outcome.files } : {}),
           ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
         });
-      }
+      }, { signal: stepSignal });
       if (controller.signal.aborted) throw new Error('Stopped');
       if (wrapUp) {
         // Calls the answer cut off before they ran stay in the history as not run.
@@ -1036,7 +1180,7 @@ async function runCompletion(
         }
         continue;
       }
-      if (steer()) step = 0;
+      if (steer() || deliverReports()) step = 0;
     }
     const chats = useChats.getState();
     chats.updateMessage(id, replyId, { status: 'done', error: undefined, interrupted, answerNow: undefined });
@@ -1067,6 +1211,8 @@ async function runCompletion(
     }
   } finally {
     if (timer) clearTimeout(timer);
+    // Subagents still working have no one to report to once the reply is over.
+    stopChatAgents(id);
     controllers.delete(id);
     wrapUps.delete(id);
     endPhoneRun(id, controller.signal.aborted);
@@ -1109,6 +1255,8 @@ async function runCompletion(
   // which asks for the work to stop. goal_done is looked up now rather than among the reply's
   // tools, since a goal set by steering arrives after those were picked.
   if (!stopped && !wrapUp && !controllers.has(id) && toolsOn && toolOn('goal_done', id)) keepGoalGoing(id, calls.length > 0);
+  // A chat working on a task board card that has stopped for good hands its card over for review.
+  if (!controller.signal.aborted && !controllers.has(id) && latest?.task) taskReplyEnded(id);
   // Unless a queued message went out as the next turn (or the user stopped it manually), notify.
   if (!controller.signal.aborted && !controllers.has(id)) void notifyReplyFinished(id, replyId);
 }

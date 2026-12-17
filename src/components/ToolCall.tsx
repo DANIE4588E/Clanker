@@ -13,6 +13,7 @@ import { todoText } from '@/lib/planning';
 import type { Workspace } from '@/lib/workspace';
 import { useWorkspace } from '@/lib/useWorkspace';
 import { CodeBlock } from './CodeBlock';
+import { SubagentCall } from './Subagents';
 import { NestedScroll } from './NestedScroll';
 import { pluginOfTool, pluginTools } from '@/lib/plugins/catalog';
 import { areasSelect, SelectionArea, useSelectable, useTextSelection } from './SelectionArea';
@@ -47,6 +48,8 @@ const ICONS: Record<string, keyof typeof Feather.glyphMap> = {
   exit_study_mode: 'book-open',
   tool_search: 'search',
   tool_describe: 'book-open',
+  spawn_agent: 'git-branch',
+  message_agent: 'message-circle',
 };
 
 /** A call's icon; a tool_call call takes that of the tool it runs. */
@@ -182,7 +185,19 @@ export function FileChips({ files }: { files: string[] }) {
   );
 }
 
-function ToolCallInner({ part, showImages = true }: { part: ToolPart; showImages?: boolean }) {
+/**
+ * A tool call in a reply. `conversationId` and `agentBase` (the reply's id) let a spawn_agent call
+ * be opened in the Subagents view; it shows as a subagent row (see Subagents).
+ */
+function ToolCallInner(props: { part: ToolPart; showImages?: boolean; conversationId?: string; agentBase?: string }) {
+  if (props.part.name === 'spawn_agent') {
+    const { part, conversationId, agentBase } = props;
+    return <SubagentCall part={part} conversationId={conversationId} agentKey={agentBase ? `${agentBase}/${part.id}` : undefined} />;
+  }
+  return <PlainToolCall part={props.part} showImages={props.showImages} />;
+}
+
+function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages?: boolean }) {
   const { colors } = useTheme();
   // Inside the selection area: plain where the native scope does the selecting.
   const selectable = useTextSelection() && !areasSelect;

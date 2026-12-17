@@ -1,5 +1,6 @@
 import { whereCallRuns } from '@/lib/devices/runs';
 import { engineSync } from '@/platform/link';
+import { useChats } from '@/store/chats';
 import { notifyQuestion } from '../notifications';
 import type { Tool } from './index';
 
@@ -25,6 +26,16 @@ function report(questions: Question[], reply: Reply) {
     (q, i) => `${questions.length > 1 ? `${i + 1}. ` : ''}${q.question}\nAnswer: ${reply.answers[i]?.trim() || '(no answer)'}`
   );
   return `The user answered:\n\n${lines.join('\n\n')}`;
+}
+
+/** Whether the turn running in the chat was started by a schedule: its latest user message is the schedule's prompt. */
+function scheduledTurn(conversationId: string) {
+  const messages = useChats.getState().conversations[conversationId]?.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'user' && m.auto !== 'goal' && m.auto !== 'agents') return m.auto === 'schedule';
+  }
+  return false;
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -90,6 +101,13 @@ export const askUser: Tool = {
     early.delete(callId);
     if (given) return { output: report(questions, given) };
     if (signal.aborted) throw new Error('Stopped before the user answered.');
+    // A schedule's run goes on without them.
+    if (scheduledTurn(conversationId)) {
+      return {
+        output:
+          'The user is away: this turn was started by a schedule, so no one can answer now. Go on with your best judgment, and say in your final report what you assumed and what they should decide.',
+      };
+    }
     void notifyQuestion(conversationId, questions[0].question);
     const reply = await new Promise<Reply>((resolve, reject) => {
       const onAbort = () => {

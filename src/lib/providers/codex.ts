@@ -215,14 +215,22 @@ export const codex: ProviderAdapter = {
         }
       : undefined;
 
-    return withSubscriptionAccount(endpoint, { model, signal, hasStarted: () => started }, (account) => {
+    return withSubscriptionAccount(endpoint, { model, signal, cacheKey, hasStarted: () => started }, (account) => {
       const run = async (forceRefresh: boolean) => {
         const creds = await getValidCredentials(endpoint, { accountId: account.id, forceRefresh });
         const maxOutput = optionsForModel(endpoint, model)?.maxOutputTokens;
         const body: Record<string, unknown> = {
           model,
-          instructions: system?.trim() || 'You are a helpful assistant.',
-          input: toCodexInput(messages),
+          // Sent as the first message rather than in `instructions`, as Codex itself does: from GPT-6.2
+          // on, those go after the input, where they're never cached and cost full price every request.
+          input: [
+            {
+              type: 'message',
+              role: 'developer',
+              content: [{ type: 'input_text', text: system?.trim() || 'You are a helpful assistant.' }],
+            },
+            ...toCodexInput(messages),
+          ],
           store: false,
           stream: true,
           ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),

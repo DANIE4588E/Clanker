@@ -12,6 +12,7 @@ import { createElement, forwardRef, useCallback, useEffect, useImperativeHandle,
 import { StyleSheet, View } from 'react-native';
 import { displayUrl, folderUrl } from '../desktop';
 import { frameActivated } from './activation';
+import { reportFrameSelection, selectionReporter } from './frameSelection';
 
 type Source = { html?: string; baseUrl?: string; uri?: string; headers?: Record<string, string> };
 /** userActivated (desktop only): the user just clicked or typed in the frame (see ./activation). */
@@ -56,12 +57,16 @@ const NO_SCROLL = '<style>html{overflow:hidden!important}</style>';
 function prelude(id: string, noScroll: boolean) {
   return `<script>(function(){
 var ID=${JSON.stringify(id)};
-window.ReactNativeWebView={postMessage:function(d){parent.postMessage({__clankerWebView:ID,data:String(d)},'*')}};
+var up=function(m){m.__clankerWebView=ID;parent.postMessage(m,'*')};
+window.ReactNativeWebView={postMessage:function(d){up({data:String(d)})}};
 window.addEventListener('message',function(e){var m=e.data;if(!m||m.__clankerWebView!==ID)return;
 if(typeof m.inject==='string'){try{(0,eval)(m.inject)}catch(err){console.error(err)}}
-else if(typeof m.post==='string'){var ev=new MessageEvent('message',{data:m.post});document.dispatchEvent(ev);}});
+else if(typeof m.post==='string'){var ev=new MessageEvent('message',{data:m.post});document.dispatchEvent(ev);}
+else if(m.selection==='all'&&window.__clankerSelection)window.__clankerSelection.selectAll();
+else if(m.selection==='clear'&&window.__clankerSelection)window.__clankerSelection.clear();});
 document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(!a)return;var h=a.getAttribute('href');
-if(!h||h.charAt(0)==='#'||/^javascript:/i.test(h))return;e.preventDefault();parent.postMessage({__clankerWebView:ID,navigate:a.href},'*');},true);
+if(!h||h.charAt(0)==='#'||/^javascript:/i.test(h))return;e.preventDefault();up({navigate:a.href});},true);
+${selectionReporter('up')}
 })();</script>${noScroll ? NO_SCROLL : ''}`;
 }
 
@@ -122,6 +127,16 @@ export const WebView = forwardRef<WebViewHandle, WebViewProps>(function WebView(
       // Clicks in the frame never reach the app's own touch handlers, so the page's host learns here
       // whether the user just acted in it (a widget's clanker.send, copy and links need that).
       const userActivated = frameActivated(frame.current, document, navigator as { userActivation?: { isActive: boolean } });
+      // Text selected in the page, for the desktop's selection toolbar (see ./frameSelection).
+      if (m.selection !== undefined) {
+        if (frame.current) {
+          reportFrameSelection(frame.current, m.selection, userActivated, {
+            selectAll: () => send({ selection: 'all' }),
+            clear: () => send({ selection: 'clear' }),
+          });
+        }
+        return;
+      }
       if (typeof m.navigate === 'string') {
         const allow = handlers.current.onShouldStartLoadWithRequest?.({ url: m.navigate, navigationType: 'click', isTopFrame: true, userActivated });
         // Nobody decided: links leave the app, as they do from a widget on the phone.
@@ -132,7 +147,7 @@ export const WebView = forwardRef<WebViewHandle, WebViewProps>(function WebView(
     };
     window.addEventListener('message', listener);
     return () => window.removeEventListener('message', listener);
-  }, [id, uri]);
+  }, [id, uri, send]);
 
   useEffect(() => {
     onLoadStart?.({ nativeEvent: { url: uri ?? 'about:srcdoc' } });

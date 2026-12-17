@@ -45,8 +45,17 @@ export function meet(id: string, them: Contact) {
   if (!device) return;
   // Added to those it had before: one it doesn't have right now (a VPN that's off) may come back.
   const urls = [...new Set([...them.urls, ...device.urls])].slice(0, MAX_URLS);
-  const next = { name: String(them.name).slice(0, 60) || device.name, platform: them.platform, os: them.os, urls, port: them.port ?? device.port, node: them.node ?? device.node };
-  if (next.name !== device.name || next.platform !== device.platform || next.os !== device.os || next.port !== device.port || next.node !== device.node || next.urls.join() !== device.urls.join()) {
+  const features = Array.isArray(them.features) ? them.features.filter((f) => typeof f === 'string').slice(0, 32) : [];
+  const next = { name: String(them.name).slice(0, 60) || device.name, platform: them.platform, os: them.os, urls, port: them.port ?? device.port, node: them.node ?? device.node, features };
+  if (
+    next.name !== device.name ||
+    next.platform !== device.platform ||
+    next.os !== device.os ||
+    next.port !== device.port ||
+    next.node !== device.node ||
+    next.urls.join() !== device.urls.join() ||
+    features.join() !== (device.features ?? []).join()
+  ) {
     useDevices.getState().update(id, next);
     if (next.node !== device.node) void letIn().catch(() => {});
   }

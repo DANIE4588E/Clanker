@@ -8,7 +8,7 @@ import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered
 import { applyEdit, keepLineEndings } from '@/lib/tools/textEdit';
 import { formatSize, type Workspace } from '@/lib/workspace';
 import { askEverywhere } from '@/store/asks';
-import { useChats } from '@/store/chats';
+import { record as recordObserved, seenBy } from '@/lib/tools/observe';
 import { desktopConfig } from '@/platform/desktop';
 import { handleFor, useDevices, type PairedDevice } from '@/store/devices';
 import { DeviceError, localDevice, RemoteDevice, type DeviceClient } from './client';
@@ -26,7 +26,7 @@ import { DeviceError, localDevice, RemoteDevice, type DeviceClient } from './cli
 
 export type DeviceTarget = { handle: string; path: string; client: DeviceClient; device?: PairedDevice };
 
-type Ctx = { conversationId: string; workspace: Workspace; signal: AbortSignal; callId: string; side?: unknown };
+type Ctx = { conversationId: string; workspace: Workspace; signal: AbortSignal; callId: string; side?: unknown; observer: string };
 type Outcome = { output: string; isError?: boolean; images?: any[]; files?: string[] };
 
 /** The desktop's own handle, the same one a phone pairing with it gives it. */
@@ -79,15 +79,16 @@ const label = (t: DeviceTarget, path = t.path) => `${t.handle}:${path}`;
 
 const signatureOf = (s: { exists: boolean; mtime: number; size: number }) => (s.exists ? `${Math.round(s.mtime)}:${s.size}` : null);
 
-async function observe(conversationId: string, t: DeviceTarget, resolved: string) {
+/** `observer`: the chat's model or a subagent (see tools/observe). */
+async function observe(observer: string, t: DeviceTarget, resolved: string) {
   const s = await t.client.stat(resolved);
-  useChats.getState().observe(conversationId, { [`${t.handle}:${resolved}`]: signatureOf(s) });
+  recordObserved(observer, { [`${t.handle}:${resolved}`]: signatureOf(s) });
 }
 
-async function requireObserved(conversationId: string, t: DeviceTarget, resolved: string, action: 'overwrite' | 'edit') {
+async function requireObserved(observer: string, t: DeviceTarget, resolved: string, action: 'overwrite' | 'edit') {
   const current = signatureOf(await t.client.stat(resolved));
   if (!current) return;
-  const seen = useChats.getState().conversations[conversationId]?.observed?.[`${t.handle}:${resolved}`];
+  const seen = seenBy(observer, `${t.handle}:${resolved}`);
   if (!seen) throw new Error(`${label(t, resolved)} already exists and you haven't read it in this chat. Read it with read_file before you ${action} it.`);
   if (seen !== current) throw new Error(`${label(t, resolved)} changed since you last read it. Read it again before you ${action} it.`);
 }
@@ -158,7 +159,7 @@ async function readOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outc
   }
   const text = new TextDecoder().decode(bytes);
   // A side chat's read isn't seen by the chat's own model.
-  if (!ctx.side) await observe(ctx.conversationId, t, resolved);
+  if (!ctx.side) await observe(ctx.observer, t, resolved);
   if (!text) return { output: `${label(t, resolved)} is empty.` };
   return { output: clip(numbered(text, offset, Number(input.limit) || DEFAULT_READ_LINES).body) };
 }
@@ -168,7 +169,7 @@ async function writeOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Out
   const content = typeof input.content === 'string' ? input.content : '';
   const s = await t.client.stat(resolved);
   if (s.dir) throw new Error(`${label(t, resolved)} is a folder.`);
-  await requireObserved(ctx.conversationId, t, resolved, 'overwrite');
+  await requireObserved(ctx.observer, t, resolved, 'overwrite');
   await approve(ctx.conversationId, t, `${s.exists ? 'Overwrite' : 'Create'} ${resolved}`);
   // Over a CRLF file, the model's LF lines keep the file's endings.
   const previous =
@@ -180,7 +181,7 @@ async function writeOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Out
   const parent = resolved.replace(/[\\/][^\\/]*$/, '');
   if (parent && parent !== resolved) await t.client.mkdir(parent);
   await t.client.write(resolved, bytes, ctx.signal);
-  await observe(ctx.conversationId, t, resolved);
+  await observe(ctx.observer, t, resolved);
   return { output: `${s.exists ? 'Overwrote' : 'Created'} ${label(t, resolved)} (${formatSize(bytes.length)}).` };
 }
 
@@ -188,7 +189,7 @@ async function editOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outc
   const resolved = await t.client.resolve(t.path);
   const s = await t.client.stat(resolved);
   if (!s.exists || s.dir) throw new Error(`No such file: ${label(t, resolved)}`);
-  await requireObserved(ctx.conversationId, t, resolved, 'edit');
+  await requireObserved(ctx.observer, t, resolved, 'edit');
   const oldString = typeof input.old_string === 'string' ? input.old_string : '';
   if (!oldString) throw new Error('Missing required argument "old_string".');
   const newString = typeof input.new_string === 'string' ? input.new_string : '';
@@ -199,7 +200,7 @@ async function editOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outc
   const { text: next, count } = result;
   await approve(ctx.conversationId, t, `Edit ${resolved}`);
   await t.client.write(resolved, new TextEncoder().encode(next), ctx.signal);
-  await observe(ctx.conversationId, t, resolved);
+  await observe(ctx.observer, t, resolved);
   return { output: `Edited ${label(t, resolved)} (${count} replacement${count === 1 ? '' : 's'}).` };
 }
 
@@ -238,7 +239,7 @@ async function deleteOnDevice(t: DeviceTarget, ctx: Ctx): Promise<Outcome> {
   if (!s.exists) throw new Error(`No such file or folder: ${label(t, resolved)}`);
   await approve(ctx.conversationId, t, `Delete ${s.dir ? 'the folder ' : ''}${resolved}${s.dir ? ' and everything in it' : ''}`);
   await t.client.remove(resolved);
-  useChats.getState().observe(ctx.conversationId, { [`${t.handle}:${resolved}`]: null });
+  recordObserved(ctx.observer, { [`${t.handle}:${resolved}`]: null });
   return { output: `Deleted ${s.dir ? 'folder ' : ''}${label(t, resolved)}.` };
 }
 
@@ -246,10 +247,10 @@ async function moveOnDevice(from: DeviceTarget, to: DeviceTarget, copy: boolean,
   const src = await from.client.resolve(from.path);
   const dst = await to.client.resolve(to.path);
   const target = await to.client.stat(dst);
-  if (target.exists && !target.dir) await requireObserved(ctx.conversationId, to, dst, 'overwrite');
+  if (target.exists && !target.dir) await requireObserved(ctx.observer, to, dst, 'overwrite');
   await approve(ctx.conversationId, from, `${copy ? 'Copy' : 'Move'} ${src} → ${dst}`);
   const landed = await from.client.relocate(copy ? 'copy' : 'move', src, dst, true);
-  if (!copy) useChats.getState().observe(ctx.conversationId, { [`${from.handle}:${src}`]: null });
+  if (!copy) recordObserved(ctx.observer, { [`${from.handle}:${src}`]: null });
   return { output: `${copy ? 'Copied' : 'Moved'} ${label(from, src)} → ${label(to, landed)}.` };
 }
 
@@ -297,14 +298,14 @@ async function transfer(input: any, ctx: Ctx): Promise<Outcome> {
     const file = ctx.workspace.fileAt(from.workspace);
     if (!file.exists) throw new Error(`No such file in the workspace: ${from.workspace}`);
     const dst = await to.device.client.resolve(to.device.path);
-    await requireObserved(ctx.conversationId, to.device, dst, 'overwrite');
+    await requireObserved(ctx.observer, to.device, dst, 'overwrite');
     await approve(ctx.conversationId, to.device, `Receive ${file.name} (${formatSize(file.size)}) at ${dst}`);
     const parent = dst.replace(/[\\/][^\\/]*$/, '');
     if (parent && parent !== dst) await to.device.client.mkdir(parent);
     // A phone's File streams as the body; the desktop's isn't a Blob, so it sends the bytes.
     const body = to.device.client.local || Platform.OS === 'web' ? await file.bytes() : (file as unknown as Blob);
     await to.device.client.write(dst, body, ctx.signal);
-    await observe(ctx.conversationId, to.device, dst);
+    await observe(ctx.observer, to.device, dst);
     return { output: `Copied ${from.workspace} (${formatSize(file.size)}) → ${label(to.device, dst)}.` };
   }
 
@@ -327,7 +328,7 @@ async function transfer(input: any, ctx: Ctx): Promise<Outcome> {
   if (!s.exists || s.dir) throw new Error(`No such file: ${label(a, src)}. Transfer one file at a time (archive a folder first with run_shell).`);
   const dst = await b.client.resolve(b.path);
   if (a.handle === b.handle) return moveOnDevice(a, b, true, ctx);
-  await requireObserved(ctx.conversationId, b, dst, 'overwrite');
+  await requireObserved(ctx.observer, b, dst, 'overwrite');
   await approve(ctx.conversationId, b, `Receive ${src.split(/[\\/]/).pop()} (${formatSize(s.size)}) from ${a.handle} at ${dst}`);
   const parent = dst.replace(/[\\/][^\\/]*$/, '');
   if (parent && parent !== dst) await b.client.mkdir(parent);
@@ -337,7 +338,7 @@ async function transfer(input: any, ctx: Ctx): Promise<Outcome> {
     try {
       const ticket = await b.client.ticket(dst);
       const r = await a.client.push(src, ticket.urls, ctx.signal);
-      await observe(ctx.conversationId, b, dst);
+      await observe(ctx.observer, b, dst);
       return { output: `Copied ${label(a, src)} → ${label(b, dst)} (${formatSize(r.bytes)}, sent directly between the two devices).` };
     } catch (e) {
       if (ctx.signal.aborted) throw e;
@@ -347,7 +348,7 @@ async function transfer(input: any, ctx: Ctx): Promise<Outcome> {
   if (s.size > 512 * 1024 * 1024) throw new Error('Files over 512 MB only go directly between devices, and these two can’t reach each other.');
   const bytes = await a.client.read(src, ctx.signal);
   await b.client.write(dst, bytes, ctx.signal);
-  await observe(ctx.conversationId, b, dst);
+  await observe(ctx.observer, b, dst);
   return { output: `Copied ${label(a, src)} → ${label(b, dst)} (${formatSize(bytes.length)}, relayed through this device).` };
 }
 

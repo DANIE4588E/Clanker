@@ -25,6 +25,7 @@ import { useSyncing } from '@/lib/devices/sync';
 import { openSection } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import {
+  chatWaiting,
   hydrateChats,
   isWorking,
   messageText,
@@ -36,6 +37,7 @@ import {
 } from '@/store/chats';
 import type { PairedDevice } from '@/store/devices';
 import { useProjects, type Project } from '@/store/projects';
+import { useSchedules, type Schedule } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
 import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag';
@@ -44,6 +46,7 @@ import type { MenuAnchor } from './ContextMenu';
 import { ItemSync } from '@/components/ItemSync';
 import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
+import { newScheduleInChat, nextOf, statusOf, useMinute } from './ScheduleActions';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -56,15 +59,19 @@ type Item =
       chats?: Conversation[];
       count?: number;
     }
-  | { kind: 'chat'; chat: Conversation };
-type Section = { title: string; data: Item[]; projects?: boolean; recents?: boolean; pinned?: boolean };
+  | { kind: 'chat'; chat: Conversation }
+  | { kind: 'schedule'; schedule: Schedule }
+  /** The desktop Schedules section's last row: to the Schedules page. */
+  | { kind: 'schedules'; count: number };
+type Section = { title: string; data: Item[]; projects?: boolean; recents?: boolean; pinned?: boolean; schedules?: boolean };
 
 const chatItem = (chat: Conversation): Item => ({ kind: 'chat', chat });
 
 /** How many of an expanded project's chats the desktop panel lists under it. */
 const PROJECT_CHATS_SHOWN = 5;
 
-const itemKey = (item: Item) => (item.kind === 'project' ? `p:${item.project.id}` : item.chat.id);
+const itemKey = (item: Item) =>
+  item.kind === 'project' ? `p:${item.project.id}` : item.kind === 'schedule' ? `s:${item.schedule.id}` : item.kind === 'schedules' ? 's:all' : item.chat.id;
 
 /** Where a click landed, for a popup menu opened from a button. */
 const anchorOf = (e: GestureResponderEvent): MenuAnchor => ({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
@@ -112,6 +119,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const { hostOf, awayOf, listed: hasSomething } = usePlaces();
   const projectsFolded = useUI((s) => s.projectsFolded);
   const recentsFolded = useUI((s) => s.recentsFolded);
+  const schedulesFolded = useUI((s) => s.schedulesFolded);
+  const schedules = useSchedules((s) => s.schedules);
   const expandedProjects = useUI((s) => s.expandedProjects);
   const { show: showProjectMenu, menu: projectMenu } = useProjectMenu({
     // On a desktop a project's new chat opens over the chat, not over whatever page is open.
@@ -184,6 +193,17 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       if (!q || list.length) projectSection = [{ title: 'Projects', data, projects: true }];
     }
 
+    // A desktop lists the schedules too, soonest first, paused ones last.
+    let scheduleSection: Section[] = [];
+    if (desktop) {
+      const all = Object.values(schedules);
+      const list = all
+        .filter((s) => !q || s.title.toLowerCase().includes(q))
+        .sort((a, b) => (nextOf(a) ?? Infinity) - (nextOf(b) ?? Infinity) || a.title.localeCompare(b.title));
+      const data: Item[] = [...list.map((schedule): Item => ({ kind: 'schedule', schedule })), { kind: 'schedules', count: all.length }];
+      if (!q || list.length) scheduleSection = [{ title: 'Schedules', data, schedules: true }];
+    }
+
     // Pinned chats are listed with the rest too. On a desktop a project's chats are listed under it,
     // and here only when searched for; on a phone, which lists no projects' chats, they're here as well.
     const listed = (c: Conversation) => !desktop || !c.projectId || !!q;
@@ -191,6 +211,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     return [
       ...(pinned.length ? [{ title: 'Pinned', data: pinned.map((p) => p.item), pinned: true }] : []),
       ...projectSection,
+      ...scheduleSection,
       // A desktop lists them newest first under one heading, which folds away; a phone groups them by date.
       ...(desktop
         ? recent.length
@@ -204,8 +225,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     ];
     // Again as chats are read (chatsRead): their messages can match now.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversations, projects, searched, showArchived, chatsRead, desktop, expandedProjects, hasSomething]);
-  const hasChats = sections.some((s) => !s.projects);
+  }, [conversations, projects, schedules, searched, showArchived, chatsRead, desktop, expandedProjects, hasSomething]);
+  const hasChats = sections.some((s) => !s.projects && !s.schedules);
 
   const select = useCallback(
     (id: string | null) => {
@@ -229,6 +250,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         | '/skills'
         | '/plugins'
         | '/usage'
+        | '/schedules'
+        | { pathname: '/schedules/[id]'; params: { id: string } }
         | { pathname: '/projects/[id]'; params: { id: string } }
         | '/projects/edit'
         | '/settings/devices'
@@ -276,6 +299,25 @@ export function Sidebar({ navigation, desktop = false }: Props) {
           onDragStart={desktop ? beginDrag : undefined}
         />
       );
+      if (item.kind === 'schedule') {
+        return (
+          <Collapse open={!schedulesFolded}>
+            <ScheduleRow schedule={item.schedule} onPress={(s) => goTo({ pathname: '/schedules/[id]', params: { id: s.id } })} />
+          </Collapse>
+        );
+      }
+      if (item.kind === 'schedules') {
+        return (
+          <Collapse open={!schedulesFolded}>
+            <PanelButton
+              icon={item.count ? 'list' : 'plus'}
+              label={item.count ? 'All schedules' : 'Schedule a task'}
+              muted
+              onPress={() => goTo('/schedules')}
+            />
+          </Collapse>
+        );
+      }
       if (item.kind === 'project') {
         if (desktop) {
           const p = item.project;
@@ -325,7 +367,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       const row = chatRow(item.chat, false);
       return section.recents ? <Collapse open={!recentsShut}>{row}</Collapse> : row;
     },
-    [colors, currentId, projects, select, goTo, openProject, newProjectChat, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, recentsShut, hostOf, awayOf]
+    [colors, currentId, projects, select, goTo, openProject, newProjectChat, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, schedulesFolded, recentsShut, hostOf, awayOf]
   );
 
   const renderSectionHeader = useCallback(
@@ -338,6 +380,18 @@ export function Sidebar({ navigation, desktop = false }: Props) {
           newLabel="New project"
           newIcon="plus"
           onNew={() => goTo('/projects/edit')}
+        />
+      ) : section.schedules ? (
+        <FoldHeader
+          title="Schedules"
+          folded={schedulesFolded}
+          onToggle={() => useUI.getState().toggleSchedulesFolded()}
+          newLabel="New schedule"
+          newIcon="plus"
+          onNew={() => {
+            openSection('/');
+            newScheduleInChat();
+          }}
         />
       ) : section.recents ? (
         <FoldHeader
@@ -355,7 +409,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
           {section.title}
         </Text>
       ),
-    [colors, projectsFolded, recentsShut, goTo, select, desktop]
+    [colors, projectsFolded, schedulesFolded, recentsShut, goTo, select, desktop]
   );
 
   return (
@@ -408,6 +462,13 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         >
           <Feather name="folder" size={18} color={colors.text} />
           <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Projects</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => goTo('/schedules')}
+          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
+        >
+          <Feather name="clock" size={18} color={colors.text} />
+          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Schedules</Text>
         </Pressable>
         <Pressable
           onPress={() => goTo('/library')}
@@ -627,6 +688,9 @@ const ChatRow = memo(function ChatRow({
   const { colors } = useTheme();
   const [hovered, hover] = useRowHover();
   const working = isWorking(c) && !away;
+  // A reply paused on questions or a plan shows that instead of a spinner: it's waiting on you.
+  const waiting = working ? chatWaiting(c) : undefined;
+  const waitingLabel = waiting === 'ask' ? 'Has a question for you' : waiting === 'plan' ? 'Plan waiting for approval' : undefined;
   const showUnread = !working && c.unread;
   const pinned = !!c.pinnedAt;
   return (
@@ -639,7 +703,9 @@ const ChatRow = memo(function ChatRow({
       <Pressable
         onPress={() => onPress(c.id)}
         onLongPress={(e) => !isDragging() && onMenu(c, anchorOf(e))}
-        accessibilityLabel={showUnread ? [c.title, projectName, 'Unread reply'].filter(Boolean).join(', ') : undefined}
+        accessibilityLabel={
+          showUnread || waitingLabel ? [c.title, projectName, waitingLabel ?? 'Unread reply'].filter(Boolean).join(', ') : undefined
+        }
         style={({ pressed }) => [
           styles.item,
           desktop && styles.itemDesktop,
@@ -651,7 +717,14 @@ const ChatRow = memo(function ChatRow({
       >
         {(working || showUnread) && (
           <View style={styles.chatStatus}>
-            {working ? (
+            {waiting ? (
+              <Feather
+                name={waiting === 'ask' ? 'help-circle' : 'map'}
+                size={16}
+                color={colors.accentText}
+                accessibilityLabel={waitingLabel}
+              />
+            ) : working ? (
               <ActivityIndicator size="small" color={colors.textSecondary} accessibilityLabel="Working" />
             ) : (
               <View style={[styles.unreadDot, { backgroundColor: colors.accentText }]} />
@@ -896,6 +969,39 @@ function FoldHeader({
   );
 }
 
+/** A schedule in the desktop panel: its name, and when it runs next (or that it's running). */
+const ScheduleRow = memo(function ScheduleRow({ schedule: s, onPress }: { schedule: Schedule; onPress: (s: Schedule) => void }) {
+  const { colors } = useTheme();
+  useMinute();
+  const running = s.lastRun?.status === 'running';
+  const failed = s.lastRun?.status === 'error';
+  const status = statusOf(s);
+  return (
+    <Pressable
+      onPress={() => onPress(s)}
+      accessibilityRole="button"
+      accessibilityLabel={`${s.title}, ${status}`}
+      style={({ pressed, hovered }: Hover) => [
+        styles.item,
+        styles.itemDesktop,
+        styles.chatRow,
+        !s.enabled && styles.away,
+        (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+      ]}
+    >
+      <View style={styles.folder}>
+        {running ? <ActivityIndicator size="small" color={colors.textSecondary} /> : <Feather name="clock" size={16} color={colors.text} />}
+      </View>
+      <Text numberOfLines={1} style={[styles.itemTextDesktop, styles.grow, { color: colors.text }]}>
+        {s.title}
+      </Text>
+      <Text numberOfLines={1} style={[styles.scheduleStatus, { color: failed && !running ? colors.danger : colors.textTertiary }]}>
+        {running ? 'Running' : s.enabled ? status.replace(/^Next /, '') : 'Paused'}
+      </Text>
+    </Pressable>
+  );
+});
+
 /** A plain action row in the desktop panel: a project's See all. */
 function PanelButton({
   icon,
@@ -975,6 +1081,7 @@ const styles = StyleSheet.create({
   item: { marginHorizontal: 8, paddingHorizontal: 12, paddingVertical: 11, borderRadius: 10 },
   itemText: { fontSize: 16 },
   itemProject: { fontSize: 13, marginTop: 2 },
+  scheduleStatus: { fontSize: 12, flexShrink: 0, maxWidth: 120 },
   grow: { flex: 1 },
   dragged: { opacity: 0.45 },
   away: { opacity: 0.45 },

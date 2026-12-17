@@ -777,7 +777,7 @@ export function Composer({
         ref={box}
         // The box grows as lines are added; the list above it moves up with it.
         onLayout={typedOpen ? () => measureBox() : undefined}
-        style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle]}
+        style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle, tray && styles.overTray]}
       >
         {(attachments.length > 0 || quotes.length > 0 || importing) && (
           <HorizontalScroll contentContainerStyle={styles.thumbs}>
@@ -1196,12 +1196,18 @@ const styles = StyleSheet.create({
   effortPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, borderRadius: BUTTON / 2, paddingLeft: 6, paddingRight: 12 },
   effortText: { fontSize: 14, fontWeight: '500' },
   effortCard: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
+  // Drawn over the tray, whose top runs up behind the box's rounded bottom corners.
+  overTray: { zIndex: 1 },
+  // Starts half a row up, behind the box: with its top at the box's bottom edge, the background
+  // showed through in the corners where the box rounds off above the tray's square ones.
   tray: {
     flexDirection: 'row',
     gap: 4,
     marginHorizontal: EXPANDED.margin + 16,
+    marginTop: -ROW / 2,
     paddingHorizontal: 8,
-    paddingVertical: 6,
+    paddingTop: 6 + ROW / 2,
+    paddingBottom: 6,
     borderBottomLeftRadius: 18,
     borderBottomRightRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,

@@ -74,7 +74,7 @@ export const claudeSub: ProviderAdapter = {
     });
   },
 
-  async stream({ endpoint, model, messages, system, effort, tools, signal, onToken, onReasoning, onToolDraft }) {
+  async stream({ endpoint, model, messages, system, effort, tools, cacheKey, signal, onToken, onReasoning, onToolDraft }) {
     let clientVersion = getCachedClaudeCodeVersion();
     let started = false;
     const emitToken = (t: string) => {
@@ -94,7 +94,7 @@ export const claudeSub: ProviderAdapter = {
         }
       : undefined;
 
-    return withSubscriptionAccount(endpoint, { model, signal, hasStarted: () => started }, (account) => {
+    return withSubscriptionAccount(endpoint, { model, signal, cacheKey, hasStarted: () => started }, (account) => {
       const run = async (forceRefresh: boolean, retriedVersion: boolean) => {
         const creds = await getValidCredentials(endpoint, { accountId: account.id, forceRefresh });
         const body = buildAnthropicBody({

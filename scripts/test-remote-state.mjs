@@ -45,6 +45,7 @@ function app({ snapshot } = {}) {
       snapshot() { return Promise.resolve(snapshot); }
     } },
     '@/lib/tools/phone': { onPhoneStop() {} },
+    '@/lib/board': { setTaskStarter() {} },
   };
   function load(filename) {
     if (mocks[filename]) return mocks[filename];

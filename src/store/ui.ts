@@ -74,6 +74,9 @@ interface UIState extends ChatView {
   /** The desktop chat panel's Recents section is folded away; kept across launches. */
   recentsFolded: boolean;
   toggleRecentsFolded: () => void;
+  /** The desktop chat panel's Schedules section is folded away; kept across launches. */
+  schedulesFolded: boolean;
+  toggleSchedulesFolded: () => void;
   /** Projects whose chats the desktop chat panel lists under them, until the app closes. */
   expandedProjects: Record<string, true>;
   setProjectExpanded: (id: string, expanded: boolean) => void;
@@ -85,6 +88,7 @@ const SIDEBAR_KEY = 'clanker-sidebar-collapsed';
 const SIDEBAR_WIDTH_KEY = 'clanker-sidebar-width';
 const PROJECTS_FOLDED_KEY = 'clanker-projects-folded';
 const RECENTS_FOLDED_KEY = 'clanker-recents-folded';
+const SCHEDULES_FOLDED_KEY = 'clanker-schedules-folded';
 const webStorage = () => (typeof localStorage === 'undefined' ? null : localStorage);
 
 const viewOf = ({ currentId, newChatMemoryOff, newChatProjectId }: ChatView): ChatView => ({
@@ -138,6 +142,14 @@ export const useUI = create<UIState>()((set, get) => ({
       webStorage()?.setItem(RECENTS_FOLDED_KEY, recentsFolded ? '1' : '0');
     } catch {}
     set({ recentsFolded });
+  },
+  schedulesFolded: webStorage()?.getItem(SCHEDULES_FOLDED_KEY) === '1',
+  toggleSchedulesFolded: () => {
+    const schedulesFolded = !get().schedulesFolded;
+    try {
+      webStorage()?.setItem(SCHEDULES_FOLDED_KEY, schedulesFolded ? '1' : '0');
+    } catch {}
+    set({ schedulesFolded });
   },
   expandedProjects: {},
   setProjectExpanded: (id, expanded) =>

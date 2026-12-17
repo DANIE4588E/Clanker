@@ -1,5 +1,5 @@
 import type { Message } from '@/store/chats';
-import type { AttachmentPart, ContentPart } from './providers';
+import type { AgentRun, AttachmentPart, ContentPart } from './providers';
 
 /**
  * What the chat list keeps of each chat without its messages (see store/chats and lib/storage):
@@ -21,11 +21,19 @@ export function isDraft(part: ContentPart): boolean {
 export function interruptContent(content: ContentPart[]): ContentPart[] {
   return content
     .filter((p) => !isDraft(p))
-    .map((p) =>
-      p.type === 'tool' && p.status === 'running'
-        ? { ...p, status: 'error', output: p.output ?? 'Interrupted before it finished.' }
-        : p
-    );
+    .map((p) => {
+      if (p.type !== 'tool') return p;
+      // A subagent the reply started stops with it, and so do the ones it started.
+      const agent =
+        p.agent && (p.agent.status === 'running' || p.agent.status === 'queued')
+          ? { ...p.agent, status: 'stopped' as const, content: interruptContent(p.agent.content), finishedAt: p.agent.finishedAt ?? Date.now() }
+          : p.agent;
+      return p.status === 'running'
+        ? { ...p, status: 'error' as const, output: p.output ?? 'Interrupted before it finished.', ...(agent ? { agent } : {}) }
+        : agent !== p.agent
+          ? { ...p, agent }
+          : p;
+    });
 }
 
 // ---- files a reply handed over (the Library and the turn's file chips) -----------------------
@@ -97,6 +105,8 @@ export type ChatSummary = {
   w?: 1;
   /** That message is a reply the app may pick up again (see resumeInterruptedReplies in lib/chat). */
   r?: 1;
+  /** That reply is waiting on the user (see waitingOn). */
+  q?: Waiting;
   /** The first line of the last message the user sent. */
   p?: string;
   u?: UsageBucket[];
@@ -105,8 +115,11 @@ export type ChatSummary = {
   f?: FileRef[];
 };
 
+type UsageTuple = [number, string | null, number, number, number, number, number];
+
 type Facts = {
-  usage: [number, string | null, number, number, number, number, number] | null;
+  /** The reply's own usage, then that of the subagents it started, by model. */
+  usage: UsageTuple[];
   uploads: UploadRef[];
   /** For the chat list: what the reply handed over, a reply still being written as if settled. */
   files: string[];
@@ -118,24 +131,14 @@ const facts = new WeakMap<Message, Facts>();
 function factsOf(m: Message): Facts {
   let f = facts.get(m);
   if (f) return f;
-  let usage: Facts['usage'] = null;
+  const usage: UsageTuple[] = [];
   if (m.role === 'assistant') {
-    const steps = m.steps ?? [];
-    let input = 0;
-    let output = 0;
-    let cached = 0;
-    let cacheable = 0;
-    for (const s of steps) {
-      output += s.tokens;
-      input += s.input ?? 0;
-      if (s.input && s.cached != null) {
-        cached += s.cached;
-        cacheable += s.input;
-      }
-    }
-    if (!steps.length) output = Math.ceil(textOf(m).length / CHARS_PER_TOKEN);
-    if (input || output) {
-      usage = [m.createdAt - (m.createdAt % USAGE_SPAN), m.model ?? null, input, output, cached, cacheable, Math.max(steps.length, 1)];
+    const own = sumSteps(m.steps ?? [], m.createdAt, m.model ?? null);
+    if (!m.steps?.length) own[3] = Math.ceil(textOf(m).length / CHARS_PER_TOKEN);
+    if (own[2] || own[3]) usage.push(own);
+    for (const run of agentRuns(m.content)) {
+      const u = sumSteps(run.steps ?? [], run.startedAt, run.model);
+      if (u[2] || u[3]) usage.push(u);
     }
   }
   const uploads: UploadRef[] = [];
@@ -152,6 +155,27 @@ function factsOf(m: Message): Facts {
   return f;
 }
 
+function sumSteps(steps: NonNullable<Message['steps']>, at: number, model: string | null): UsageTuple {
+  let input = 0;
+  let output = 0;
+  let cached = 0;
+  let cacheable = 0;
+  for (const s of steps) {
+    output += s.tokens;
+    input += s.input ?? 0;
+    if (s.input && s.cached != null) {
+      cached += s.cached;
+      cacheable += s.input;
+    }
+  }
+  return [at - (at % USAGE_SPAN), model, input, output, cached, cacheable, Math.max(steps.length, 1)];
+}
+
+/** The runs of every subagent in a reply, nested ones included (see lib/subagents). */
+function agentRuns(content: ContentPart[]): AgentRun[] {
+  return content.flatMap((p) => (p.type === 'tool' && p.agent ? [p.agent, ...agentRuns(p.agent.content)] : []));
+}
+
 const buckets = new WeakMap<Message[], UsageBucket[]>();
 
 /** The chat's usage by span and model (see UsageBucket), in order of first reply. */
@@ -159,9 +183,7 @@ export function usageBuckets(messages: Message[]): UsageBucket[] {
   let out = buckets.get(messages);
   if (out) return out;
   const byKey = new Map<string, UsageBucket>();
-  for (const m of messages) {
-    const u = factsOf(m).usage;
-    if (!u) continue;
+  for (const m of messages) for (const u of factsOf(m).usage) {
     const key = `${u[0]}\n${u[1] ?? '\u0000'}`;
     const b = byKey.get(key);
     if (!b) byKey.set(key, [...u]);
@@ -195,6 +217,22 @@ export function libraryRefs(messages: Message[]): LibraryRefs {
   return out;
 }
 
+/** What a reply waits on the user for: questions to answer (ask_user) or a plan to approve (exit_plan_mode). */
+export type Waiting = 'ask' | 'plan';
+
+/** What the reply being written is waiting on the user for, if anything. Only the last message can be. */
+export function waitingOn(messages: Message[]): Waiting | undefined {
+  const last = messages[messages.length - 1];
+  if (last?.status !== 'streaming') return undefined;
+  let plan = false;
+  for (const p of last.content) {
+    if (p.type !== 'tool' || p.status !== 'running') continue;
+    if (p.name === 'ask_user') return 'ask';
+    if (p.name === 'exit_plan_mode') plan = true;
+  }
+  return plan ? 'plan' : undefined;
+}
+
 /** The first line of the last message the user sent. */
 export function previewOf(messages: Message[]): string {
   const lastUser = messages.findLast((m) => m.role === 'user');
@@ -225,9 +263,11 @@ export function summarize(messages: Message[]): ChatSummary {
   }
   const preview = previewOf(messages).slice(0, PREVIEW_CHARS);
   const usage = usageBuckets(messages);
+  const waiting = waitingOn(messages);
   s = {
     n: messages.length,
     ...(working ? { w: 1 as const } : {}),
+    ...(waiting ? { q: waiting } : {}),
     ...(working && last.role === 'assistant' && !last.autoResumed ? { r: 1 as const } : {}),
     ...(preview ? { p: preview } : {}),
     ...(usage.length ? { u: usage } : {}),

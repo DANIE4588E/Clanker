@@ -98,6 +98,41 @@ export type ToolPart = {
    * `reasoning`, Ollama's `thinking`). The step's thought parts go back in that field.
    */
   reasoningField?: string;
+  /**
+   * On a spawn_agent call: the subagent's work as it goes (see lib/subagents). Shown only: the model
+   * that made the call gets the subagent's report as the call's output.
+   */
+  agent?: AgentRun;
+};
+
+/** A subagent's run, kept on the spawn_agent call that started it. */
+export type AgentRun = {
+  endpointId: string;
+  model: string;
+  /** 1 for a subagent the chat's model started, 2 for one that subagent started, and so on. */
+  depth: number;
+  description: string;
+  /** queued: waiting for a free slot (see the parallelism setting). */
+  status: 'queued' | 'running' | 'done' | 'error' | 'stopped';
+  /** Its thoughts, text and tool calls; tool outputs are clipped for keeping. */
+  content: ContentPart[];
+  /** Its responses' numbers, counted in Usage under its model. */
+  steps?: { tokens: number; ms: number; input?: number; cached?: number; at?: number }[];
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+  /** Set while "Answer now" asked it to wrap up. */
+  answerNow?: boolean;
+  /**
+   * Started by the chat's model to work in the background: its spawn_agent call returned at once
+   * (with `handle`, the id the model messages it by), and its report reached the chat as a message.
+   */
+  background?: true;
+  handle?: string;
+  /** What it reported (or why it has no report), once it's finished. */
+  report?: string;
+  /** Messages the agent above sent it while it worked; `at` is how many content parts came before each. */
+  messages?: { at: number; text: string; sentAt: number }[];
 };
 
 /**

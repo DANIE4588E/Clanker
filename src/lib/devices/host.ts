@@ -16,7 +16,20 @@ export type AppRequest = { id: string; method: string; peerId: string | null; bo
 export type AppAnswer = { status: number; body: unknown };
 
 /** How a device introduces itself to another. */
-export type Contact = { id: string; name: string; platform: string; os: string; urls: string[]; port?: number; node?: string };
+export type Contact = {
+  id: string;
+  name: string;
+  platform: string;
+  os: string;
+  urls: string[];
+  port?: number;
+  node?: string;
+  /** What this version can do that older ones can't, such as "schedules" (see lib/schedules/runner). */
+  features?: string[];
+};
+
+/** What this version can do, as `Contact.features` says it. */
+export const FEATURES = ['schedules'];
 
 /** What the desktop host has saved, as Settings → Devices shows it. */
 export type HostView = {
@@ -57,6 +70,7 @@ export async function contact(): Promise<Contact> {
     urls: host?.addresses ?? ClankerHost?.urls() ?? [],
     port: host?.lanPort ?? phonePort,
     node: node ?? undefined,
+    features: FEATURES,
   };
 }
 

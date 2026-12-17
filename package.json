@@ -79,6 +79,7 @@
     "test:storage": "node --test scripts/test-storage.mjs",
     "test:sync": "node --test --test-force-exit scripts/test-chat-merge.mjs scripts/test-device-pairing.mjs scripts/test-device-reach.mjs scripts/test-device-sync.mjs",
     "test:mirror": "node --test scripts/test-mirror.mjs",
+    "test:schedules": "node --test scripts/test-schedules.mjs",
     "test:tools": "node --test scripts/test-deferred-tools.mjs",
     "test:pagecheck": "node --test scripts/test-page-check.mjs",
     "test:widgets": "node --test scripts/test-widget-bridge.mjs",

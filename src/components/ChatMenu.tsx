@@ -1,6 +1,7 @@
 import * as Haptics from '@/lib/haptics';
 import { router } from 'expo-router';
 import { useCallback, useState } from 'react';
+import { Dimensions } from 'react-native';
 import { stopStreaming } from '@/lib/chat';
 import { shareChat } from '@/lib/chatExport';
 import { moveChatToProject } from '@/lib/projects';
@@ -8,11 +9,13 @@ import { awayHost, hostOfProject } from '@/lib/devices/listing';
 import { staysHere } from '@/lib/devices/owner';
 import { canRunOn, runOf, setChatRun } from '@/lib/devices/runs';
 import { setChatSync } from '@/lib/devices/sync';
-import { desktopConfig } from '@/platform/desktop';
+import { desktopConfig, isDesktop } from '@/platform/desktop';
+import { WIDE_MIN_WIDTH } from '@/lib/layout';
 import { useDevices, type PairedDevice } from '@/store/devices';
 import { useChats, type Conversation } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useUI } from '@/store/ui';
+import { useWorkbench } from '@/store/workbench';
 import { ContextMenu, type MenuAnchor, type MenuItem } from './ContextMenu';
 import { choose, confirm, notify, prompt, type Choice } from './Dialogs';
 import { folderName, pickFolder } from './desktop/ProjectFolder';
@@ -260,9 +263,25 @@ export function chatScreenActions(
       icon: { feather: 'paperclip' },
       onPress: () => router.push({ pathname: '/chats/files', params: { id: c.id } }),
     },
+    c.messages.some((m) => m.content.some((p) => p.type === 'tool' && p.name === 'spawn_agent'))
+      ? { label: 'Subagents', icon: { feather: 'git-branch' }, onPress: () => openChatAgents(c.id) }
+      : null,
+    // The task board is in the desktop app's workbench only.
+    isDesktop() && Dimensions.get('window').width >= WIDE_MIN_WIDTH
+      ? { label: 'Task board', icon: { feather: 'trello' }, onPress: () => useWorkbench.getState().openTab({ kind: 'board' }) }
+      : null,
     { label: 'Find in chat', icon: { feather: 'search' }, onPress: onFind },
     ...(away ? [] : [archiveAction(c, onLeave), deleteAction(c, onLeave)]),
   ]);
+}
+
+/** The chat's subagents: in the desktop's workbench where it shows, else on their own page. */
+function openChatAgents(id: string) {
+  if (isDesktop() && Dimensions.get('window').width >= WIDE_MIN_WIDTH) {
+    useWorkbench.getState().openTab({ kind: 'agents' });
+    return;
+  }
+  router.push({ pathname: '/chats/agents', params: { chat: id } });
 }
 
 /** A chat's popup menu. `show` opens it at the point pressed; render `menu` once on the screen. */

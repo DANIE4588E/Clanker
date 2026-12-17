@@ -386,7 +386,15 @@ test('codex requests carry the chat as their cache key and report cached tokens'
     onToken() {},
   };
 
-  const { usage } = await codexMod.codex.stream({ ...opts, cacheKey: 'chat1' });
+  const { usage } = await codexMod.codex.stream({ ...opts, system: 'Be brief.', cacheKey: 'chat1' });
+  // Top-level instructions go after the input from GPT-6.2 on, and are never cached.
+  assert.equal('instructions' in sent[0].body, false);
+  assert.deepEqual(sent[0].body.input[0], {
+    type: 'message',
+    role: 'developer',
+    content: [{ type: 'input_text', text: 'Be brief.' }],
+  });
+  assert.equal(sent[0].body.input[1].role, 'user');
   assert.equal(sent[0].body.prompt_cache_key, 'chat1');
   assert.equal(sent[0].headers['session-id'], 'chat1');
   assert.equal(usage.input, 1000);
@@ -490,6 +498,75 @@ test('withSubscriptionAccount fails over on 429 in auto mode but not in manual m
     /429/
   );
   assert.deepEqual(manualTried, ['acc_1']);
+});
+
+test('a chat stays on the account holding its cached prompt until that account is rate-limited', async () => {
+  const http = loadSrc('lib/providers/http');
+  const subRoute = loadSrc('lib/providers/subscriptionRoute', {
+    '@/store/subscriptionUsage': { useSubscriptionUsage: { getState: () => ({ byAccount: {}, setLastUsedAccount() {} }) } },
+    '../subscriptions': loadSrc('lib/subscriptions/router'),
+    './http': http,
+  });
+  const ep = {
+    id: 'ep_sticky',
+    name: 'Claude',
+    accountMode: 'auto',
+    subscriptionAccounts: [
+      { id: 'a1', label: 'one@test.com', addedAt: 1 },
+      { id: 'a2', label: 'two@test.com', addedAt: 2 },
+    ],
+  };
+  const used = (cacheKey) => subRoute.withSubscriptionAccount(ep, { cacheKey }, async (acc) => acc.id);
+
+  assert.equal(await used('chat1'), 'a1');
+  assert.equal(await used('chat1'), 'a1');
+  // Other chats still spread over the accounts.
+  assert.equal(await used('chat2'), 'a2');
+  assert.equal(await used('chat1'), 'a1');
+  assert.equal(await used('chat2'), 'a2');
+
+  // A rate-limited account hands its chat over, and the chat then stays with the new one.
+  const moved = await subRoute.withSubscriptionAccount(ep, { cacheKey: 'chat1' }, async (acc) => {
+    if (acc.id === 'a1') throw new http.ProviderError('429', 429, 60_000);
+    return acc.id;
+  });
+  assert.equal(moved, 'a2');
+  assert.equal(await used('chat1'), 'a2');
+});
+
+test('API requests ask for prompt caching where the service needs it', async () => {
+  const sent = [];
+  const { openai } = loadSrc('lib/providers/openai', {
+    '../storage': { uid: () => 'u1' },
+    './http': {
+      ...loadSrc('lib/providers/http'),
+      request: async (_url, init) => {
+        sent.push(init.body);
+        return new Response('data: [DONE]\n\n');
+      },
+    },
+  });
+  const body = async (baseUrl, model, cacheKey) => {
+    await openai.stream({
+      endpoint: { id: 'ep1', name: 'API', type: 'openai', baseUrl, models: [model] },
+      model,
+      messages: [{ role: 'user', text: 'Hi', images: [] }],
+      cacheKey,
+      signal: new AbortController().signal,
+      onToken() {},
+    });
+    return sent.at(-1);
+  };
+  const router = 'https://openrouter.ai/api/v1';
+
+  assert.deepEqual((await body(router, 'anthropic/claude-sonnet-5.5', 'chat1')).cache_control, { type: 'ephemeral' });
+  // A one-off request would pay to write a cache nothing reads.
+  assert.equal('cache_control' in (await body(router, 'anthropic/claude-sonnet-5.5')), false);
+  assert.equal('cache_control' in (await body(router, 'deepseek/deepseek-chat', 'chat1')), false);
+  assert.equal((await body('https://api.openai.com/v1', 'gpt-5.5', 'chat1')).prompt_cache_key, 'chat1');
+  // Other servers may refuse fields they don't know.
+  const local = await body('http://localhost:8080/v1', 'qwen', 'chat1');
+  assert.equal('prompt_cache_key' in local || 'cache_control' in local, false);
 });
 
 test('Claude Code version parsing, npm resolution, and 400 version-gate retry', async () => {

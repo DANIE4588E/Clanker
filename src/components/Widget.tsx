@@ -1,12 +1,13 @@
 import * as Clipboard from 'expo-clipboard';
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import { DrawerGestureContext } from 'react-native-drawer-layout';
 import { Gesture, GestureDetector, type GestureType, type TouchData } from 'react-native-gesture-handler';
 import { useSharedValue } from 'react-native-reanimated';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import { scheduleOnRN } from 'react-native-worklets';
+import { askAbout } from '@/lib/ask';
 import { submitMessage } from '@/lib/chat';
 import * as Haptics from '@/lib/haptics';
 import { useTheme } from '@/lib/theme';
@@ -15,6 +16,7 @@ import { checkWidgetCopy, checkWidgetSend, widgetUserActed } from '@/lib/widgetA
 import { useChats } from '@/store/chats';
 import { useWidgetState, WIDGET_STATE_MAX } from '@/store/widgets';
 import { ChatListGestures } from './chatGestures';
+import { useTextSelection } from './SelectionArea';
 import { hashKey, useStudyReply } from './study/shared';
 
 // Tall enough for a long quiz or answer sheet; past this the page is clipped.
@@ -27,6 +29,12 @@ const ACTION_ERROR_MS = 6000;
 /** How far outside a slider or other drag zone a finger still lands on it, in dp. */
 const ZONE_SLOP = 6;
 const MAX_ZONES = 200;
+
+/** The phone's toolbar over text selected in a widget, in place of the system's. */
+const SELECTION_MENU = [
+  { label: 'Copy', key: 'copy' },
+  { label: 'Ask Clanker', key: 'ask' },
+];
 
 // Heights already measured, so a widget scrolled back into view takes its size at once.
 const heights = new Map<string, number>();
@@ -368,6 +376,16 @@ function WidgetInner({ source }: { source: string }) {
     [openUrl, relay]
   );
 
+  // On the phone, text selected in the page offers Ask Clanker beside Copy, as the chat's own text
+  // does (the desktop's toolbar learns of it from the page itself, see platform/web/frameSelection).
+  const textSelects = useTextSelection();
+  const onMenu = useCallback((e: { nativeEvent: { key: string; selectedText: string } }) => {
+    const text = e.nativeEvent.selectedText ?? '';
+    if (!text.trim()) return;
+    if (e.nativeEvent.key === 'ask') askAbout(text.trim());
+    else void Clipboard.setStringAsync(text);
+  }, []);
+
   const restart = useCallback(() => {
     setError(null);
     zones.set(NO_ZONES);
@@ -399,6 +417,8 @@ function WidgetInner({ source }: { source: string }) {
             mediaPlaybackRequiresUserAction
             onMessage={onMessage}
             onShouldStartLoadWithRequest={onShouldStartLoad}
+            menuItems={Platform.OS === 'android' && textSelects ? SELECTION_MENU : undefined}
+            onCustomMenuSelection={onMenu}
             onRenderProcessGone={restart}
             onContentProcessDidTerminate={restart}
             style={styles.web}

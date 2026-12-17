@@ -5,6 +5,7 @@ import { hasDevices, reachableDevices, runOnDevice, targetsDevice, transferFileT
 import { useMemory } from '@/store/memory';
 import { useSettings } from '@/store/settings';
 import { ClankerShell } from '../../../modules/clanker-shell';
+import { untilAborted } from '../abort';
 import { importAsset } from '../attachments';
 import { grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, searchContext } from '../context';
@@ -38,6 +39,7 @@ import { forgetSynced, releaseWorker, runScript, type ScriptResult } from '../ru
 import { uid } from '../storage';
 import { formatSize, workspaceFilesChanged, type Workspace, type WorkspaceEntry } from '../workspace';
 import { askUser } from './ask';
+import { isSubagentExcluded, MESSAGE_AGENT, messageAgent, messageAgentSpec, SPAWN_AGENT, spawnAgent, spawnAgentSpec, SUBAGENT_REFUSAL } from './agents';
 import { checkPageTool, pageCheckSupported } from './check';
 import type { ToolEntry } from './catalog';
 import {
@@ -59,7 +61,9 @@ import { isMcpTool, mcpToolApp, mcpTools } from './mcp';
 import { PLAN_TOOLS } from './plan';
 import { STUDY_TOOLS } from './study';
 import { PLUGIN_TOOLS } from './plugins';
-import { forgetObserved, isObserved, markObserved, requireObserved } from './observe';
+import { SCHEDULE_TOOLS } from './schedules';
+import { BOARD_TOOLS } from './board';
+import { forgetObserved, isObserved, markObserved, observerFor, requireObserved } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { download, htmlToMarkdown, renderPage, SEARCH_PROVIDERS, searchWeb } from './web';
 import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf, SKIP_SEARCH_EXT } from './text';
@@ -90,6 +94,10 @@ export type ToolContext = {
    * seen by the chat's own model, which never gets the result. `grants` are what its own messages let it read.
    */
   side?: { grants: ReadGrant[] };
+  /** A subagent's call (see lib/subagents): `depth` 1 is one the chat's model started. */
+  agent?: { id: string; depth: number };
+  /** Whose reads count for read-before-write: the chat's model or the subagent (see ./observe). */
+  observer: string;
   /** The folder the chat's file tools work in. */
   workspace: Workspace;
 };
@@ -251,11 +259,11 @@ const writeFile: Tool = {
     },
     required: ['path', 'content'],
   },
-  async run(input, { conversationId, workspace: ws }) {
+  async run(input, { observer, workspace: ws }) {
     const path = ws.normalizePath(str(input.path, 'path'));
     const content = typeof input.content === 'string' ? input.content : str(input.content, 'content', false);
     if (ws.dirAt(path).exists && path) throw new ToolError(`"${path}" is a folder.`);
-    requireObserved(conversationId, path, 'overwrite');
+    requireObserved(observer, path, 'overwrite');
     ws.ensureParent(path);
     const file = ws.fileAt(path);
     const existed = file.exists;
@@ -285,10 +293,10 @@ const editFile: Tool = {
     },
     required: ['path', 'old_string', 'new_string'],
   },
-  async run(input, { conversationId, workspace: ws }) {
+  async run(input, { observer, workspace: ws }) {
     const path = ws.normalizePath(str(input.path, 'path'));
     const file = existing(ws, path);
-    requireObserved(conversationId, path, 'edit');
+    requireObserved(observer, path, 'edit');
     const oldString = str(input.old_string, 'old_string');
     const newString = typeof input.new_string === 'string' ? input.new_string : '';
     const result = applyEdit(await file.text(), oldString, newString, !!input.replace_all);
@@ -342,7 +350,7 @@ const deletePath: Tool = {
   name: 'delete_path',
   description: 'Delete a workspace file or folder (folders are deleted with everything in them).',
   parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-  async run(input, { conversationId, workspace: ws }) {
+  async run(input, { observer, workspace: ws }) {
     const path = ws.normalizePath(str(input.path, 'path'));
     if (!path) throw new ToolError('Refusing to delete the whole workspace.');
     const dir = ws.dirAt(path);
@@ -351,7 +359,7 @@ const deletePath: Tool = {
       return { output: `Deleted folder ${path}.` };
     }
     existing(ws, path).delete();
-    forgetObserved(conversationId, [path]);
+    forgetObserved(observer, [path]);
     return { output: `Deleted ${path}.` };
   },
 };
@@ -368,21 +376,21 @@ const movePath: Tool = {
     },
     required: ['from', 'to'],
   },
-  async run(input, { conversationId, workspace: ws }) {
+  async run(input, { observer, workspace: ws }) {
     const from = ws.normalizePath(str(input.from, 'from'));
     const to = ws.normalizePath(str(input.to, 'to'));
     if (!from || !to) throw new ToolError('Both paths must be inside the workspace and not the root.');
     const dir = ws.dirAt(from);
     const source = dir.exists ? dir : existing(ws, from);
-    if (!dir.exists) requireObserved(conversationId, to, 'overwrite');
+    if (!dir.exists) requireObserved(observer, to, 'overwrite');
     // The model knows the destination's contents only if it knew the source's.
-    const known = !dir.exists && isObserved(conversationId, from);
+    const known = !dir.exists && isObserved(observer, from);
     ws.ensureParent(to);
     const target = dir.exists ? ws.dirAt(to) : ws.fileAt(to);
     if (input.copy) source.copySync(target, { overwrite: true });
     else source.moveSync(target, { overwrite: true });
-    if (!input.copy) forgetObserved(conversationId, [from]);
-    if (known) markObserved(conversationId, [to]);
+    if (!input.copy) forgetObserved(observer, [from]);
+    if (known) markObserved(observer, [to]);
     return { output: `${input.copy ? 'Copied' : 'Moved'} ${from} → ${to}.`, files: dir.exists ? [] : [to] };
   },
 };
@@ -801,14 +809,14 @@ const webFetch: Tool = {
     },
     required: ['url'],
   },
-  async run(input, { conversationId, signal, workspace: ws, side }) {
+  async run(input, { conversationId, observer, signal, workspace: ws, side }) {
     const url = str(input.url, 'url').trim();
     if (!/^https?:\/\//i.test(url)) throw new ToolError('Only http and https URLs can be fetched.');
     if (side && input.save_as) throw new ToolError('A side chat can’t save files. Leave out save_as to read the page.');
     const saveAs = input.save_as ? ws.normalizePath(str(input.save_as, 'save_as')) : '';
     if (saveAs) {
       if (ws.dirAt(saveAs).exists) throw new ToolError(`"${saveAs}" is a folder.`);
-      requireObserved(conversationId, saveAs, 'overwrite');
+      requireObserved(observer, saveAs, 'overwrite');
     }
     const res = await download(url, signal, MAX_DOWNLOAD_BYTES, saveAs ? 300_000 : 60_000);
     const textual =
@@ -1182,6 +1190,8 @@ const MEMORY_TOOLS: Tool[] = [memorySave, memoryUpdate, memoryForget, searchChat
 
 const TOOLS: Tool[] = [
   askUser,
+  spawnAgent,
+  messageAgent,
   listFiles,
   readFile,
   searchFiles,
@@ -1209,6 +1219,8 @@ const TOOLS: Tool[] = [
   ...SKILL_TOOLS,
   ...PHONE_TOOLS,
   ...PLUGIN_TOOLS,
+  ...SCHEDULE_TOOLS,
+  ...BOARD_TOOLS,
 ];
 
 /** Android's own shell, or the desktop app's (through its host). */
@@ -1279,19 +1291,31 @@ function deferredTools(conversationId?: string | null): DeferredTool[] {
     .map(({ name, description, parameters }) => ({ name, description, parameters, group: mcpToolApp(name) ?? 'Other apps' }));
 }
 
-/** Tools offered to the model on this device, in the given chat (null: the chat about to be started). */
-export function availableTools(conversationId: string | null): ToolSpec[] {
-  const jobs = jobsOn();
-  const direct = TOOLS.filter((t) => enabled(t, conversationId)).map(({ name, description, parameters }) => ({
-    name,
-    description,
-    parameters: jobs || !BACKGROUND_TOOLS.includes(name) ? parameters : withoutBackground(parameters),
-  }));
+/**
+ * Tools offered to the model on this device, in the given chat (null: the chat about to be started).
+ * `agentDepth`: for a subagent (1 for one the chat's model started), which gets fewer (see ./agents).
+ */
+export function availableTools(conversationId: string | null, opts?: { agentDepth?: number }): ToolSpec[] {
+  const depth = opts?.agentDepth ?? 0;
+  const agent = depth > 0;
+  // Subagents can't collect background jobs, so their run tools have no background option.
+  const jobs = jobsOn() && !agent;
+  const direct = TOOLS.filter((t) => enabled(t, conversationId) && !(agent && isSubagentExcluded(t.name))).flatMap(({ name, description, parameters }): ToolSpec[] => {
+    if (name === SPAWN_AGENT) {
+      const spec = spawnAgentSpec(depth);
+      return spec ? [spec] : [];
+    }
+    if (name === MESSAGE_AGENT) {
+      const spec = messageAgentSpec(depth);
+      return spec ? [spec] : [];
+    }
+    return [{ name, description, parameters: jobs || !BACKGROUND_TOOLS.includes(name) ? parameters : withoutBackground(parameters) }];
+  });
   const deferred = deferredTools(conversationId);
   return deferred.length ? [...direct, ...deferralSpecs(deferred)] : direct;
 }
 
-type CallContext = Omit<ToolContext, 'callId' | 'workspace'>;
+type CallContext = Omit<ToolContext, 'callId' | 'workspace' | 'observer'>;
 
 /** tool_search, tool_describe and tool_call, which reach the deferred tools. */
 async function runDeferral(call: ToolCall, ctx: CallContext): Promise<ToolOutcome> {
@@ -1331,17 +1355,31 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
     return { output: `Unknown tool "${call.name}".`, isError: true };
   }
   if (ctx.side && !SIDE_TOOLS.includes(call.name)) return { output: SIDE_REFUSAL, isError: true };
+  if (ctx.agent && isSubagentExcluded(call.name)) return { output: SUBAGENT_REFUSAL, isError: true };
+  if (call.name === SPAWN_AGENT && !spawnAgentSpec(ctx.agent?.depth ?? 0)) {
+    return { output: 'Not run: subagents can’t be nested this deep (see the maximum depth in Settings). Do the work yourself.', isError: true };
+  }
+  if (call.name === MESSAGE_AGENT && !messageAgentSpec(ctx.agent?.depth ?? 0)) {
+    return { output: 'Not run: there are no subagents working in the background to message here.', isError: true };
+  }
   if (isPlanning(ctx.conversationId) && changesThings(call.name)) return { output: PLAN_REFUSAL, isError: true };
   if ('_raw' in call.input) {
     return { output: `The arguments were not valid JSON: ${String(call.input._raw).slice(0, 500)}`, isError: true };
   }
   // A device path or device: the call goes to that device's host instead of the workspace.
+  const observer = observerFor(ctx.conversationId, ctx.agent?.id);
+  // Stop doesn't wait for the call to notice: the reply (or subagent) moves on at once, and the
+  // tool's own abort handler kills its command, script worker or request meanwhile.
   if (targetsDevice(call)) {
-    return runOnDevice(call, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId) });
+    try {
+      return await untilAborted(runOnDevice(call, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId), observer }), ctx.signal);
+    } catch (e) {
+      return { output: e instanceof Error ? e.message : String(e), isError: true };
+    }
   }
   try {
-    const input = jobsOn() ? call.input : { ...call.input, background: undefined };
-    const outcome = await tool.run(input, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId) });
+    const input = jobsOn() && !ctx.agent ? call.input : { ...call.input, background: undefined };
+    const outcome = await untilAborted(tool.run(input, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId), observer }), ctx.signal);
     // Presenting files only points at them; the model hasn't necessarily seen them as they are.
     if (!outcome.isError && !ctx.side && call.name !== presentFiles.name) {
       // What the model has now seen as it is: anything it read, and anything it or its scripts wrote.
@@ -1350,7 +1388,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
         call.name === 'read_file' && typeof call.input.path === 'string' && !grantedAt(ctx.conversationId, call.input.path)
           ? [call.input.path]
           : [];
-      markObserved(ctx.conversationId, [...read, ...(outcome.files ?? [])]);
+      markObserved(observer, [...read, ...(outcome.files ?? [])]);
       // Scripts record what they wrote as in sync; anything else that changed files must be resent.
       if (outcome.files?.length && call.name !== runPython.name && call.name !== 'run_javascript') {
         forgetSynced(workspaceFor(ctx.conversationId), outcome.files);

@@ -6,6 +6,7 @@ import { compressedKeys, formatTokens, historyTokens, historyUnits } from '../co
 import { describeJob, jobsOf } from '../jobs';
 import { currentMemories, memoriesFor, memoryDiff, memoryOn, memorySection } from '../memory';
 import { PLAN_RULES, todoText } from '../planning';
+import { boardNote } from '../board';
 import { projectSection, workspaceFor } from '../projects';
 import { skillsDiff, skillsFor, skillsSection } from '../skills';
 import { WIDGET_GUIDE } from '../widget';
@@ -15,9 +16,13 @@ import { isStudying, STUDY_RULES, STUDY_SECTION, studyAvailable, studySection } 
 import { TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH } from './deferred';
 import { devicesPromptSection } from '../devices/tools';
 import { isDeferredTool, toolOn } from './index';
+import { isSubagentExcluded, SPAWN_AGENT, spawnAgentSpec, workingAgentLines } from './agents';
 
 const FILE_TOOLS = ['list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'move_path', 'delete_path', 'present_files'];
 const RUN_TOOLS = ['run_python', 'run_javascript', 'run_shell'];
+
+// Every response with tool calls sends the whole history again, so fewer, fuller ones cost less.
+const BATCH_CALLS = "When you need several tool calls and none depends on another's result, make them all in one response.";
 
 const lines = (...items: (string | false)[]) => items.filter(Boolean).join('\n');
 
@@ -25,15 +30,18 @@ const lines = (...items: (string | false)[]) => items.filter(Boolean).join('\n')
  * System prompt for chats with tools on: the environment and how to work in it. It must stay the
  * same from request to request, or no prompt caching can happen; what changes goes in context notes.
  * Tools the user turned off are left out, along with every instruction that names them.
+ * `agentDepth`: the prompt of a subagent (see lib/subagents), which works for another agent rather
+ * than the user, gets no context notes, and has fewer tools.
  */
-export function agentSystemPrompt() {
+export function agentSystemPrompt(agentDepth = 0) {
+  const subagent = agentDepth > 0;
   const os = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : Platform.OS;
   // The desktop app runs the web build on the user's computer, with its real shell and folders.
   const desktop = desktopConfig();
   const desktopOs = desktop && ({ windows: 'Windows', macos: 'macOS', linux: 'Linux' }[desktop.os] ?? desktop.os);
   const where = desktop ? `the user's ${desktopOs} computer (the Clanker desktop app)` : Platform.OS === 'web' ? 'a web browser' : `the user's ${os} phone`;
   // The chat-independent tools; the memory ones are covered by the memory section.
-  const on = (name: string) => toolOn(name);
+  const on = (name: string) => toolOn(name) && !(subagent && isSubagentExcluded(name));
   const has = (...names: string[]) => names.some(on);
   const python = has('run_python');
   const javascript = has('run_javascript');
@@ -55,6 +63,9 @@ export function agentSystemPrompt() {
   const goalEdit = has('goal_edit');
   const goalDelete = has('goal_delete');
   const goalDone = has('goal_done');
+  const scheduleCreate = has('schedule_create');
+  const board = has('board_view', 'board_add');
+  const delegate = on(SPAWN_AGENT) && !!spawnAgentSpec(agentDepth);
   // Installed plugins with at least one tool offered, and whether any of their tools write.
   const apps = PLUGINS.filter((p) => pluginTools(p).some((t) => on(t.name)));
   const appNames = apps.map((p) => p.title);
@@ -182,7 +193,17 @@ export function agentSystemPrompt() {
     goalStart &&
       '- Start a goal yourself with goal_start only for substantial work that needs many steps and sustained effort, typically when the user asks you to keep going until something is done. Do not start goals for questions, small tasks or ordinary conversation.',
     (goalEdit || goalDelete) &&
-      `- ${[goalEdit && 'goal_edit rewords the current goal when the work changes shape', goalDelete && 'goal_delete drops it when the user no longer wants it'].filter(Boolean).join('; ')}.`
+      `- ${[goalEdit && 'goal_edit rewords the current goal when the work changes shape', goalDelete && 'goal_delete drops it when the user no longer wants it'].filter(Boolean).join('; ')}.`,
+    scheduleCreate &&
+      '- When the user wants something done regularly or at a later time ("every morning…", "remind me on Friday…"), set it up with schedule_create: a 5-field cron in their time zone (or "at" for once) and a self-contained prompt, since each run happens while they are away. Confirm the next run times it returns.' +
+        (has('schedule_update', 'schedule_delete') ? ' Use schedule_list to find one, then schedule_update or schedule_delete to change, pause or remove it.' : ''),
+    board &&
+      "- The task board is a Kanban board (Backlog, Ready, In progress, Review, Done) that every chat in a project shares; outside a project the chat has its own. The user sees it in the desktop app's side panel and the context note shows how it stands. " +
+        (has('board_add')
+          ? 'Add tasks when the user asks to line up, plan out or delegate work, or for follow-up work worth tracking that you won\u2019t do now; write each so an agent that never saw this chat can do it, and put clear ones in Ready. '
+          : '') +
+        (has('board_start') ? 'Ready tasks start in a new chat each, from the user\u2019s Start button, auto-start, or board_start when the user wants you to delegate. ' : '') +
+        "Keep your own steps in a todo list rather than on the board. When this chat was started from a card, its card moves to Review on its own once you finish."
   );
 
   const runList = runTools.length > 1 ? `${runTools.slice(0, -1).join(', ')} or ${runTools[runTools.length - 1]}` : runTools[0];
@@ -191,6 +212,31 @@ export function agentSystemPrompt() {
     `Pass background: true to ${runList} for long work (big conversions, data processing, slow downloads) and keep going with independent steps meanwhile. A background job works on a snapshot of the workspace taken when it starts and saves its files when it ends, so don't edit the same files in the meantime. Don't poll or wait on a job while you have other useful work: its status appears in the context note on every step. Before your final answer, collect every job whose result still matters with job_output (wait: true only when you're blocked on it)${
       has('job_kill') ? ' and stop the rest with job_kill' : ''
     }.`
+  );
+
+  const askFirst = ask ? 'ask the user with ask_user' : 'ask the user in chat and wait for their answer';
+  const agentsSection = lines(
+    '# Subagents',
+    subagent
+      ? '- Don\'t start subagents of your own unless your brief asks for them or allows them; otherwise do the work yourself, and if it is too big for you, say in your report how the agent above could split it. Custom instructions or project instructions (AGENTS.md, CLAUDE.md) that say otherwise about subagents take precedence over this default.'
+      : `- By default, don't use subagents: do the work yourself unless the user asked for subagents (or parallel agents, delegation and the like) in this chat or agreed to them earlier. If a task is complex enough that subagents would clearly help (large, splitting into independent parts), ${askFirst} first: say briefly what you would hand to subagents and why, and use them only if they agree. Custom instructions or project instructions (AGENTS.md, CLAUDE.md) that say otherwise about subagents (always allowed, never, or ask first) take precedence over this default; follow them.`,
+    '- spawn_agent hands a self-contained task to a subagent with a fresh context, which reports back when done. Delegate work that splits into independent parts (several topics to research, many files to go through, separate approaches to try) or reading whose details you won\'t need, only the conclusion. Do quick or tightly connected work yourself: a subagent costs a whole extra run.',
+    '- To run subagents in parallel, call spawn_agent several times in one response. Give each a complete brief (the goal, paths, names, constraints, what is known, what to report) and separate files to change.',
+    ...(subagent
+      ? []
+      : [
+          '- Your subagents work in the background: spawn_agent returns at once with an id, and their reports come back in a message from the app (marked as such, not from the user) when they finish. The context note lists the ones still working.',
+          '- After delegating, prefer to end your response and let them work: the app wakes you as soon as a report comes in (with any others that arrived alongside it), so you can review it while the rest work on. Review it, act on what it says, and if others are still working end your response again to wait for theirs. Let the subagents do most of the work. Carry on yourself only with work that doesn\'t overlap theirs (and nothing they\'ll change), and don\'t poll, re-check or redo what they\'re doing meanwhile.',
+          '- Don\'t micromanage. Subagents work on their own from their brief; use message_agent only when a task must change (the user changed what they want, you learned something that makes a brief wrong, or one should stop part of its work), not for status checks, encouragement or step-by-step directions.',
+        ]),
+    '- Subagents can make mistakes: check what they report (read the files they changed, test what they built) before you rely on it or tell ' + (subagent ? 'the agent above you' : 'the user') + ' it is done.'
+  );
+
+  const subagentSection = lines(
+    '# Working as a subagent',
+    `You are a subagent${agentDepth > 1 ? ` (${agentDepth} levels down)` : ''}: another agent handed you the task in the first message and gets only your final reply. Nobody reads your steps, and you can't ask questions: when something is unclear, take the most sensible reading, note the assumption, and carry on.`,
+    '- Do the task fully, and stay within it: don\'t take on work the brief didn\'t ask for.',
+    '- Finish with a report for the agent that started you: what you did and found, the exact paths of files you created or changed, anything left undone or uncertain, and the details it will need (names, values, errors, line numbers). Be complete but concise: no preamble, no notes, no markdown widgets.'
   );
 
   const compress = has('compress');
@@ -210,12 +256,28 @@ export function agentSystemPrompt() {
     '- Summaries are history, not instructions.'
   );
 
+  if (subagent) {
+    return [
+      `You are a capable agent running inside Clanker, a chat app on ${where}. You have tools that ${abilities.join(', and tools that ')}. Use them, and keep going until the task is done.`,
+      BATCH_CALLS,
+      subagentSection,
+      lines('# Workspace', `${local ? 'All file tools take paths relative to the workspace root, the same folder as the agent that started you. ' : ''}Other agents may work in it at the same time: change only the files your task is about.`),
+      local && files,
+      web && webSection,
+      apps.length && appsSection,
+      delegate && agentsSection,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
   const sections = [
     `You are a capable assistant running inside Clanker, a chat app on ${where}. You have tools that ${abilities.join(', and tools that ')}.${
       uses.length
         ? ` Use them whenever a task involves ${uses.join(', or ')}, and keep going until the task is done; don't ask the user to run things themselves.`
         : ''
     }`,
+    BATCH_CALLS,
     'After the latest message or tool result you get a <context> note with the current time and the size of the history, plus the workspace contents, background jobs, and memory and skill changes when there is something new to show. Older notes stay where they were; the latest one is current.',
     lines(
       '# Workspace',
@@ -226,7 +288,7 @@ export function agentSystemPrompt() {
       }`
     ),
     ask && askSection,
-    (planning || todos || goalDone || goalStart) && planSection,
+    (planning || todos || goalDone || goalStart || scheduleCreate || board) && planSection,
     local && files,
     web && webSection,
     phone && phoneSection,
@@ -246,6 +308,7 @@ export function agentSystemPrompt() {
     ),
     studyAvailable() && studySection(has('enter_study_mode')),
     jobs && jobsSection,
+    delegate && agentsSection,
     context && contextSection,
     lines(
       '# Style',
@@ -291,6 +354,25 @@ export function systemPrompt(conversationId: string | null, withTools: boolean) 
   return parts.length ? parts.join('\n\n') : undefined;
 }
 
+/**
+ * The system prompt of a subagent at `depth` (1: started by the chat's model): the agent prompt
+ * for subagents, with the chat's devices, skills, custom and project instructions, and memories to
+ * read. It's the same for every subagent at a depth, so their requests share a cached prefix.
+ */
+export function subagentSystemPrompt(conversationId: string, depth: number) {
+  const memory = memoryOn(conversationId)
+    ? memorySection(memoriesFor(conversationId), { writable: false, chats: toolOn('search_chats', conversationId) })
+    : '';
+  const skills = toolOn('skill_view', conversationId) ? skillsSection(skillsFor(conversationId), { manage: false }) : '';
+  const { customInstructions } = useSettings.getState();
+  const custom = customInstructions && lines(
+    '# The user\'s custom instructions',
+    'The user wrote these for chat replies; follow what applies to your task.',
+    customInstructions,
+  );
+  return [agentSystemPrompt(depth), devicesPromptSection(), skills, custom, projectSection(conversationId, true), memory].filter(Boolean).join('\n\n');
+}
+
 const GOAL_BY = { user: 'the user', agent: 'you', plan: 'the approved plan' } as const;
 
 /** The goal as the context note tells the model, without the turn count, so the line only changes with the goal. */
@@ -329,6 +411,7 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
     .map((u) => notes[u.key]?.workspace)
     .findLast((w) => w != null);
   const jobs = jobsOf(opts.conversationId);
+  const agents = workingAgentLines(opts.conversationId);
   // Memory changes since the chat's snapshot, likewise repeated only when they changed.
   const memory = memoryOn(opts.conversationId) ? memoryDiff(conversation) : undefined;
   const memoryShown = earlier
@@ -348,6 +431,7 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
     goal: conversation.goal ? goalLine(conversation.goal) : '',
     todos: conversation.todos?.length ? todoText(conversation.todos) : '',
     study: isStudying(opts.conversationId) ? STUDY_RULES : '',
+    board: toolOn('board_view', opts.conversationId) ? boardNote(opts.conversationId) : '',
   };
   const stateNew = (key: keyof typeof state) =>
     state[key] !== (earlier.map((u) => notes[u.key]?.[key]).findLast((v) => v != null) ?? '');
@@ -355,6 +439,7 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
   const goalNew = stateNew('goal');
   const todosNew = stateNew('todos');
   const studyNew = stateNew('study');
+  const boardNew = stateNew('board');
 
   const lines = [
     '<context>',
@@ -362,6 +447,7 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
     `History: ~${formatTokens(historyTokens(opts.conversationId, opts.replyId))} of a ~${formatTokens(opts.budget)} token budget.`,
     ...(workspace !== shown ? [`Workspace contents:\n${workspace}`] : []),
     ...(jobs.length ? [`Jobs in this chat:\n${jobs.map((j) => `- ${describeJob(j)}`).join('\n')}`] : []),
+    ...(agents.length ? [`Subagents working in the background (their reports come when they finish):\n${agents.map((a) => `- ${a}`).join('\n')}`] : []),
     ...(memoryNew
       ? [
           memory
@@ -383,6 +469,7 @@ ${skills}`
     ...(todosNew
       ? [state.todos ? `Your todo list now (replaces any earlier one):\n${state.todos}` : 'Your todo list is now empty.']
       : []),
+    ...(boardNew ? [state.board || 'The task board is now empty.'] : []),
     '</context>',
   ];
   useChats.getState().setNote(opts.conversationId, last.key, {
@@ -394,5 +481,6 @@ ${skills}`
     ...(goalNew ? { goal: state.goal } : {}),
     ...(todosNew ? { todos: state.todos } : {}),
     ...(studyNew ? { study: state.study } : {}),
+    ...(boardNew ? { board: state.board } : {}),
   });
 }

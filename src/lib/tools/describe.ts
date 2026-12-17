@@ -38,6 +38,10 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       const first = typeof questions[0]?.question === 'string' ? questions[0].question : p('question');
       return questions.length > 1 ? `Ask ${questions.length} questions` : first ? `Ask “${short(first)}”` : 'Ask a question';
     }
+    case 'message_agent':
+      return `Message subagent: ${short(p('message')) || p('agent')}`;
+    case 'spawn_agent':
+      return `Agent: ${p('description') || short(p('prompt')) || 'subagent'}`;
     case 'read_file':
       return `Read ${p('path')}`;
     case 'write_file':
@@ -114,6 +118,21 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       if (!todos.length) return 'Clear todo list';
       return `Todo list · ${todos.filter((t) => t.status === 'completed').length}/${todos.length} done`;
     }
+    case 'board_view':
+      return 'Look at the task board';
+    case 'board_add': {
+      const tasks = Array.isArray(input.tasks) ? (input.tasks as { title?: unknown }[]) : [];
+      if (tasks.length === 1 && typeof tasks[0]?.title === 'string') return `Add task “${short(tasks[0].title)}”`;
+      return tasks.length ? `Add ${tasks.length} tasks to the board` : 'Add tasks to the board';
+    }
+    case 'board_update':
+      return p('column') ? `Move a task to ${p('column') === 'progress' ? 'In progress' : p('column').charAt(0).toUpperCase() + p('column').slice(1)}` : 'Edit a task';
+    case 'board_delete': {
+      const n = Array.isArray(input.ids) ? input.ids.length : 1;
+      return n > 1 ? `Delete ${n} tasks` : 'Delete a task';
+    }
+    case 'board_start':
+      return 'Start a task in a new chat';
     case 'skill_view':
       return p('file') ? `Read ${p('name')}/${p('file')}` : `Use skill ${p('name')}`;
     case 'skill_manage':
@@ -215,8 +234,15 @@ const DID: Record<string, [string, string]> = {
   enter_study_mode: ['switched study mode', 'switched study mode'],
   exit_study_mode: ['switched study mode', 'switched study mode'],
   todo_write: ['updated the todo list', 'updated the todo list'],
+  board_view: ['looked at the board', 'looked at the board'],
+  board_add: ['updated the board', 'updated the board'],
+  board_update: ['updated the board', 'updated the board'],
+  board_delete: ['updated the board', 'updated the board'],
+  board_start: ['delegated a task', 'delegated tasks'],
   skill_view: ['used a skill', 'used skills'],
   skill_manage: ['changed a skill', 'changed skills'],
+  spawn_agent: ['started a subagent', 'started subagents'],
+  message_agent: ['messaged a subagent', 'messaged subagents'],
   [TOOL_SEARCH]: ['looked up tools', 'looked up tools'],
   [TOOL_DESCRIBE]: ['looked up tools', 'looked up tools'],
 };

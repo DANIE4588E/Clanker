@@ -18,6 +18,18 @@ export type CompressionConfig = { trigger: number; target: number };
 export const COMPRESSION_DEFAULTS: CompressionConfig = { trigger: 60, target: 30 };
 export const MAX_CUSTOM_INSTRUCTIONS_CHARS = 4000;
 
+/**
+ * Subagent limits as they start. Neither has an upper bound: depth is at least 1 level, and a
+ * parallelism limit of 0 turns subagents off.
+ */
+export const SUBAGENT_DEFAULTS = { depth: 1, parallelism: 5 };
+export const SUBAGENT_MIN = { depth: 1, parallelism: 0 };
+
+/** A whole number of at least `min`, or `fallback` for anything that isn't a number. */
+export function wholeAtLeast(n: unknown, min: number, fallback: number): number {
+  return typeof n === 'number' && Number.isFinite(n) ? Math.max(min, Math.floor(n)) : fallback;
+}
+
 /** What sending does while a reply is running: wait for it to finish, or steer it mid-task. */
 export type FollowUpMode = 'queue' | 'steer';
 
@@ -96,6 +108,17 @@ interface SettingsState {
   /** The model that reviews long tasks for skills to save, or null for the chat's own model. */
   skillModel: ModelRef | null;
   suggestionRefresh: SuggestionRefresh;
+  /**
+   * How deep subagents may nest: 1 lets the chat's model start subagents that can't start their
+   * own, 2 lets those start one more level, and so on (see lib/subagents).
+   */
+  subagentMaxDepth: number;
+  /** Subagents that may work at once, across the whole app. */
+  subagentParallelism: number;
+  /** The model subagents use unless they pick another, or null for the chat's own model. */
+  subagentModel: ModelRef | null;
+  /** Models agents may pick for a subagent; empty means they always get the default. */
+  subagentModels: ModelRef[];
   /** Whether providers and models show as brand marks with tidied names instead of raw ids. */
   friendlyModelNames: boolean;
   chatDetail: ChatDetail;
@@ -130,6 +153,10 @@ interface SettingsState {
   setMemoryModel: (ref: ModelRef | null) => void;
   setSkillModel: (ref: ModelRef | null) => void;
   setSuggestionRefresh: (when: SuggestionRefresh) => void;
+  setSubagentMaxDepth: (depth: number) => void;
+  setSubagentParallelism: (n: number) => void;
+  setSubagentModel: (ref: ModelRef | null) => void;
+  setSubagentModels: (refs: ModelRef[]) => void;
   setFriendlyModelNames: (on: boolean) => void;
   setChatDetail: (detail: ChatDetail) => void;
   setFollowUp: (mode: FollowUpMode) => void;
@@ -168,6 +195,10 @@ export const useSettings = create<SettingsState>()(
       memoryModel: null,
       skillModel: null,
       suggestionRefresh: 'launch',
+      subagentMaxDepth: SUBAGENT_DEFAULTS.depth,
+      subagentParallelism: SUBAGENT_DEFAULTS.parallelism,
+      subagentModel: null,
+      subagentModels: [],
       friendlyModelNames: true,
       chatDetail: 'normal',
       followUp: 'queue',
@@ -205,7 +236,9 @@ export const useSettings = create<SettingsState>()(
         const suggestionModel = get().suggestionModel?.endpointId === id ? null : get().suggestionModel;
         const memoryModel = get().memoryModel?.endpointId === id ? null : get().memoryModel;
         const skillModel = get().skillModel?.endpointId === id ? null : get().skillModel;
-        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel });
+        const subagentModel = get().subagentModel?.endpointId === id ? null : get().subagentModel;
+        const subagentModels = get().subagentModels.filter((r) => r.endpointId !== id);
+        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels });
       },
       setActive: (active) => set({ active }),
       setTheme: (theme) => set({ theme }),
@@ -238,6 +271,12 @@ export const useSettings = create<SettingsState>()(
       setMemoryModel: (memoryModel) => set({ memoryModel }),
       setSkillModel: (skillModel) => set({ skillModel }),
       setSuggestionRefresh: (suggestionRefresh) => set({ suggestionRefresh }),
+      setSubagentMaxDepth: (depth) =>
+        set({ subagentMaxDepth: wholeAtLeast(depth, SUBAGENT_MIN.depth, SUBAGENT_DEFAULTS.depth) }),
+      setSubagentParallelism: (n) =>
+        set({ subagentParallelism: wholeAtLeast(n, SUBAGENT_MIN.parallelism, SUBAGENT_DEFAULTS.parallelism) }),
+      setSubagentModel: (subagentModel) => set({ subagentModel }),
+      setSubagentModels: (subagentModels) => set({ subagentModels }),
       setFriendlyModelNames: (friendlyModelNames) => set({ friendlyModelNames }),
       setChatDetail: (chatDetail) => set({ chatDetail }),
       setFollowUp: (followUp) => set({ followUp }),
@@ -245,7 +284,7 @@ export const useSettings = create<SettingsState>()(
     {
       name: 'settings',
       storage: jsonFileStorage,
-      version: 5,
+      version: 6,
       // Endpoint headers are kept in the keychain (lib/secrets), and left out here once they're there.
       partialize: (s) => ({ ...s, endpoints: s.endpoints.map(persistedEndpoint) }),
       migrate: (persisted, version) => {
@@ -286,6 +325,15 @@ export const useSettings = create<SettingsState>()(
         if (version < 4) state.textSelection = true;
         // v4 had the context meter off by default everywhere; on a desktop it's on by default now.
         if (version < 5 && isDesktop()) state.contextUsage = true;
+        // v5 let up to 3 subagents run by default and turned them off as a tool; now 5 run by default
+        // and a parallelism limit of 0 is the off switch.
+        if (version < 6) {
+          if (state.subagentParallelism === 3) state.subagentParallelism = SUBAGENT_DEFAULTS.parallelism;
+          if (Array.isArray(state.disabledTools) && state.disabledTools.includes('spawn_agent')) {
+            state.disabledTools = state.disabledTools.filter((t) => t !== 'spawn_agent');
+            state.subagentParallelism = 0;
+          }
+        }
         return state;
       },
     }

@@ -18,6 +18,10 @@ export default function AgentScreen() {
   const searchProvider = useSettings((s) => s.search.provider);
   const skillsAuto = useSettings((s) => s.skillsAuto);
   const setSkillsAuto = useSettings((s) => s.setSkillsAuto);
+  const depth = useSettings((s) => s.subagentMaxDepth);
+  const parallelism = useSettings((s) => s.subagentParallelism);
+  const subagentDetail =
+    parallelism > 0 ? `Up to ${parallelism} at once, ${depth} ${depth === 1 ? 'level' : 'levels'} deep` : 'Off';
   const skillCount = useSkills((s) => Object.values(s.skills).filter((k) => k.enabled).length);
 
   const { on, total } = countToolsOn(disabledTools);
@@ -45,6 +49,12 @@ export default function AgentScreen() {
           onValueChange={setWeb}
           onPress={() => router.push('/settings/search')}
           disabled={!tools}
+        />
+        <Row
+          icon="git-branch"
+          title="Subagents"
+          detail={tools ? subagentDetail : 'Needs files & code'}
+          onPress={() => router.push('/settings/subagents')}
         />
       </Section>
 
