@@ -1,3 +1,35 @@
+# Clanker 1.3.0-beta.27
+
+## Voice dictation
+- **Talk instead of type.** The composer's microphone button starts dictation and the words go in wherever the cursor is. It all happens on the device. **Parakeet TDT 0.6B v3** covers English and 24 European languages, keeps the punctuation and paragraphs, and runs several times faster than you speak; **Whisper large-v3-turbo** covers 99 languages and accepts a hint of words to listen for (the computer runs Parakeet only). **Settings → Voice** picks the model (each one downloads once and shows what it costs on disk), the language, and the **Words it should know** that a model would otherwise mishear. Under **Accuracy** you choose whether it learns names from the chat as you go, puts words on the screen while you speak, and tidies the transcript afterwards.
+- **The composer becomes the recorder.** While you dictate, its bottom row turns into one pill: **Cancel**, the microphone's level running right to left across the middle, then **Stop** to keep the words in your draft or **Send** to finish and send them straight away. Enter does the same as **Send**. What's left above the text is only what needs reading: a part that couldn't be heard, the polished transcript with **Undo** to bring your own words back, and errors.
+
+## Computer use (desktop)
+- **Clanker can drive the computer.** **/computeruse**, or just ask: it looks at the screen, moves the mouse and types, and reads the buttons and fields apps publish. **Settings → Computer** sets what it may do — **Observe only** (look and point, never touch), **Ask first** (clicks on Send, Delete, Pay, Submit and the like ask you first) or **Automatic** — along with a **Session limit** and the list of things that are **Always blocked**. Clanker gets out of the way while it works, and a strip over the screen says **Clanker is using the computer** with **Stop** and **Resume**; it says so when it's waiting for your answer, too.
+- **Live mode.** With an OpenAI or Gemini realtime model you can talk to Clanker instead of typing: it hears you, watches the screen and uses the computer as you go. Turn on **Speak the steps** to have it say what it's doing. Needs an OpenAI or Gemini API key under Providers.
+
+## The workbench on phones
+- **The side panel now fits a phone.** Open it with the button at the right of the chat's top bar (**Ctrl+Alt+B** on the desktop) and it fills the screen, sliding in from the same side it occupies on a desktop: **Files**, **Side chat**, **Subagents**, **Kanban**, **Browser** and **Terminal**. **+** adds or switches a tab, **×** closes one, and back returns to your chat with the tabs intact. A new workbench starts empty rather than with a Files tab nobody asked for, and it isn't saved until you open something in it.
+- **Browser and commands on the go.** **Browser** opens a page inside Clanker with an address bar and back. **Terminal** runs a command in the chat's workspace on the phone — one at a time, up to 60 seconds, in the Android build with shell support (iOS has no local shell). On the desktop and in the web client the same tab is the interactive terminal, and opened files come with it.
+- **The board and subagents are everywhere.** A chat's **⋯** menu opens its Kanban board and its subagents in the workbench on every device, not just on a wide desktop window. The board's stages swipe sideways to reach the rest, and Subagents counts **All** and **Running**.
+- **Swipes stop fighting.** Swiping a wide table, a code block or a widget sideways no longer drags the sidebar or the workbench along with it, and a swipe is for closing whichever panel is already open.
+
+## Attachments
+- **Videos.** Pick a video from your library, paste one copied on the phone, or choose one on the desktop, and it goes to the model whole — up to 50 MB, and to any model you've turned video input on for. Its size in the context meter is worked out from how long it is (about 300 tokens a second) rather than its weight in bytes. The camera button still takes photos.
+- **Drop files on the window.** Drag anything onto the desktop app and the composer shows **Drop to attach**: images, videos, documents, code — any type, several at a time. Folders in a drop are left out, since they have no bytes to send.
+- **Paste files copied in Explorer.** Ctrl+V in the desktop app now attaches the files you copied in the file manager, which the window's paste event never carried. It waits for the clipboard when another app is still holding it, and works out an image's or video's type from its name when the copy doesn't say.
+
+## Chat
+- **The top bar reads as three shapes, not four.** The chat's menu and the workbench's button share one capsule at the right, the side the panel slides in from, and the model's pill sits beside the sidebar button and takes the width the buttons leave, so long model names aren't cut short.
+- **Fewer interruptions.** What used to come up as a system dialog — a file too large, a paste that failed, `/goal` with nothing after it, `/compact` with nothing to summarise, live mode failing to start — now shows as a card inside the app.
+- **The panel follows the screen you're on.** Each chat and each project keeps its own workbench, so opening a chat from a project page shows that project's files and board, and a chat that hasn't started yet gets one ready for its new files.
+
+## Desktop
+- **The sidebar holds the pages.** Schedules, Library, Skills, Plugins and Usage sit under Search in the sidebar instead of down a separate icon rail. **Ctrl+Shift+S** or the sidebar button folds the whole thing away, which leaves a slim rail; while it's folded, the chat's top bar grows the button to bring it back. Search covers individual schedules as well as chats.
+- **Dragging the edges is smoother.** Resizing the sidebar or a workbench divider now applies at most one width per frame, holds off the hover shading of everything the pointer passes over, and leaves the workbench's panes alone while the width moves. Long chat titles in the sidebar measure themselves through one shared observer instead of a timer per row, so opening and closing chats no longer stutters.
+
+---
+
 # Clanker 1.3.0-beta.26
 
 ## Context
