@@ -18,6 +18,8 @@ import { selfDeviceId } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import { useWorkbench } from '@/store/workbench';
 import { useWideLayout } from '@/lib/layout';
+import { friendlyModelName } from '@/lib/modelNames';
+import { resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
 
 /**
  * The workbench's Board tab: the task board (Kanban) of what's on screen. A project's chats and its
@@ -292,7 +294,7 @@ function IconButton({ icon, label, onPress, disabled }: { icon: keyof typeof Fea
 }
 
 /** What a task's editor gives back. */
-type Draft = { title: string; notes: string; images: ImagePart[] };
+type Draft = { title: string; notes: string; images: ImagePart[]; model: ModelRef | undefined };
 
 type ColumnProps = {
   hidden: boolean;
@@ -392,6 +394,7 @@ function Card({ task, remote, onStart, onView, onMenu, onDragStart, onEdit, wasD
         </Text>
       )}
       {!!task.images?.length && <Thumbs images={task.images} onView={(file) => !wasDragged() && onView(file)} />}
+      {task.model && <ModelLabel model={task.model} />}
       {open && !!task.result && (
         <View style={[styles.result, { backgroundColor: colors.surface }]}>
           <Text style={[styles.cardNotes, { color: colors.textSecondary }]} selectable>
@@ -500,6 +503,9 @@ function TaskEditor({ initial, onDone, onView }: { initial?: Task; onDone: (draf
   const [title, setTitle] = useState(initial?.title ?? '');
   const [notes, setNotes] = useState(initial?.notes ?? '');
   const [images, setImages] = useState<ImagePart[]>(initial?.images ?? []);
+  const [model, setModel] = useState<ModelRef | undefined>(initial?.model);
+  const [modelMenu, setModelMenu] = useState<MenuAnchor | null>(null);
+  const modelItems = useModelItems(model, setModel);
   const [importing, setImporting] = useState(0);
   const [failed, setFailed] = useState<string | null>(null);
   const box = useRef<HostInstance>(null);
@@ -542,7 +548,7 @@ function TaskEditor({ initial, onDone, onView }: { initial?: Task; onDone: (draf
   const save = () => {
     if (!canSave) return;
     added.current = [];
-    onDone({ title: title.trim(), notes: notes.trim(), images });
+    onDone({ title: title.trim(), notes: notes.trim(), images, model });
   };
   const cancel = () => onDone(null);
   const keys = { onKeyPress: (e: { nativeEvent: { key: string } }) => e.nativeEvent.key === 'Escape' && cancel() };
@@ -569,6 +575,7 @@ function TaskEditor({ initial, onDone, onView }: { initial?: Task; onDone: (draf
       />
       {(images.length > 0 || importing > 0) && <Thumbs images={images} onView={onView} onRemove={remove} loading={importing > 0} />}
       {failed && <Text style={[styles.cardNotes, { color: colors.danger }]}>{failed}</Text>}
+      <ModelButton model={model} onPress={setModelMenu} />
       <View style={styles.cardFoot}>
         <IconButton icon="image" label="Add images (or paste them)" onPress={() => void bringIn(() => pickImages('library'))} />
         <View style={styles.flexRow} />
@@ -584,6 +591,85 @@ function TaskEditor({ initial, onDone, onView }: { initial?: Task; onDone: (draf
           <Text style={[styles.startText, { color: colors.accentFg }]}>{initial ? 'Save' : 'Add'}</Text>
         </Pressable>
       </View>
+      <ContextMenu anchor={modelMenu} items={modelItems} onClose={() => setModelMenu(null)} />
+    </View>
+  );
+}
+
+/** A model's name as the app shows names: friendly, or the raw id. */
+function useModelName(ref: ModelRef | undefined) {
+  const friendly = useSettings((s) => s.friendlyModelNames);
+  if (!ref) return '';
+  return (friendly && friendlyModelName(ref.model)) || ref.model;
+}
+
+/**
+ * The models a task can start on: "Default" (whichever model is picked when it starts) and every
+ * model set up here, the chosen one checked. One offered by two providers says whose.
+ */
+function useModelItems(chosen: ModelRef | undefined, onPick: (ref: ModelRef | undefined) => void): MenuItem[] {
+  const endpoints = useSettings((s) => s.endpoints);
+  const friendly = useSettings((s) => s.friendlyModelNames);
+  return useMemo(() => {
+    const name = (m: string) => (friendly && friendlyModelName(m)) || m;
+    const all = endpoints.flatMap((e) => e.models.map((m) => ({ e, m, label: name(m) })));
+    const count = new Map<string, number>();
+    for (const c of all) count.set(c.label, (count.get(c.label) ?? 0) + 1);
+    const items: MenuItem[] = [
+      { label: 'Default model', icon: { feather: 'corner-down-right' }, selected: !chosen, onPress: () => onPick(undefined) },
+      ...all.map(({ e, m, label }, i): MenuItem => ({
+        label: (count.get(label) ?? 0) > 1 ? `${label} \u00b7 ${e.name}` : label,
+        icon: { feather: 'cpu' },
+        selected: chosen?.endpointId === e.id && chosen.model === m,
+        separated: i === 0,
+        onPress: () => onPick({ endpointId: e.id, model: m }),
+      })),
+    ];
+    // A choice whose model is gone from here still shows, so it can be seen and changed.
+    if (chosen && !all.some(({ e, m }) => e.id === chosen.endpointId && m === chosen.model)) {
+      items.splice(1, 0, { label: `${name(chosen.model)} (not set up here)`, icon: { feather: 'alert-circle' }, selected: true, onPress: () => onPick(chosen) });
+    }
+    return items;
+  }, [endpoints, friendly, chosen, onPick]);
+}
+
+/** The editor's model chip: which model the task's chat will use. */
+function ModelButton({ model, onPress }: { model: ModelRef | undefined; onPress: (anchor: MenuAnchor) => void }) {
+  const { colors } = useTheme();
+  const name = useModelName(model);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={model ? `Model: ${name}. Change it` : 'Choose the model its chat uses'}
+      onPress={(e) => {
+        const n = e.nativeEvent as unknown as { pageX?: number; pageY?: number; clientX?: number; clientY?: number };
+        onPress({ x: n.clientX ?? n.pageX ?? 0, y: n.clientY ?? n.pageY ?? 0 });
+      }}
+      style={({ hovered }: { hovered?: boolean }) => [styles.modelChip, { borderColor: colors.border }, hovered && { backgroundColor: colors.surfaceHover }]}
+      {...({ title: 'The model the chat started on this task uses' } as object)}
+    >
+      <Feather name="cpu" size={12} color={model ? colors.text : colors.textTertiary} />
+      <Text numberOfLines={1} style={[styles.modelChipText, { color: model ? colors.text : colors.textSecondary }]}>
+        {model ? name : 'Default model'}
+      </Text>
+      <Feather name="chevron-down" size={12} color={colors.textTertiary} />
+    </Pressable>
+  );
+}
+
+/** A card's model, when it has its own; marked when it isn't set up on this device. */
+function ModelLabel({ model }: { model: ModelRef }) {
+  const { colors } = useTheme();
+  const name = useModelName(model);
+  const here = useSettings((s) => !!resolveTaskModel(s.endpoints, model));
+  const color = here ? colors.textTertiary : colors.danger;
+  return (
+    <View style={styles.modelLabel} {...({ title: here ? 'Its chat uses this model' : 'This model isn\u2019t set up on this device' } as object)}>
+      <Feather name="cpu" size={11} color={color} />
+      <Text numberOfLines={1} style={[styles.by, { color }]}>
+        {name}
+        {here ? '' : ' (not set up here)'}
+      </Text>
     </View>
   );
 }
@@ -630,6 +716,9 @@ const styles = StyleSheet.create({
   by: { fontSize: 11.5 },
   start: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 34, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1 },
   startText: { fontSize: 13, fontWeight: '500' },
+  modelChip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5, height: 30, maxWidth: '100%', paddingHorizontal: 8, borderRadius: 6, borderWidth: 1 },
+  modelChipText: { fontSize: 12, flexShrink: 1 },
+  modelLabel: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   input: { padding: 0, outlineStyle: 'none' } as object,
   notesInput: { fontSize: 12, lineHeight: 16, minHeight: 48, borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, padding: 6 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },

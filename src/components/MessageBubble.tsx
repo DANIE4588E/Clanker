@@ -19,6 +19,8 @@ import { liveMessage } from '@/lib/messageList';
 import { useTheme } from '@/lib/theme';
 import { useActivityLabel } from '@/lib/local/useActivityLabel';
 import { useWorkspace } from '@/lib/useWorkspace';
+import { replyDetail } from '@/lib/replyDetail';
+import { useDisclosure } from '@/lib/useDisclosure';
 import { messageText, useChats, type Message } from '@/store/chats';
 import { LOCAL_ENDPOINT_ID } from '@/store/localModels';
 import { describeCall, summarizeCalls } from '@/lib/tools/describe';
@@ -250,10 +252,10 @@ function streamedSites(content: ContentPart[]): { sites: Site[]; searched: boole
 // length to decide when to stop showing the working timer, independent of which text is visible.
 const ANSWER_CHARS = 240;
 
-/** Finds the work boundary for replies with tool calls, or with thoughts in compact and normal mode. */
-function splitWork(segments: Segment[], thoughts: boolean) {
+/** Thoughts and tools share the same work disclosure at every detail level. */
+function splitWork(segments: Segment[]) {
   const end = segments.findLastIndex((s) => s.kind !== 'text');
-  if (end < 0 || (!thoughts && !segments.some((s) => s.kind === 'tool'))) return null;
+  if (end < 0) return null;
   const answer = segments[end + 1];
   // Working notes after the last step aren't the answer yet.
   return answer?.kind === 'text' ? { end, chars: withoutNotes(answer.text).trim().length, at: answer.at } : { end, chars: 0 };
@@ -433,18 +435,19 @@ function StepGroup({
   segs,
   live,
   defaultOpen,
+  scope,
   children,
 }: {
   segs: Segment[];
   /** Whether the model is still thinking at the end of the group. */
   live: boolean;
   defaultOpen: boolean;
+  scope: string;
   children: (open: boolean) => ReactNode;
 }) {
   const { colors } = useTheme();
-  // The user's own tap, kept over the detail level's default.
-  const [openOverride, setOpen] = useState<boolean | null>(null);
-  const open = openOverride ?? defaultOpen;
+  // A tap lasts for this phase, not past completion or a change in detail.
+  const [open, setOpen] = useDisclosure(defaultOpen, scope);
   const tools = segs.flatMap((s) => (s.kind === 'tool' ? [s.part] : []));
   const label = summarizeCalls(tools) || 'Thought';
   const running =
@@ -460,6 +463,7 @@ function StepGroup({
         hitSlop={4}
         accessibilityRole="button"
         accessibilityLabel={`${label}${failed ? `, ${failed} failed` : ''}, ${open ? 'hide' : 'show'} steps`}
+        accessibilityHint="Shows or hides only this group of steps"
         accessibilityState={{ expanded: open }}
         style={({ pressed }) => [styles.group, pressed && { opacity: 0.6 }]}
       >
@@ -476,7 +480,7 @@ function StepGroup({
           style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
         />
       </Pressable>
-      {children(open)}
+      {open ? <View style={styles.groupSteps}>{children(true)}</View> : children(false)}
     </>
   );
 }
@@ -590,11 +594,12 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   const friendly = useSettings((s) => s.friendlyModelNames);
   const detail = useSettings((s) => s.chatDetail);
   const ws = useWorkspace();
-  // A steer folds even manually expanded work. Taps after the steer still take effect.
   const steered = !!message.steered;
-  const [workChoice, setWorkChoice] = useState<{ steered: boolean; open: boolean } | null>(null);
-  const workOverride = workChoice?.steered === steered ? workChoice.open : undefined;
-  const setWorkOverride = (open: boolean) => setWorkChoice({ steered, open });
+  const detailStreaming = message.status === 'streaming';
+  const disclosureScope = `${message.id}:${detail}:${detailStreaming}:${steered}`;
+  const disclosure = replyDetail(detail, detailStreaming);
+  // A steer or completion resets even manually opened work; later taps still take effect.
+  const [workOpen, setWorkOverride] = useDisclosure(!(steered && detailStreaming) && disclosure.workOpen, disclosureScope);
   // A reply from an on-device model first waits on the model loading and the prompt being read.
   const localModel = useChats((s) => {
     const c = s.conversations[conversationId];
@@ -741,17 +746,13 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     (!lastSeg ||
       (lastSeg.kind === 'tool' && (lastSeg.part.status === 'done' || lastSeg.part.status === 'error')) ||
       (lastSeg.kind === 'thought' && lastSeg.ms != null));
-  // Compact and normal fold a reply's thinking away with its other work.
-  const brief = detail === 'compact' || detail === 'normal';
-  const split = splitWork(segments, brief);
+  const split = splitWork(segments);
   const answered = !!split?.chars && (!streaming || split.chars > ANSWER_CHARS);
   const working = streaming && !answered;
-  // Compact and normal start folded; detailed shows the work until the answer comes; verbose keeps it.
-  const workOpen = workOverride ?? (!steered && (detail === 'verbose' || (detail === 'detailed' && working)));
   const showSteps = !split || workOpen;
-  // Folded work that's still under way shows its current step in one line, except when compact.
+  // Folded work still shows its current step in one line, at every detail level.
   const workStep =
-    split && working && !workOpen && detail !== 'compact' && !message.awaitingAgents ? (
+    split && working && !workOpen && !message.awaitingAgents ? (
       <CurrentStep
         seg={waiting ? null : (noteStep(segments[split.end + 1]) ?? segments[split.end])}
         onPress={() => setWorkOverride(true)}
@@ -771,8 +772,8 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   const canAnswerNow =
     working && !!(side ? onAnswerNow : onRegenerate) && segments.some((s) => s.kind !== 'text') && (split ? true : lastSeg?.kind !== 'text');
 
-  // The model's working notes (lib/notes.ts) fold away with the steps; with them open, or in a
-  // reply with no steps, they show dimmed among the answer.
+  // Working notes fold away with the steps. When visible, they use the same readable body
+  // styling as the answer; only tool/thought summaries are muted.
   const showNotes = !split || workOpen;
   // A reply without marked notes (older chats, or a model that ignored the instruction) has its
   // notes guessed instead: text before the last step folds away, except text running straight into
@@ -802,6 +803,8 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     }
   });
 
+  const lastGroup = blocks.findLast((b) => Array.isArray(b));
+
   // `steps`: whether this step shows, or only what stays when the work is folded (images it read).
   const render = (seg: Segment, i: number, steps = showSteps) => {
     if (seg.kind === 'text') {
@@ -809,13 +812,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
       const pieces = splitNotes(seg.text);
       const live = streaming && seg === lastSeg;
       return pieces.map((piece, k) =>
-        piece.note ? (
-          showNotes && (
-            <View key={`t${i}-${k}`} style={styles.note}>
-              <Markdown value={piece.text} live={live && k === pieces.length - 1} />
-            </View>
-          )
-        ) : (
+        (!piece.note || showNotes) && (
           <Markdown key={`t${i}-${k}`} value={piece.text} live={live && k === pieces.length - 1} />
         )
       );
@@ -857,20 +854,21 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
           since={message.createdAt}
           ms={workedMs}
           content={message.content}
-          foldSites={brief}
+          foldSites={!workOpen}
         />
       )}
       {blocks.map((b) => {
         if (typeof b === 'number') return render(segments[b], b);
-        // A lone step, or folded work, shows as it would without groups.
-        if (!showSteps || b.length === 1) return b.map((i) => render(segments[i], i));
+        // Even a single step gets a summary, so all modes obey the same disclosure rules.
+        if (!showSteps) return b.map((i) => render(segments[i], i));
         const end = b[b.length - 1];
         return (
           <StepGroup
             key={`g${b[0]}`}
             segs={b.map((i) => segments[i])}
             live={streaming && end === segments.length - 1 && lastSeg.kind === 'thought' && lastSeg.ms == null}
-            defaultOpen={detail === 'detailed' || detail === 'verbose'}
+            defaultOpen={disclosure.summaryOpen(b === lastGroup)}
+            scope={`${disclosureScope}:${detail === 'detailed' ? b === lastGroup : ''}`}
           >
             {(open) => b.map((i) => render(segments[i], i, open))}
           </StepGroup>
@@ -1101,11 +1099,10 @@ const styles = StyleSheet.create({
   workHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, marginLeft: 2, alignSelf: 'flex-start' },
   step: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, marginLeft: 2, maxWidth: '100%' },
   stepText: { fontSize: 14, flexShrink: 1 },
-  // A working note: set back from the answer around it.
-  note: { opacity: 0.6 },
   stepSpinner: { transform: [{ scale: 0.7 }], marginVertical: -4 },
   // Lined up with the steps' own rows (ToolCall).
   group: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, marginVertical: 2, alignSelf: 'flex-start', maxWidth: '100%' },
+  groupSteps: { paddingLeft: 22, minWidth: 0, gap: 2 },
   groupLabel: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
   groupMeta: { fontSize: 12 },
   workLabel: { fontSize: 15, fontWeight: '500' },

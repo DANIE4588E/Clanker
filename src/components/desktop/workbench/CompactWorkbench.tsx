@@ -9,6 +9,7 @@ import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ShareWorkbenchGesture } from '@/components/drawerGestures';
+import { useNativeSideChatAsk } from '@/lib/ask';
 import { PANEL_MAX } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useUI } from '@/store/ui';
@@ -78,6 +79,8 @@ export function WorkbenchDrawer({ children }: { children: ReactNode }) {
   const effortOpen = useUI((s) => s.effortOpen);
   const webTouch = useUI((s) => s.webTouch);
   const hScrollTouch = useUI((s) => s.hScrollTouch);
+  // Text selected in the chat offers "Ask in side chat", which opens this on the side chat.
+  useNativeSideChatAsk();
   return (
     <Drawer
       open={here && open}

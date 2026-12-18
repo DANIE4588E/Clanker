@@ -23,7 +23,7 @@ import { useBackends } from '@/store/backends';
 import { useChats } from '@/store/chats';
 import { useDevices } from '@/store/devices';
 import { deviceIcon } from './ChatMenu';
-import { useSettings } from '@/store/settings';
+import { resolveTaskModel, useSettings } from '@/store/settings';
 import { useSubscriptionUsage } from '@/store/subscriptionUsage';
 import { isDesktop } from '@/platform/desktop';
 import { RemoteFiles } from './RemoteReply';
@@ -33,7 +33,7 @@ type Props = {
   onClose: () => void;
   /** The chat on screen, or null for the new-chat state. */
   conversationId: string | null;
-  /** Picks among this app's own models even for a remote chat (see useModelSections). */
+  /** Picks the side chat's model, among this app's own models even for a remote chat (see useModelSections). */
   local?: boolean;
 };
 
@@ -49,12 +49,16 @@ type Choice = { key: string; model: string; display: string; brand?: BrandId; se
 /**
  * The models a chat can switch to, in sections by endpoint (or, for a remote chat, by its backend's
  * providers), with the current one marked. Shared by the phone's sheet and the desktop's menu.
- * For a chat that runs on a paired device, they're the models there. `local` lists this app's own
- * models whatever the chat runs on, for its side chat.
+ * For a chat that runs on a paired device, they're the models there. `local` picks the side chat's
+ * model (Settings' sideModel) from this app's own models, whatever the chat runs on, with "Same as
+ * the chat" first to follow the chat's.
  */
 export function useModelSections(conversationId: string | null, query = '', local = false) {
   const own = useSettings((s) => s.endpoints);
-  const ownActive = useSettings((s) => s.active);
+  const pickedActive = useSettings((s) => s.active);
+  // The side chat's own model while it's still here; following the chat, nothing below is checked.
+  const sideModel = useSettings((s) => (resolveTaskModel(s.endpoints, s.sideModel) ? s.sideModel : null));
+  const ownActive = local ? sideModel : pickedActive;
   const there = useRun(conversationId);
   const run = local ? undefined : there.run;
   const online = local || there.online;
@@ -138,7 +142,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
         }))
         .filter((s) => s.data.length > 0);
     }
-    return endpoints
+    const own = endpoints
       .map((e) => ({
         key: e.id,
         title: friendly ? e.name : `${e.name} · ${PROVIDER_LABELS[e.type]}`,
@@ -154,12 +158,28 @@ export function useModelSections(conversationId: string | null, query = '', loca
               // A route like `openrouter/qwen/...` names its own brand; a plain id takes the endpoint's.
               ...shown(m, brandOfModel(m) ?? brandOfEndpoint(e)),
               selected: active?.endpointId === e.id && active.model === m,
-              onPress: () => (runId ? pick.current : useSettings.getState().setActive)({ endpointId: e.id, model: m }),
+              onPress: () =>
+                local
+                  ? useSettings.getState().setSideModel({ endpointId: e.id, model: m })
+                  : (runId ? pick.current : useSettings.getState().setActive)({ endpointId: e.id, model: m }),
             })
           ),
       }))
       .filter((s) => s.data.length > 0);
-  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly, runId]);
+    if (!local) return own;
+    // The side chat can follow the chat's model rather than keep one of its own.
+    const chatName = pickedActive ? (friendly && friendlyModelName(pickedActive.model)) || pickedActive.model : '';
+    const follow = `Same as the chat${chatName ? ` (${chatName})` : ''}`;
+    if (q && !follow.toLowerCase().includes(q)) return own;
+    const followSection = {
+      key: 'side-follow',
+      title: 'Side chat',
+      brand: undefined as BrandId | undefined,
+      subscriptionEndpoint: undefined as Endpoint | undefined,
+      data: [{ key: 'side-follow', model: '', display: follow, brand: undefined, selected: !sideModel, onPress: () => useSettings.getState().setSideModel(null) } as Choice],
+    };
+    return [followSection, ...own];
+  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly, runId, local, sideModel, pickedActive]);
 
   const totalModels = remote ? remoteModels.length : endpoints.reduce((n, e) => n + e.models.length, 0);
 

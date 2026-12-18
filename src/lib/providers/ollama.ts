@@ -1,6 +1,6 @@
 import { guessEfforts } from './effort';
 import { optionsForModel } from './modelOptions';
-import { getJson, joinUrl, readLines, request } from './http';
+import { getJson, joinUrl, readLines, request, streamError } from './http';
 import { uid } from '../storage';
 import type { Endpoint, ProviderAdapter, StreamUsage, ToolCall, WireMessage } from './types';
 
@@ -61,7 +61,7 @@ export const ollama: ProviderAdapter = {
     for await (const line of readLines(res)) {
       if (!line.trim()) continue;
       const json = JSON.parse(line);
-      if (json.error) throw new Error(json.error);
+      if (json.error) throw streamError(json.error);
       if (json.message?.thinking) {
         thought = true;
         onReasoning?.(json.message.thinking);

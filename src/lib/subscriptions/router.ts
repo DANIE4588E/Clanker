@@ -32,8 +32,13 @@ const lastUsedAt = new Map<string, number>();
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 
 export function markAccountRateLimited(endpointId: string, accountId: string, retryAfterMs?: number, now = Date.now()) {
-  const duration = retryAfterMs && retryAfterMs > 0 ? retryAfterMs : DEFAULT_COOLDOWN_MS;
+  const duration = retryAfterMs && Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : DEFAULT_COOLDOWN_MS;
   cooldownUntil.set(accountUsageKey(endpointId, accountId), now + duration);
+}
+
+/** The next time this account can be tried, including rate limits learned by other chats. */
+export function accountCooldownUntil(endpointId: string, accountId: string): number {
+  return cooldownUntil.get(accountUsageKey(endpointId, accountId)) ?? 0;
 }
 
 export function clearAccountCooldown(endpointId: string, accountId: string) {
@@ -68,6 +73,23 @@ export function accountRemainingScore(usage: SubscriptionUsage | undefined): num
   const primaryPct = main[0]?.remainingPercent ?? minPct;
   // Bottleneck dominates; tiny primary tie-breaker (at most 0.5).
   return minPct + primaryPct * 0.005;
+}
+
+/** Wait for every exhausted window applying to this model (not an unrelated model's quota). */
+export function quotaResetAt(usage: SubscriptionUsage | undefined, model?: string, now = Date.now()): number | undefined {
+  const resets = (usage?.windows ?? []).filter((window) => {
+    if (window.remainingPercent > 0 || !window.resetsAt || window.resetsAt <= now) return false;
+    if (!model) return true;
+    const id = `${window.id} ${window.label}`.toLowerCase();
+    const name = model.toLowerCase();
+    if (/code_review/.test(id)) return false;
+    if (/sonnet/.test(id) && !/sonnet/.test(name)) return false;
+    if (/opus/.test(id) && !/opus/.test(name)) return false;
+    if (/gemini/.test(id) && !/gemini|gemma/.test(name)) return false;
+    if (/thirdparty|claude.*gpt/.test(id) && /gemini|gemma/.test(name)) return false;
+    return true;
+  }).map((window) => window.resetsAt!);
+  return resets.length ? Math.max(...resets) : undefined;
 }
 
 export type AccountOrderOptions = {
@@ -146,13 +168,4 @@ export function primaryDisplayAccount(
   };
 }
 
-/** Parses an HTTP Retry-After header (seconds or HTTP-date) into milliseconds. */
-export function parseRetryAfterMs(headers?: { get(name: string): string | null }): number | undefined {
-  const raw = headers?.get('retry-after');
-  if (!raw) return undefined;
-  const sec = Number(raw);
-  if (Number.isFinite(sec) && sec > 0) return Math.min(sec * 1000, 60 * 60 * 1000);
-  const ts = Date.parse(raw);
-  if (Number.isFinite(ts) && ts > Date.now()) return Math.min(ts - Date.now(), 60 * 60 * 1000);
-  return undefined;
-}
+export { parseRetryAfterMs } from '../providers/retryAfter';

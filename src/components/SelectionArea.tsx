@@ -4,6 +4,15 @@ import { useSettings } from '@/store/settings';
 import { SelectionScope } from '../../modules/clanker-selection';
 
 const InArea = createContext(false);
+const InSideChat = createContext(false);
+
+/** Marks the side chat's thread, whose selections offer "Ask again here" in place of "Ask in side chat". */
+export const SideChatSelection = InSideChat.Provider;
+
+/** Whether this is in the side chat's thread (see SideChatSelection). */
+export function useInSideChat() {
+  return useContext(InSideChat);
+}
 
 /** Whether areas select their text themselves, so the Text in them mustn't be selectable. */
 export const areasSelect = !!SelectionScope;
@@ -20,10 +29,13 @@ export function useTextSelection() {
  */
 export function SelectionArea({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const on = useTextSelection();
+  const side = useContext(InSideChat);
   if (!SelectionScope || !on) return <View style={style}>{children}</View>;
   return (
     <InArea.Provider value>
-      <SelectionScope style={style}>{children}</SelectionScope>
+      <SelectionScope style={style} side={side}>
+        {children}
+      </SelectionScope>
     </InArea.Provider>
   );
 }

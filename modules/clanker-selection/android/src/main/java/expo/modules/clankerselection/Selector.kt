@@ -41,6 +41,7 @@ private const val SKIP_ID = "clanker-selection-skip"
 private const val ID_COPY = 1
 private const val ID_ASK = 2
 private const val ID_SELECT_ALL = 3
+private const val ID_ASK_SIDE = 4
 
 /** A place in the text: before the character at `offset` in `view`. */
 internal data class Pos(val view: TextView, val offset: Int)
@@ -70,6 +71,8 @@ internal object Selector {
   private var magnifier: Any? = null
   private var watcher: TapWatcher? = null
   private var observer: ViewTreeObserver? = null
+  /** Whether the screen has a side chat to ask in, set from JS (see setSideChat in the module). */
+  @Volatile var sideChat = false
   // Keeps the handles and toolbar on the text as it scrolls, lays out again or streams in.
   private val preDraw = ViewTreeObserver.OnPreDrawListener {
     place()
@@ -257,12 +260,19 @@ internal object Selector {
     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
       menu.add(Menu.NONE, ID_COPY, 0, android.R.string.copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
       menu.add(Menu.NONE, ID_ASK, 1, "Ask Clanker").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+      if (sideChat) addAskSide(menu)
       if (!allSelected()) addSelectAll(menu)
       return true
     }
 
+    // Text in the side chat itself asks there again.
+    private fun addAskSide(menu: Menu) {
+      val label = if (scope?.side == true) "Ask again here" else "Ask in side chat"
+      menu.add(Menu.NONE, ID_ASK_SIDE, 2, label).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+    }
+
     private fun addSelectAll(menu: Menu) {
-      menu.add(Menu.NONE, ID_SELECT_ALL, 2, android.R.string.selectAll).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+      menu.add(Menu.NONE, ID_SELECT_ALL, 3, android.R.string.selectAll).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
     }
 
     override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
@@ -270,6 +280,9 @@ internal object Selector {
       val all = allSelected()
       if (all && shown) menu.removeItem(ID_SELECT_ALL)
       if (!all && !shown) addSelectAll(menu)
+      val sideShown = menu.findItem(ID_ASK_SIDE) != null
+      if (sideShown && !sideChat) menu.removeItem(ID_ASK_SIDE)
+      if (!sideShown && sideChat) addAskSide(menu)
       return true
     }
 
@@ -282,7 +295,12 @@ internal object Selector {
         }
         ID_ASK -> {
           val text = selectedText()
-          if (text.isNotEmpty()) ClankerSelectionModule.ask(text)
+          if (text.isNotEmpty()) ClankerSelectionModule.ask(text, "chat")
+          clear()
+        }
+        ID_ASK_SIDE -> {
+          val text = selectedText()
+          if (text.isNotEmpty()) ClankerSelectionModule.ask(text, "side")
           clear()
         }
         ID_SELECT_ALL -> selectAll()

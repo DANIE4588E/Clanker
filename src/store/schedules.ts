@@ -5,9 +5,13 @@ import { jsonFileStorage, uid } from '@/lib/storage';
 
 /**
  * Schedules: a prompt the agent runs on its own at set times, made and changed on the Schedules page
- * or from chat (the schedule_* tools). They sync to every paired device, and whichever device
- * is online when one is due runs it (see lib/schedules/runner).
+ * or from chat (the schedule_* tools). They sync to every paired device, and each runs on the one
+ * device picked for it (`runOn`), or, set to Automatic, on whichever device is online when it's due
+ * (see lib/schedules/runner). The chats its runs make sync like any other.
  */
+
+/** `runOn` for a schedule that runs on whichever device can (experimental). */
+export const ANY_DEVICE = 'auto';
 
 /** When it runs: a 5-field cron expression, or once at a time (ms). */
 export type ScheduleWhen = { cron: string } | { at: number };
@@ -45,6 +49,11 @@ export interface Schedule {
   chatId?: string;
   missed: ScheduleMissed;
   projectId?: string;
+  /**
+   * The id of the device that runs it, or ANY_DEVICE for whichever can. Unset in schedules from
+   * before it could be picked: see lib/schedules/where for where those run.
+   */
+  runOn?: string;
   endpointId: string;
   model: string;
   createdAt: number;

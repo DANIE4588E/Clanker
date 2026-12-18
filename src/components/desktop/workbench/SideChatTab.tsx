@@ -8,6 +8,7 @@ import { Composer } from '@/components/Composer';
 import { COMPOSER_FADE } from '@/components/ComposerDock';
 import { EdgeFade } from '@/components/EdgeFade';
 import { MessageBubble } from '@/components/MessageBubble';
+import { SideChatSelection } from '@/components/SelectionArea';
 import { ModelPicker } from '@/components/ModelPicker';
 import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import type { AttachmentPart } from '@/lib/providers';
@@ -19,7 +20,7 @@ import { useTheme } from '@/lib/theme';
 import { useContextUsage } from '@/lib/usage';
 import { useSubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { messageCount, useChats } from '@/store/chats';
-import { resolveEffort, useSettings } from '@/store/settings';
+import { resolveEffort, sideModelRef, useSettings } from '@/store/settings';
 import { sideChatOf, useSideChatId, useSideChats } from '@/store/sideChats';
 import { IconButton } from './FilesTab';
 import { TOOLBAR } from './shared';
@@ -79,19 +80,21 @@ export function SideChatTab({ visible }: { visible: boolean }) {
         }}
       >
         <View {...askScope('side')}>
-          {messages.map((m, i) => (
-            <View key={m.id} {...askMessage(m.id)}>
-              <MessageBubble
-                conversationId={chatId}
-                message={m}
-                isLast={i === messages.length - 1}
-                onRegenerate={i === messages.length - 1 ? retry : undefined}
-                busy={busy}
-                side
-                onAnswerNow={answerNow}
-              />
-            </View>
-          ))}
+          <SideChatSelection value>
+            {messages.map((m, i) => (
+              <View key={m.id} {...askMessage(m.id)}>
+                <MessageBubble
+                  conversationId={chatId}
+                  message={m}
+                  isLast={i === messages.length - 1}
+                  onRegenerate={i === messages.length - 1 ? retry : undefined}
+                  busy={busy}
+                  side
+                  onAnswerNow={answerNow}
+                />
+              </View>
+            ))}
+          </SideChatSelection>
         </View>
       </ScrollView>
     );
@@ -150,9 +153,10 @@ function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy:
   const progress = useSharedValue(1);
 
   const remote = isRemoteChat(chatId);
-  const active = useSettings((s) => s.active);
+  // The side chat's own model when one is picked, else the chat's (see lib/sideChat).
+  const active = useSettings(useShallow((s) => sideModelRef(s)));
   const friendly = useSettings((s) => s.friendlyModelNames);
-  const effort = useSettings(useShallow((s) => resolveEffort(s, s.active)));
+  const effort = useSettings(useShallow((s) => resolveEffort(s, sideModelRef(s))));
   const showUsage = useSettings((s) => s.contextUsage);
   // A remote chat's is its backend's, which doesn't answer here.
   const usage = useContextUsage(chatId, showUsage && !remote);

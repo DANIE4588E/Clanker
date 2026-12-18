@@ -6,7 +6,7 @@ import { useSharedValue } from 'react-native-reanimated';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import { scheduleOnRN } from 'react-native-worklets';
-import { askAbout } from '@/lib/ask';
+import { askAbout, askInSideChat, useSideChatToAsk } from '@/lib/ask';
 import { submitMessage } from '@/lib/chat';
 import * as Haptics from '@/lib/haptics';
 import { useTheme } from '@/lib/theme';
@@ -16,7 +16,7 @@ import { useChats } from '@/store/chats';
 import { useWidgetState, WIDGET_STATE_MAX } from '@/store/widgets';
 import { ChatListGestures } from './chatGestures';
 import { useDrawerGestures } from './drawerGestures';
-import { useTextSelection } from './SelectionArea';
+import { useInSideChat, useTextSelection } from './SelectionArea';
 import { hashKey, useStudyReply } from './study/shared';
 
 // Tall enough for a long quiz or answer sheet; past this the page is clipped.
@@ -35,6 +35,9 @@ const SELECTION_MENU = [
   { label: 'Copy', key: 'copy' },
   { label: 'Ask Clanker', key: 'ask' },
 ];
+/** With a side chat on screen: in the chat, and in the side chat's own thread. */
+const SELECTION_MENU_SIDE = [...SELECTION_MENU, { label: 'Ask in side chat', key: 'side' }];
+const SELECTION_MENU_IN_SIDE = [...SELECTION_MENU, { label: 'Ask again here', key: 'side' }];
 
 // Heights already measured, so a widget scrolled back into view takes its size at once.
 const heights = new Map<string, number>();
@@ -379,12 +382,17 @@ function WidgetInner({ source }: { source: string }) {
   // On the phone, text selected in the page offers Ask Clanker beside Copy, as the chat's own text
   // does (the desktop's toolbar learns of it from the page itself, see platform/web/frameSelection).
   const textSelects = useTextSelection();
+  const sideChat = useSideChatToAsk();
+  const inSide = useInSideChat();
+  const menu = sideChat ? (inSide ? SELECTION_MENU_IN_SIDE : SELECTION_MENU_SIDE) : SELECTION_MENU;
   const onMenu = useCallback((e: { nativeEvent: { key: string; selectedText: string } }) => {
     const text = e.nativeEvent.selectedText ?? '';
     if (!text.trim()) return;
     if (e.nativeEvent.key === 'ask') askAbout(text.trim());
-    else void Clipboard.setStringAsync(text);
-  }, []);
+    else if (e.nativeEvent.key === 'side') {
+      if (sideChat) askInSideChat(sideChat, text.trim());
+    } else void Clipboard.setStringAsync(text);
+  }, [sideChat]);
 
   const restart = useCallback(() => {
     setError(null);
@@ -417,7 +425,7 @@ function WidgetInner({ source }: { source: string }) {
             mediaPlaybackRequiresUserAction
             onMessage={onMessage}
             onShouldStartLoadWithRequest={onShouldStartLoad}
-            menuItems={Platform.OS === 'android' && textSelects ? SELECTION_MENU : undefined}
+            menuItems={Platform.OS === 'android' && textSelects ? menu : undefined}
             onCustomMenuSelection={onMenu}
             onRenderProcessGone={restart}
             onContentProcessDidTerminate={restart}

@@ -10,6 +10,8 @@ import { ProviderError } from './http';
 import { filterModelInputs, modelEffortValue, modelMediaInputs, optionsForModel } from './modelOptions';
 import { openai } from './openai';
 import { baseUrls, forgetBaseUrl, resolveBaseUrl } from './reach';
+import { withProviderRetries } from './retry';
+import { isSubscriptionType } from './types';
 import type { Endpoint, ProviderAdapter, ProviderType } from './types';
 
 /**
@@ -41,7 +43,10 @@ async function failover<T>(
 
 function withFailover(adapter: ProviderAdapter): ProviderAdapter {
   return {
-    listModels: (endpoint, apiKey) => failover(endpoint, undefined, (e) => adapter.listModels(e, apiKey)),
+    listModels: (endpoint, apiKey) => withProviderRetries(
+      () => failover(endpoint, undefined, (e) => adapter.listModels(e, apiKey)),
+      { subscription: isSubscriptionType(endpoint.type) }
+    ),
     stream: (opts) => {
       const options = optionsForModel(opts.endpoint, opts.model);
       const messages = filterModelInputs(opts.messages, modelMediaInputs(opts.endpoint, options));
@@ -52,20 +57,23 @@ function withFailover(adapter: ProviderAdapter): ProviderAdapter {
           started = true;
           fn(...args);
         };
-      return failover(
-        opts.endpoint,
-        opts.signal,
-        (endpoint) =>
-          adapter.stream({
+      // Retry this request only, below the agent/tool loop: completed steps stay completed.
+      return withProviderRetries(
+        () => failover(
+          opts.endpoint,
+          opts.signal,
+          (endpoint) => adapter.stream({
             ...opts,
             endpoint,
             messages,
             effort: modelEffortValue(options, opts.effort),
             onToken: mark(opts.onToken),
-            onReasoning: opts.onReasoning && mark(opts.onReasoning),
-            onToolDraft: opts.onToolDraft && mark(opts.onToolDraft),
+            onReasoning: mark(opts.onReasoning ?? (() => {})),
+            onToolDraft: mark(opts.onToolDraft ?? (() => {})),
           }),
-        () => started
+          () => started
+        ),
+        { signal: opts.signal, hasStarted: () => started, subscription: isSubscriptionType(opts.endpoint.type) }
       );
     },
   };

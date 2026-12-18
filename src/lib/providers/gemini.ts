@@ -1,6 +1,6 @@
 import { guessEfforts } from './effort';
 import { optionsForModel } from './modelOptions';
-import { getJson, joinUrl, readSSE, request } from './http';
+import { getJson, joinUrl, readSSE, request, streamError } from './http';
 import { uid } from '../storage';
 import type { Endpoint, ProviderAdapter, StreamUsage, ToolCall, WireMessage } from './types';
 
@@ -68,7 +68,7 @@ export const gemini: ProviderAdapter = {
     let truncated = false;
     for await (const data of readSSE(res)) {
       const json = JSON.parse(data);
-      if (json.error) throw new Error(json.error.message ?? 'Stream error');
+      if (json.error) throw streamError(json.error);
       // Gemini refuses a prompt over the window outright, so this is always the output cap.
       if (json.candidates?.[0]?.finishReason === 'MAX_TOKENS') truncated = true;
       // Every chunk carries the counts so far; the last one has the totals.

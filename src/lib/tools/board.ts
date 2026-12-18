@@ -1,4 +1,4 @@
-import { boardKeyOf, boardText, columnTitle, findTask, shortId, startBoardTask } from '@/lib/board';
+import { boardKeyOf, boardText, columnTitle, findTask, modelKey, resolveModelName, shortId, startBoardTask } from '@/lib/board';
 import { columnTasks, COLUMNS, isColumn, useBoards, type Column } from '@/store/boards';
 import { useChats } from '@/store/chats';
 import type { Tool } from './index';
@@ -27,6 +27,11 @@ function columnOf(v: unknown, fallback?: Column): Column | undefined {
   if (!isColumn(c)) throw new Error(`Unknown column "${String(v)}". Use one of: ${COLUMN_IDS.join(', ')}.`);
   return c;
 }
+
+const MODEL_HELP = 'A model set up in the app, by its id (e.g. from a card’s "model:" line in board_view).';
+
+/** The model named in a tool's input, or undefined when none was. */
+const modelOf = (v: unknown) => (text(v) ? resolveModelName(text(v)) : undefined);
 
 function taskOrThrow(key: string, ref: unknown) {
   const id = text(ref);
@@ -68,6 +73,7 @@ export const boardAdd: Tool = {
             title: { type: 'string', description: 'Short imperative, e.g. "Add the settings toggle".' },
             notes: { type: 'string', description: 'Context and acceptance criteria for whoever picks it up.' },
             column: { type: 'string', enum: COLUMN_IDS, description: `Where it goes: ${COLUMN_HELP}. Default backlog.` },
+            model: { type: 'string', description: `The model the chat started on it uses. Only when the user asks for one. ${MODEL_HELP} Default: the model picked when it starts.` },
           },
           required: ['title'],
         },
@@ -87,8 +93,9 @@ export const boardAdd: Tool = {
       const title = text(t.title).slice(0, MAX_TITLE);
       if (!title) continue;
       const column = columnOf(t.column, 'backlog')!;
-      const id = boards.addTask(key, { title, notes: text(t.notes).slice(0, MAX_NOTES), column, by: 'agent', from: agent ? undefined : conversationId });
-      added.push(`[${shortId(id)}] ${title} → ${columnTitle(column)}`);
+      const model = modelOf(t.model);
+      const id = boards.addTask(key, { title, notes: text(t.notes).slice(0, MAX_NOTES), model, column, by: 'agent', from: agent ? undefined : conversationId });
+      added.push(`[${shortId(id)}] ${title} → ${columnTitle(column)}${model ? ` (model: ${modelKey(model)})` : ''}`);
     }
     if (!added.length) throw new Error('Every task needs a title.');
     return { output: `Added ${added.length} task${added.length > 1 ? 's' : ''}:\n${added.join('\n')}` };
@@ -98,7 +105,7 @@ export const boardAdd: Tool = {
 export const boardUpdate: Tool = {
   name: 'board_update',
   description:
-    'Change a task on the task board: rename it, rewrite its notes, or move it to another column or position. A chat working on a card moves only its own card unless the user asks otherwise; when it finishes, its card goes to Review by itself.',
+    'Change a task on the task board: rename it, rewrite its notes, set the model it starts with, or move it to another column or position. A chat working on a card moves only its own card unless the user asks otherwise; when it finishes, its card goes to Review by itself.',
   parameters: {
     type: 'object',
     properties: {
@@ -107,6 +114,7 @@ export const boardUpdate: Tool = {
       notes: { type: 'string', description: 'New notes, replacing the old ones; an empty string clears them.' },
       column: { type: 'string', enum: COLUMN_IDS, description: `Move it to this column: ${COLUMN_HELP}.` },
       position: { type: 'integer', description: 'Its place in the column, from 0 at the top. Default: the bottom when moving to another column, unchanged otherwise.' },
+      model: { type: 'string', description: `The model the chat started on it uses. ${MODEL_HELP} An empty string clears it (the model picked when it starts).` },
     },
     required: ['id'],
   },
@@ -116,6 +124,11 @@ export const boardUpdate: Tool = {
     const boards = useBoards.getState();
     const title = text(input.title).slice(0, MAX_TITLE);
     const changes: string[] = [];
+    if (typeof input.model === 'string') {
+      const model = modelOf(input.model);
+      boards.updateTask(key, task.id, { model });
+      changes.push(model ? `model set to ${modelKey(model)}` : 'model cleared');
+    }
     if (title || typeof input.notes === 'string') {
       boards.updateTask(key, task.id, {
         ...(title ? { title } : {}),
@@ -132,7 +145,7 @@ export const boardUpdate: Tool = {
       boards.moveTask(key, task.id, to, index);
       changes.push(`moved to ${columnTitle(to)}${position !== undefined ? ` at position ${position}` : ''}`);
     }
-    if (!changes.length) throw new Error('Nothing to change: pass a title, notes, column or position.');
+    if (!changes.length) throw new Error('Nothing to change: pass a title, notes, model, column or position.');
     return { output: `Task [${shortId(task.id)}] ${changes.join(', ')}.` };
   },
 };
@@ -166,17 +179,21 @@ export const boardStart: Tool = {
     type: 'object',
     properties: {
       id: { type: 'string', description: 'The task\u2019s id from board_view.' },
+      model: { type: 'string', description: `Run it on this model instead of the card\u2019s own (or, without one, yours). Only when the user asks for one. ${MODEL_HELP}` },
     },
     required: ['id'],
   },
   async run(input, { conversationId }) {
     const key = boardKeyOf(conversationId);
     const task = taskOrThrow(key, input.id);
+    const model = modelOf(input.model);
     if (task.column === 'done' || task.column === 'review') throw new Error(`That task is in ${columnTitle(task.column)}; move it back to Ready first if it needs more work.`);
     const c = useChats.getState().conversations[conversationId];
-    const chatId = startBoardTask(key, task.id, c ? { endpointId: c.endpointId, model: c.model } : undefined);
-    const title = useChats.getState().conversations[chatId]?.title ?? task.title;
-    return { output: `Started [${shortId(task.id)}] ${task.title} in a new chat ("${title}"). Its card is In progress and moves to Review when that chat is done.` };
+    const chatId = startBoardTask(key, task.id, model, c ? { endpointId: c.endpointId, model: c.model } : undefined);
+    const started = useChats.getState().conversations[chatId];
+    const title = started?.title ?? task.title;
+    const on = started ? ` on ${modelKey({ endpointId: started.endpointId, model: started.model })}` : '';
+    return { output: `Started [${shortId(task.id)}] ${task.title} in a new chat ("${title}")${on}. Its card is In progress and moves to Review when that chat is done.` };
   },
 };
 

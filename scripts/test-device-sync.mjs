@@ -360,6 +360,70 @@ test('the same provider set up on both becomes one, and chats follow it', async 
   assert.equal(a.requests.length, 2);
 });
 
+test('the same provider becomes one when only the device with the lower id syncs', async () => {
+  const [a, b] = await two();
+  for (const [d, id] of [[a, 'aa'], [b, 'zz']]) {
+    store(d, 'settings').upsertEndpoint(endpoint(id));
+    await d.use('@/lib/storage').apiKeys.set(id, 'sk-same');
+  }
+  for (let i = 0; i < 3; i++) await sync(a, b);
+  for (const d of [a, b]) assert.deepEqual(store(d, 'settings').endpoints.map((e) => e.id), ['aa']);
+  a.requests.length = 0;
+  await sync(a, b);
+  assert.equal(a.requests.length, 2, 'nothing left to send');
+});
+
+test('one server set up at its LAN address on one device and its public one on the other becomes one', async () => {
+  const [a, b] = await two();
+  const lan = 'http://192.168.1.148:8080/v1';
+  const pub = 'http://219.74.221.114:8080/v1';
+  store(a, 'settings').upsertEndpoint(endpoint('mx', { baseUrl: lan, altBaseUrls: [pub] }));
+  store(b, 'settings').upsertEndpoint(endpoint('mw', { baseUrl: pub }));
+  const { useSettings } = a.use('@/store/settings');
+  useSettings.setState({ subagentModel: { endpointId: 'mx', model: 'm1' }, subagentModels: [{ endpointId: 'mx', model: 'm1' }] });
+  const schedule = a.use('@/store/schedules').useSchedules.getState().add({
+    title: 'T', prompt: 'p', when: { cron: '0 8 * * *' }, timezone: 'UTC', enabled: true, target: 'same', missed: 'catchUp', endpointId: 'mx', model: 'm1',
+  });
+  // A different server, and the same one with another key, stay apart.
+  store(b, 'settings').upsertEndpoint(endpoint('other', { baseUrl: 'http://10.0.0.2:8080/v1' }));
+  store(b, 'settings').upsertEndpoint(endpoint('keyed', { baseUrl: lan }));
+  await b.use('@/lib/storage').apiKeys.set('keyed', 'sk-other');
+  for (let i = 0; i < 2; i++) {
+    await sync(a, b);
+    await sync(b, a);
+  }
+  for (const d of [a, b]) {
+    const { endpoints } = store(d, 'settings');
+    assert.deepEqual(endpoints.map((e) => e.id).sort(), ['keyed', 'mw', 'other']);
+    const one = endpoints.find((e) => e.id === 'mw');
+    assert.equal(one.baseUrl, pub);
+    assert.deepEqual(one.altBaseUrls, [lan]);
+    assert.deepEqual(one.mergedFrom, ['mx']);
+  }
+  assert.equal(useSettings.getState().subagentModel.endpointId, 'mw');
+  assert.deepEqual(useSettings.getState().subagentModels, [{ endpointId: 'mw', model: 'm1' }]);
+  assert.equal(a.use('@/store/schedules').useSchedules.getState().schedules[schedule].endpointId, 'mw');
+});
+
+test('two copies of one server already on a device become one when it syncs', async () => {
+  const [a, b] = await two();
+  const lan = 'http://192.168.1.148:8080/v1';
+  const pub = 'http://219.74.221.114:8080/v1';
+  store(a, 'settings').upsertEndpoint(endpoint('mx', { baseUrl: lan, altBaseUrls: [pub], models: ['m1', 'm2'] }));
+  store(a, 'settings').upsertEndpoint(endpoint('mw', { baseUrl: pub, altBaseUrls: [lan] }));
+  const id = store(a, 'chats').create('mx', 'm2');
+  say(a, id, 'hi', 'hello');
+  await sync(a, b);
+  await sync(b, a);
+  for (const d of [a, b]) {
+    const { endpoints } = store(d, 'settings');
+    assert.deepEqual(endpoints.map((e) => e.id), ['mw']);
+    assert.deepEqual(endpoints[0].altBaseUrls, [lan]);
+    assert.deepEqual([...endpoints[0].models].sort(), ['m1', 'm2']);
+    assert.equal(chats(d)[id].endpointId, 'mw');
+  }
+});
+
 test('files of chats and projects are brought in step, keeping both versions of one changed on both', async () => {
   const [a, b] = await two();
   const p = store(a, 'projects').create('Site');

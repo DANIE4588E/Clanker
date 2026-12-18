@@ -6,6 +6,7 @@
 import { Platform } from 'react-native';
 import { fetch } from '@/lib/net';
 import { ProviderError } from '../providers/http';
+import { providerRetryAfterMs } from '../providers/retryAfter';
 import { randomUuid } from './pkce';
 import type { SubscriptionUsage, UsageWindow } from './usage';
 
@@ -402,7 +403,7 @@ export function buildAntigravityEnvelope(
 
 // ---- Network helpers ---------------------------------------------------------------------------
 
-async function readCloudCodeError(res: { status: number; statusText?: string; text(): Promise<string> }, method: string) {
+async function readCloudCodeError(res: { status: number; statusText?: string; headers?: { get(name: string): string | null }; text(): Promise<string> }, method: string) {
   const body = await res.text().catch(() => '');
   let msg = body.trim().slice(0, 300);
   try {
@@ -410,7 +411,7 @@ async function readCloudCodeError(res: { status: number; statusText?: string; te
     const err = typeof json?.error === 'string' ? json.error : json?.error?.message;
     if (err) msg = String(err);
   } catch {}
-  return new ProviderError(`Antigravity ${method} failed (${res.status})${msg ? `: ${msg}` : ''}`, res.status);
+  return new ProviderError(`Antigravity ${method} failed (${res.status})${msg ? `: ${msg}` : ''}`, res.status, providerRetryAfterMs(res.headers, body));
 }
 
 async function postCloudCode(accessToken: string, method: string, body: Record<string, unknown>): Promise<any> {
