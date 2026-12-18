@@ -670,7 +670,7 @@ const transferFile: Tool = {
   },
 };
 
-async function shell(ws: Workspace, command: string, timeoutMs: number, signal: AbortSignal): Promise<ToolOutcome> {
+export async function shell(ws: Workspace, command: string, timeoutMs: number, signal: AbortSignal): Promise<ToolOutcome> {
   if (!ClankerShell) throw new ToolError('The shell is not available in this build of the app.');
   ws.ensure();
   const id = uid();

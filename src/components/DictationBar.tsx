@@ -1,18 +1,20 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SPEECH_MODELS } from '@/lib/speech/models';
 import { useTheme } from '@/lib/theme';
-import { formatElapsed, useDictation } from '@/store/dictation';
+import { useDictation } from '@/store/dictation';
 
 /**
- * The strip above the composer while dictating: microphone level, timer, what the model is
- * doing, and Cancel / Done. Also the short review strip after an automatic polish, with Undo.
+ * The strip above the composer's text around dictation: the review after an automatic polish
+ * (with Undo), what went wrong, and a warning that comes up while recording. The recording itself
+ * shows in the composer's pill (DictationPill).
  */
 export function DictationBar({ owner }: { owner: string }) {
   const { colors } = useTheme();
   const d = useDictation();
   if (d.phase === 'idle' || d.owner !== owner) return null;
+  if (d.phase === 'requesting' || d.phase === 'finishing' || (d.phase === 'recording' && !d.error)) return null;
   const modelName = d.model ? SPEECH_MODELS[d.model].name : 'On-device';
 
   const pill = (label: string, icon: keyof typeof Feather.glyphMap, onPress: () => void, primary = false) => (
@@ -38,32 +40,11 @@ export function DictationBar({ owner }: { owner: string }) {
   let icon: React.ReactNode = null;
   let actions: React.ReactNode = null;
 
-  if (d.phase === 'requesting') {
-    title = 'Starting microphone…';
-    icon = <ActivityIndicator size="small" color={colors.textSecondary} />;
-    actions = pill('Cancel', 'x', () => d.cancel());
-  } else if (d.phase === 'recording') {
-    title = `Listening… ${formatElapsed(d.elapsedMs)}`;
-    const amp = Math.min(1, d.level * 18);
-    icon = (
-      <View style={styles.meter} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        {[0.45, 0.8, 1, 0.8, 0.45].map((f, i) => (
-          <View key={i} style={[styles.levelBar, { height: 4 + Math.round(14 * amp * f), backgroundColor: colors.accent }]} />
-        ))}
-      </View>
-    );
-    detail = `${modelName} · on-device${d.rtf ? ` · ${d.rtf.toFixed(1)}× realtime` : ''}`;
-    actions = (
-      <>
-        {pill('Cancel', 'x', () => d.cancel())}
-        {pill('Done', 'check', () => d.stop(), true)}
-      </>
-    );
-  } else if (d.phase === 'finishing') {
-    title = d.polishing ? 'Polishing…' : d.busy ? 'Transcribing the last words…' : 'Finishing…';
-    detail = `${modelName} · on-device`;
-    icon = <ActivityIndicator size="small" color={colors.textSecondary} />;
-    actions = pill('Cancel', 'x', () => d.cancel());
+  if (d.phase === 'recording') {
+    // A part couldn't be transcribed; dictation carries on.
+    title = 'Still listening';
+    detail = d.error ?? '';
+    icon = <Feather name="alert-circle" size={16} color={colors.textSecondary} />;
   } else if (d.phase === 'review') {
     title = 'Polished for spelling and punctuation';
     detail = 'Your words are in the composer. Undo brings back the raw transcript.';
@@ -98,11 +79,6 @@ export function DictationBar({ owner }: { owner: string }) {
         <Text style={[styles.detail, { color: colors.textTertiary }]} numberOfLines={2}>
           {detail}
         </Text>
-        {!!d.error && d.phase === 'recording' && (
-          <Text style={[styles.detail, { color: colors.textSecondary }]} numberOfLines={2}>
-            {d.error}
-          </Text>
-        )}
       </View>
       <View style={styles.actions}>{actions}</View>
     </View>
@@ -123,8 +99,6 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   icon: { width: 24, alignItems: 'center', justifyContent: 'center' },
-  meter: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 20 },
-  levelBar: { width: 3, borderRadius: 1.5 },
   text: { flex: 1, minWidth: 0, gap: 1 },
   title: { fontSize: 14, fontWeight: '600' },
   detail: { fontSize: 12, lineHeight: 16 },

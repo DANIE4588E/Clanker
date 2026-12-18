@@ -45,6 +45,8 @@ So only the engine writes to disk, and there's nothing to merge. Keep to that in
 
 You need Rust (rustup) and the repo's npm packages. Tauri on Windows also needs WebView2, which Windows 11 includes.
 
+The workspace uses a local copy of `ort-sys` 2.0.0-rc.12 from crates.io. The only source change is in `vendor/ort-sys/build/dynamic_link.rs` so Cargo's nested build paths put DirectML.dll beside the executable. Remove the Cargo patch and local copy together once `transcribe-rs` supports an ONNX Runtime wrapper with the upstream path fix.
+
 ```powershell
 npm run desktop:dev      # the app with live reload, served by the Expo web dev server on :8081
 npm run desktop:build    # installer: desktop/target/release/bundle/nsis/Clanker_<version>_x64-setup.exe
@@ -57,6 +59,8 @@ The scripts take the version from `app.json`, so both apps carry the same one. `
 
 In development the web version is the dev server's page, let in by the same link.
 
+Keep `desktop:dev` running while editing the frontend. If the window stops reflecting saved edits, focus **Clanker Dev** and press **Ctrl+R** once. This reloads the page and reconnects Expo Fast Refresh without restarting Metro or the Rust host. Rust host changes still need a rebuild, which Tauri's dev watcher handles.
+
 To try it without the app, build the web version with `npx expo export --platform web --output-dir desktop/dist`, run the host with `--web desktop/dist --local-port 8955 --local-token test`, and open `http://127.0.0.1:8791/?desktop=8955:test` as the engine. The host prints a link for the clients.
 
 Host tests: `cd desktop; cargo test -p clanker-host -p clanker-p2p`. `cargo test -p clanker-p2p -- --ignored --nocapture` also connects two over the internet.
@@ -67,8 +71,10 @@ The installed app looks for new versions on GitHub releases, like the phone app 
 
 ## Projects and the workbench
 
+The desktop sidebar puts Schedules, Library, Skills, Plugins and Usage below Search. Use Ctrl+Shift+S or the sidebar button to collapse or expand it. Search includes individual schedules.
+
 - **Project folders.** A new project is either managed by Clanker, which keeps its files and syncs it, or uses a folder on this computer (New project → A folder on this computer; the picker can also make a new folder). In a folder project, the chats read and write files there, and `run_shell` and terminals start there. New project and Edit project open as a popup. The folder is stored as `Project.folders[deviceId]`. Such a project stays on that computer, and paired devices use it there (see "Devices"). Deleting a project never deletes its folder, and "Delete all files" isn't offered for one. The agent lists such a folder the way git would (`/local/fs/glob`): ignored and hidden files such as `node_modules` and `.git` are left out.
-- **The workbench** is the sidebar on the right (`src/components/desktop/workbench/`, web build only). It's closed by default. Open it with the button at the right of the chat's top bar or with Ctrl+Alt+B. It holds tabs in panes that split right or down (drag a divider to resize it, double-click it to even out):
+- **The workbench** is the sidebar on the right (`src/components/desktop/workbench/`, shared with the mobile layout). A new workbench starts closed with no tabs. Saved tabs and tabs pinned across chats are restored. Open it with the button at the right of the chat's top bar or with Ctrl+Alt+B. It holds tabs in panes that split right or down (drag a divider to resize it, double-click it to even out):
   - **Files**: the folder of the chat or project on screen, as a tree that refreshes as the agent writes. Right-click for new file or folder, rename, delete, copy path, open with the default app, or show in Explorer.
   - **Files opened from it**: PDFs in WebView2's own viewer, HTML pages live with their scripts, styles and images (served from a host URL scoped to their folder), Markdown rendered, images, video and audio (the host answers Range requests, so players can seek), and text and code in an editor (Ctrl+S saves). Views reload when the file changes on disk; an editor with unsaved changes asks first.
   - **Browser**: a real WebView2 view laid over the pane (`app/src/browser.rs`, Tauri's multiwebview API), so any site loads and stays signed in. The page places it every frame it moves and hides it while a menu or dialog is over it. Only the app's own page may call its commands.

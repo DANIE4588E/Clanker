@@ -198,6 +198,9 @@ fn main() {
                 .min_inner_size(420.0, 560.0)
                 .initialization_script(&script)
                 .additional_browser_args(BROWSER_ARGS)
+                // Files dropped on the window reach the page as HTML5 drops (the composer takes them);
+                // Tauri's own handler would swallow them on Windows.
+                .disable_drag_drop_handler()
                 .visible(start_in == StartIn::Window)
                 .build()?;
             if start_in == StartIn::Background {

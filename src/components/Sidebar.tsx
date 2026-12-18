@@ -102,7 +102,7 @@ function groupByDate(conversations: Conversation[]): Section[] {
 }
 
 type Props = Partial<DrawerContentComponentProps> & {
-  /** In the desktop app's section panel, beside the icon rail, which has the links to other pages. */
+  /** In the desktop app's section panel, with links to other pages. */
   desktop?: boolean;
 };
 
@@ -193,15 +193,15 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       if (!q || list.length) projectSection = [{ title: 'Projects', data, projects: true }];
     }
 
-    // A desktop lists the schedules too, soonest first, paused ones last.
+    // Include matching schedules in desktop search, soonest first.
     let scheduleSection: Section[] = [];
-    if (desktop) {
+    if (desktop && q) {
       const all = Object.values(schedules);
       const list = all
-        .filter((s) => !q || s.title.toLowerCase().includes(q))
+        .filter((s) => s.title.toLowerCase().includes(q))
         .sort((a, b) => (nextOf(a) ?? Infinity) - (nextOf(b) ?? Infinity) || a.title.localeCompare(b.title));
       const data: Item[] = [...list.map((schedule): Item => ({ kind: 'schedule', schedule })), { kind: 'schedules', count: all.length }];
-      if (!q || list.length) scheduleSection = [{ title: 'Schedules', data, schedules: true }];
+      if (list.length) scheduleSection = [{ title: 'Schedules', data, schedules: true }];
     }
 
     // Pinned chats are listed with the rest too. On a desktop a project's chats are listed under it,
@@ -231,7 +231,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const select = useCallback(
     (id: string | null) => {
       closeDrawer();
-      // On a desktop the chat may be under a page opened from the rail: back to it first.
+      // On a desktop the chat may be under a page opened from the sidebar: back to it first.
       if (desktop) openSection('/');
       // A project's chats open over its page, with a back button to it.
       const projectId = id ? conversations[id]?.projectId : undefined;
@@ -255,6 +255,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         | { pathname: '/schedules/[id]'; params: { id: string } }
         | { pathname: '/projects/[id]'; params: { id: string } }
         | '/projects/edit'
+        | '/settings'
         | '/settings/devices'
     ) => {
       closeDrawer();
@@ -414,6 +415,11 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     <View style={[styles.container, { backgroundColor: colors.sidebar, paddingTop: insets.top + 8 }]}>
       {desktop && (
         <View style={styles.desktopTop}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Collapse sidebar (Ctrl+Shift+S)"
+            onPress={useUI.getState().toggleSidebar}
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.desktopIcon, (pressed || hovered) && { backgroundColor: colors.surfaceHover }]}>
+            <Feather name="sidebar" size={19} color={colors.textSecondary} />
+          </Pressable>
           <Text style={[styles.desktopTitle, styles.grow, { color: colors.text }]}>Chats</Text>
           <Syncing onPress={() => goTo('/settings/devices')} />
           <Pressable
@@ -445,99 +451,69 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         )}
       </View>
 
-      {!desktop && (
-        <>
-        <Pressable
-          onPress={() => select(null)}
-          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-        >
-          <Feather name="message-circle" size={18} color={colors.text} />
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>New chat</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => goTo('/projects')}
-          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-        >
-          <Feather name="folder" size={18} color={colors.text} />
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Projects</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => goTo('/schedules')}
-          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-        >
-          <Feather name="clock" size={18} color={colors.text} />
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Schedules</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => goTo('/library')}
-          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-        >
-          <Feather name="layers" size={18} color={colors.text} />
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Library</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => goTo('/skills')}
-          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-        >
-          <Feather name="book-open" size={18} color={colors.text} />
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Skills</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => goTo('/plugins')}
-          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-        >
-          <Feather name="grid" size={18} color={colors.text} />
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Plugins</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => goTo('/usage')}
-          style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-        >
-          <Feather name="bar-chart-2" size={18} color={colors.text} />
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Usage</Text>
-        </Pressable>
-        </>
-      )}
-
       {/* Anywhere in the list a project doesn't claim, a dragged chat drops out of its project. */}
       <View style={styles.grow} {...(desktop ? dropProps(LOOSE) : null)}>
-      <SectionList
-        sections={sections}
-        keyExtractor={itemKey}
-        stickySectionHeadersEnabled={false}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingBottom: 12 }}
-        renderSectionHeader={renderSectionHeader}
-        renderItem={renderItem}
-        // Not an empty list's placeholder: the desktop's Projects section is there with no chats yet.
-        ListFooterComponent={
-          hasChats ? undefined : (
-            <Text style={[styles.empty, { color: colors.textTertiary }]}>
-              {query ? 'No chats found' : 'Your chats will appear here'}
-            </Text>
-          )
-        }
-      />
+        <SectionList
+          ListHeaderComponent={
+            <>
+              {!desktop && (
+                <Pressable
+                  onPress={() => goTo('/projects')}
+                  style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
+                >
+                  <Feather name="folder" size={18} color={colors.text} />
+                  <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Projects</Text>
+                </Pressable>
+              )}
+              {([
+                ['clock', 'Schedules', '/schedules'],
+                ['layers', 'Library', '/library'],
+                ['book-open', 'Skills', '/skills'],
+                ['grid', 'Plugins', '/plugins'],
+                ['bar-chart-2', 'Usage', '/usage'],
+              ] as const).map(([icon, label, href]) => (
+                <Pressable key={href} accessibilityRole="button" onPress={() => goTo(href)}
+                  style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                    styles.item, styles.row, desktop && { paddingVertical: 8 },
+                    (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+                  ]}>
+                  <Feather name={icon} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
+                  <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{label}</Text>
+                </Pressable>
+              ))}
+            </>
+          }
+          sections={sections}
+          keyExtractor={itemKey}
+          stickySectionHeadersEnabled={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingBottom: 12 }}
+          renderSectionHeader={renderSectionHeader}
+          renderItem={renderItem}
+          // Not an empty list's placeholder: the desktop's Projects section is there with no chats yet.
+          ListFooterComponent={
+            hasChats ? undefined : (
+              <Text style={[styles.empty, { color: colors.textTertiary }]}>
+                {query ? 'No chats found' : 'Your chats will appear here'}
+              </Text>
+            )
+          }
+        />
       </View>
 
-      {!desktop && (
-        <Pressable
-          onPress={() => {
-            closeDrawer();
-            router.push('/settings');
-          }}
-          style={({ pressed }) => [
-            styles.footer,
-            { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 },
-            pressed && { opacity: 0.6 },
-          ]}
-        >
-          <View style={[styles.avatar, { backgroundColor: colors.surfaceHover }]}>
-            <Feather name="settings" size={16} color={colors.text} />
-          </View>
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Settings</Text>
-        </Pressable>
-      )}
+      <Pressable
+        onPress={() => goTo('/settings')}
+        style={({ pressed }) => [
+          styles.footer,
+          { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 },
+          pressed && { opacity: 0.6 },
+        ]}
+      >
+        <View style={[styles.avatar, { backgroundColor: colors.surfaceHover }]}>
+          <Feather name="settings" size={16} color={colors.text} />
+        </View>
+        <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Settings</Text>
+      </Pressable>
 
       {projectMenu}
       {chatMenu}
@@ -609,11 +585,34 @@ const NO_WRAP = { whiteSpace: 'nowrap' } as unknown as TextStyle;
  * and comes back.
  */
 function ScrollingTitle({ text, active, style }: { text: string; active: boolean; style: StyleProp<TextStyle> }) {
-  const [box, setBox] = useState(0);
-  const [width, setWidth] = useState(0);
+  const boxRef = useRef<ComponentRef<typeof View>>(null);
+  const textRef = useRef<ComponentRef<typeof Text>>(null);
+  // Sizes go into a ref, and the title re-renders only when it starts or stops overflowing: a
+  // sidebar drag resizes every row's box each frame.
+  const sizes = useRef({ box: 0, width: 0 });
+  const [overflows, setOverflows] = useState(false);
   const [offset] = useState(() => new Animated.Value(0));
-  const overflow = Math.max(0, Math.ceil(width - box));
-  const scrolling = active && overflow > 0;
+  const scrolling = active && overflows;
+
+  useEffect(() => {
+    // On the web (the only place the desktop sidebar runs) these are DOM elements.
+    const box = boxRef.current as unknown as Element | null;
+    const run = textRef.current as unknown as Element | null;
+    if (!box || !run) return;
+    const update = () => setOverflows(Math.ceil(sizes.current.width - sizes.current.box) > 0);
+    const stopBox = watchWidth(box, (w) => {
+      sizes.current.box = w;
+      update();
+    });
+    const stopRun = watchWidth(run, (w) => {
+      sizes.current.width = w;
+      update();
+    });
+    return () => {
+      stopBox();
+      stopRun();
+    };
+  }, []);
 
   useEffect(() => {
     if (!scrolling) {
@@ -622,7 +621,7 @@ function ScrollingTitle({ text, active, style }: { text: string; active: boolean
       return () => back.stop();
     }
     // Far enough that the last letters come clear of the fade at the end.
-    const travel = overflow + FADE;
+    const travel = Math.max(0, Math.ceil(sizes.current.width - sizes.current.box)) + FADE;
     const loop = Animated.loop(
       Animated.sequence([
         Animated.delay(500),
@@ -633,21 +632,38 @@ function ScrollingTitle({ text, active, style }: { text: string; active: boolean
     );
     loop.start();
     return () => loop.stop();
-  }, [scrolling, overflow, offset]);
+  }, [scrolling, offset]);
 
   return (
-    <View
-      onLayout={(e) => setBox(e.nativeEvent.layout.width)}
-      style={[styles.titleBox, overflow > 0 && (scrolling ? FADE_BOTH : FADE_END)]}
-    >
+    <View ref={boxRef} style={[styles.titleBox, overflows && (scrolling ? FADE_BOTH : FADE_END)]}>
       <Animated.View style={[styles.titleRun, { transform: [{ translateX: offset }] }]}>
-        <Text onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={[style, NO_WRAP]}>
+        <Text ref={textRef} style={[style, NO_WRAP]}>
           {text}
         </Text>
       </Animated.View>
     </View>
   );
 }
+
+/**
+ * Calls `onWidth` with an element's width whenever it changes, through one observer shared by
+ * every title. Unlike onLayout, which react-native-web runs as a separate timer per element that
+ * measures by walking the page, this reads the size the browser already has, all in one callback.
+ */
+function watchWidth(node: Element, onWidth: (width: number) => void) {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  widthObserver ??= new ResizeObserver((entries) => {
+    for (const e of entries) widthWatchers.get(e.target)?.(e.borderBoxSize?.[0]?.inlineSize ?? e.contentRect.width);
+  });
+  widthWatchers.set(node, onWidth);
+  widthObserver.observe(node);
+  return () => {
+    widthObserver?.unobserve(node);
+    widthWatchers.delete(node);
+  };
+}
+let widthObserver: ResizeObserver | null = null;
+const widthWatchers = new WeakMap<Element, (width: number) => void>();
 
 type ChatRowProps = {
   chat: Conversation;
@@ -1048,7 +1064,7 @@ const styles = StyleSheet.create({
   search: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, paddingHorizontal: 12 },
   searchInput: { flex: 1, fontSize: 16, paddingVertical: 9 },
   newChatIcon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  desktopTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 20, paddingRight: 12, paddingVertical: 10, minHeight: 52 },
+  desktopTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingHorizontal: 10, paddingVertical: 10, minHeight: 52 },
   desktopTitle: { fontSize: 20, fontWeight: '600' },
   desktopIcon: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   searchDesktop: { borderRadius: 10 },

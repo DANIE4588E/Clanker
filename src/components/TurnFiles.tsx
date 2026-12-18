@@ -101,33 +101,38 @@ export const TurnFiles = memo(function TurnFiles({ files, text = '', autoPreview
       {!shown.length && files.length > SHOWN && <Text style={{ color: colors.textSecondary }}>Files on this page are no longer available.</Text>}
       {shown.map((path) => {
         const name = path.split('/').pop() ?? path;
+        const uri = uriOf(ws, path);
         return (
-          <Pressable
-            key={path}
-            // Pages open in the app's own viewer, where their scripts and styles load; the
-            // system's would show them without.
-            onPress={() => (ws && isPage(path) ? openWorkspacePreview(ws, path) : run(openWorkspaceFile, path))}
-            onLongPress={() => run(shareWorkspaceFile, path)}
-            accessibilityRole="button"
-            accessibilityLabel={`Open ${name}`}
-            accessibilityHint="Long-press to share"
-            style={({ pressed }) => [
-              styles.card,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-              pressed && { backgroundColor: colors.surfaceHover },
-            ]}
-          >
-            <FileIcon name={name} uri={uriOf(ws, path)} size={44} />
-            <View style={styles.text}>
-              <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>
-                {name}
-              </Text>
-              <Text numberOfLines={1} style={[styles.detail, { color: colors.textSecondary }]}>
-                {detail(ws, path)}
-              </Text>
-            </View>
-            <OpenWithButton uri={uriOf(ws, path)} name={name} />
-          </Pressable>
+          <View key={path} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Pressable
+              // Pages open in the app's own viewer, where their scripts and styles load; the
+              // system's would show them without.
+              onPress={() => (ws && isPage(path) ? openWorkspacePreview(ws, path) : run(openWorkspaceFile, path))}
+              onLongPress={() => run(shareWorkspaceFile, path)}
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${name}`}
+              accessibilityHint="Long-press to share"
+              style={({ pressed }) => [
+                styles.open,
+                pressed && { backgroundColor: colors.surfaceHover },
+              ]}
+            >
+              <FileIcon name={name} uri={uri} size={44} />
+              <View style={styles.text}>
+                <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>
+                  {name}
+                </Text>
+                <Text numberOfLines={1} style={[styles.detail, { color: colors.textSecondary }]}>
+                  {detail(ws, path)}
+                </Text>
+              </View>
+            </Pressable>
+            {uri && (
+              <View style={styles.actions}>
+                <OpenWithButton uri={uri} name={name} />
+              </View>
+            )}
+          </View>
         );
       })}
       {files.length > SHOWN && (
@@ -150,11 +155,19 @@ const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
     borderRadius: 16,
+    overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  open: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
     padding: 10,
   },
+  actions: { paddingLeft: 2, paddingRight: 10 },
   text: { flex: 1, gap: 2 },
   name: { fontSize: 16, fontWeight: '600' },
   detail: { fontSize: 13 },

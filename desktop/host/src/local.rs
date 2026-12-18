@@ -70,6 +70,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/host/found", get(found))
         .route("/local/host/anywhere", get(anywhere_view).post(set_anywhere))
         .route("/local/dialog", post(dialog))
+        .route("/local/clipboard/files", post(clipboard_files))
         .route("/local/open", post(open_target))
         .route("/local/openwith/{op}", post(open_with))
         .route("/local/rpc/next", get(rpc_next))
@@ -834,6 +835,64 @@ async fn set_anywhere(State(s): State<AppState>, headers: HeaderMap, uri: Uri, b
 }
 
 /// Native open/save dialogs, for attaching files and choosing folders to share.
+/// Files copied in the file manager, which a webview's paste event doesn't reliably carry.
+async fn clipboard_files(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let paths = tokio::task::spawn_blocking(copied_files).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let out: Vec<Value> = paths
+        .iter()
+        .filter_map(|p| {
+            let st = fsops::stat(p);
+            (st.exists && !st.dir).then(|| {
+                json!({ "path": p.to_string_lossy(), "uri": crate::paths::to_uri(p, false), "name": p.file_name().map(|n| n.to_string_lossy().into_owned()), "size": st.size })
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "paths": out })))
+}
+
+#[cfg(windows)]
+fn copied_files() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard};
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    const CF_HDROP: u32 = 15;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP).is_err() {
+            return Vec::new();
+        }
+        // Another app can hold the clipboard for a moment (a clipboard manager reading the copy).
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !opened {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Ok(handle) = GetClipboardData(CF_HDROP) {
+            let drop = HDROP(handle.0);
+            for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+                let len = DragQueryFileW(drop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(drop, i, Some(&mut buf));
+                out.push(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])));
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+#[cfg(not(windows))]
+fn copied_files() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 async fn dialog(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     #[derive(Deserialize, Default)]

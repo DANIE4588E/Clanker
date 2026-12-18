@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { usePathname } from 'expo-router';
 import { useEffect, useMemo } from 'react';
 import { useDialogOpen } from '@/components/Dialogs';
@@ -65,7 +66,7 @@ export function closePane(paneId: string) {
 }
 
 /** Height of the toolbar under each tab's title (the Files tree, a file's viewer, a browser). */
-export const TOOLBAR = 36;
+export const TOOLBAR = Platform.OS === 'web' ? 36 : 46;
 
 export const browserLabel = (tabId: string) => `browser-${tabId.replace(/[^A-Za-z0-9_-]/g, '')}`;
 

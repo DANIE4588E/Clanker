@@ -1,6 +1,8 @@
+import { useUI } from '@/store/ui';
+import { useWorkbench } from '@/store/workbench';
 import Feather from '@expo/vector-icons/Feather';
-import { useRef } from 'react';
-import { Pressable, StyleSheet, Text, View, type HostInstance } from 'react-native';
+import { useRef, type ReactNode, type Ref } from 'react';
+import { Keyboard, Pressable, StyleSheet, Text, View, type HostInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandIcon, type BrandId } from './BrandIcon';
 import { WorkbenchToggle } from './desktop/workbench';
@@ -31,6 +33,7 @@ type Props = {
 
 export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, onToggleMemory, backend, brand, desktop, chatTitle }: Props) {
   const { colors } = useTheme();
+  const collapsed = useUI((s) => s.sidebarCollapsed);
   const moreRef = useRef<HostInstance>(null);
   const openMore = () =>
     moreRef.current?.measureInWindow((x, y, width, height) => onMore?.({ x: x + width, y: y + height + 4 }));
@@ -38,6 +41,7 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
   if (desktop) {
     return (
       <View pointerEvents="box-none" style={styles.desktopHeader}>
+        {collapsed && <BarButton icon="sidebar" label="Expand sidebar (Ctrl+Shift+S)" onPress={useUI.getState().toggleSidebar} />}
         {onBack && <BarButton icon="arrow-left" label="Back to project" onPress={onBack} />}
         <Text numberOfLines={1} style={[styles.desktopTitle, { color: colors.text }]}>
           {chatTitle ?? ''}
@@ -91,25 +95,25 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
         >
           <Feather name="arrow-left" size={22} color={colors.text} />
         </Pressable>
-      ) : !onMenu ? (
-        // The sidebar is always shown beside the chat (desktop): keep the title centred.
-        <View style={[styles.circle, { opacity: 0 }]} />
       ) : (
-        <Pressable
-          onPress={onMenu}
-          hitSlop={6}
-          style={({ pressed }) => [circle, pressed && { opacity: 0.6 }]}
-          accessibilityLabel="Open sidebar"
-        >
-          {/* ChatGPT's two-bar menu glyph */}
-          <View style={{ width: 20 }}>
-            <View style={[styles.bar, { width: 20, backgroundColor: colors.text }]} />
-            <View style={[styles.bar, { width: 13, backgroundColor: colors.text, marginTop: 5 }]} />
-          </View>
-        </Pressable>
+        onMenu && (
+          <Pressable
+            onPress={onMenu}
+            hitSlop={6}
+            style={({ pressed }) => [circle, pressed && { opacity: 0.6 }]}
+            accessibilityLabel="Open sidebar"
+          >
+            {/* ChatGPT's two-bar menu glyph */}
+            <View style={{ width: 20 }}>
+              <View style={[styles.bar, { width: 20, backgroundColor: colors.text }]} />
+              <View style={[styles.bar, { width: 13, backgroundColor: colors.text, marginTop: 5 }]} />
+            </View>
+          </Pressable>
+        )
       )}
 
-      {/* The model pill: one pill with the mark and name; tapping it opens the model sheet. */}
+      {/* The model pill, beside the navigation button: one pill with the mark and name; tapping it
+          opens the model sheet. Left-aligned so it gets every bit of width the actions leave. */}
       <View pointerEvents="box-none" style={styles.center}>
         <Pressable
           onPress={onTitle}
@@ -133,32 +137,70 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
         </Pressable>
       </View>
 
-      {!onMore && onToggleMemory ? (
-        // Like ChatGPT's temporary chat button: a new chat can leave memory out.
-        <Pressable
-          onPress={onToggleMemory}
-          hitSlop={6}
-          style={({ pressed }) => [circle, memoryOff && { backgroundColor: colors.sendBg }, pressed && { opacity: 0.6 }]}
-          accessibilityRole="switch"
-          accessibilityLabel="Temporary chat, without memory"
-          accessibilityState={{ checked: !!memoryOff }}
+      {/* The chat's actions share one capsule, so the bar reads as three shapes, not four. The
+          workbench's toggle sits at the right edge, the side its drawer comes from. */}
+      <View style={[styles.group, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
+        {!onMore && onToggleMemory ? (
+          // Like ChatGPT's temporary chat button: a new chat can leave memory out.
+          <GroupButton
+            label="Temporary chat, without memory"
+            onPress={onToggleMemory}
+            checked={!!memoryOff}
+          >
+            <Feather name={memoryOff ? 'eye-off' : 'eye'} size={19} color={memoryOff ? colors.sendFg : colors.text} />
+          </GroupButton>
+        ) : (
+          onMore && (
+            <GroupButton label="Chat menu" onPress={openMore} innerRef={moreRef}>
+              <Feather name="more-vertical" size={20} color={colors.text} />
+            </GroupButton>
+          )
+        )}
+        <GroupButton
+          label="Open workbench"
+          onPress={() => {
+            Keyboard.dismiss();
+            useWorkbench.getState().setOpen(true);
+          }}
         >
-          <Feather name={memoryOff ? 'eye-off' : 'eye'} size={19} color={memoryOff ? colors.sendFg : colors.text} />
-        </Pressable>
-      ) : (
-        <Pressable
-          ref={moreRef}
-          onPress={openMore}
-          disabled={!onMore}
-          hitSlop={6}
-          style={({ pressed }) => [circle, !onMore && { opacity: 0 }, pressed && { opacity: 0.6 }]}
-          accessibilityLabel="Chat menu"
-          accessibilityRole="button"
-        >
-          <Feather name="more-vertical" size={21} color={colors.text} />
-        </Pressable>
-      )}
+          {/* The sidebar icon, turned to put its bar on the right, where the workbench slides in. */}
+          <Feather name="sidebar" size={19} color={colors.text} style={styles.mirrored} />
+        </GroupButton>
+      </View>
     </View>
+  );
+}
+
+/** A round button inside the mobile bar's action capsule; `checked` makes it a switch, filled when on. */
+function GroupButton({
+  label,
+  onPress,
+  checked,
+  innerRef,
+  children,
+}: {
+  label: string;
+  onPress: () => void;
+  checked?: boolean;
+  innerRef?: Ref<HostInstance>;
+  children: ReactNode;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      ref={innerRef}
+      onPress={onPress}
+      hitSlop={4}
+      accessibilityRole={checked === undefined ? 'button' : 'switch'}
+      accessibilityLabel={label}
+      accessibilityState={checked === undefined ? undefined : { checked }}
+      style={({ pressed }) => [
+        styles.groupButton,
+        checked ? { backgroundColor: colors.sendBg } : pressed && { backgroundColor: colors.surfaceHover },
+      ]}
+    >
+      {children}
+    </Pressable>
   );
 }
 
@@ -198,11 +240,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bar: { height: 2, borderRadius: 1 },
-  center: { flex: 1, alignItems: 'center' },
+  center: { flex: 1, alignItems: 'flex-start' },
+  group: {
+    height: 46,
+    borderRadius: 23,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  groupButton: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  mirrored: { transform: [{ scaleX: -1 }] },
   pill: {
     height: 46,
     borderRadius: 23,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,

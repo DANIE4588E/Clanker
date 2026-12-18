@@ -4,7 +4,8 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { ClankerPhone } from '../../modules/clanker-phone';
-import type { FilePart, ImagePart } from './providers';
+import { copiedFiles } from '@/platform/desktop';
+import type { AttachmentPart, FilePart, ImagePart } from './providers';
 import { uid } from './storage';
 import { workspaceFilesChanged, type Workspace } from './workspace';
 
@@ -14,6 +15,14 @@ export const MAX_EDGE = 1568;
 const MAX_TEXT_CHARS = 80_000;
 // Binary files above this are rejected rather than ballooned to base64 into a request body.
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+// Videos run larger; sent inline as base64 (a third bigger), this stays under Gemini's 100 MB request cap.
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+
+/** The most an attachment of this type can weigh, and the error for one heavier. */
+function sizeLimit(name: string, mimeType?: string) {
+  const max = mimeType?.startsWith('video/') ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
+  return { max, error: () => new Error(`"${name}" is larger than ${max / 1024 / 1024} MB.`) };
+}
 
 const dir = new Directory(Paths.document, 'attachments');
 
@@ -120,20 +129,65 @@ export async function importAsset(asset: { uri: string; width?: number; height?:
   return { type: 'image', file: name, mimeType: 'image/jpeg', width: saved.width, height: saved.height };
 }
 
-export async function pickImages(source: 'library' | 'camera'): Promise<ImagePart[]> {
+async function launchPicker(source: 'library' | 'camera', mediaTypes: ImagePicker.MediaType[]) {
   const perm =
     source === 'camera'
       ? await ImagePicker.requestCameraPermissionsAsync()
       : await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!perm.granted) throw new Error(`Permission to access your ${source === 'camera' ? 'camera' : 'photos'} was denied.`);
 
-  const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 1 };
+  const options: ImagePicker.ImagePickerOptions = { mediaTypes, quality: 1 };
   const result =
     source === 'camera'
       ? await ImagePicker.launchCameraAsync(options)
       : await ImagePicker.launchImageLibraryAsync({ ...options, allowsMultipleSelection: true, selectionLimit: 4 });
-  if (result.canceled) return [];
-  return Promise.all(result.assets.map(importAsset));
+  return result.canceled ? [] : result.assets;
+}
+
+export async function pickImages(source: 'library' | 'camera'): Promise<ImagePart[]> {
+  return Promise.all((await launchPicker(source, ['images'])).map(importAsset));
+}
+
+/** Like pickImages, but the library also offers videos, which come in as file attachments. */
+export async function pickMedia(source: 'library' | 'camera'): Promise<AttachmentPart[]> {
+  // The camera stays on photos: Android's capture intent takes one kind or the other.
+  const assets = await launchPicker(source, source === 'camera' ? ['images'] : ['images', 'videos']);
+  return Promise.all(
+    assets.map((a) =>
+      a.type === 'video' || a.mimeType?.startsWith('video/')
+        ? importVideo({ uri: a.uri, name: a.fileName ?? undefined, mimeType: a.mimeType, size: a.fileSize })
+        : importAsset(a)
+    )
+  );
+}
+
+const VIDEO_TYPES: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  '3gp': 'video/3gpp',
+  mpeg: 'video/mpeg',
+  mpg: 'video/mpeg',
+};
+
+/** The video type a file name's extension says, if it is a video. */
+export function videoMimeType(name: string) {
+  return VIDEO_TYPES[name.match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase() ?? ''];
+}
+
+/**
+ * Brings a video in as a file attachment, sent as-is to models that take video. Pickers often
+ * leave out the name or type, so both are filled in from what is known.
+ */
+function importVideo(video: { uri: string; name?: string; mimeType?: string | null; size?: number | null }) {
+  const fromUri = decodeURIComponent(video.uri.split(/[?#]/)[0].split('/').pop() ?? '');
+  const mimeType = video.mimeType || videoMimeType(video.name ?? '') || videoMimeType(fromUri) || 'video/mp4';
+  const ext = Object.entries(VIDEO_TYPES).find(([, type]) => type === mimeType)?.[0] ?? mimeType.split('/')[1];
+  const name = video.name || (videoMimeType(fromUri) ? fromUri : `video.${ext}`);
+  return importFile({ uri: video.uri, name, mimeType, size: video.size ?? undefined });
 }
 
 /** Brings in an image that has no file of its own, through a cache file the image tools can read. */
@@ -155,12 +209,81 @@ export function importBlobs(blobs: Blob[]): Promise<ImagePart[]> {
   return Promise.all(blobs.map(async (blob) => importImageData(new Uint8Array(await blob.arrayBuffer()), blob.type)));
 }
 
-/** Brings in the images on a phone's clipboard: every one copied on Android, the first on iOS. */
-export async function pasteImages(): Promise<ImagePart[]> {
-  const copied = (await ClankerPhone?.clipboardFiles?.())?.filter((f) => f.mimeType?.startsWith('image/'));
-  if (copied?.length) return Promise.all(copied.map((f) => importAsset({ uri: f.uri })));
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
+
+/** A file's type: the one given, or else what its extension says for images and videos. */
+function mediaTypeOf(name: string, given?: string | null) {
+  if (given && given !== 'application/octet-stream') return given;
+  const ext = name.match(IMAGE_EXT)?.[1].toLowerCase();
+  if (ext) return ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+  return videoMimeType(name) || given || undefined;
+}
+
+/** Brings in a file at a path on this computer: images downscaled, videos as they are, the rest as importFile does. */
+function importLocal(f: { uri: string; name: string; size?: number; mimeType?: string | null }) {
+  const mimeType = mediaTypeOf(f.name, f.mimeType);
+  if (mimeType?.startsWith('video/')) return importVideo({ ...f, mimeType });
+  return importFile({ uri: f.uri, name: f.name, mimeType, size: f.size });
+}
+
+/** Brings in files pasted or dropped on the window (the desktop app's composer): any kind. */
+export function importDropped(blobs: Blob[]): Promise<AttachmentPart[]> {
+  return Promise.all(
+    blobs.map(async (blob) => {
+      const named = 'name' in blob && typeof blob.name === 'string' ? blob.name : '';
+      const name = named || `paste.${blob.type.split('/')[1]?.replace(/\W.*$/, '') || 'bin'}`;
+      const mimeType = mediaTypeOf(name, blob.type);
+      // An SVG has no pixels to downscale; it comes in as a file.
+      if (mimeType?.startsWith('image/') && mimeType !== 'image/svg+xml') {
+        return importImageData(new Uint8Array(await blob.arrayBuffer()), mimeType);
+      }
+      const limit = sizeLimit(name, mimeType);
+      if (blob.size > limit.max) throw limit.error();
+      // Through a cache file, so it comes in the way a picked file does (text read inline, and so on).
+      if (!Paths.cache.exists) Paths.cache.create({ intermediates: true });
+      const temp = new File(Paths.cache, `drop-${uid()}-${sanitize(name)}`);
+      try {
+        temp.writeSync(new Uint8Array(await blob.arrayBuffer()));
+        return await importLocal({ uri: temp.uri, name, mimeType, size: blob.size });
+      } finally {
+        if (temp.exists) temp.delete();
+      }
+    })
+  );
+}
+
+/**
+ * The files copied in Explorer, on the desktop app (see copiedFiles); none when the clipboard holds
+ * none, or the app predates reading them.
+ */
+export async function copiedLocalFiles() {
+  return copiedFiles().catch(() => []);
+}
+
+/** Brings in files copied in Explorer (see copiedLocalFiles). */
+export function importCopied(files: { uri: string; name: string; size: number }[]): Promise<AttachmentPart[]> {
+  return Promise.all(files.map((f) => importLocal({ uri: f.uri, name: f.name, size: f.size })));
+}
+
+/**
+ * Brings in the images and videos on a phone's clipboard: every one copied on Android, the first
+ * image on iOS (which has no way to read a copied video here).
+ */
+export async function pasteMedia(): Promise<AttachmentPart[]> {
+  const copied = (await ClankerPhone?.clipboardFiles?.())?.filter(
+    (f) => f.mimeType?.startsWith('image/') || f.mimeType?.startsWith('video/') || (!f.mimeType && videoMimeType(f.name))
+  );
+  if (copied?.length) {
+    return Promise.all(
+      copied.map((f) =>
+        f.mimeType?.startsWith('image/')
+          ? importAsset({ uri: f.uri })
+          : importVideo({ uri: f.uri, name: f.name, mimeType: f.mimeType, size: f.size })
+      )
+    );
+  }
   const image = await Clipboard.getImageAsync({ format: 'jpeg' });
-  if (!image) throw new Error('There’s no image on the clipboard.');
+  if (!image) throw new Error('There’s no image or video on the clipboard.');
   return [await importImageData({ base64: image.data.slice(image.data.indexOf(',') + 1) }, 'image/jpeg')];
 }
 
@@ -192,7 +315,8 @@ function storedName(name: string) {
 export async function importFile(asset: { uri: string; name: string; mimeType?: string; size?: number }): Promise<FilePart | ImagePart> {
   const name = asset.name || 'file';
   const mimeType = asset.mimeType || 'application/octet-stream';
-  if (asset.size && asset.size > MAX_FILE_BYTES) throw new Error(`"${name}" is larger than 20 MB.`);
+  const limit = sizeLimit(name, mimeType);
+  if (asset.size && asset.size > limit.max) throw limit.error();
 
   if (mimeType.startsWith('image/')) {
     return importAsset({ uri: asset.uri });
@@ -204,9 +328,9 @@ export async function importFile(asset: { uri: string; name: string; mimeType?: 
       // The inline copy can be truncated, so keep the original for the agent's workspace.
       const file = storedName(name);
       await storeFrom(asset.uri, file);
-      if (new File(dir, file).size > MAX_FILE_BYTES) {
+      if (new File(dir, file).size > limit.max) {
         deleteAttachment(file);
-        throw new Error(`"${name}" is larger than 20 MB.`);
+        throw limit.error();
       }
       if (text.length > MAX_TEXT_CHARS) {
         text = text.slice(0, MAX_TEXT_CHARS) + '\n[…truncated]';
@@ -217,16 +341,13 @@ export async function importFile(asset: { uri: string; name: string; mimeType?: 
     }
   }
 
-  if (asset.size && asset.size > MAX_FILE_BYTES) {
-    throw new Error(`"${name}" is larger than 20 MB.`);
-  }
   const stored = storedName(name);
   await storeFrom(asset.uri, stored);
-  if (new File(dir, stored).size > MAX_FILE_BYTES) {
+  if (new File(dir, stored).size > limit.max) {
     deleteAttachment(stored);
-    throw new Error(`"${name}" is larger than 20 MB.`);
+    throw limit.error();
   }
-  return { type: 'file', file: stored, name, mimeType, size: asset.size };
+  return { type: 'file', file: stored, name, mimeType, size: asset.size ?? new File(dir, stored).size ?? undefined };
 }
 
 /** Picks documents (and any file type) and brings each in with importFile. */
@@ -238,6 +359,6 @@ export async function pickFiles(): Promise<(FilePart | ImagePart)[]> {
   const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: false });
   if (result.canceled) return [];
   return Promise.all(
-    result.assets.map((asset) => importFile({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size }))
+    result.assets.map((asset) => importLocal({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size }))
   );
 }

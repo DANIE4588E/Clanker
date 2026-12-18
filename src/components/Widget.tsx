@@ -1,8 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, StyleSheet, Text, View } from 'react-native';
-import { DrawerGestureContext } from 'react-native-drawer-layout';
-import { Gesture, GestureDetector, type GestureType, type TouchData } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, type TouchData } from 'react-native-gesture-handler';
 import { useSharedValue } from 'react-native-reanimated';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
@@ -16,6 +15,7 @@ import { checkWidgetCopy, checkWidgetSend, widgetUserActed } from '@/lib/widgetA
 import { useChats } from '@/store/chats';
 import { useWidgetState, WIDGET_STATE_MAX } from '@/store/widgets';
 import { ChatListGestures } from './chatGestures';
+import { useDrawerGestures } from './drawerGestures';
 import { useTextSelection } from './SelectionArea';
 import { hashKey, useStudyReply } from './study/shared';
 
@@ -193,8 +193,8 @@ function WidgetInner({ source }: { source: string }) {
   const finger = useSharedValue(-1);
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
-  // Typed as the new gesture API's PanGesture, but the drawer builds it with the legacy one.
-  const drawer = useContext(DrawerGestureContext) as unknown as GestureType | undefined;
+  // The sidebar's swipe and the workbench's.
+  const drawers = useDrawerGestures();
   const list = useContext(ChatListGestures);
   const touch = relay.send;
   const touched = relay.touched;
@@ -261,9 +261,9 @@ function WidgetInner({ source }: { source: string }) {
         if (mode.get() === DRAGGING) scheduleOnRN(touch, 'cancel', 0, 0);
         mode.set(IDLE);
       });
-    const held = drawer ? [drawer, ...list] : [...list];
+    const held = [...drawers, ...list];
     return held.length ? manual.blocksExternalGesture(...held) : manual;
-  }, [drawer, list, zones, mode, finger, startX, startY, touch, touched]);
+  }, [drawers, list, zones, mode, finger, startX, startY, touch, touched]);
 
   const openUrl = useCallback((url: string) => {
     if (!/^(https?:|mailto:|tel:)/i.test(url)) return;

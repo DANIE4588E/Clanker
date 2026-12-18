@@ -265,6 +265,12 @@ export function openExternal(target: string, reveal = false) {
 
 export type PickedPath = { path: string; uri: string; name: string; size: number };
 
+/** Files copied in the file manager (Explorer), which a paste event in the window doesn't carry. */
+export async function copiedFiles(): Promise<PickedPath[]> {
+  const r = await localJson<{ paths: PickedPath[] }>('/local/clipboard/files', {});
+  return r.paths;
+}
+
 /** The system's open/save dialogs. */
 export async function pickPaths(options: {
   kind?: 'files' | 'folder' | 'save';

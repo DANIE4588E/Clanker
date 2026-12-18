@@ -1,3 +1,4 @@
+import { useWideLayout } from '@/lib/layout';
 import Feather from '@expo/vector-icons/Feather';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View, type ScrollViewInstance, type TextInputInstance } from 'react-native';
@@ -138,6 +139,7 @@ function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy:
   const quotes = useSideChats((s) => sideChatOf(s, chatId).quotes);
   // Each chat's thread keeps its own unsent question.
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const wide = useWideLayout();
   const draft = drafts[chatId] ?? NO_DRAFT;
   const change = (fn: (d: Draft) => Partial<Draft>) =>
     setDrafts((all) => {
@@ -170,7 +172,7 @@ function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy:
       <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />
       <Composer
         side
-        desktop
+        desktop={wide}
         text={draft.text}
         onChangeText={(text) => change(() => ({ text }))}
         quotes={quotes}
