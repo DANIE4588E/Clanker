@@ -9,6 +9,7 @@ import { ANSWER_NOW, draftInput, withRequest } from './chat';
 import { interruptContent, isDraft } from './chatIndex';
 import { SIDE_TOOLS } from './commands';
 import { buildWire, historyUnits, unitsOf } from './context';
+import { CALL_CUT_OFF, cutOff, OUTPUT_CUT_OFF, WINDOW_FULL } from './contextSize';
 import { resolveMentions } from './mentions';
 import { getAdapter, type AttachmentPart, type ContentPart, type Endpoint, type StreamResult, type ToolCallDraft, type ToolPart, type WireMessage } from './providers';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
@@ -306,6 +307,17 @@ async function answer(chatId: string) {
         steps = [...steps, stats];
         update({ steps, stats: replyStats(steps) });
       }
+      // The side chat sends the chat's history as it stands, so there's no making room by compressing.
+      const cut = cutOff(result, endpoint, model);
+      if (cut === 'context') {
+        interrupted = WINDOW_FULL;
+        break;
+      }
+      if (cut === 'output' && !result.toolCalls.length) {
+        answered = true;
+        interrupted = OUTPUT_CUT_OFF;
+        break;
+      }
       if (final || !withTools || !result.toolCalls.length) {
         answered = !!messageText({ content: withInlineThoughts(content.slice(before)) }).trim();
         if (final && !answered) interrupted = 'Stopped without an answer';
@@ -339,6 +351,10 @@ async function answer(chatId: string) {
       for (const call of calls) {
         if (signal.aborted) {
           settle(call, { status: 'error', output: 'Not run: the user asked for an answer now.' });
+          continue;
+        }
+        if (cut === 'output' && '_raw' in call.input) {
+          settle(call, { status: 'error', output: CALL_CUT_OFF });
           continue;
         }
         const started = Date.now();

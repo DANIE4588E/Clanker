@@ -1,4 +1,4 @@
-import { interruptContent, isWorking, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage } from '@/store/chats';
+import { interruptContent, isWorking, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage, type StepStats } from '@/store/chats';
 import { resolveBudget, resolveEffort, resolveTaskModel, useSettings } from '@/store/settings';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
 import { localToolsOn } from '@/store/localModels';
@@ -10,7 +10,8 @@ import { chatActions, newChatModel, newChatRun, runOf, setRunsHere, whereItRuns,
 import { untilAborted } from './abort';
 import { deleteAttachment, duplicateAttachment, duplicateImages, readAttachmentBase64, saveToWorkspace } from './attachments';
 import { killChatJobs } from './jobs';
-import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, unitsOf } from './context';
+import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, tokensOf, unitsOf } from './context';
+import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
 import { compactCommand, goalCommand, goalControl, planCommand, planControl, studyCommand, studyControl, type GoalCommand } from './commands';
@@ -918,6 +919,14 @@ async function runCompletion(
   const system = systemPrompt(id, !!tools);
   const budget = resolveBudget(endpoint, conversation.model);
   const { compression } = useSettings.getState();
+  const model = conversation.model;
+  // In real tokens of the whole request (see lib/contextSize).
+  const limits = compressionLimits(endpoint, model, budget, compression);
+  // The system prompt and tools go with every request; the history's estimate leaves them out.
+  const overhead = tokensOf(system ?? '') + (tools ? tokensOf(JSON.stringify(tools)) : 0);
+  const requestEstimate = () => overhead + historyTokens(id, replyId);
+  // The history estimate at which the request would really be `real` tokens.
+  const historyAt = (real: number) => Math.max(0, estimateFor(id, model, real) - overhead);
   const reply = () => useChats.getState().conversations[id]?.messages.find((m) => m.id === replyId);
   // Ids of the reply's finished tool calls. Some servers reuse ids like "call_0" across responses;
   // ids must be unique within the reply.
@@ -1002,6 +1011,14 @@ async function runCompletion(
   // executeTool). Without tools there is no way to submit a plan, so the chat leaves plan mode.
   if (conversation.plan && !(tools && toolOn('exit_plan_mode', id))) leavePlanMode(id);
 
+  // Without a measure from this session (after a restart), the last one an earlier reply recorded.
+  {
+    const last = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'assistant' && m.id !== replyId && m.model === model && m.steps?.some((s) => s.estimate));
+    const step = last?.steps?.findLast((s) => s.estimate);
+    if (step?.estimate) seedMeasure(id, model, step.estimate, step.input);
+  }
+  const writeNote = () => writeContextNote({ conversationId: id, replyId, budget, used: realTokens(id, model, requestEstimate()) });
+
   let apiKey: string | undefined;
   let interrupted: string | undefined;
   try {
@@ -1009,10 +1026,10 @@ async function runCompletion(
     for (let step = 1; ; step++) {
       // Past the trigger share of the budget, old history is compressed mechanically down to the
       // target. The model is asked to compress well before that, with summaries that keep more.
-      autoCompress(id, replyId, (budget * compression.trigger) / 100, (budget * compression.target) / 100);
+      autoCompress(id, replyId, historyAt(limits.trigger), historyAt(limits.target));
       // What changes between steps (time, workspace, jobs) goes after the newest history item and
       // stays there, so the system prompt and earlier history are a stable, cacheable prefix.
-      if (tools) writeContextNote({ conversationId: id, replyId, budget });
+      if (tools) writeNote();
       // The response that answers now, once asked for; a step started before that gets cut short.
       const final = wrapUp;
       stepController = new AbortController();
@@ -1030,9 +1047,15 @@ async function runCompletion(
         streamedChars += chars;
       };
       let result: StreamResult | undefined;
+      // The response ran into the end of the context window, and compressing more couldn't make room.
+      let windowFull = false;
+      // Kept with the step's numbers, next to the server's count.
+      let estimate = 0;
+      const measured = (stats: StepStats | null) => (stats?.input ? { ...stats, estimate } : stats);
       for (let attempt = 0; ; attempt++) {
         try {
           const messages = await buildMessages();
+          estimate = requestEstimate();
           // Raced against the step's signal, so Stop and Answer now don't wait on a provider (or a
           // model still loading on the phone) that's slow to notice; anything it sends after is dropped.
           result = await untilAborted(getAdapter(endpoint.type).stream({
@@ -1073,7 +1096,23 @@ async function runCompletion(
               timer ??= setTimeout(flush, FLUSH_MS);
             },
           }), stepSignal);
-          break;
+          recordMeasure(id, model, estimate, result.usage?.input);
+          if (cutOff(result, endpoint, model) !== 'context') break;
+          // Cut off by the end of the window: what it wrote goes, and it's asked again with less history.
+          flush(true);
+          markThoughtDone();
+          const cost = measured(stepStats(result.usage, streamedChars, firstChunkAt ? Date.now() - firstChunkAt : 0));
+          if (cost) recordStep(id, replyId, cost);
+          if (attempt >= 3 || controller.signal.aborted || !autoCompress(id, replyId, 0, historyTokens(id, replyId) / 2)) {
+            windowFull = true;
+            break;
+          }
+          settleDrafts([]);
+          useChats.getState().updateMessage(id, replyId, { content: (reply()?.content ?? []).slice(0, partsBefore) });
+          result = undefined;
+          streamed = answered = false;
+          firstChunkAt = streamedChars = 0;
+          if (tools) writeNote();
         } catch (e) {
           // Cut short to answer now; the answer follows as the next response.
           if (!final && wrapUp && !controller.signal.aborted) break;
@@ -1098,19 +1137,30 @@ async function runCompletion(
           .updateMessage(id, replyId, { content: content.filter((p, i) => i < partsBefore || p.type !== 'text') });
         continue;
       }
+      if (windowFull) {
+        // Its calls may be cut off partway; what it wrote stays, to show where it stopped.
+        settleDrafts([]);
+        interrupted = WINDOW_FULL;
+        break;
+      }
+      const cut = cutOff(result, endpoint, model);
       if (final) {
         // Calls made anyway are dropped: the reply ends here.
         settleDrafts([]);
         if (!answered) interrupted = 'Stopped without an answer';
-        const stats = stepStats(result.usage, streamedChars, firstChunkAt ? Date.now() - firstChunkAt : 0);
+        const stats = measured(stepStats(result.usage, streamedChars, firstChunkAt ? Date.now() - firstChunkAt : 0));
         if (stats) recordStep(id, replyId, stats);
         break;
       }
       const toolChars = result.toolCalls.reduce((n, c) => n + c.name.length + JSON.stringify(c.input).length, 0);
-      const stats = stepStats(result.usage, streamedChars + toolChars, firstChunkAt ? Date.now() - firstChunkAt : 0);
+      const stats = measured(stepStats(result.usage, streamedChars + toolChars, firstChunkAt ? Date.now() - firstChunkAt : 0));
       if (stats) recordStep(id, replyId, stats);
       if (!tools || !result.toolCalls.length) {
         settleDrafts([]);
+        if (cut === 'output') {
+          interrupted = OUTPUT_CUT_OFF;
+          break;
+        }
         // Rounds count per reply, and a steered one starts over. An answer asked for as it finished stands.
         if (!wrapUp && steer()) {
           step = 0;
@@ -1156,6 +1206,13 @@ async function runCompletion(
       // next to each other run together (see lib/subagents).
       await runToolCalls(calls, async (call) => {
         if (stepSignal.aborted) return;
+        if (cut === 'output' && '_raw' in call.input) {
+          useChats.getState().patchTool(id, replyId, call.id, {
+            status: 'error',
+            output: CALL_CUT_OFF,
+          });
+          return;
+        }
         const started = Date.now();
         const outcome = await executeTool(call, {
           signal: stepSignal,

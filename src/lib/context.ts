@@ -325,12 +325,21 @@ export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts:
   return out;
 }
 
-/** Estimated tokens of the history as sent, after compression. */
-export function visibleTokens(units: Unit[], blocks: CompressionBlock[]) {
+/**
+ * What a unit costs as sent: itself, and the context note that follows it. Notes aren't part of
+ * the unit, which is shared and cached, so they're counted here.
+ */
+const costOf = (unit: Unit, notes: Record<string, ContextNote> | undefined) => {
+  const note = notes?.[unit.key];
+  return unit.tokens + (note ? tokensOf(note.text) : 0);
+};
+
+/** Estimated tokens of the history as sent, after compression, with the notes that go with it. */
+export function visibleTokens(units: Unit[], blocks: CompressionBlock[], notes?: Record<string, ContextNote>) {
   const ranges = applied(units, blocks);
-  let total = units.reduce((n, u) => n + u.tokens, 0);
+  let total = units.reduce((n, u) => n + costOf(u, notes), 0);
   for (const { block, start, end } of ranges) {
-    for (let i = start; i <= end; i++) total -= units[i].tokens;
+    for (let i = start; i <= end; i++) total -= costOf(units[i], notes);
     total += tokensOf(block.summary) + 15;
   }
   return total;
@@ -509,7 +518,8 @@ export function contextStatus(scope: ContextScope, budget: number) {
   const { units, blocks, protectedFrom } = load(scope);
   const ranges = applied(units, blocks);
   const covered = new Set(ranges.flatMap((r) => units.slice(r.start, r.end + 1).map((u) => u.key)));
-  const lines = [`History: ~${formatTokens(visibleTokens(units, blocks))} tokens (budget ~${formatTokens(budget)}).`];
+  const notes = useChats.getState().conversations[scope.conversationId]?.notes;
+  const lines = [`History: ~${formatTokens(visibleTokens(units, blocks, notes))} tokens (budget ~${formatTokens(budget)}).`];
   if (ranges.length) {
     lines.push('', 'Compressed blocks:');
     for (const r of ranges) {
@@ -561,7 +571,7 @@ function mechanicalSummary(units: Unit[], blocks: CompressionBlock[], start: num
 export function historyTokens(conversationId: string, replyId: string) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) return 0;
-  return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? []);
+  return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes);
 }
 
 /**
@@ -574,8 +584,9 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) return false;
   const units = historyUnits(conversation, replyId);
+  const notes = conversation.notes;
   let blocks = conversation.compressions ?? [];
-  if (visibleTokens(units, blocks) <= trigger) return false;
+  if (visibleTokens(units, blocks, notes) <= trigger) return false;
 
   const lastUser = units.map((u) => u.kind).lastIndexOf('user');
   const lastStep = units.map((u) => u.kind).lastIndexOf('step');
@@ -584,7 +595,7 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
 
   let changed = false;
   for (const [lo, hi] of spans) {
-    let total = visibleTokens(units, blocks);
+    let total = visibleTokens(units, blocks, notes);
     if (total <= target) break;
     const ranges = applied(units, blocks);
     // Start on a tagged unit; a block that reaches into the span from before it can't be split.
@@ -601,7 +612,7 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
         total -= tokensOf(r.block.summary) + 15;
         i = r.end;
       } else {
-        total -= units[i].tokens;
+        total -= costOf(units[i], notes);
         if (units[i].ref) lastNew = i;
       }
       end = i;

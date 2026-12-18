@@ -65,9 +65,12 @@ export const gemini: ProviderAdapter = {
     });
     const toolCalls: ToolCall[] = [];
     let usage: StreamUsage | undefined;
+    let truncated = false;
     for await (const data of readSSE(res)) {
       const json = JSON.parse(data);
       if (json.error) throw new Error(json.error.message ?? 'Stream error');
+      // Gemini refuses a prompt over the window outright, so this is always the output cap.
+      if (json.candidates?.[0]?.finishReason === 'MAX_TOKENS') truncated = true;
       // Every chunk carries the counts so far; the last one has the totals.
       const u = json.usageMetadata;
       if (u) {
@@ -95,7 +98,7 @@ export const gemini: ProviderAdapter = {
         else onToken(part.text);
       }
     }
-    return { toolCalls, usage };
+    return { toolCalls, usage, ...(truncated ? { truncated: 'output' as const } : {}) };
   },
 };
 

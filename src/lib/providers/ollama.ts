@@ -57,6 +57,7 @@ export const ollama: ProviderAdapter = {
     const toolCalls: ToolCall[] = [];
     let usage: StreamUsage | undefined;
     let thought = false;
+    let truncated = false;
     for await (const line of readLines(res)) {
       if (!line.trim()) continue;
       const json = JSON.parse(line);
@@ -79,6 +80,8 @@ export const ollama: ProviderAdapter = {
         toolCalls.push(call);
       }
       if (json.done) {
+        // num_predict or the end of the window, whichever came first.
+        truncated = json.done_reason === 'length';
         // Durations are in nanoseconds. Ollama doesn't say how much of the prompt it had cached.
         if (typeof json.eval_count === 'number') {
           usage = { output: json.eval_count, ...(json.eval_duration ? { decodeMs: json.eval_duration / 1e6 } : {}) };
@@ -86,7 +89,7 @@ export const ollama: ProviderAdapter = {
         break;
       }
     }
-    return { toolCalls, usage, ...(thought ? { reasoningField: 'thinking' } : {}) };
+    return { toolCalls, usage, ...(thought ? { reasoningField: 'thinking' } : {}), ...(truncated ? { truncated: 'length' as const } : {}) };
   },
 };
 

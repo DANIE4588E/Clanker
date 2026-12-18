@@ -6,6 +6,7 @@ import { useUI } from '@/store/ui';
 import { useBackends } from '@/store/backends';
 import { useRun } from './devices/runs';
 import { historyUnits, tokensOf, visibleTokens } from './context';
+import { realTokens } from './contextSize';
 import { availableTools } from './tools';
 import { systemPrompt } from './tools/prompt';
 
@@ -84,12 +85,16 @@ export function useContextUsage(conversationId: string | null, enabled: boolean)
 
   const messages = useMemo(() => {
     if (!enabled || remote || !conversation) return 0;
-    return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? []);
+    return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes);
   }, [enabled, remote, conversation, replyId]);
 
   if (remote) {
     const context = conversation?.remote?.context;
     return enabled && context?.budget ? { system: 0, tools: 0, messages: context.used, budget: context.budget, estimated: context.estimated, remote: true } : null;
   }
-  return enabled && budget ? { ...overhead, messages, budget } : null;
+  if (!enabled || !budget) return null;
+  // Read against what the server counted for this chat's last request, as the agent loop does; the
+  // difference shows as history.
+  const real = conversationId && model ? realTokens(conversationId, model, overhead.system + overhead.tools + messages) : 0;
+  return { ...overhead, messages: Math.max(messages, real - overhead.system - overhead.tools), budget };
 }

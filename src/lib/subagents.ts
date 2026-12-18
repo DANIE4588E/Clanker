@@ -8,7 +8,8 @@ import { untilAborted } from './abort';
 import { readAttachmentBase64 } from './attachments';
 import { ANSWER_NOW, draftInput, isOverflow, withRequest } from './chat';
 import { interruptContent, isDraft } from './chatIndex';
-import { buildWire, CHARS_PER_TOKEN, unitsOf } from './context';
+import { buildWire, CHARS_PER_TOKEN, tokensOf, unitsOf } from './context';
+import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, forgetMeasure, OUTPUT_CUT_OFF, recordMeasure } from './contextSize';
 import {
   getAdapter,
   isSubscriptionType,
@@ -407,6 +408,12 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
   const effort = resolveEffort(settings, { endpointId: endpoint.id, model });
   const budget = resolveBudget(endpoint, model);
   const { compression } = settings;
+  // In real tokens of the whole request; see lib/contextSize.
+  const limits = compressionLimits(endpoint, model, budget, compression);
+  // What goes with every request besides its work: the system prompt, tools and brief.
+  const overhead = tokensOf(system ?? '') + (tools.length ? tokensOf(JSON.stringify(tools)) : 0) + tokensOf(prompt);
+  // The size of its work at which the request would really be `real` tokens.
+  const workAt = (real: number) => Math.max(0, estimateFor(rt.id, model, real) - overhead);
   // Its history: the brief, then its work, split where messages from the agent above came in.
   const history = (): Message[] => {
     const at = (m: { text: string }[]) => m.map((x) => `[Message from the agent that started you]\n${x.text}`).join('\n\n');
@@ -464,7 +471,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
   let interrupted: string | undefined;
   for (let step = 1; ; step++) {
     if (rt.controller.signal.aborted) throw new Error('Stopped');
-    trim(rt, (budget * compression.trigger) / 100, (budget * compression.target) / 100);
+    trim(rt, workAt(limits.trigger), workAt(limits.target));
     readInbox();
     const final = rt.wrapUp;
     rt.stepController = new AbortController();
@@ -481,9 +488,12 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
       show();
     };
     let result: StreamResult | undefined;
+    // Ran into the end of the context window, and leaving out more couldn't make room.
+    let windowFull = false;
     for (let attempt = 0; ; attempt++) {
       try {
         const messages = await buildWire(unitsOf(history()), [], wire);
+        const estimate = overhead + sizeOf(rt.content);
         // Raced against its signal, so Stop and Report now don't wait on a provider slow to notice.
         result = await untilAborted(getAdapter(endpoint.type).stream({
           endpoint,
@@ -515,7 +525,20 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
             chunk(0);
           },
         }), signal);
-        break;
+        recordMeasure(rt.id, model, estimate, result.usage?.input);
+        if (cutOff(result, endpoint, model) !== 'context') break;
+        // Cut off by the end of the window: what it wrote goes, and it's asked again with less.
+        thoughtDone();
+        if (attempt >= 3 || rt.controller.signal.aborted || !trim(rt, 0, sizeOf(rt.content) / 2)) {
+          windowFull = true;
+          break;
+        }
+        drafts.clear();
+        rt.content = rt.content.slice(0, before);
+        result = undefined;
+        streamed = false;
+        firstChunkAt = chars = 0;
+        publish(rt);
       } catch (e) {
         // Cut short to report now; the report follows as the next response.
         if (!final && rt.wrapUp && !rt.controller.signal.aborted) break;
@@ -539,6 +562,17 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     const toolChars = result.toolCalls.reduce((n, c) => n + c.name.length + JSON.stringify(c.input).length, 0);
     const stats = stepStats(result.usage, chars + toolChars, firstChunkAt ? Date.now() - firstChunkAt : 0);
     if (stats) rt.run.steps = [...(rt.run.steps ?? []), { ...stats, at: Date.now() }];
+    if (windowFull) {
+      reportFrom = before;
+      interrupted = 'Stopped: its context window is full';
+      break;
+    }
+    const cut = cutOff(result, endpoint, model);
+    if (cut === 'output' && !result.toolCalls.length) {
+      reportFrom = before;
+      interrupted = OUTPUT_CUT_OFF;
+      break;
+    }
     // A message that came in while it was finishing gets read, and answered, first.
     if (!final && !result.toolCalls.length && rt.inbox.length) continue;
     if (final || !tools.length || !result.toolCalls.length) {
@@ -577,6 +611,10 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
       async (call) => {
         if (signal.aborted) {
           settle(call, { status: 'error', output: 'Not run: asked to report now.' });
+          return;
+        }
+        if (cut === 'output' && '_raw' in call.input) {
+          settle(call, { status: 'error', output: CALL_CUT_OFF });
           return;
         }
         const started = Date.now();
@@ -731,6 +769,7 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
     publish(rt, true);
     running.delete(rt.key);
     byId.delete(rt.id);
+    forgetMeasure(rt.id);
     forgetAgent(observerFor(rt.conversationId, rt.id));
     if (isSubscriptionType(chosen.endpoint.type)) {
       const usage = useSubscriptionUsage.getState();

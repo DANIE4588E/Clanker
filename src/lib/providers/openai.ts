@@ -154,11 +154,13 @@ export const openai: ProviderAdapter = {
     const calls: { id?: string; name: string; args: string }[] = [];
     let usage: StreamUsage | undefined;
     let reasoningField: string | undefined;
+    let finish: string | undefined;
     for await (const data of readSSE(res)) {
       if (data === '[DONE]') break;
       const json = JSON.parse(data);
       if (json.error) throw new Error(json.error.message ?? String(json.error));
       if (json.usage || json.timings) usage = usageOf(json);
+      if (typeof json.choices?.[0]?.finish_reason === 'string') finish = json.choices[0].finish_reason;
       const delta = json.choices?.[0]?.delta;
       // Reasoning arrives as `reasoning_content` on DeepSeek/llama.cpp-style servers and as
       // `reasoning` on OpenRouter.
@@ -195,7 +197,8 @@ export const openai: ProviderAdapter = {
         }
         return { id: c.id ?? `call_${uid()}`, name: c.name, input };
       });
-    return { toolCalls, usage, ...(reasoningField ? { reasoningField } : {}) };
+    // "length" covers both the output cap and a full context window; the chat tells them apart.
+    return { toolCalls, usage, ...(reasoningField ? { reasoningField } : {}), ...(finish === 'length' ? { truncated: 'length' as const } : {}) };
   },
 };
 

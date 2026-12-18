@@ -77,7 +77,14 @@ export interface Fork {
  * One model response: `tokens` generated over `ms` (0 when too quick to time), and the prompt
  * tokens it sent and had cached, where the server said.
  */
-export type StepStats = { tokens: number; ms: number; input?: number; cached?: number };
+export type StepStats = {
+  tokens: number;
+  ms: number;
+  input?: number;
+  cached?: number;
+  /** Clanker's own estimate of the prompt the server counted as `input` (see lib/contextSize). */
+  estimate?: number;
+};
 
 export type ReplyStats = { tokensPerSec?: number; cacheHit?: number };
 

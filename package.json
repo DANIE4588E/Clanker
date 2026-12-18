@@ -73,6 +73,7 @@
     "test:subscriptions": "node --test scripts/test-subscriptions.mjs",
     "test:mentions": "node --test scripts/test-mentions.mjs",
     "test:planning": "node --test scripts/test-planning.mjs",
+    "test:context": "node --test scripts/test-context-size.mjs",
     "test:study": "node --test scripts/test-study.mjs",
     "test:agentfiles": "node --test scripts/test-agent-files.mjs",
     "test:textedit": "node --test scripts/test-text-edit.mjs",

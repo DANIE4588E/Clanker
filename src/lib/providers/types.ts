@@ -261,7 +261,14 @@ export type StreamResult = {
   /** The message field reasoning streamed in, when it came as plain text in a field. */
   reasoningField?: string;
   usage?: StreamUsage;
+  /**
+   * Set when a limit cut the response off before the model finished: `context` when the context
+   * window filled up, `output` at the cap on output tokens, `length` when the server didn't say which.
+   */
+  truncated?: Truncation;
 };
+
+export type Truncation = 'context' | 'output' | 'length';
 
 export interface Endpoint {
   id: string;

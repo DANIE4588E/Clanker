@@ -11,7 +11,7 @@ import { guessEfforts } from './effort';
 import { getJson, joinUrl, ProviderError, readSSE, request } from './http';
 import { optionsForModel } from './modelOptions';
 import { withSubscriptionAccount } from './subscriptionRoute';
-import type { Endpoint, ModelInfo, ProviderAdapter, StreamUsage, ToolCall, WireMessage } from './types';
+import type { Endpoint, ModelInfo, ProviderAdapter, StreamUsage, ToolCall, Truncation, WireMessage } from './types';
 
 const DEFAULT_CODEX_CLIENT_VERSION = '0.172.0';
 const VERSION_CACHE_MS = 6 * 60 * 60 * 1000;
@@ -278,6 +278,7 @@ export const codex: ProviderAdapter = {
         const callsByIndex = new Map<number, { id: string; name: string; args: string; itemId?: string }>();
         const indexByItemId = new Map<string, number>();
         let usage: StreamUsage | undefined;
+        let truncated: Truncation | undefined;
 
         for await (const data of readSSE(res)) {
           if (!data || data === '[DONE]') continue;
@@ -340,7 +341,8 @@ export const codex: ProviderAdapter = {
             const name = String(event.item.name ?? existing?.name ?? '');
             const args = typeof event.item.arguments === 'string' ? event.item.arguments : existing?.args ?? '';
             callsByIndex.set(index, { id, name, args, itemId: event.item.id });
-          } else if (type === 'response.completed' || type === 'response.done') {
+          } else if (type === 'response.completed' || type === 'response.done' || type === 'response.incomplete') {
+            if (type === 'response.incomplete' && event.response?.incomplete_details?.reason === 'max_output_tokens') truncated = 'output';
             const u = event.response?.usage;
             if (u) {
               usage = {
@@ -364,7 +366,7 @@ export const codex: ProviderAdapter = {
             return { id: c.id, name: c.name, input };
           });
 
-        return { toolCalls, usage };
+        return { toolCalls, usage, ...(truncated ? { truncated } : {}) };
       };
 
       return run(false);

@@ -1,3 +1,14 @@
+# Clanker 1.3.0-beta.26
+
+## Context
+- **The meter shows what the model really saw.** Clanker estimates token sizes from characters, which comes out low for code, numbers and images, and leaves out what it doesn't count. Now each request's count from the server is kept next to its estimate, and later estimates are read against it, so the context meter, the usage figures and the note the agent sees show the size as the server counts it — context notes included.
+- **Compression happens before the window runs out.** The trigger and target in Settings → Chat are now applied to the whole request in real tokens, not just the history, and the trigger also leaves room in the model's context window for the reply. Long chats stop dying at the end of the window and compress on the way there instead.
+- **A full window says so.** When a reply is cut off by the end of the context window, the chat throws away the truncated half and asks again with less history, up to three times. When there's no room left to make, it stops and says **The context window is full. Compact the chat with /compact, or start a new one.** Subagents stop with **Stopped: its context window is full**, and the side chat says the same.
+- **Cut off at the output limit.** A reply that stops at the cap on output tokens now says **Cut off at the output token limit** instead of ending as if it had finished. A tool call whose arguments were cut off partway isn't run — the step shows why. Works on Anthropic, OpenAI and ChatGPT subscriptions, Gemini and Antigravity, Ollama, and models on your phone; where a server doesn't say which limit it hit, Clanker works it out from the window size and the token counts.
+- **Slightly smaller requests.** Background jobs whose result the chat has already read drop out of the context note, which otherwise goes with every step. `job_output` still lists them all.
+
+---
+
 # Clanker 1.3.0-beta.25
 
 ## Schedules

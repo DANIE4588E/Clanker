@@ -242,7 +242,7 @@ export function agentSystemPrompt(agentDepth = 0) {
   const compress = has('compress');
   const contextSection = lines(
     '# Context',
-    `History items are tagged [mN · ~size tokens]; earlier stretches you or the app compressed appear as <compressed id="bN" refs="…"> summaries. The context note says how big the history is against its budget. Past ${useSettings.getState().compression.trigger}% of the budget the app compresses the oldest history mechanically, keeping much less than a summary you write${
+    `History items are tagged [mN · ~size tokens]; earlier stretches you or the app compressed appear as <compressed id="bN" refs="…"> summaries. The context note says how big the context is against its budget. Past ${useSettings.getState().compression.trigger}% of the budget the app compresses the oldest history mechanically, keeping much less than a summary you write${
       compress ? ', so keep it comfortably under that yourself:' : '.'
     }`,
     compress &&
@@ -387,7 +387,10 @@ function goalLine(goal: Goal) {
  * Writes the context note for the latest history unit, replacing any it had (a regenerated reply
  * starts over from the same user message). Called once per model response, before the request.
  */
-export function writeContextNote(opts: { conversationId: string; replyId: string; budget: number }) {
+/**
+ * `used`: the size of the request in tokens, as near as it's known; the history's estimate without it.
+ */
+export function writeContextNote(opts: { conversationId: string; replyId: string; budget: number; used?: number }) {
   const conversation = useChats.getState().conversations[opts.conversationId];
   if (!conversation) return;
   const units = historyUnits(conversation, opts.replyId);
@@ -410,7 +413,9 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
   const shown = earlier
     .map((u) => notes[u.key]?.workspace)
     .findLast((w) => w != null);
-  const jobs = jobsOf(opts.conversationId);
+  // Jobs whose result the model has read are left out: the list goes with every step, and a long
+  // reply runs hundreds of them. job_output still lists them all.
+  const jobs = jobsOf(opts.conversationId).filter((j) => j.status === 'running' || !j.collected);
   const agents = workingAgentLines(opts.conversationId);
   // Memory changes since the chat's snapshot, likewise repeated only when they changed.
   const memory = memoryOn(opts.conversationId) ? memoryDiff(conversation) : undefined;
@@ -444,7 +449,7 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
   const lines = [
     '<context>',
     `Current time: ${new Date().toString()}`,
-    `History: ~${formatTokens(historyTokens(opts.conversationId, opts.replyId))} of a ~${formatTokens(opts.budget)} token budget.`,
+    `Context: ~${formatTokens(opts.used ?? historyTokens(opts.conversationId, opts.replyId))} of a ~${formatTokens(opts.budget)} token budget.`,
     ...(workspace !== shown ? [`Workspace contents:\n${workspace}`] : []),
     ...(jobs.length ? [`Jobs in this chat:\n${jobs.map((j) => `- ${describeJob(j)}`).join('\n')}`] : []),
     ...(agents.length ? [`Subagents working in the background (their reports come when they finish):\n${agents.map((a) => `- ${a}`).join('\n')}`] : []),

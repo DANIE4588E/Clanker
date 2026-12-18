@@ -146,7 +146,9 @@ raw output: ${JSON.stringify(result.text.slice(0, 400))}` : '')
             cached: t.cache_n,
           }
         : undefined;
-      return { toolCalls, usage };
+      // n_predict runs to the end of the window, so its limit is the window's too.
+      const truncated = result.context_full || result.stopped_limit;
+      return { toolCalls, usage, ...(truncated ? { truncated: 'context' as const } : {}) };
     });
   },
 };

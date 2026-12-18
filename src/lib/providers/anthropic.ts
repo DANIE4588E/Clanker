@@ -1,6 +1,6 @@
 import { getJson, joinUrl, readSSE, request } from './http';
 import { optionsForModel } from './modelOptions';
-import type { Endpoint, ProviderAdapter, StreamUsage, ToolCall, WireMessage } from './types';
+import type { Endpoint, ProviderAdapter, StreamUsage, ToolCall, Truncation, WireMessage } from './types';
 
 const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -147,6 +147,7 @@ export async function consumeAnthropicStream(
   const toolCalls: ToolCall[] = [];
   const thinking: unknown[] = [];
   const usage: StreamUsage = {};
+  let truncated: Truncation | undefined;
   for await (const data of readSSE(res)) {
     const event = JSON.parse(data);
     if (event.type === 'error') throw new Error(event.error?.message ?? 'Stream error');
@@ -157,6 +158,11 @@ export async function consumeAnthropicStream(
       usage.input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + usage.cached;
     }
     if (event.type === 'message_delta' && typeof event.usage?.output_tokens === 'number') usage.output = event.usage.output_tokens;
+    if (event.type === 'message_delta') {
+      const stop = event.delta?.stop_reason;
+      if (stop === 'max_tokens') truncated = 'output';
+      else if (stop === 'model_context_window_exceeded') truncated = 'context';
+    }
     if (event.type === 'content_block_start') {
       const block = event.content_block;
       if (block?.type === 'tool_use') {
@@ -198,7 +204,7 @@ export async function consumeAnthropicStream(
     }
     if (event.type === 'message_stop') break;
   }
-  return { toolCalls, thinking: thinking.length ? thinking : undefined, usage };
+  return { toolCalls, thinking: thinking.length ? thinking : undefined, usage, ...(truncated ? { truncated } : {}) };
 }
 
 export const anthropic: ProviderAdapter = {

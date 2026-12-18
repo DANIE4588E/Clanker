@@ -236,6 +236,7 @@ export const antigravity: ProviderAdapter = {
 
         const toolCalls: ToolCall[] = [];
         let usage: StreamUsage | undefined;
+        let truncated = false;
         for await (const data of readSSE(res)) {
           let json: any;
           try {
@@ -249,6 +250,7 @@ export const antigravity: ProviderAdapter = {
             const message = typeof err === 'string' ? err : (err?.message ?? 'Antigravity stream error');
             throw new ProviderError(String(message), typeof err?.code === 'number' ? err.code : undefined);
           }
+          if (chunk?.candidates?.[0]?.finishReason === 'MAX_TOKENS') truncated = true;
           const u = chunk?.usageMetadata;
           if (u) {
             usage = {
@@ -280,7 +282,7 @@ export const antigravity: ProviderAdapter = {
             else emitToken(part.text);
           }
         }
-        return { toolCalls, usage };
+        return { toolCalls, usage, ...(truncated ? { truncated: 'output' as const } : {}) };
       };
       return run(false);
     });
