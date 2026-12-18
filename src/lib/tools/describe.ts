@@ -171,6 +171,32 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return `Open ${p('app')}`;
     case 'phone_list_apps':
       return 'List apps';
+    case 'computer_observe':
+      return input.screenshot ? 'Look at the screen (with a screenshot)' : 'Look at the screen';
+    case 'computer_click': {
+      const verb = input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click';
+      return input.element != null ? `${verb} [${input.element}]` : `${verb} (${input.x ?? '?'}, ${input.y ?? '?'})`;
+    }
+    case 'computer_type':
+      return `Type “${short(p('text'))}”`;
+    case 'computer_key':
+      return `Press ${p('combo')}`;
+    case 'computer_scroll':
+      return `Scroll ${p('direction') || 'down'}`;
+    case 'computer_drag':
+      return `Drag (${input.x1 ?? '?'}, ${input.y1 ?? '?'}) → (${input.x2 ?? '?'}, ${input.y2 ?? '?'})`;
+    case 'computer_window': {
+      const action = p('action');
+      if (action === 'open') return `Open ${p('app')}`;
+      if (action === 'focus') return `Switch to ${p('title') || `window ${p('window_id')}`}`;
+      return 'List windows';
+    }
+    case 'computer_annotate': {
+      const marks = Array.isArray(input.marks) ? input.marks.length : 0;
+      return `Mark ${marks} spot${marks === 1 ? '' : 's'} on screen`;
+    }
+    case 'computer_wait':
+      return `Wait ${p('seconds')}s`;
     case TOOL_SEARCH: {
       const queries = queriesOf(input);
       return queries.length ? `Search tools “${short(queries.join(', '))}”` : 'Search tools';

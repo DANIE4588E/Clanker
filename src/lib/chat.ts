@@ -14,7 +14,8 @@ import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, his
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
-import { compactCommand, goalCommand, goalControl, planCommand, planControl, studyCommand, studyControl, type GoalCommand } from './commands';
+import { compactCommand, computerUseCommand, goalCommand, goalControl, planCommand, planControl, studyCommand, studyControl, type GoalCommand } from './commands';
+import { useComputerSession } from '@/store/computer';
 import { resolveMentions } from './mentions';
 import { enterStudyMode, leaveStudyMode } from './study';
 import { clearGoal, GOAL_IDLE_LIMIT, GOAL_NUDGE, goalActive, goalMaxTurns, goalNudgeContext, isPlanning, pauseGoal, resumeGoal, startGoal } from './planning';
@@ -164,6 +165,12 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
     if ('exit' in studyCmd) leaveStudyMode(id);
     else enterStudyMode(id);
   }
+  // /computeruse <task>: switch computer use on if it is off, and act now (which plan mode would refuse).
+  const computerCmd = commands ? computerUseCommand(text) : null;
+  if (computerCmd && 'task' in computerCmd) {
+    enableComputerUse();
+    leavePlanMode(id);
+  }
   const goal = useChats.getState().conversations[id]?.goal;
 
   // What the message's @mentions and /commands point at, worked out now (after attachments are
@@ -204,6 +211,22 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   };
   if (replacing) useChats.getState().branch(id, replacing, message);
   else useChats.getState().addMessage(id, message);
+}
+
+/** Switches computer use on for a /computeruse message: Ask-first if it was off, and its tools back on if hidden. */
+function enableComputerUse() {
+  const s = useSettings.getState();
+  if (s.computer.mode === 'off') s.setComputer({ mode: 'ask' });
+  if (s.disabledTools.some((n) => n.startsWith('computer_'))) {
+    useSettings.setState({ disabledTools: s.disabledTools.filter((n) => !n.startsWith('computer_')) });
+  }
+}
+
+/** /computeruse off: switch computer use off and end a session that is running. */
+function disableComputerUse() {
+  const s = useSettings.getState();
+  if (s.computer.mode !== 'off') s.setComputer({ mode: 'off' });
+  if (useComputerSession.getState().phase !== 'idle') void useComputerSession.getState().end();
 }
 
 /** Does what /goal asked for: set the goal, end it, pause or resume it. Its status is shown by the composer. */
@@ -554,6 +577,17 @@ function submitHere(conversationId: string | null, text: string, attachments: At
       if (id) {
         if ('start' in planCmd) enterPlanMode(id);
         else leavePlanMode(id);
+        return id;
+      }
+    }
+    // "/computeruse" on its own turns computer use on, and "/computeruse off" ends it, without sending anything.
+    const computerCmd = computerUseCommand(text);
+    if (computerCmd && !('task' in computerCmd)) {
+      const { active } = currentView();
+      const id = conversationId ?? (active && 'on' in computerCmd ? useChats.getState().create(active.endpointId, active.model) : null);
+      if (id) {
+        if ('on' in computerCmd) enableComputerUse();
+        else disableComputerUse();
         return id;
       }
     }

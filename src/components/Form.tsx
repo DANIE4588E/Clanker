@@ -66,12 +66,15 @@ export function Chip({ label, selected, onPress }: { label: string; selected: bo
 /** A titled card of rows, with hairlines between them. Falsy children are skipped. */
 export function Section({
   title,
+  action,
   footer,
   inset = ICON_INSET,
   style,
   children,
 }: {
   title?: string;
+  /** A control at the right end of the title row, such as Select all. */
+  action?: ReactNode;
   footer?: string;
   inset?: number;
   style?: StyleProp<ViewStyle>;
@@ -81,7 +84,12 @@ export function Section({
   const rows = Children.toArray(children).filter(isValidElement);
   return (
     <View style={[styles.section, style]}>
-      {title && <Text style={[styles.sectionTitle, { color: colors.textTertiary }]}>{title}</Text>}
+      {(title || action) && (
+        <View style={styles.sectionHead}>
+          {title ? <Text style={[styles.sectionTitle, { color: colors.textTertiary }]}>{title}</Text> : null}
+          {action}
+        </View>
+      )}
       <View style={[styles.card, { backgroundColor: colors.surface }]}>
         {rows.map((row, i) => (
           <Fragment key={row.key ?? i}>
@@ -289,13 +297,20 @@ const styles = StyleSheet.create({
   input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
   chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   section: { marginBottom: 28 },
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+    marginLeft: PAD,
+    marginRight: PAD,
+    minHeight: 24,
+  },
   sectionTitle: {
     fontSize: 12,
     fontWeight: '600',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
-    marginBottom: 8,
-    marginLeft: PAD,
   },
   card: { borderRadius: 16, overflow: 'hidden' },
   separator: { height: StyleSheet.hairlineWidth },

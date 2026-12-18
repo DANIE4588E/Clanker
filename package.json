@@ -7,6 +7,7 @@
     "@expo/vector-icons": "^15.0.2",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "buffer": "^6.0.3",
     "expo": "~58.0.19",
     "expo-build-properties": "~58.0.11",
     "expo-camera": "~58.0.14",
@@ -51,6 +52,7 @@
     "react-native-webview": "14.0.1",
     "react-native-worklets": "0.13.0",
     "uqr": "^0.1.3",
+    "whisper.rn": "^0.7.4",
     "zustand": "^5.0.16"
   },
   "devDependencies": {
@@ -82,6 +84,8 @@
     "test:mirror": "node --test scripts/test-mirror.mjs",
     "test:schedules": "node --test scripts/test-schedules.mjs",
     "test:tools": "node --test scripts/test-deferred-tools.mjs",
+    "test:speech": "node --test scripts/test-speech.mjs",
+    "test:computer": "node --test scripts/test-computer.mjs",
     "test:pagecheck": "node --test scripts/test-page-check.mjs",
     "test:widgets": "node --test scripts/test-widget-bridge.mjs",
     "test:plugins": "node --test scripts/test-google-plugin.mjs scripts/test-plugin-catalog.mjs scripts/test-plugin-auth.mjs scripts/test-plugin-mcp.mjs",

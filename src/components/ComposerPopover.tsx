@@ -3,6 +3,7 @@ import { BackHandler, Dimensions, Platform, Pressable, StyleSheet, View } from '
 import Animated, { Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { OverlayPortal } from '@/components/OverlayHost';
+import { EFFORT_AMBIENT } from '@/lib/effortTheme';
 import { useWideLayout } from '@/lib/layout';
 import { popupRadius, useTheme } from '@/lib/theme';
 
@@ -27,6 +28,12 @@ type Props = {
   flush?: boolean;
   /** The card's colour, when not the usual surface. */
   background?: string;
+  /** Clips children to the card's rounded corners, for a backdrop layer inside it. */
+  clip?: boolean;
+  /** Max-effort card: violet outline and halo, matching the effort theme. */
+  lit?: boolean;
+  /** A backdrop layer rendered behind the card's content, inside its rounded bounds. */
+  ambient?: ReactNode;
   /** Width of the overlay host, used to cap the card width accurately across fold states. */
   maxWidth?: number;
   onClose: () => void;
@@ -40,8 +47,9 @@ type Props = {
  * Lives in the root in-window overlay host (not a Modal, which grabs focus and closes the
  * keyboard, and not OverKeyboardView, which breaks touch hit-testing on some Android devices).
  */
-export function ComposerPopover({ visible, right, left, bottom, top, width: cardWidth, flush, background, maxWidth, onClose, closeLabel, children }: Props) {
-  const { colors } = useTheme();
+export function ComposerPopover({ visible, right, left, bottom, top, width: cardWidth, flush, background, clip, lit, ambient: backdrop, maxWidth, onClose, closeLabel, children }: Props) {
+  const { colors, scheme } = useTheme();
+  const ambient = EFFORT_AMBIENT[scheme];
   const wide = useWideLayout();
   const reduceMotion = useReducedMotion();
   const [mounted, setMounted] = useState(visible);
@@ -119,9 +127,12 @@ export function ComposerPopover({ visible, right, left, bottom, top, width: card
             styles.card,
             wide && styles.cardWide,
             flush && styles.flush,
+            clip && styles.clip,
             { backgroundColor: background ?? (wide ? colors.popover : colors.surface), borderColor: wide ? colors.popoverBorder : colors.border },
+            lit && { borderColor: ambient.border, shadowColor: ambient.glow, boxShadow: `0 0 24px ${ambient.glow}` },
           ]}
         >
+          {backdrop}
           {children}
         </View>
       </Animated.View>
@@ -138,6 +149,7 @@ const styles = StyleSheet.create({
   // A desktop's tighter curve and padding, and a ring rather than a hairline so it reads over the page.
   cardWide: { borderRadius: popupRadius.menu + 2, padding: 16, borderWidth: 1, shadowOpacity: 0.28, shadowRadius: 20, shadowOffset: { width: 0, height: 10 } },
   flush: { padding: 0, overflow: 'hidden' },
+  clip: { overflow: 'hidden' },
   card: {
     borderRadius: 22,
     padding: 18,

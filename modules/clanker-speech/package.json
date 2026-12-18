@@ -1,0 +1,7 @@
+{
+  "name": "clanker-speech",
+  "version": "1.0.0",
+  "description": "Microphone capture for on-device dictation (Android only): 16 kHz mono PCM16 buffered for polling by JS.",
+  "main": "index.ts",
+  "private": true
+}

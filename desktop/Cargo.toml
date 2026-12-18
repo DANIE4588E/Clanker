@@ -13,6 +13,18 @@ license = "MIT"
 [profile.dev.package."*"]
 debug = false
 
+# Image encoding and UI Automation are hot in computer use; optimize them even in dev builds.
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+[profile.dev.package.xcap]
+opt-level = 2
+[profile.dev.package.uiautomation]
+opt-level = 2
+[profile.dev.package.clanker-host]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

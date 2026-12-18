@@ -45,6 +45,25 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/term/{id}/input", post(term_input))
         .route("/local/term/{id}/resize", post(term_resize))
         .route("/local/term/{id}/close", post(term_close))
+        .route("/local/speech/status", get(speech_status))
+        .route("/local/speech/models/install", post(speech_install))
+        .route("/local/speech/models/delete", post(speech_delete))
+        .route("/local/speech/record/start", post(speech_record_start))
+        .route("/local/speech/record/poll", post(speech_record_poll))
+        .route("/local/speech/record/stop", post(speech_record_stop))
+        .route("/local/speech/record/cancel", post(speech_record_cancel))
+        .route("/local/speech/transcribe", post(speech_transcribe))
+        .route("/local/computer/status", get(computer_status))
+        .route("/local/computer/windows", get(computer_windows))
+        .route("/local/computer/session", post(computer_session))
+        .route("/local/computer/observe", post(computer_observe))
+        .route("/local/computer/frame", post(computer_frame))
+        .route("/local/computer/act", post(computer_act))
+        .route("/local/computer/caption", post(computer_caption))
+        .route("/local/computer/stop", post(computer_stop))
+        .route("/local/computer/resume", post(computer_resume))
+        .route("/local/computer/state", get(computer_state))
+        .route("/local/computer/events", get(computer_events))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))
@@ -406,6 +425,203 @@ async fn term_resize(State(s): State<AppState>, UrlPath(id): UrlPath<String>, he
     let r: R = parse(&body)?;
     s.terminals.get(&id)?.resize(r.cols, r.rows)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---- On-device dictation ------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechModelRequest {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechPollRequest {
+    #[serde(default)]
+    since: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechTranscribeRequest {
+    wav: String,
+    model: String,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+}
+
+async fn speech_status(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(serde_json::to_value(s.speech.status()).map_err(|e| ApiError::internal(e.to_string()))?))
+}
+
+async fn speech_install(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: SpeechModelRequest = parse(&body)?;
+    s.speech.install(&req.id).map_err(ApiError::bad)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn speech_delete(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: SpeechModelRequest = parse(&body)?;
+    s.speech.remove(&req.id).map_err(ApiError::bad)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn speech_record_start(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.speech.record_start().map_err(ApiError::bad)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn speech_record_poll(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: SpeechPollRequest = parse(&body)?;
+    Ok(Json(serde_json::to_value(s.speech.poll(req.since)).map_err(|e| ApiError::internal(e.to_string()))?))
+}
+
+async fn speech_record_stop(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.speech.record_stop();
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn speech_record_cancel(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.speech.record_cancel();
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn speech_transcribe(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: SpeechTranscribeRequest = parse(&body)?;
+    let speech = s.speech.clone();
+    let result = tokio::task::spawn_blocking(move || speech.transcribe(&req.wav, &req.model, req.language.as_deref(), req.prompt.as_deref()))
+        .await
+        .map_err(|e| ApiError::internal(format!("Transcription task failed: {e}")))?
+        .map_err(ApiError::bad)?;
+    Ok(Json(serde_json::to_value(result).map_err(|e| ApiError::internal(e.to_string()))?))
+}
+
+// ---- Computer use -------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComputerSessionRequest {
+    armed: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ComputerObserveRequest {
+    #[serde(default)]
+    screenshot: bool,
+    max_edge: Option<u32>,
+    quality: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct ComputerCaptionRequest {
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComputerSinceQuery {
+    #[serde(default)]
+    frame_since: u64,
+    #[serde(default)]
+    since: u64,
+    #[serde(default)]
+    wait: u64,
+}
+
+async fn computer_status(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(s.computer.status()))
+}
+
+async fn computer_windows(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let computer = s.computer.clone();
+    let result = tokio::task::spawn_blocking(move || computer.windows())
+        .await
+        .map_err(|e| ApiError::internal(format!("Window list failed: {e}")))?
+        .map_err(ApiError::bad)?;
+    Ok(Json(result))
+}
+
+async fn computer_session(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: ComputerSessionRequest = parse(&body)?;
+    s.computer.arm(req.armed);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn computer_observe(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: ComputerObserveRequest = parse(&body)?;
+    let computer = s.computer.clone();
+    let result = tokio::task::spawn_blocking(move || computer.observe(req.screenshot, req.max_edge.unwrap_or(1280), req.quality.unwrap_or(70)))
+        .await
+        .map_err(|e| ApiError::internal(format!("Observe failed: {e}")))?
+        .map_err(ApiError::bad)?;
+    Ok(Json(result))
+}
+
+async fn computer_frame(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: ComputerObserveRequest = parse(&body)?;
+    let computer = s.computer.clone();
+    let result = tokio::task::spawn_blocking(move || computer.frame(req.max_edge.unwrap_or(1024), req.quality.unwrap_or(60)))
+        .await
+        .map_err(|e| ApiError::internal(format!("Frame capture failed: {e}")))?
+        .map_err(ApiError::bad)?;
+    Ok(Json(result))
+}
+
+async fn computer_act(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let value: Value = parse(&body)?;
+    let computer = s.computer.clone();
+    let result = tokio::task::spawn_blocking(move || computer.act(value))
+        .await
+        .map_err(|e| ApiError::internal(format!("Action failed: {e}")))?
+        .map_err(ApiError::bad)?;
+    Ok(Json(result))
+}
+
+async fn computer_caption(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: ComputerCaptionRequest = parse(&body)?;
+    s.computer.caption(&req.text);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn computer_stop(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.computer.stop();
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn computer_resume(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.computer.resume();
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn computer_state(State(s): State<AppState>, Query(q): Query<ComputerSinceQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(s.computer.state(q.frame_since)))
+}
+
+async fn computer_events(State(s): State<AppState>, Query(q): Query<ComputerSinceQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(s.computer.wait_events(q.since, q.wait).await))
 }
 
 async fn term_close(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {

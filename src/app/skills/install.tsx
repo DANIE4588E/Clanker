@@ -62,6 +62,12 @@ export default function InstallSkillScreen() {
     setPicked(next);
   };
 
+  const allPicked = !!found?.length && found.every((p) => picked.has(p.name));
+  const toggleAll = () => {
+    if (!found) return;
+    setPicked(allPicked ? new Set() : new Set(found.map((p) => p.name)));
+  };
+
   const install = async () => {
     const chosen = (found ?? []).filter((p) => picked.has(p.name));
     setBusy('installing');
@@ -153,6 +159,20 @@ export default function InstallSkillScreen() {
         {found && (
           <Section
             title={found.length === 1 ? 'Found 1 skill' : `Found ${found.length} skills`}
+            action={
+              found.length > 1 ? (
+                <Pressable
+                  onPress={toggleAll}
+                  disabled={!!busy}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={allPicked ? 'Deselect all skills' : 'Select all skills'}
+                  style={({ pressed }) => [styles.selectAll, { opacity: busy ? 0.4 : pressed ? 0.6 : 1 }]}
+                >
+                  <Text style={[styles.selectAllText, { color: colors.link }]}>{allPicked ? 'Deselect all' : 'Select all'}</Text>
+                </Pressable>
+              ) : undefined
+            }
             footer={found.length > 1 ? 'Pick the skills to install.' : undefined}
           >
             {found.map((p) => (
@@ -218,6 +238,8 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  selectAll: { paddingVertical: 6 },
+  selectAllText: { fontSize: 13, fontWeight: '600' },
   secondary: { paddingHorizontal: 16, paddingVertical: 12 },
   primary: { minWidth: 120, alignItems: 'center', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 999 },
 });

@@ -115,6 +115,28 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    title: 'Computer',
+    footer:
+      'Desktop app on Windows. The model sees the screen, clicks, types and opens apps while a Stop button and Esc Esc stay ready and you watch an overlay. Consequential clicks ask you first in Ask mode; passwords, one-time codes and payment details are never typed. Turn it on in Settings → Computer.',
+    tools: [
+      {
+        names: [
+          'computer_observe',
+          'computer_click',
+          'computer_type',
+          'computer_key',
+          'computer_scroll',
+          'computer_drag',
+          'computer_window',
+          'computer_annotate',
+          'computer_wait',
+        ],
+        title: 'Computer use',
+        detail: 'See the screen, click, type, scroll, switch and open apps',
+      },
+    ],
+  },
+  {
     title: 'Long chats',
     footer: 'Lets the model summarise older parts of a long chat to stay within its context budget. Past the auto-compression threshold, the app compresses history on its own either way. To summarise the whole chat yourself, send /compact.',
     tools: [

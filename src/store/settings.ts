@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { defaultEffort, isSubscriptionType, type Endpoint } from '@/lib/providers';
+import { DEFAULT_SPEECH_MODEL, isSpeechModelId, type SpeechModelId } from '@/lib/speech/models';
 import { isDesktop } from '@/platform/desktop';
 import { mirror } from '@/lib/mirror';
 import { endpointHeaderSecrets, persistedEndpoint } from '@/lib/secrets';
@@ -43,6 +44,59 @@ export type SuggestionRefresh = 'daily' | 'launch' | 'chat';
 export type ChatDetail = 'compact' | 'normal' | 'detailed' | 'verbose';
 
 export type SearchProvider = 'firecrawl' | 'duckduckgo' | 'exa' | 'brave' | 'tavily' | 'searxng';
+
+/** Voice mode (dictation): which on-device model, language, and how the transcript is shaped. */
+export type VoiceSettings = {
+  model: SpeechModelId;
+  /** ISO-639-1 code, or 'auto'. */
+  language: string;
+  /** Words and names the transcriber should get right. */
+  vocabulary: string[];
+  /** Bias recognition with terms from the chat, project, skills and draft. */
+  bias: boolean;
+  /** Show text in the composer while still speaking. */
+  liveInsert: boolean;
+  /** Run the tidy pass over finished transcripts. */
+  polish: boolean;
+};
+
+export const VOICE_DEFAULTS: VoiceSettings = {
+  model: DEFAULT_SPEECH_MODEL,
+  language: 'en',
+  vocabulary: [],
+  bias: true,
+  liveInsert: true,
+  polish: false,
+};
+
+/**
+ * Computer use. `off` hides the tools entirely; `observe` only highlights and annotates;
+ * `ask` runs navigation and asks before consequential actions; `auto` skips those questions
+ * (hard blocks such as password fields and UAC stay in every mode).
+ */
+export type ComputerMode = 'off' | 'observe' | 'ask' | 'auto';
+
+/** The realtime model that drives live screen-plus-voice sessions (OpenAI Realtime, Gemini Live). */
+export type ComputerLive = { endpointId: string; model: string; speak: boolean; provider: 'openai' | 'gemini' };
+
+export type ComputerSettings = {
+  mode: ComputerMode;
+  live: ComputerLive | null;
+  /** End a run on its own after this many minutes. */
+  limitMinutes: number;
+  /** Show the live screen preview in the overlay. */
+  preview: boolean;
+  /** Hide Clanker's own window while the agent works on the computer. */
+  minimize: boolean;
+};
+
+export const COMPUTER_DEFAULTS: ComputerSettings = {
+  mode: 'off',
+  live: null,
+  limitMinutes: 10,
+  preview: true,
+  minimize: false,
+};
 
 /** Where web_search sends queries. Keys live in SecureStore under `search-<provider>`. */
 export type SearchConfig = { provider: SearchProvider; /** SearXNG instance URL. */ url?: string };
@@ -123,6 +177,8 @@ interface SettingsState {
   friendlyModelNames: boolean;
   chatDetail: ChatDetail;
   followUp: FollowUpMode;
+  voice: VoiceSettings;
+  computer: ComputerSettings;
   upsertEndpoint: (endpoint: Endpoint) => void;
   removeEndpoint: (id: string) => void;
   setActive: (ref: ModelRef) => void;
@@ -160,6 +216,8 @@ interface SettingsState {
   setFriendlyModelNames: (on: boolean) => void;
   setChatDetail: (detail: ChatDetail) => void;
   setFollowUp: (mode: FollowUpMode) => void;
+  setVoice: (patch: Partial<VoiceSettings>) => void;
+  setComputer: (patch: Partial<ComputerSettings>) => void;
 }
 
 export const useSettings = create<SettingsState>()(
@@ -202,6 +260,8 @@ export const useSettings = create<SettingsState>()(
       friendlyModelNames: true,
       chatDetail: 'normal',
       followUp: 'queue',
+      voice: VOICE_DEFAULTS,
+      computer: COMPUTER_DEFAULTS,
       upsertEndpoint: (next) => {
         const existing = get().endpoints.find((e) => e.id === next.id);
         // No headers means "unchanged" (an endpoint read before its headers were loaded from the
@@ -280,11 +340,23 @@ export const useSettings = create<SettingsState>()(
       setFriendlyModelNames: (friendlyModelNames) => set({ friendlyModelNames }),
       setChatDetail: (chatDetail) => set({ chatDetail }),
       setFollowUp: (followUp) => set({ followUp }),
+      setVoice: (patch) => {
+        const next = { ...VOICE_DEFAULTS, ...get().voice, ...patch };
+        if (!isSpeechModelId(next.model)) next.model = DEFAULT_SPEECH_MODEL;
+        next.vocabulary = (next.vocabulary ?? []).map((w) => w.trim()).filter(Boolean).slice(0, 300);
+        set({ voice: next });
+      },
+      setComputer: (patch) => {
+        const next = { ...COMPUTER_DEFAULTS, ...get().computer, ...patch };
+        if (!['off', 'observe', 'ask', 'auto'].includes(next.mode)) next.mode = 'off';
+        next.limitMinutes = wholeAtLeast(next.limitMinutes, 1, COMPUTER_DEFAULTS.limitMinutes);
+        set({ computer: next });
+      },
     }),
     {
       name: 'settings',
       storage: jsonFileStorage,
-      version: 6,
+      version: 7,
       // Endpoint headers are kept in the keychain (lib/secrets), and left out here once they're there.
       partialize: (s) => ({ ...s, endpoints: s.endpoints.map(persistedEndpoint) }),
       migrate: (persisted, version) => {
@@ -333,6 +405,11 @@ export const useSettings = create<SettingsState>()(
             state.disabledTools = state.disabledTools.filter((t) => t !== 'spawn_agent');
             state.subagentParallelism = 0;
           }
+        }
+        // v6 had no voice or computer settings; defaults apply when they're missing.
+        if (version < 7) {
+          state.voice = { ...VOICE_DEFAULTS, ...(state.voice ?? {}) };
+          state.computer = { ...COMPUTER_DEFAULTS, ...(state.computer ?? {}) };
         }
         return state;
       },

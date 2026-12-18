@@ -42,6 +42,7 @@ import {
 import { ComposerPopover } from '@/components/ComposerPopover';
 import { ContextMenu, type MenuAnchor } from '@/components/ContextMenu';
 import { EFFORT_METER_EXTENT, EffortMeter } from '@/components/EffortMeter';
+import { EffortAmbient } from '@/components/EffortAmbient';
 import { EffortSlider } from '@/components/EffortSlider';
 import { promptNewProject } from '@/components/ChatMenu';
 import { ModelMenu } from '@/components/desktop/ModelMenu';
@@ -50,6 +51,7 @@ import { HorizontalScroll } from '@/components/HorizontalScroll';
 import { measureInOverlay } from '@/components/OverlayHost';
 import { QUOTA_METER_WIDTH, QuotaMeter, QuotaPopover, quotaMeterLabel } from '@/components/QuotaUsage';
 import type { AttachmentPart, FilePart, ImagePart } from '@/lib/providers';
+import type { EffortTier } from '@/lib/effortTheme';
 import { describeEffort } from '@/lib/providers/effort';
 import { useWebImagePaste } from '@/components/useWebImagePaste';
 import { useWideLayout } from '@/lib/layout';
@@ -59,6 +61,14 @@ import { useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useUI } from '@/store/ui';
 import type { SubscriptionQuota } from '@/lib/useSubscriptionQuota';
+import { DictationBar } from '@/components/DictationBar';
+import { ComputerRunCard } from '@/components/ComputerRunCard';
+import { speechOffered } from '@/lib/speech';
+import { uid } from '@/lib/storage';
+import { useDictation } from '@/store/dictation';
+import { useSettings } from '@/store/settings';
+import { startLiveSession } from '@/lib/live/driver';
+import { liveSupported } from '@/lib/live/models';
 
 // The composer is a one-line pill while the keyboard is down and a two-row box (text above,
 // toolbar below) while the keyboard is available to it. One progress value drives every dimension
@@ -212,6 +222,43 @@ export function Composer({
 }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  // Voice dictation: each composer is its own owner, so only the one dictating shows the bar.
+  const [composerId] = useState(() => uid());
+  const dictate = speechOffered();
+  const textRef = useRef(text);
+  useEffect(() => {
+    textRef.current = text;
+  }, [text]);
+  const dictationPhase = useDictation((s) => s.phase);
+  const dictationOwner = useDictation((s) => s.owner);
+  const listening = dictationOwner === composerId && (dictationPhase === 'recording' || dictationPhase === 'requesting');
+  const finishingDictation = dictationOwner === composerId && dictationPhase === 'finishing';
+  // Live mode: a spoken conversation with a realtime model that sees the screen and uses the computer.
+  const liveConfig = useSettings((s) => (liveSupported() && s.computer.mode !== 'off' ? s.computer.live : null));
+  const [liveOn, setLiveOn] = useState(false);
+  const liveAbort = useRef<AbortController | null>(null);
+  const toggleLive = () => {
+    if (liveAbort.current) {
+      liveAbort.current.abort();
+      return;
+    }
+    const controller = new AbortController();
+    liveAbort.current = controller;
+    setLiveOn(true);
+    startLiveSession({ conversationId, signal: controller.signal })
+      .then(({ ended }) => ended)
+      .catch((e) => {
+        Alert.alert('Live mode', e instanceof Error ? e.message : String(e));
+        return '';
+      })
+      .finally(() => {
+        if (liveAbort.current === controller) {
+          liveAbort.current = null;
+          setLiveOn(false);
+        }
+      });
+  };
+  useEffect(() => () => liveAbort.current?.abort(), []);
   // Counted, since an image can be pasted while another is still coming in.
   const [imports, setImports] = useState(0);
   const importing = imports > 0;
@@ -233,6 +280,10 @@ export function Composer({
   // Popovers: the attach menu hangs off the box's top-left corner and the context breakdown off
   // its top-right, measured at open time so they track the box wherever the keyboard pushed it.
   const [popover, setPopover] = useState<'attach' | 'context' | 'quota' | 'browse' | 'effort' | 'model' | null>(null);
+  // The desktop effort card takes the night-sky backdrop while its slider shows max.
+  const [effortShownTier, setEffortShownTier] = useState<EffortTier>(0);
+  if ((popover !== 'effort' || hidden) && effortShownTier !== 0) setEffortShownTier(0);
+  const effortLit = !hidden && popover === 'effort' && effortShownTier === 3;
   // The model card lines up with its button, dropping below it when there's room (a new chat's box
   // partway down the window) and popping up above it otherwise.
   const modelButton = useRef<HostInstance>(null);
@@ -262,9 +313,13 @@ export function Composer({
     width: Dimensions.get('window').width - COLLAPSED.margin * 2,
     top: 400,
   });
-  // Collapsed, the text runs up to the right-hand buttons, so leave room for the effort one too.
+  // Collapsed, the text runs up to the right-hand buttons, so leave room for the mic and effort ones too.
   const collapsedPadRight =
-    COLLAPSED.padRight + (effort ? BUTTON + TOOLBAR_GAP : 0) + (bothButtons ? BUTTON + TOOLBAR_GAP : 0);
+    COLLAPSED.padRight +
+    (liveConfig ? BUTTON + TOOLBAR_GAP : 0) +
+    (dictate ? BUTTON + TOOLBAR_GAP : 0) +
+    (effort ? BUTTON + TOOLBAR_GAP : 0) +
+    (bothButtons ? BUTTON + TOOLBAR_GAP : 0);
 
   // Keep the toolbar expanded during brief focus changes, such as tapping a toolbar button.
   useEffect(() => {
@@ -369,6 +424,47 @@ export function Composer({
   // The cursor, to find the "@" or "/" being typed before it.
   const [selection, setSelection] = useState({ start: text.length, end: text.length });
   const cursor = Math.min(selection.end, text.length);
+  // Dictation inserts where the cursor is, if the box has focus; otherwise at the end.
+  const selectionRef = useRef(selection);
+  useEffect(() => {
+    selectionRef.current = selection;
+  }, [selection]);
+  const focusedRef = useRef(false);
+  const toggleDictation = () => {
+    if (!dictate) return;
+    const d = useDictation.getState();
+    if (d.phase === 'idle') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      void d.start({
+        owner: composerId,
+        conversationId,
+        getText: () => textRef.current,
+        getSelection: () => (focusedRef.current ? selectionRef.current : null),
+        setText: onChangeText,
+      });
+    } else if (d.phase === 'recording' || d.phase === 'requesting') {
+      d.stop();
+    } else if (d.phase === 'review' || d.phase === 'error') {
+      d.dismiss();
+    }
+  };
+  const toggleDictationRef = useRef(toggleDictation);
+  useEffect(() => {
+    toggleDictationRef.current = toggleDictation;
+  });
+  // Ctrl+Shift+M (or Cmd+Shift+M) toggles dictation in the desktop app.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !dictate) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'm' || !e.shiftKey || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      e.preventDefault();
+      toggleDictationRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dictate]);
+  // Leaving the composer while dictating keeps the words: finish and insert them.
+  useEffect(() => () => useDictation.getState().release(composerId), [composerId]);
   // Where a mention's list was closed (with back, or by picking from it): it stays shut until the
   // cursor leaves that mention.
   const [dismissed, setDismissed] = useState<number | null>(null);
@@ -750,11 +846,19 @@ export function Composer({
           right={anchor.right}
           bottom={anchor.bottom}
           maxWidth={anchor.hostWidth}
+          clip
+          lit={effortLit}
+          ambient={<EffortAmbient variant="card" active={effortLit} />}
           onClose={() => setPopover(null)}
           closeLabel="Close effort"
         >
           <View style={styles.effortCard}>
-            <EffortSlider levels={effort.levels} value={effort.level} onChange={effort.onChange} />
+            <EffortSlider
+              levels={effort.levels}
+              value={effort.level}
+              onChange={effort.onChange}
+              onTierChange={setEffortShownTier}
+            />
           </View>
         </ComposerPopover>
       )}
@@ -834,6 +938,8 @@ export function Composer({
         )}
 
       <Animated.View style={inputStyle}>
+        <ComputerRunCard owner={conversationId} />
+        <DictationBar owner={composerId} />
         <View>
         {backdropMentions && spans && (
           <MentionBackdrop input={input} spans={spans} textStyle={styles.inputText} color={colors.text} mentionColor={colors.accentText} />
@@ -860,6 +966,12 @@ export function Composer({
           value={coloredMentions ? undefined : text}
           onChangeText={onChangeText}
           onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
+          onFocus={() => {
+            focusedRef.current = true;
+          }}
+          onBlur={() => {
+            focusedRef.current = false;
+          }}
           multiline
           // On web (the desktop app) this is a <textarea>, which defaults to two rows: start at one
           // and let useWebAutoGrow size it to its text, as the native input does by itself.
@@ -987,6 +1099,44 @@ export function Composer({
               <EffortMeter levels={effort.levels} level={effort.level} />
             </Pressable>
           ) : null}
+          {liveConfig && (
+            <Pressable
+              onPress={toggleLive}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.circle,
+                liveOn && { backgroundColor: colors.accent },
+                pressed && { opacity: 0.5 },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={liveOn ? 'End live mode' : 'Start live mode'}
+              accessibilityHint="Talk to a realtime model that can see the screen and use the computer"
+              {...({ title: 'Live computer mode' } as object)}
+            >
+              <Feather name={liveOn ? 'square' : 'radio'} size={liveOn ? 14 : 18} color={liveOn ? colors.accentFg : colors.text} />
+            </Pressable>
+          )}
+          {dictate && (
+            <Pressable
+              onPress={toggleDictation}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.circle,
+                listening && { backgroundColor: colors.accent },
+                pressed && { opacity: 0.5 },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={listening ? 'Stop dictation' : 'Dictate'}
+              accessibilityHint="Speak instead of typing; the words are added to the draft"
+              {...({ title: 'Dictate (Ctrl+Shift+M)' } as object)}
+            >
+              {finishingDictation ? (
+                <ActivityIndicator size="small" color={colors.text} />
+              ) : (
+                <Feather name={listening ? 'square' : 'mic'} size={listening ? 14 : 18} color={listening ? colors.accentFg : colors.text} />
+              )}
+            </Pressable>
+          )}
           {streaming && (
             <Pressable
               onPress={onStop}

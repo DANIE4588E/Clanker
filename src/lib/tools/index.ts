@@ -65,6 +65,8 @@ import { SCHEDULE_TOOLS } from './schedules';
 import { BOARD_TOOLS } from './board';
 import { forgetObserved, isObserved, markObserved, observerFor, requireObserved } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
+import { COMPUTER_TOOLS } from './computer';
+import { computerHostAvailable } from '@/lib/computer/host';
 import { download, htmlToMarkdown, renderPage, SEARCH_PROVIDERS, searchWeb } from './web';
 import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf, SKIP_SEARCH_EXT } from './text';
 import { applyEdit, keepLineEndings } from './textEdit';
@@ -1218,6 +1220,7 @@ const TOOLS: Tool[] = [
   ...STUDY_TOOLS,
   ...SKILL_TOOLS,
   ...PHONE_TOOLS,
+  ...COMPUTER_TOOLS,
   ...PLUGIN_TOOLS,
   ...SCHEDULE_TOOLS,
   ...BOARD_TOOLS,
@@ -1234,7 +1237,9 @@ export const entryAvailable = (entry: ToolEntry) =>
     ? shellAvailable()
     : entry.names.includes('phone_screen')
       ? phoneSupported()
-      : entry.names.includes(checkPageTool.name)
+      : entry.names.includes('computer_observe')
+        ? computerHostAvailable()
+        : entry.names.includes(checkPageTool.name)
         ? pageCheckSupported()
         : entry.names.some((n) => STUDY_TOOLS.some((t) => t.name === n))
           ? studyAvailable()
@@ -1247,6 +1252,8 @@ function enabled(tool: Tool, conversationId?: string | null) {
   if (tool === transferFile) return hasDevices();
   if (tool === checkPageTool) return pageCheckSupported();
   if (PHONE_TOOLS.includes(tool)) return phoneAvailable();
+  // Computer use: the desktop app's host, and on (not switched off in Settings → Computer).
+  if (COMPUTER_TOOLS.includes(tool)) return computerHostAvailable() && useSettings.getState().computer.mode !== 'off';
   // Study mode comes with the Study plugin.
   if (STUDY_TOOLS.includes(tool)) return studyAvailable();
   // Connected, granted and turned on under Plugins.

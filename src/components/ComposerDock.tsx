@@ -18,10 +18,12 @@ import { resolveEffort, useSettings } from '@/store/settings';
 import { useBackends } from '@/store/backends';
 import { resolveRemoteEffort } from '@/lib/remote/effort';
 import { defaultEffort } from '@/lib/providers/effort';
+import { EFFORT_AMBIENT, effortTier, type EffortTier } from '@/lib/effortTheme';
 import { useUI } from '@/store/ui';
 import { useSubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { Composer, composerGrowth, type ComposerModel } from './Composer';
 import { EdgeFade } from './EdgeFade';
+import { EffortAmbient } from './EffortAmbient';
 import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
 import { QueuedMessages } from './QueuedMessages';
@@ -91,6 +93,8 @@ type Props = {
   heroTop?: number;
   /** A desktop window: the model button in the toolbar (see Composer's model). */
   model?: ComposerModel;
+  /** Reports the effective effort tier, so the page behind the dock can carry the max-effort glow. */
+  onEffortTierChange?: (tier: EffortTier) => void;
 };
 
 /**
@@ -119,8 +123,10 @@ export function ComposerDock({
   focusKey = 0,
   heroTop,
   model,
+  onEffortTierChange,
 }: Props) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
+  const ambientTheme = EFFORT_AMBIENT[scheme];
   const [ownAttachments, setOwnAttachments] = useState<AttachmentPart[]>([]);
   const attachments = controlledAttachments ?? ownAttachments;
   const setAttachments = onChangeAttachments ?? setOwnAttachments;
@@ -171,6 +177,16 @@ export function ComposerDock({
   // Screens under the one on top keep their dock mounted; only the visible one shows the slider.
   const focused = useIsFocused();
   const showEffort = focused && effortOpen && !!effort;
+  // The tier under the knob while the slider is up (including a mid-drag preview). It lights the
+  // selector's starry backdrop; the committed tier lights the quieter page glow.
+  const [shownTier, setShownTier] = useState<EffortTier>(0);
+  // Reset during render (as ModelMenu does when its view flips) so reopening never inherits
+  // the previous max glow for a frame before the slider reports its real tier.
+  if (!showEffort && shownTier !== 0) setShownTier(0);
+  const activeTier = effort ? effortTier(effort.levels, effort.level) : 0;
+  useEffect(() => {
+    onEffortTierChange?.(activeTier);
+  }, [activeTier, onEffortTierChange]);
   const keyboard = useKeyboard();
   const keyboardVisible = keyboard.visible;
   const { input: focusedInput } = useReanimatedFocusedInput();
@@ -274,6 +290,14 @@ export function ComposerDock({
   }, [showEffort]);
   const effortStyle = useAnimatedStyle(() => ({ opacity: effortFade.value }));
   const composerStyle = useAnimatedStyle(() => ({ opacity: 1 - effortFade.value }));
+  // The keyboard fade beneath the slider cross-fades from the page background to the night-sky
+  // sheet colour, so keys emerge from the same themed base while max is shown.
+  const maxShown = showEffort && shownTier === 3;
+  const themedFade = useSharedValue(0);
+  useEffect(() => {
+    themedFade.set(withTiming(maxShown ? 1 : 0, { duration: maxShown ? 340 : 180, easing: Easing.out(Easing.cubic) }));
+  }, [maxShown, themedFade]);
+  const themedFadeStyle = useAnimatedStyle(() => ({ opacity: themedFade.value }));
 
   // Picking "Ask Clanker" on some text opens the box to ask about it.
   const quoteCount = quotes.length;
@@ -438,31 +462,62 @@ export function ComposerDock({
             <Pressable style={styles.scrim} onPress={() => setEffortOpen(false)} accessibilityLabel="Close effort" />
           )}
           {effortMounted && effort && (
+            // At max effort the whole selector page takes the night-sky wash. It sits above the
+            // chat and below the sheet, never catching touches.
+            <EffortAmbient variant="selector" active={maxShown} />
+          )}
+          {effortMounted && effort && (
             // A full-width column from the top of the fade to the screen bottom. Every veil
             // piece lies inside it: Android dropped most of the pieces that used to hang
             // outside the panel's bounds while the keyboard was up, leaving a strip at the left.
             <Animated.View pointerEvents={showEffort ? 'box-none' : 'none'} style={[styles.effort, effortStyle]}>
               {/* Content fades out into solid background just above the label. */}
-              <EdgeFade solid="bottom" style={styles.veilFade} />
-              {/* Solid behind the label and slider; without a keyboard it runs flush to the
-                  screen bottom. */}
+              <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+                <EdgeFade solid="bottom" style={styles.veilFade} />
+                {/* Solid behind the label and slider; without a keyboard it runs flush to the
+                    screen bottom. With one, the keyboard fade below takes over at its foot. */}
+                <View
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: VEIL_FADE,
+                    bottom: keyboardVisible ? panelBottom : 0,
+                    backgroundColor: colors.background,
+                  }}
+                />
+              </View>
+              {/* At max effort the sheet blends into the night-sky base, above the normal
+                  background and below the slider. */}
+              <EffortAmbient variant="sheet" active={maxShown} />
+              {/* In-flow spacers and content set the column's height. */}
+              <View pointerEvents="none" style={styles.veilFade} />
               <View
                 pointerEvents="box-none"
-                style={[
-                  styles.panel,
-                  { backgroundColor: colors.background, paddingBottom: keyboardVisible ? GLOW_ROOM : panelBottom },
-                ]}
+                style={[styles.panel, { paddingBottom: keyboardVisible ? GLOW_ROOM : panelBottom }]}
               >
                 <EffortSlider
                   levels={effort.levels}
                   value={effort.level}
                   onChange={changeEffort}
+                  onTierChange={setShownTier}
                 />
               </View>
+              {keyboardVisible && <View pointerEvents="none" style={{ height: panelBottom }} />}
               {/* Over the keyboard the veil keeps going as a gradient — solid just below the
                   slider, washing out toward the bottom of the screen so the keys emerge from
                   it, as in ChatGPT. */}
-              {keyboardVisible && <EdgeFade solid="top" style={{ height: panelBottom }} />}
+              {keyboardVisible && (
+                <>
+                  <EdgeFade solid="top" style={[styles.keyboardFade, { height: panelBottom }]} />
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[styles.keyboardFade, { height: panelBottom }, themedFadeStyle]}
+                  >
+                    <EdgeFade solid="top" color={ambientTheme.sheet} style={StyleSheet.absoluteFill} />
+                  </Animated.View>
+                </>
+              )}
             </Animated.View>
           )}
         </GestureHandlerRootView>
@@ -478,6 +533,7 @@ const styles = StyleSheet.create({
   scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   effort: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   veilFade: { height: VEIL_FADE },
+  keyboardFade: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   panel: { paddingHorizontal: 28, paddingTop: VEIL_CAP },
   editing: {
     flexDirection: 'row',

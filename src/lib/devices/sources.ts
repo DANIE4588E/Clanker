@@ -262,6 +262,7 @@ const SETTINGS = [
   'efforts', 'tools', 'disabledTools', 'maxSteps', 'goalMaxTurns', 'web', 'search', 'compression', 'customInstructions', 'memory',
   'memoryAuto', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'skillModel',
   'suggestionRefresh', 'followUp', 'subagentMaxDepth', 'subagentParallelism', 'subagentModel', 'subagentModels',
+  'voice',
 ] as const;
 type SettingKey = (typeof SETTINGS)[number];
 

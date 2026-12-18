@@ -1,4 +1,4 @@
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useIsFocused } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
@@ -14,6 +14,7 @@ import { FindBar } from '@/components/FindBar';
 import { composerGrowth } from '@/components/Composer';
 import { COMPOSER_FADE, ComposerDock } from '@/components/ComposerDock';
 import { EdgeFade } from '@/components/EdgeFade';
+import { EffortAmbient } from '@/components/EffortAmbient';
 import { DesktopHome } from '@/components/desktop/DesktopHome';
 import { EmptyState } from '@/components/EmptyState';
 import { ItemSync } from '@/components/ItemSync';
@@ -25,6 +26,7 @@ import { brandOfBackendKind, brandOfModel, friendlyModelName } from '@/lib/model
 import type { AttachmentPart } from '@/lib/providers';
 import { splitQuotes, withQuotes } from '@/lib/quotes';
 import { useTheme } from '@/lib/theme';
+import type { EffortTier } from '@/lib/effortTheme';
 import { useContextUsage } from '@/lib/usage';
 import { messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
@@ -65,6 +67,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const currentId = useUI((s) => !onBack && s.layers.length ? null : s.currentId);
   const open = useUI((s) => s.open);
   const wide = useWideLayout();
+  const focused = useIsFocused();
+  // Committed effort tier reported by the dock; the quiet page glow shows at max only.
+  const [pageTier, setPageTier] = useState<EffortTier>(0);
   useFocusEffect(useCallback(() => {
     if (!currentId || sidebarOpen || useUI.getState().currentId !== currentId) return;
     useUI.setState({ visibleChatId: currentId });
@@ -385,6 +390,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
+      {/* A quiet starfield glow behind the conversation while max effort is active. */}
+      <EffortAmbient variant="page" active={focused && pageTier === 3} />
       {/* With KeyboardProvider mounted the Android window no longer resizes for the keyboard,
           so both platforms pad from the keyboard height. */}
       <KeyboardAvoidingView style={styles.container} behavior="padding">
@@ -469,6 +476,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             heroTop={hero ? heroTop : undefined}
             // On a desktop the model is picked in the composer, as in ChatGPT's desktop app.
             model={wide ? { title, brand: titleBrand, backend: elsewhere ? backendName : undefined, onPress: () => setPickerOpen(true) } : undefined}
+            onEffortTierChange={setPageTier}
           />
           </ColumnOverlay>
         </View>

@@ -1,0 +1,296 @@
+import { hostComputerWindows } from '@/lib/computer/host';
+import type { ComputerAction, ComputerMark, ComputerObservation } from '@/lib/computer/types';
+import { writeAttachmentBase64 } from '@/lib/attachments';
+import type { ImagePart } from '@/lib/providers';
+import { uid } from '@/lib/storage';
+import { useComputerSession } from '@/store/computer';
+import type { Tool, ToolOutcome } from './index';
+
+/**
+ * Tools for driving the computer (desktop app, Windows). Mechanism lives in the Rust host and the
+ * session store; these define the schemas the model sees and turn each result into a listing plus
+ * an optional screenshot. The store applies the safety policy to every call.
+ */
+
+const int = (value: unknown) => {
+  const n = typeof value === 'number' ? value : parseFloat(String(value ?? ''));
+  return Number.isFinite(n) ? Math.round(n) : undefined;
+};
+
+const truthy = (value: unknown) => value === true || value === 'true';
+
+const SHOT_PARAM = {
+  type: 'boolean',
+  description: 'Also return a screenshot of the screen afterwards. Use it when the listing is sparse or the layout matters (games, canvases, custom-drawn apps).',
+};
+
+function shotFrom(obs: ComputerObservation): ImagePart | null {
+  const shot = obs.screenshot;
+  if (!shot) return null;
+  const file = `${uid()}.jpg`;
+  writeAttachmentBase64(file, shot.jpeg);
+  return { type: 'image', file, mimeType: 'image/jpeg', width: shot.width, height: shot.height };
+}
+
+function noteFor(obs: ComputerObservation, shot: ImagePart | null) {
+  if (!obs.screenshot || !shot) return '';
+  const s = obs.screenshot;
+  const kx = (s.screenWidth / s.width).toFixed(3);
+  const ky = (s.screenHeight / s.height).toFixed(3);
+  return `Screenshot ${s.width}×${s.height}. The listing's coordinates are already screen pixels. For a point in the screenshot: screen_x = ${s.originX} + image_x × ${kx}, screen_y = ${s.originY} + image_y × ${ky}.`;
+}
+
+async function outcomeOf(status: string | null, obs: ComputerObservation): Promise<ToolOutcome> {
+  const shot = shotFrom(obs);
+  const parts = [status, obs.listing, noteFor(obs, shot)].filter(Boolean);
+  if (obs.stopRequested) parts.push('[Stopped by the user.]');
+  return { output: parts.join('\n\n'), ...(shot ? { images: [shot] } : {}) };
+}
+
+async function act(action: ComputerAction, screenshot: boolean, conversationId: string): Promise<ToolOutcome> {
+  const res = await useComputerSession.getState().run(action, { screenshot, conversationId, driver: 'shell' });
+  return outcomeOf(res.status, res.observation);
+}
+
+const computerObserve: Tool = {
+  name: 'computer_observe',
+  description:
+    "Read what is on the computer's screen: the app in front and its visible elements, numbered for the other computer_* tools " +
+    '(e.g. `[12] Button "Save" @(340,220)`, @ is the centre in screen pixels, then flags like edit or password). Numbers change whenever the screen does, so act on the latest listing. ' +
+    'Every action already returns a fresh listing; call this to look again, wait for something to load, or with screenshot to see the screen as an image.',
+  parameters: {
+    type: 'object',
+    properties: {
+      screenshot: SHOT_PARAM,
+      wait_seconds: { type: 'number', description: 'Wait this long first (max 30), e.g. for a page or app to load.' },
+    },
+  },
+  async run(input, { conversationId }) {
+    const wait = Math.min(30, Math.max(0, Number(input.wait_seconds) || 0));
+    const session = useComputerSession.getState();
+    if (wait) {
+      const res = await session.run({ kind: 'wait', ms: Math.round(wait * 1000) }, { screenshot: truthy(input.screenshot), conversationId, driver: 'shell' });
+      return outcomeOf(res.status, res.observation);
+    }
+    const obs = await session.observe(truthy(input.screenshot), { conversationId, driver: 'shell' });
+    return outcomeOf(null, obs);
+  },
+};
+
+const computerClick: Tool = {
+  name: 'computer_click',
+  description:
+    'Click an element by its number from the latest listing (preferred), or a point in screen pixels. Set count to 2 to double-click. Clicks that look consequential (Send, Delete, Pay, Submit…) pause for the user to allow them.',
+  parameters: {
+    type: 'object',
+    properties: {
+      element: { type: 'integer', description: 'Element number from the latest listing.' },
+      x: { type: 'number', description: 'Screen x in pixels, when clicking a point instead of an element.' },
+      y: { type: 'number', description: 'Screen y in pixels.' },
+      button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button. Default left.' },
+      count: { type: 'integer', description: '1 for a click, 2 for a double-click. Default 1.' },
+      screenshot: SHOT_PARAM,
+    },
+  },
+  async run(input, { conversationId }) {
+    const element = int(input.element);
+    const x = int(input.x);
+    const y = int(input.y);
+    if (element == null && (x == null || y == null)) throw new Error('Pass element, or both x and y.');
+    const button = input.button === 'right' || input.button === 'middle' ? input.button : 'left';
+    return act(
+      { kind: 'click', ...(element != null ? { element } : { x, y }), button, count: Math.min(3, Math.max(1, int(input.count) ?? 1)) },
+      truthy(input.screenshot),
+      conversationId
+    );
+  },
+};
+
+const computerType: Tool = {
+  name: 'computer_type',
+  description:
+    'Type text into whatever has keyboard focus (click a field first). Newlines press Enter and tabs press Tab. Never type passwords, one-time codes or payment details: ask the user to.',
+  parameters: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', description: 'Text to type.' },
+      screenshot: SHOT_PARAM,
+    },
+    required: ['text'],
+  },
+  async run(input, { conversationId }) {
+    const text = typeof input.text === 'string' ? input.text : String(input.text ?? '');
+    if (!text) throw new Error('Missing required argument "text".');
+    return act({ kind: 'type', text }, truthy(input.screenshot), conversationId);
+  },
+};
+
+const computerKey: Tool = {
+  name: 'computer_key',
+  description:
+    'Press a key or keyboard shortcut. Examples: "enter", "tab", "esc", "ctrl+s", "alt+tab", "ctrl+c", "shift+click" is not a key, "f5", "win", "up", "backspace".',
+  parameters: {
+    type: 'object',
+    properties: {
+      combo: { type: 'string', description: 'Key or combo joined with +, e.g. "ctrl+s".' },
+      screenshot: SHOT_PARAM,
+    },
+    required: ['combo'],
+  },
+  async run(input, { conversationId }) {
+    const combo = String(input.combo ?? '').trim();
+    if (!combo) throw new Error('Missing required argument "combo".');
+    return act({ kind: 'key', combo }, truthy(input.screenshot), conversationId);
+  },
+};
+
+const computerScroll: Tool = {
+  name: 'computer_scroll',
+  description: 'Scroll the page or list under the cursor (or at x, y if given): direction up, down, left or right, a few notches at a time.',
+  parameters: {
+    type: 'object',
+    properties: {
+      direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+      amount: { type: 'integer', description: 'Notches to scroll. Default 3.' },
+      x: { type: 'number', description: 'Screen x to scroll at.' },
+      y: { type: 'number', description: 'Screen y to scroll at.' },
+      screenshot: SHOT_PARAM,
+    },
+    required: ['direction'],
+  },
+  async run(input, { conversationId }) {
+    const dir = String(input.direction ?? '');
+    if (!['up', 'down', 'left', 'right'].includes(dir)) throw new Error('direction must be up, down, left or right.');
+    const amount = Math.min(30, Math.max(1, int(input.amount) ?? 3));
+    const dy = dir === 'up' ? amount : dir === 'down' ? -amount : 0;
+    const dx = dir === 'right' ? amount : dir === 'left' ? -amount : 0;
+    const x = int(input.x);
+    const y = int(input.y);
+    return act({ kind: 'scroll', dy, dx, ...(x != null && y != null ? { x, y } : {}) }, truthy(input.screenshot), conversationId);
+  },
+};
+
+const computerDrag: Tool = {
+  name: 'computer_drag',
+  description: 'Drag with the left mouse button from one point to another, in screen pixels: sliders, selecting text, moving windows or files.',
+  parameters: {
+    type: 'object',
+    properties: {
+      x1: { type: 'number' },
+      y1: { type: 'number' },
+      x2: { type: 'number' },
+      y2: { type: 'number' },
+      ms: { type: 'integer', description: 'How long the drag takes. Default 350.' },
+      screenshot: SHOT_PARAM,
+    },
+    required: ['x1', 'y1', 'x2', 'y2'],
+  },
+  async run(input, { conversationId }) {
+    const [x1, y1, x2, y2] = [input.x1, input.y1, input.x2, input.y2].map(int);
+    if (x1 == null || y1 == null || x2 == null || y2 == null) throw new Error('Pass x1, y1, x2 and y2.');
+    return act({ kind: 'drag', x1, y1, x2, y2, ms: Math.min(10_000, Math.max(50, int(input.ms) ?? 350)) }, truthy(input.screenshot), conversationId);
+  },
+};
+
+const computerWindow: Tool = {
+  name: 'computer_window',
+  description:
+    'Windows on this computer: action "list" shows the open windows with their numbers, titles and apps; "focus" switches to one by window_id or title (or pid); "open" launches an app by name or path (e.g. "notepad", "calc", "msedge").',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['list', 'focus', 'open'] },
+      window_id: { type: 'integer', description: 'For focus: the windowId from list or the latest listing.' },
+      title: { type: 'string', description: 'For focus: part of the window title.' },
+      pid: { type: 'integer', description: 'For focus: the app process id.' },
+      app: { type: 'string', description: 'For open: the app to launch.' },
+      screenshot: SHOT_PARAM,
+    },
+    required: ['action'],
+  },
+  async run(input, { conversationId }) {
+    const action = String(input.action ?? '');
+    if (action === 'list') {
+      const { windows } = await hostComputerWindows();
+      const lines = windows.map((w) => `${w.windowId} · ${w.title} (${w.process || 'unknown app'}, pid ${w.pid}) ${w.width}×${w.height} at (${w.x}, ${w.y})`);
+      return { output: lines.length ? lines.join('\n') : 'No visible windows were found.' };
+    }
+    if (action === 'focus') {
+      const windowId = int(input.window_id);
+      const pid = int(input.pid);
+      const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : undefined;
+      if (windowId == null && !title && pid == null) throw new Error('Pass window_id, title or pid to focus.');
+      return act({ kind: 'focus', ...(windowId != null ? { windowId } : {}), ...(title ? { title } : {}), ...(pid != null ? { pid } : {}) }, truthy(input.screenshot), conversationId);
+    }
+    if (action === 'open') {
+      const app = String(input.app ?? '').trim();
+      if (!app) throw new Error('Pass app to open.');
+      return act({ kind: 'open_app', app }, truthy(input.screenshot), conversationId);
+    }
+    throw new Error('action must be list, focus or open.');
+  },
+};
+
+const computerAnnotate: Tool = {
+  name: 'computer_annotate',
+  description:
+    'Draw on the screen for the user: circle or box around an element number (or at x, y centre with w, h), an arrow from (x, y) to (x2, y2), or a text label at (x, y). Marks fade after a few seconds. Works even in observe-only mode for guiding the user.',
+  parameters: {
+    type: 'object',
+    properties: {
+      marks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            shape: { type: 'string', enum: ['circle', 'box', 'arrow', 'label'] },
+            element: { type: 'integer', description: 'Element number from the latest listing.' },
+            x: { type: 'number', description: 'Screen x: centre for circle/box, start for arrow, anchor for label.' },
+            y: { type: 'number' },
+            w: { type: 'number', description: 'Width for circle/box.' },
+            h: { type: 'number', description: 'Height for circle/box.' },
+            x2: { type: 'number', description: 'Arrow end.' },
+            y2: { type: 'number' },
+            text: { type: 'string', description: 'Label text.' },
+            duration_ms: { type: 'integer', description: 'How long it stays (default 5000).' },
+          },
+        },
+      },
+    },
+    required: ['marks'],
+  },
+  async run(input, { conversationId }) {
+    const marks = Array.isArray(input.marks) ? (input.marks as ComputerMark[]) : [];
+    if (!marks.length) throw new Error('Pass at least one mark.');
+    return act({ kind: 'annotate', marks }, false, conversationId);
+  },
+};
+
+const computerWait: Tool = {
+  name: 'computer_wait',
+  description: 'Wait a few seconds for something to load or animate, then return the fresh listing. Max 30 seconds.',
+  parameters: {
+    type: 'object',
+    properties: {
+      seconds: { type: 'number', description: 'Seconds to wait (max 30).' },
+      screenshot: SHOT_PARAM,
+    },
+    required: ['seconds'],
+  },
+  async run(input, { conversationId }) {
+    const seconds = Math.min(30, Math.max(0.2, Number(input.seconds) || 1));
+    return act({ kind: 'wait', ms: Math.round(seconds * 1000) }, truthy(input.screenshot), conversationId);
+  },
+};
+
+export const COMPUTER_TOOLS: Tool[] = [
+  computerObserve,
+  computerClick,
+  computerType,
+  computerKey,
+  computerScroll,
+  computerDrag,
+  computerWindow,
+  computerAnnotate,
+  computerWait,
+];

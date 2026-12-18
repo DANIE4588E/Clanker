@@ -15,6 +15,7 @@
 
 pub mod anywhere;
 pub mod auth;
+pub mod computer;
 pub mod device;
 pub mod exec;
 pub mod fsops;
@@ -27,6 +28,7 @@ pub mod paths;
 pub mod rpc;
 pub mod search;
 pub mod secrets;
+pub mod speech;
 pub mod state;
 pub mod terminal;
 pub mod transfer;
@@ -74,6 +76,10 @@ pub struct Shared {
     pub exec: exec::Processes,
     /// The workbench's interactive terminals.
     pub terminals: terminal::Terminals,
+    /// On-device dictation: microphone capture and local speech models.
+    pub speech: Arc<speech::Speech>,
+    /// Computer use: screen capture, synthetic input and UI Automation.
+    pub computer: Arc<computer::Computer>,
     pub rpc: rpc::Rpc,
     /// Joins the web version's pages to the desktop app's.
     pub link: Arc<link::Link>,
@@ -139,6 +145,8 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         replay: Mutex::new(auth::ReplayCache::default()),
         exec: exec::Processes::default(),
         terminals: terminal::Terminals::default(),
+        speech: speech::Speech::new(&opts.data_dir),
+        computer: computer::Computer::new(),
         rpc: rpc::Rpc::default(),
         link: Default::default(),
         web: Default::default(),

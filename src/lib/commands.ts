@@ -1,4 +1,5 @@
 import type Feather from '@expo/vector-icons/Feather';
+import { computerHostAvailable } from './computer/host';
 import { pluginOfTool, pluginTools } from './plugins/catalog';
 import { splitQuotes } from './quotes';
 import { studyAvailable } from './study';
@@ -7,7 +8,7 @@ import { studyAvailable } from './study';
  * Slash commands: typed at the start of a message, they change how the chat handles it rather
  * than pointing the model at something (that is "@", in lib/mentions).
  */
-export type CommandName = 'goal' | 'plan' | 'study' | 'compact';
+export type CommandName = 'goal' | 'plan' | 'study' | 'computeruse' | 'compact';
 
 export type Command = { name: CommandName; description: string; icon: keyof typeof Feather.glyphMap };
 
@@ -15,11 +16,13 @@ export const COMMANDS: Command[] = [
   { name: 'goal', description: 'Set a goal and keep working on it until it’s done', icon: 'target' },
   { name: 'plan', description: 'Research first, then propose a plan for you to approve', icon: 'map' },
   { name: 'study', description: 'Learn step by step: guided answers, quizzes and flashcards', icon: 'book-open' },
+  { name: 'computeruse', description: 'Do this on my computer: see the screen, click, type and open apps', icon: 'mouse-pointer' },
   { name: 'compact', description: 'Summarise the chat so far to free up context', icon: 'minimize-2' },
 ];
 
-/** The commands that work now: /study comes with the Study plugin. */
-export const availableCommands = () => COMMANDS.filter((c) => c.name !== 'study' || studyAvailable());
+/** The commands that work now: /study comes with the Study plugin, /computeruse with the desktop host. */
+export const availableCommands = () =>
+  COMMANDS.filter((c) => (c.name !== 'study' || studyAvailable()) && (c.name !== 'computeruse' || computerHostAvailable()));
 
 /** The message's own text, after any quotes picked from the chat (see lib/quotes). */
 const body = (text: string) => splitQuotes(text).text.trim();
@@ -94,6 +97,26 @@ export const studyControl = (text: string) => {
   return !!command && ('exit' in command || !command.start);
 };
 
+const COMPUTER_OFF = /^(off|stop|cancel|end|exit|disable|done|pause)$/i;
+
+export type ComputerUseCommand = { on: true } | { off: true } | { task: string };
+
+/**
+ * What a message starting with /computeruse asks for: a task to do on this computer with the
+ * computer tools (which also switches computer use on when it is off), nothing after it to just
+ * switch computer use on, or "off", "stop" and the like to end it. Null for any other message,
+ * and on devices without the computer host.
+ */
+export function computerUseCommand(text: string): ComputerUseCommand | null {
+  if (!computerHostAvailable()) return null;
+  const m = /^\/computeruse(?=\s|$)([\s\S]*)$/i.exec(body(text));
+  if (!m) return null;
+  const rest = m[1].trim();
+  if (!rest) return { on: true };
+  if (COMPUTER_OFF.test(rest)) return { off: true };
+  return { task: rest };
+}
+
 /**
  * What a message starting with /compact asks for: the chat so far replaced by a summary the model
  * writes, with what to focus on if anything follows the command (an empty string when nothing does).
@@ -133,6 +156,8 @@ const PHONE_LOOKING = new Set(['phone_screen', 'phone_list_apps']);
 export function changesThings(name: string) {
   if (CHANGING_TOOLS.has(name)) return true;
   if (name.startsWith('phone_')) return !PHONE_LOOKING.has(name);
+  // Looking at the computer is fine in plan mode; acting on it is not.
+  if (name.startsWith('computer_')) return name !== 'computer_observe';
   // Plugin tools say for themselves; for MCP servers, whatever isn't marked read-only counts.
   const plugin = pluginOfTool(name);
   return !!plugin && !!pluginTools(plugin).find((t) => t.name === name)?.write;

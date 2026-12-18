@@ -2,7 +2,7 @@ import type Feather from '@expo/vector-icons/Feather';
 import { messageCount, useChats, type Conversation } from '@/store/chats';
 import { useLibrary } from '@/store/library';
 import { useSkills } from '@/store/skills';
-import { availableCommands, goalCommand, planCommand, studyCommand } from './commands';
+import { availableCommands, computerUseCommand, goalCommand, planCommand, studyCommand } from './commands';
 import { KIND_LABEL, libraryItems, type LibraryItem } from './library';
 import { readChat } from './memory';
 import { PLUGINS, pluginReady, type PluginId } from './plugins/catalog';
@@ -856,6 +856,13 @@ export function resolveMentions(
       '[/study: Study mode is on for this chat: the user wants to learn, so tutor them rather than hand over answers. Guide them step by step with hints and questions, test one question at a time, help them find their own mistakes, and adapt to how they are doing. The full rules come with the instructions for this chat.]'
     );
   }
+  const computer = commands ? computerUseCommand(text) : null;
+  const computing = !!computer && 'task' in computer;
+  if (computer && 'task' in computer) {
+    notes.push(
+      `[/computeruse: The user wants this done on their computer with the computer_* tools: "${computer.task}". Start with computer_observe and work in small steps, reading each returned listing before the next step. The overlay, Stop button and safety rules apply; ask before anything consequential or hard to undo, and never type passwords, one-time codes or payment details.]`
+    );
+  }
   const goal = commands ? goalCommand(text) : null;
   if (goal && 'goal' in goal) {
     notes.push(
@@ -863,7 +870,7 @@ export function resolveMentions(
     );
   }
   // The command too, as written at the start of the message's own text.
-  const command = /^\/(plan|goal|study)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
-  if (command && (planning || studying || (goal && 'goal' in goal))) mentions.push(command);
+  const command = /^\/(plan|goal|study|computeruse)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
+  if (command && (planning || studying || computing || (goal && 'goal' in goal))) mentions.push(command);
   return { context: notes.length ? notes.join('\n\n') : undefined, mentions, grants };
 }

@@ -47,7 +47,8 @@ export const SUBAGENT_EXCLUDED = [
   MESSAGE_AGENT,
 ];
 
-export const isSubagentExcluded = (name: string) => SUBAGENT_EXCLUDED.includes(name) || name.startsWith('phone_');
+export const isSubagentExcluded = (name: string) =>
+  SUBAGENT_EXCLUDED.includes(name) || name.startsWith('phone_') || name.startsWith('computer_');
 
 export const SUBAGENT_REFUSAL =
   'Not run: subagents work on their own and can’t use this tool (asking the user, plans, todos, goals, study mode, history and memory changes, presenting files, background jobs and phone control stay with the chat’s agent). Do what you can and say in your report what the agent above should do.';

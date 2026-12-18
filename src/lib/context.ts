@@ -207,6 +207,8 @@ type WireOptions = {
   tagged: boolean;
   /** Context notes by unit key, sent after their unit. */
   notes?: Record<string, ContextNote>;
+  /** True for the newest step: computer screenshots from older steps are left out to save tokens. */
+  latest?: boolean;
   readBase64: (file: string) => Promise<string | null>;
 };
 
@@ -272,7 +274,15 @@ async function stepToWire(unit: Unit, opts: WireOptions): Promise<WireMessage[]>
     calls.map(async (c, i) => {
       const images: WireImage[] = [];
       const skipped: string[] = [];
+      // Computer-use screenshots are views of a screen that kept changing: only the newest step
+      // keeps them; older ones stay as text placeholders so the context doesn't fill with stale
+      // pictures of the desktop.
+      const computerShot = c.name.startsWith('computer_') && !opts.latest;
       for (const img of opts.mediaInputs?.image === false ? [] : c.images ?? []) {
+        if (computerShot) {
+          skipped.push('[screenshot from an earlier step omitted]');
+          continue;
+        }
         const skip = unsendable(img);
         if (skip) {
           skipped.push(`[${skip}]`);
@@ -309,6 +319,13 @@ export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts:
   const ranges = applied(units, blocks);
   const out: WireMessage[] = [];
   let r = 0;
+  let lastStep = -1;
+  for (let j = units.length - 1; j >= 0; j--) {
+    if (units[j].kind === 'step') {
+      lastStep = j;
+      break;
+    }
+  }
   for (let i = 0; i < units.length; i++) {
     const range = ranges[r];
     if (range && range.start === i) {
@@ -319,7 +336,7 @@ export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts:
     }
     const unit = units[i];
     if (unit.kind === 'user') out.push(await userToWire(unit, opts));
-    else if (unit.kind === 'step') out.push(...(await stepToWire(unit, opts)));
+    else if (unit.kind === 'step') out.push(...(await stepToWire(unit, { ...opts, latest: i === lastStep })));
     else out.push({ role: 'assistant', text: unit.text, images: [] });
   }
   return out;

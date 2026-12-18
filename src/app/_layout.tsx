@@ -153,6 +153,8 @@ export default function RootLayout() {
               <Stack.Screen name="settings/custom-instructions" options={{ title: 'Custom instructions' }} />
               <Stack.Screen name="settings/providers" options={{ title: 'Providers', ...top }} />
               <Stack.Screen name="settings/agent" options={{ title: 'Agent', ...top }} />
+              <Stack.Screen name="settings/voice" options={{ title: 'Voice' }} />
+              <Stack.Screen name="settings/computer" options={{ title: 'Computer' }} />
               <Stack.Screen name="settings/appearance" options={{ title: 'Appearance', ...top }} />
               <Stack.Screen name="settings/updates" options={{ title: 'Updates', ...top }} />
               <Stack.Screen name="settings/devices" options={{ title: 'Devices', ...top }} />
@@ -165,6 +167,8 @@ export default function RootLayout() {
               <Stack.Screen name="settings/local-repo" options={{ title: '' }} />
               <Stack.Screen name="settings/local-model" options={{ title: '' }} />
               <Stack.Screen name="pair" options={{ headerShown: false, animation: 'none' }} />
+              {/* The computer-use overlay windows: see-through, no header, no scene background. */}
+              <Stack.Screen name="overlay" options={{ headerShown: false, animation: 'none', contentStyle: { backgroundColor: 'transparent' } }} />
               <Stack.Screen name="settings/workspace" options={{ title: 'Workspace files' }} />
               <Stack.Screen name="settings/tools" options={{ title: 'Files & code' }} />
               <Stack.Screen name="settings/subagents" options={{ title: 'Subagents' }} />

@@ -9,13 +9,16 @@ const EASE = [0, 0.06, 0.2, 0.42, 0.66, 0.86, 1];
 type Props = {
   // The edge that is fully background-coloured; the fade runs out toward the other one.
   solid: 'top' | 'bottom';
+  /** The solid colour, when not the usual page background. */
+  color?: string;
   style?: StyleProp<ViewStyle>;
 };
 
 // A wash of the background colour that fades content scrolling underneath it, as ChatGPT
 // does under its header and composer.
-export function EdgeFade({ solid, style }: Props) {
+export function EdgeFade({ solid, color, style }: Props) {
   const { colors } = useTheme();
+  const stop = color ?? colors.background;
   const id = `fade${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   // Stops must run in ascending offset order, so a solid top walks the ramp backwards.
   const ramp = solid === 'bottom' ? EASE : [...EASE].reverse();
@@ -27,7 +30,7 @@ export function EdgeFade({ solid, style }: Props) {
         <Defs>
           <LinearGradient id={id} x1="0" y1="0" x2="0" y2="1">
             {ramp.map((o, i) => (
-              <Stop key={i} offset={i / last} stopColor={colors.background} stopOpacity={o} />
+              <Stop key={i} offset={i / last} stopColor={stop} stopOpacity={o} />
             ))}
           </LinearGradient>
         </Defs>

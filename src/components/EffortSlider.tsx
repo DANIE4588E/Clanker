@@ -9,20 +9,23 @@ import Animated, {
   useAnimatedStyle,
   useDerivedValue,
   useFrameCallback,
+  useReducedMotion,
   useSharedValue,
   withSpring,
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { EFFORT_DRIFT, EFFORT_GLOW, EFFORT_GRADIENTS, effortTier, effortWordColor } from '@/lib/effortTheme';
+import { SHOOT_ANGLE, StarShape, type StarKind } from '@/components/EffortSky';
+import { EFFORT_DRIFT, EFFORT_GLOW, EFFORT_GRADIENTS, effortTier, effortWordColor, type EffortTier } from '@/lib/effortTheme';
 import { describeEffort } from '@/lib/providers';
 import { useTheme } from '@/lib/theme';
 
 // ChatGPT's effort slider: a pill track with a fill that ends in a white knob, which snaps
 // between one stop per level. Dots mark each stop. Past the everyday levels the fill charges
-// up: it turns from blue to violet, fills with stars streaming left (faster the higher the
-// level), a band of light drifts across it, and the track glows. All of it follows the knob,
-// so dragging up fades the effect in rather than switching it on at a stop.
+// up: it turns from blue to violet, fills with star-shaped sparkles streaming left (faster the
+// higher the level), a band of light drifts across it, and the track glows. At the top tier a
+// few shooting stars streak across. All of it follows the knob, so dragging up fades the effect
+// in rather than switching it on at a stop.
 const SPRING = { damping: 22, stiffness: 320, mass: 0.8 };
 const BAND = 0.45;
 
@@ -46,10 +49,13 @@ type Props = {
   label?: (word: string, color: string) => ReactNode;
   /** compact: a slimmer track, for the desktop model menu. */
   size?: 'regular' | 'compact';
+  /** Reports the tier under the knob as it changes, including mid-drag previews. */
+  onTierChange?: (tier: EffortTier) => void;
 };
 
-export function EffortSlider({ levels, value, onChange, label, size = 'regular' }: Props) {
+export function EffortSlider({ levels, value, onChange, label, size = 'regular', onTierChange }: Props) {
   const { colors, scheme } = useTheme();
+  const reduceMotion = useReducedMotion();
   const geo = SIZES[size];
   const { styles, pad: PAD, fill: FILL } = geo;
   const index = Math.max(0, levels.indexOf(value));
@@ -62,6 +68,10 @@ export function EffortSlider({ levels, value, onChange, label, size = 'regular' 
   const tiers = useMemo(() => levels.map((l) => effortTier(levels, l)), [levels]);
   const tier = tiers[shown] ?? 0;
   const chargeable = tiers.some((t) => t > 0);
+
+  useEffect(() => {
+    onTierChange?.(tier);
+  }, [tier, onTierChange]);
 
   // Knob position as a fraction of its travel, from the first stop (0) to the last (1).
   // Everything is laid out in percentages of the track, so the first frame is already in
@@ -93,11 +103,11 @@ export function EffortSlider({ levels, value, onChange, label, size = 'regular' 
     if (speed > 0) drift.set(drift.value + speed * dt);
   }, false);
   useEffect(() => {
-    clock.setActive(chargeable);
+    clock.setActive(chargeable && !reduceMotion);
     return () => clock.setActive(false);
     // clock is a fresh object each render but drives the same callback.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chargeable]);
+  }, [chargeable, reduceMotion]);
 
   // Springs to a level picked outside a drag (accessibility actions); a drag has already put
   // the knob there by the time it commits.
@@ -230,6 +240,10 @@ export function EffortSlider({ levels, value, onChange, label, size = 'regular' 
                           {geo.stars.map((s, i) => (
                             <StarView key={i} star={s} heat={heat} drift={drift} width={width} geo={geo} />
                           ))}
+                          {!reduceMotion &&
+                            geo.shooters.map((s, i) => (
+                              <ShootingStarView key={i} shooter={s} heat={heat} drift={drift} width={width} geo={geo} />
+                            ))}
                         </>
                       )}
                     </View>
@@ -291,7 +305,17 @@ function Band({
   return <Animated.View pointerEvents="none" style={[geo.styles.band, style]} />;
 }
 
-type Star = { x: number; y: number; size: number; tier: 1 | 2 | 3; depth: number; delay: number; duration: number };
+type Star = {
+  x: number;
+  y: number;
+  size: number;
+  tier: 1 | 2 | 3;
+  depth: number;
+  delay: number;
+  duration: number;
+  kind: StarKind;
+  spin: number;
+};
 
 // Deterministic scatter so the sky doesn't reshuffle between renders. Each tier adds more
 // stars, and each star has a depth: nearer ones are larger, brighter and faster.
@@ -301,23 +325,54 @@ function makeStars(fill: number): Star[] {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  const counts = { 1: 8, 2: 10, 3: 14 } as const;
+  const counts = { 1: 7, 2: 9, 3: 13 } as const;
+  const scale = Math.max(fill / 48, 0.68);
   const stars: Star[] = [];
   for (const t of [1, 2, 3] as const) {
     for (let i = 0; i < counts[t]; i++) {
       const depth = 0.6 + rand() * 0.8;
+      const kind: StarKind = rand() < 0.68 ? 'sparkle' : 'star';
+      const size = (kind === 'sparkle' ? 4.2 + rand() * 5.2 : 5 + rand() * 4.4) * scale * (0.78 + depth * 0.22);
       stars.push({
         x: rand(),
-        y: fill * 0.1 + rand() * fill * 0.75,
-        size: 1.2 + depth * (t === 3 ? 1.6 : 1.2),
+        y: fill * (0.16 + rand() * 0.68),
+        size,
         tier: t,
         depth,
-        delay: Math.round(rand() * 1600),
-        duration: Math.round(700 + rand() * 1100),
+        delay: Math.round(rand() * 1700),
+        duration: Math.round(650 + rand() * 1200),
+        kind,
+        spin: kind === 'star' ? rand() * 50 - 25 : rand() * 18 - 9,
       });
     }
   }
   return stars;
+}
+
+type Shooting = { y: number; phase: number; period: number; flight: number; length: number; head: number; fall: number };
+
+/** A few streaks that cross the fill now and then once the charge reaches the top tier. */
+function makeShooters(fill: number, count: number): Shooting[] {
+  let seed = 23;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  const scale = Math.max(fill / 48, 0.68);
+  const shooters: Shooting[] = [];
+  for (let i = 0; i < count; i++) {
+    shooters.push({
+      // Period is measured in track widths of drift, like the star clock.
+      y: fill * (0.24 + rand() * 0.52),
+      phase: rand(),
+      period: 2.2 + rand() * 1.6,
+      flight: 0.32 + rand() * 0.1,
+      length: (24 + rand() * 14) * scale,
+      head: (5 + rand() * 2) * scale,
+      fall: 4 * scale + rand() * 5 * scale,
+    });
+  }
+  return shooters;
 }
 
 const TWINKLE = {
@@ -356,19 +411,84 @@ function StarView({
     };
   });
   return (
-    <Animated.View pointerEvents="none" style={[geo.styles.starRun, { top: star.y }, style]}>
-      <Animated.View
+    <Animated.View
+      pointerEvents="none"
+      style={[{ position: 'absolute', left: 0, top: star.y - star.size / 2, width: star.size, height: star.size }, style]}
+    >
+      <View style={{ transform: [{ rotate: `${star.spin}deg` }] }}>
+        <Animated.View
+          style={{
+            width: star.size,
+            height: star.size,
+            animationName: TWINKLE,
+            animationDuration: star.duration,
+            animationDelay: star.delay,
+            animationIterationCount: 'infinite',
+            animationDirection: 'alternate',
+            animationTimingFunction: 'ease-in-out',
+          }}
+        >
+          <StarShape kind={star.kind} size={star.size} color="#FFFFFF" />
+        </Animated.View>
+      </View>
+    </Animated.View>
+  );
+}
+
+/** A shooting star: a sparkle head leading a fading tail, crossing the fill at the top tier. */
+function ShootingStarView({
+  shooter,
+  heat,
+  drift,
+  width,
+  geo,
+}: {
+  shooter: Shooting;
+  heat: SharedValue<number>;
+  drift: SharedValue<number>;
+  width: SharedValue<number>;
+  geo: Geometry;
+}) {
+  const { pad } = geo;
+  const style = useAnimatedStyle(() => {
+    const paint = Math.max(width.value - pad * 2, 0);
+    const cycle = wrap((drift.value + shooter.phase * shooter.period) / shooter.period);
+    const p = cycle / shooter.flight;
+    if (p >= 1) return { opacity: 0 };
+    const fade = p < 0.14 ? p / 0.14 : 1 - (p - 0.14) / 0.86;
+    return {
+      opacity: ramp(heat.value, 3) * Math.min(Math.max(fade, 0), 1),
+      transform: [
+        { translateX: paint * (1.04 - p * 1.16) },
+        { translateY: shooter.y - shooter.head / 2 + p * shooter.fall },
+        { rotate: `${SHOOT_ANGLE}deg` },
+      ],
+    };
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        {
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: shooter.length + shooter.head,
+          height: shooter.head,
+          flexDirection: 'row',
+          alignItems: 'center',
+        },
+        style,
+      ]}
+    >
+      <StarShape kind="sparkle" size={shooter.head} color="#FFFFFF" />
+      <View
         style={{
-          width: star.size,
-          height: star.size,
-          borderRadius: star.size / 2,
-          backgroundColor: '#FFFFFF',
-          animationName: TWINKLE,
-          animationDuration: star.duration,
-          animationDelay: star.delay,
-          animationIterationCount: 'infinite',
-          animationDirection: 'alternate',
-          animationTimingFunction: 'ease-in-out',
+          width: shooter.length,
+          height: 2,
+          marginLeft: -1,
+          borderRadius: 1,
+          backgroundImage: 'linear-gradient(90deg, rgba(255,255,255,0.95) 0%, rgba(214,196,255,0.55) 35%, rgba(255,255,255,0) 100%)',
         }}
       />
     </Animated.View>
@@ -427,8 +547,6 @@ function makeStyles(HEIGHT: number, PAD: number, KNOB: number, DOT: number) {
       width: `${BAND * 100}%`,
       backgroundImage: 'linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0) 100%)',
     },
-    // Placed by translate from the paint's left edge; centred on its point by the negative margin.
-    starRun: { position: 'absolute', left: 0, marginLeft: -2 },
     // Spaced so the dot centres land on the stops.
     dots: {
       position: 'absolute',
@@ -454,14 +572,14 @@ function makeStyles(HEIGHT: number, PAD: number, KNOB: number, DOT: number) {
 }
 
 /** A track size. glow is the halo's blur and spread, as in a CSS box-shadow. */
-function geometry(height: number, pad: number, knob: number, dot: number, glow: string) {
+function geometry(height: number, pad: number, knob: number, dot: number, glow: string, shooters: number) {
   const fill = height - pad * 2;
-  return { pad, fill, glow, styles: makeStyles(height, pad, knob, dot), stars: makeStars(fill) };
+  return { pad, fill, glow, styles: makeStyles(height, pad, knob, dot), stars: makeStars(fill), shooters: makeShooters(fill, shooters) };
 }
 
 type Geometry = ReturnType<typeof geometry>;
 
 const SIZES = {
-  regular: geometry(72, 12, 40, 10, '22px 3px'),
-  compact: geometry(46, 8, 26, 7, '14px 2px'),
+  regular: geometry(72, 12, 40, 10, '22px 3px', 3),
+  compact: geometry(46, 8, 26, 7, '14px 2px', 2),
 };

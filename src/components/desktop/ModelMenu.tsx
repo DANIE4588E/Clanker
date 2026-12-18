@@ -4,8 +4,10 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { BrandIcon } from '@/components/BrandIcon';
 import { ComposerPopover } from '@/components/ComposerPopover';
+import { EffortAmbient } from '@/components/EffortAmbient';
 import { EffortSlider } from '@/components/EffortSlider';
 import { useModelSections } from '@/components/ModelPicker';
+import type { EffortTier } from '@/lib/effortTheme';
 import { popupRadius, useTheme } from '@/lib/theme';
 
 const WIDTH = 280;
@@ -62,6 +64,10 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
   }
   const showing = effort && view === 'effort' ? 'effort' : 'models';
   const canReset = !!effort?.defaultLevel && effort.level !== effort.defaultLevel;
+  // The card takes the night-sky backdrop while the effort view is showing max.
+  const [shownTier, setShownTier] = useState<EffortTier>(0);
+  if (!visible && shownTier !== 0) setShownTier(0);
+  const lit = visible && showing === 'effort' && shownTier === 3;
 
   // 0 on the effort card, 1 on the list. Both stay laid out, so each one's height is known
   // before the switch and the card can ease between them.
@@ -171,10 +177,14 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
       width={WIDTH}
       maxWidth={maxWidth}
       flush
+      clip
+      lit={lit}
       onClose={onClose}
       closeLabel="Close model menu"
     >
-      {effort ? (
+      <View>
+        <EffortAmbient variant="card" active={lit} />
+        {effort ? (
         <Animated.View style={[styles.frame, frameStyle]}>
           <Animated.View
             style={[styles.layer, effortStyle]}
@@ -187,6 +197,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
                 levels={effort.levels}
                 value={effort.level}
                 onChange={effort.onChange}
+                onTierChange={setShownTier}
                 size="compact"
                 label={(word, color) => (
                   <View style={styles.effortHead}>
@@ -237,9 +248,10 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
             {list}
           </Animated.View>
         </Animated.View>
-      ) : (
-        list
-      )}
+        ) : (
+          list
+        )}
+      </View>
     </ComposerPopover>
   );
 }

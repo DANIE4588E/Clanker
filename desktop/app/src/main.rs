@@ -23,6 +23,29 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
+mod overlay;
+
+/// Lets the page hide Clanker's own window while a computer run works on the screen.
+#[tauri::command]
+fn computer_hide_main<R: Runtime>(app: tauri::AppHandle<R>) {
+    hide_main(&app);
+}
+
+/// "Hide Clanker while working": a real minimize, so the taskbar icon stays and one click brings
+/// Clanker back (hiding to the tray made the app look closed).
+#[tauri::command]
+fn computer_minimize_main<R: Runtime>(app: tauri::AppHandle<R>) {
+    if let Some(w) = app.get_window("main") {
+        let _ = w.minimize();
+    }
+}
+
+/// Brings Clanker's window back when the run ends.
+#[tauri::command]
+fn computer_show_main<R: Runtime>(app: tauri::AppHandle<R>) {
+    show_main(&app);
+}
+
 struct HostHandle(Arc<clanker_host::Shared>);
 
 /// How WebView2 runs. The first list is what Tauri passes on its own, which this replaces. The rest
@@ -115,6 +138,12 @@ fn main() {
             browser::browser_hide_all,
             notify::notify,
             update::install_update,
+            overlay::overlay_show,
+            overlay::overlay_move,
+            overlay::overlay_hide,
+            computer_hide_main,
+            computer_show_main,
+            computer_minimize_main,
         ])
         .setup(move |app| {
             let base = app.path().app_data_dir()?;
@@ -160,6 +189,7 @@ fn main() {
             });
             let script = format!("window.__CLANKER_DESKTOP__ = Object.freeze({config});");
             app.manage(HostHandle(host.shared.clone()));
+            app.manage(overlay::OverlayScript(script.clone()));
             notify::register(&data_dir);
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))

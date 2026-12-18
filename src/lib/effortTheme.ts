@@ -60,3 +60,53 @@ const WORD = {
 export function effortWordColor(tier: EffortTier, scheme: 'light' | 'dark', colors: Colors) {
   return tier === 0 ? colors.accentText : WORD[scheme][tier];
 }
+
+/**
+ * Colours for the max-effort backdrop (selector overlay, desktop effort card and the quiet
+ * page glow). Light keeps a pale lavender wash so text stays readable; dark is a deep indigo
+ * night sky. Both reuse the tier-3 fill stops and halo colour.
+ */
+export type EffortAmbientPalette = {
+  /** Solid base behind the slider in the sheet and desktop card. */
+  sheet: string;
+  /** Outline and halo when the backdrop is lit. */
+  border: string;
+  glow: string;
+  /** Three soft glow clouds: violet, blue and lilac. */
+  glows: [string, string, string];
+  star: string;
+  starDim: string;
+  streakHead: string;
+  streakTail: string;
+  /** Three-stop wash for the full-screen selector overlay. */
+  selectorWash: [string, string, string];
+  /** Two-stop wash for the quiet page layer. */
+  pageWash: [string, string];
+};
+
+export const EFFORT_AMBIENT: Record<'light' | 'dark', EffortAmbientPalette> = {
+  light: {
+    sheet: '#F3EEFF',
+    border: 'rgba(139,92,246,0.55)',
+    glow: EFFORT_GLOW,
+    glows: ['#8B5CF6', '#4A6CF0', '#C084FC'],
+    star: '#6D48DD',
+    starDim: '#8B6BE8',
+    streakHead: '#6D28D9',
+    streakTail: '#A78BFA',
+    selectorWash: ['rgba(139,92,246,0.10)', 'rgba(124,58,237,0.20)', 'rgba(109,40,217,0.36)'],
+    pageWash: ['rgba(139,92,246,0.03)', 'rgba(124,58,237,0.09)'],
+  },
+  dark: {
+    sheet: '#0D0626',
+    border: 'rgba(176,128,255,0.85)',
+    glow: EFFORT_GLOW,
+    glows: ['#8B5CF6', '#4A6CF0', '#C084FC'],
+    star: '#FFFFFF',
+    starDim: '#C4B5FD',
+    streakHead: '#FFFFFF',
+    streakTail: '#A78BFA',
+    selectorWash: ['rgba(13,6,38,0.32)', 'rgba(20,9,58,0.64)', 'rgba(13,6,38,0.92)'],
+    pageWash: ['rgba(76,29,149,0.10)', 'rgba(76,29,149,0.28)'],
+  },
+};
