@@ -130,6 +130,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
           'computer_window',
           'computer_annotate',
           'computer_wait',
+          'computer_stop',
         ],
         title: 'Computer use',
         detail: 'See the screen, click, type, scroll, switch and open apps',

@@ -213,8 +213,19 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   else useChats.getState().addMessage(id, message);
 }
 
+/** Whether this chat has a computer session running whose steps go quickly, without thinking first. */
+function computerStep(conversationId: string) {
+  if (useSettings.getState().computer.think) return false;
+  const s = useComputerSession.getState();
+  return s.conversationId === conversationId && s.phase !== 'idle' && s.phase !== 'stopped';
+}
+
 /** Switches computer use on for a /computeruse message: Ask-first if it was off, and its tools back on if hidden. */
 function enableComputerUse() {
+  // Stop disarms the host. Only a new explicit command can start another session.
+  if (useComputerSession.getState().phase === 'stopped') {
+    useComputerSession.setState({ phase: 'idle', sessionId: null, conversationId: null, stopReason: null });
+  }
   const s = useSettings.getState();
   if (s.computer.mode === 'off') s.setComputer({ mode: 'ask' });
   if (s.disabledTools.some((n) => n.startsWith('computer_'))) {
@@ -1096,8 +1107,9 @@ async function runCompletion(
             endpoint,
             apiKey,
             model: conversation.model,
-            // Answering now shouldn't mean a long think first.
-            effort: final && effort ? endpoint.efforts?.[conversation.model]?.[0] ?? effort.level : effort?.level,
+            // Answering now shouldn't mean a long think first, and nor should a step on the computer
+            // (unless Settings → Computer → Think before each step).
+            effort: (final || computerStep(id)) && effort ? endpoint.efforts?.[conversation.model]?.[0] ?? effort.level : effort?.level,
             system,
             // Still offered when answering now: some APIs refuse tool calls in the history without them.
             tools,
@@ -1248,7 +1260,9 @@ async function runCompletion(
           return;
         }
         const started = Date.now();
+        const request = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'user');
         const outcome = await executeTool(call, {
+          computerTask: request?.content.some((p) => p.type === 'text' && !!computerUseCommand(p.text)),
           signal: stepSignal,
           conversationId: id,
           messageId: replyId,

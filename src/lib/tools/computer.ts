@@ -44,6 +44,7 @@ async function outcomeOf(status: string | null, obs: ComputerObservation): Promi
   const shot = shotFrom(obs);
   const parts = [status, obs.listing, noteFor(obs, shot)].filter(Boolean);
   if (obs.stopRequested) parts.push('[Stopped by the user.]');
+  else if (obs.takeover) parts.push('[Paused. End this turn and wait for Resume in Clanker. Esc Esc stops the session.]');
   return { output: parts.join('\n\n'), ...(shot ? { images: [shot] } : {}) };
 }
 
@@ -195,7 +196,7 @@ const computerDrag: Tool = {
 const computerWindow: Tool = {
   name: 'computer_window',
   description:
-    'Windows on this computer: action "list" shows the open windows with their numbers, titles and apps; "focus" switches to one by window_id or title (or pid); "open" launches an app by name or path (e.g. "notepad", "calc", "msedge").',
+    'Windows on this computer: action "list" shows the open windows with their numbers, titles and apps; "focus" switches to one by window_id or title (or pid); "open" brings an existing app forward or launches it by name or path (e.g. "notepad", "calc", "msedge").',
   parameters: {
     type: 'object',
     properties: {
@@ -283,6 +284,19 @@ const computerWait: Tool = {
   },
 };
 
+const computerStop: Tool = {
+  name: 'computer_stop',
+  description: 'End the current computer session immediately when the user asks to stop or exit computer use. No screen observation is needed.',
+  parameters: { type: 'object', properties: {} },
+  async run(_, { conversationId }) {
+    const session = useComputerSession.getState();
+    if (session.phase === 'idle' || session.phase === 'stopped') return { output: 'Computer use is already stopped.' };
+    if (session.conversationId !== conversationId) throw new Error('Another session controls the computer.');
+    await session.stop('Computer use ended by the agent.');
+    return { output: 'Computer use stopped. Do not take any further computer actions.' };
+  },
+};
+
 export const COMPUTER_TOOLS: Tool[] = [
   computerObserve,
   computerClick,
@@ -293,4 +307,5 @@ export const COMPUTER_TOOLS: Tool[] = [
   computerWindow,
   computerAnnotate,
   computerWait,
+  computerStop,
 ];

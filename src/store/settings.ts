@@ -84,8 +84,11 @@ export type ComputerSettings = {
   live: ComputerLive | null;
   /** End a run on its own after this many minutes. */
   limitMinutes: number;
-  /** Show the live screen preview in the overlay. */
-  preview: boolean;
+  /**
+   * Let the model think (reason) before each step while it uses the computer. Off, a chat with a
+   * computer session running answers at the model's lowest effort, which is much quicker per step.
+   */
+  think: boolean;
   /** Hide Clanker's own window while the agent works on the computer. */
   minimize: boolean;
 };
@@ -94,7 +97,7 @@ export const COMPUTER_DEFAULTS: ComputerSettings = {
   mode: 'off',
   live: null,
   limitMinutes: 10,
-  preview: true,
+  think: false,
   minimize: false,
 };
 

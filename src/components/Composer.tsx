@@ -80,7 +80,8 @@ import { uid } from '@/lib/storage';
 import { useDictation } from '@/store/dictation';
 import { useSettings } from '@/store/settings';
 import { startLiveSession } from '@/lib/live/driver';
-import { liveSupported } from '@/lib/live/models';
+import { liveSupported, realtimeEndpoint } from '@/lib/live/models';
+import { startVoiceSession } from '@/lib/computer/voice';
 
 // The composer is a one-line pill while the keyboard is down and a two-row box (text above,
 // toolbar below) while the keyboard is available to it. One progress value drives every dimension
@@ -250,7 +251,16 @@ export function Composer({
   // Send was tapped mid-dictation: it goes once the last words are in the draft.
   const [sendAfterDictation, setSendAfterDictation] = useState(false);
   // Live mode: a spoken conversation with a realtime model that sees the screen and uses the computer.
-  const liveConfig = useSettings((s) => (liveSupported() && s.computer.mode !== 'off' ? s.computer.live : null));
+  // The orb shows progress while it runs (lib/computer/orb, components/ComputerOrb).
+  // Shown whenever computer use is on in the desktop app. With a realtime model set up (Settings →
+  // Computer → Live mode) it is a spoken conversation; otherwise the orb listens through on-device
+  // dictation and the chat's own model does the work (lib/computer/voice).
+  const liveConfig = useSettings((s) => liveSupported() && s.computer.mode !== 'off');
+  const liveReady = useSettings((s) => {
+    const live = s.computer.live;
+    const endpoint = live ? s.endpoints.find((e) => e.id === live.endpointId) : undefined;
+    return !!endpoint && realtimeEndpoint(endpoint);
+  });
   const [liveOn, setLiveOn] = useState(false);
   const liveAbort = useRef<AbortController | null>(null);
   const toggleLive = () => {
@@ -261,10 +271,10 @@ export function Composer({
     const controller = new AbortController();
     liveAbort.current = controller;
     setLiveOn(true);
-    startLiveSession({ conversationId, signal: controller.signal })
+    (liveReady ? startLiveSession : startVoiceSession)({ conversationId, signal: controller.signal })
       .then(({ ended }) => ended)
       .catch((e) => {
-        notify('Live mode', e instanceof Error ? e.message : String(e));
+        notify('Computer use', e instanceof Error ? e.message : String(e));
         return '';
       })
       .finally(() => {
@@ -1180,11 +1190,11 @@ export function Composer({
                 pressed && { opacity: 0.5 },
               ]}
               accessibilityRole="button"
-              accessibilityLabel={liveOn ? 'End live mode' : 'Start live mode'}
-              accessibilityHint="Talk to a realtime model that can see the screen and use the computer"
-              {...({ title: 'Live computer mode' } as object)}
+              accessibilityLabel={liveOn ? 'Stop computer use' : 'Start computer use'}
+              accessibilityHint="A small orb appears. Say what you want Clanker to do on your computer."
+              {...({ title: 'Computer use: talk while Clanker works' } as object)}
             >
-              <Feather name={liveOn ? 'square' : 'radio'} size={liveOn ? 14 : 18} color={liveOn ? colors.accentFg : colors.text} />
+              <Feather name={liveOn ? 'square' : 'mouse-pointer'} size={liveOn ? 14 : 18} color={liveOn ? colors.accentFg : colors.text} />
             </Pressable>
           )}
           {dictate && (

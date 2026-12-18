@@ -44,6 +44,19 @@ test('speech models: Parakeet is the default and covers English; Whisper covers 
   assert.equal(models.formatSpeechBytes(356 * 1024 * 1024), '356 MB');
 });
 
+test('speech models: Nemotron is desktop-only and covers European languages', () => {
+  const id = 'nemotron-labs-unified-asr-0.6b';
+  assert.equal(models.isSpeechModelId(id), true);
+  assert.equal(models.modelOfferedOn(id, 'desktop'), true);
+  assert.equal(models.modelOfferedOn(id, 'phone'), false);
+  assert.equal(models.modelOfferedOn('parakeet-tdt-0.6b-v3', 'phone'), true);
+  assert.equal(models.modelOfferedOn('whisper-large-v3-turbo', 'desktop'), false);
+  assert.equal(models.modelHandlesLanguage(id, 'de'), true);
+  assert.equal(models.modelHandlesLanguage(id, 'auto'), true);
+  assert.equal(models.modelHandlesLanguage(id, 'ja'), false);
+  assert.equal(models.modelForLanguage(id, 'fr'), id);
+});
+
 // ---- wav / base64 ------------------------------------------------------------------------------
 
 test('wav: base64 round trips arbitrary bytes', () => {

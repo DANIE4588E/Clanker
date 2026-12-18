@@ -64,6 +64,9 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/computer/resume", post(computer_resume))
         .route("/local/computer/state", get(computer_state))
         .route("/local/computer/events", get(computer_events))
+        .route("/local/computer/orb", get(computer_orb))
+        .route("/local/computer/ui", post(computer_ui))
+        .route("/local/computer/command", post(computer_command))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))
@@ -539,6 +542,9 @@ struct ComputerSinceQuery {
     since: u64,
     #[serde(default)]
     wait: u64,
+    /// Leave the last screenshot out of the state (the overlay doesn't draw it).
+    #[serde(default)]
+    no_frame: bool,
 }
 
 async fn computer_status(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
@@ -559,8 +565,8 @@ async fn computer_windows(State(s): State<AppState>, headers: HeaderMap, uri: Ur
 async fn computer_session(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     let req: ComputerSessionRequest = parse(&body)?;
-    s.computer.arm(req.armed);
-    Ok(Json(json!({ "ok": true })))
+    let since = s.computer.arm(req.armed);
+    Ok(Json(json!({ "ok": true, "since": since })))
 }
 
 async fn computer_observe(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
@@ -617,12 +623,34 @@ async fn computer_resume(State(s): State<AppState>, headers: HeaderMap, uri: Uri
 
 async fn computer_state(State(s): State<AppState>, Query(q): Query<ComputerSinceQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
-    Ok(Json(s.computer.state(q.frame_since)))
+    Ok(Json(s.computer.state(q.frame_since, !q.no_frame)))
 }
 
 async fn computer_events(State(s): State<AppState>, Query(q): Query<ComputerSinceQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     Ok(Json(s.computer.wait_events(q.since, q.wait).await))
+}
+
+async fn computer_orb(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(s.computer.orb_state()))
+}
+
+async fn computer_ui(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let ui: Value = parse(&body)?;
+    s.computer.set_ui(ui);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn computer_command(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let data: Value = parse(&body)?;
+    if !data.get("cmd").is_some_and(Value::is_string) {
+        return Err(ApiError::bad("Pass a cmd.".to_string()));
+    }
+    s.computer.command(data);
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn term_close(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {

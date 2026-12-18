@@ -1,5 +1,5 @@
 import { isDesktop, localJson, LocalError } from '@/platform/desktop';
-import type { ComputerActResult, ComputerAction, ComputerEvent, ComputerObservation, ComputerState } from './types';
+import type { ComputerActResult, ComputerAction, ComputerEvent, ComputerObservation, ComputerState, OrbCommand, OrbState, OrbUi } from './types';
 
 /** Host computer endpoints (desktop/host/src/computer.rs) over the local API. */
 
@@ -24,7 +24,7 @@ export type HostWindow = { windowId: number; title: string; process: string; pid
 
 export const hostComputerWindows = () => localJson<{ windows: HostWindow[] }>('/local/computer/windows', undefined, 'GET');
 
-export const hostComputerSession = (armed: boolean) => localJson<{ ok: true }>('/local/computer/session', { armed });
+export const hostComputerSession = (armed: boolean) => localJson<{ ok: true; since?: number }>('/local/computer/session', { armed });
 
 export type HostObserveOpts = { screenshot?: boolean; maxEdge?: number; quality?: number };
 
@@ -52,10 +52,21 @@ export const hostComputerStop = () => localJson<{ ok: true }>('/local/computer/s
 
 export const hostComputerResume = () => localJson<{ ok: true }>('/local/computer/resume', {});
 
-export const hostComputerState = (frameSince = 0) => localJson<ComputerState>(`/local/computer/state?frameSince=${frameSince}`, undefined, 'GET');
+/** The session's state; `frames: false` leaves out the last screenshot (the overlay doesn't show it). */
+export const hostComputerState = (frameSince = 0, frames = true) =>
+  localJson<ComputerState>(`/local/computer/state?frameSince=${frameSince}${frames ? '' : '&noFrame=true'}`, undefined, 'GET');
 
 export const hostComputerEvents = (since: number, waitMs = 20_000) =>
   localJson<{ events: ComputerEvent[]; next: number }>(`/local/computer/events?since=${since}&wait=${waitMs}`, undefined, 'GET');
+
+/** The orb's poll (no frames). */
+export const hostComputerOrb = () => localJson<OrbState>('/local/computer/orb', undefined, 'GET');
+
+/** Publishes what the orb shows; the host clears it when the session ends. */
+export const hostComputerUi = (ui: OrbUi) => localJson<{ ok: true }>('/local/computer/ui', ui);
+
+/** Sends an orb command to the driving page (it arrives as a `command` event). */
+export const hostComputerCommand = (command: OrbCommand) => localJson<{ ok: true }>('/local/computer/command', command);
 
 export function computerErrorText(e: unknown) {
   if (e instanceof LocalError) return e.message;

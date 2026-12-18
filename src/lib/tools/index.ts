@@ -66,6 +66,8 @@ import { BOARD_TOOLS } from './board';
 import { forgetObserved, isObserved, markObserved, observerFor, requireObserved } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { COMPUTER_TOOLS } from './computer';
+import { useComputerSession } from '@/store/computer';
+import { computerToolRefusal } from '@/lib/computer/policy';
 import { computerHostAvailable } from '@/lib/computer/host';
 import { download, htmlToMarkdown, renderPage, SEARCH_PROVIDERS, searchWeb } from './web';
 import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf, SKIP_SEARCH_EXT } from './text';
@@ -1322,7 +1324,7 @@ export function availableTools(conversationId: string | null, opts?: { agentDept
   return deferred.length ? [...direct, ...deferralSpecs(deferred)] : direct;
 }
 
-type CallContext = Omit<ToolContext, 'callId' | 'workspace' | 'observer'>;
+type CallContext = Omit<ToolContext, 'callId' | 'workspace' | 'observer'> & { computerTask?: boolean };
 
 /** tool_search, tool_describe and tool_call, which reach the deferred tools. */
 async function runDeferral(call: ToolCall, ctx: CallContext): Promise<ToolOutcome> {
@@ -1356,6 +1358,8 @@ async function runDeferral(call: ToolCall, ctx: CallContext): Promise<ToolOutcom
 }
 
 export async function executeTool(call: ToolCall, ctx: CallContext): Promise<ToolOutcome> {
+  const refusal = computerToolRefusal(call.name, ctx.conversationId, !!ctx.computerTask, useComputerSession.getState());
+  if (refusal) return { output: refusal, isError: true };
   if (DEFERRAL_TOOLS.includes(call.name)) return runDeferral(call, ctx);
   const tool = allTools().find((t) => t.name === call.name);
   if (!tool || !enabled(tool, ctx.conversationId)) {

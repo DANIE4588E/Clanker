@@ -4,26 +4,28 @@
  *
  * Parakeet TDT 0.6B v3 is the default: best English accuracy of the small open models (6.32 avg
  * WER on the Open ASR leaderboard) and about 20x real time on a desktop CPU. Whisper large-v3-turbo
- * is the multilingual option (99 languages), larger and slower.
+ * is the multilingual option (99 languages), larger and slower. Nemotron Labs Unified ASR 0.6B
+ * (NVIDIA) covers 25 European languages, can detect which one you speak, and runs on the desktop
+ * only: whisper.rn on the phone can't load it.
  */
 
-export type SpeechModelId = 'parakeet-tdt-0.6b-v3' | 'whisper-large-v3-turbo';
+export type SpeechModelId = 'parakeet-tdt-0.6b-v3' | 'nemotron-labs-unified-asr-0.6b' | 'whisper-large-v3-turbo';
 
 export type SpeechModelDef = {
   id: SpeechModelId;
   name: string;
-  engine: 'parakeet' | 'whisper';
+  engine: 'parakeet' | 'nemotron' | 'whisper';
   /** Human description of the languages it handles. */
   languages: string;
   /** BCP-47 hint for the engine, or 'auto' when the model detects it. */
   language: string;
   note: string;
   /** Approximate size on each platform, for storage checks before the download reports exact bytes. */
-  bytes: { phone: number; desktop: number };
+  bytes: { phone?: number; desktop: number };
   /** Display quantisation. */
-  quant: { phone: string; desktop: string };
-  /** Phone: one GGUF file. */
-  phone: { url: string; file: string };
+  quant: { phone?: string; desktop: string };
+  /** Phone: one GGUF file. Absent when the phone's engine can't run the model. */
+  phone?: { url: string; file: string };
   /** Desktop: files under the host's speech model folder (Hugging Face repo + file names). */
   desktop: { repo: string; files: { path: string; size: number }[] };
 };
@@ -49,6 +51,25 @@ export const SPEECH_MODELS: Record<SpeechModelId, SpeechModelDef> = {
         { path: 'decoder_joint-model.int8.onnx', size: 14 * 1024 * 1024 },
         { path: 'nemo128.onnx', size: 1 * 1024 * 1024 },
         { path: 'vocab.txt', size: 96 * 1024 },
+      ],
+    },
+  },
+  'nemotron-labs-unified-asr-0.6b': {
+    id: 'nemotron-labs-unified-asr-0.6b',
+    name: 'Nemotron Labs Unified 0.6B',
+    engine: 'nemotron',
+    languages: 'English and 24 European languages',
+    language: 'auto',
+    note: "NVIDIA's newer Parakeet-family model, with punctuation and capitals. Smaller than Parakeet v3 and detects which of its languages you speak. On this computer only.",
+    bytes: { desktop: 370 * 1024 * 1024 },
+    quant: { desktop: 'Q4' },
+    desktop: {
+      repo: 'onashia/nemotron-labs-unified-asr-0.6b-webgpu',
+      files: [
+        { path: 'encoder-model.q4.onnx', size: 374_187_608 },
+        { path: 'decoder_joint-model.int8.onnx', size: 12_938_242 },
+        { path: 'preprocessor.onnx', size: 136_430 },
+        { path: 'vocab.txt', size: 42_928 },
       ],
     },
   },
@@ -93,10 +114,15 @@ export const SPEECH_LANGUAGES: { code: string; label: string }[] = [
   { code: 'ko', label: 'Korean' },
 ];
 
+/** Nemotron Labs Unified: the languages its encoder takes as a prompt. */
+const NEMOTRON_LANGUAGES = ['en', 'es', 'fr', 'de', 'ru', 'pt', 'it', 'nl', 'pl', 'uk', 'ro', 'el', 'cs', 'hu', 'sv', 'da', 'fi', 'sk', 'hr', 'bg', 'lt', 'et', 'lv', 'sl', 'mt'];
+
 /** Whether a model handles a language code from the list above (Whisper handles all of them). */
 export function modelHandlesLanguage(model: SpeechModelId, language: string) {
   if (language === 'auto') return true;
-  if (SPEECH_MODELS[model].engine === 'whisper') return language !== 'auto';
+  const engine = SPEECH_MODELS[model].engine;
+  if (engine === 'whisper') return language !== 'auto';
+  if (engine === 'nemotron') return NEMOTRON_LANGUAGES.includes(language);
   // Parakeet v3: English plus 24 European languages.
   return ['en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'pl', 'ru', 'sv', 'da', 'fi', 'no', 'cs', 'sk', 'uk', 'hu', 'ro', 'bg', 'el', 'hr', 'lt', 'lv', 'sl'].includes(language);
 }
@@ -108,12 +134,13 @@ export function modelForLanguage(chosen: SpeechModelId, language: string): Speec
 
 /**
  * Whether a platform's engine can run this model. The phone ships whisper.rn (Whisper and
- * Parakeet); the desktop host builds only the ONNX Parakeet engine, because Whisper there needs
- * libclang to compile whisper.cpp.
+ * Parakeet); the desktop host builds only ONNX engines (Parakeet, Nemotron), because Whisper there
+ * needs libclang to compile whisper.cpp.
  */
 export function modelOfferedOn(model: SpeechModelId, platform: 'phone' | 'desktop') {
-  if (platform === 'phone') return true;
-  return SPEECH_MODELS[model].engine === 'parakeet';
+  const def = SPEECH_MODELS[model];
+  if (platform === 'phone') return !!def.phone;
+  return def.engine !== 'whisper';
 }
 
 export function formatSpeechBytes(bytes: number) {

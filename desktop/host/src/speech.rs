@@ -1,5 +1,6 @@
 //! On-device dictation for the desktop: microphone capture (cpal) and local speech models
-//! (transcribe-rs ONNX, Parakeet TDT 0.6B v3). Everything stays on this computer.
+//! (transcribe-rs ONNX for Parakeet TDT 0.6B v3, and our own ONNX engine for Nemotron Labs
+//! Unified ASR 0.6B). Everything stays on this computer.
 //!
 //! The page drives the recording: `record_start` arms the microphone, `record_poll` hands back
 //! PCM16 at 16 kHz from a sample offset (the same poll API the phone's Expo module exposes), and
@@ -19,6 +20,8 @@ use tokio::io::AsyncWriteExt;
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams};
 use transcribe_rs::onnx::Quantization;
 
+use crate::nemotron::{self, NemotronModel};
+
 pub const SAMPLE_RATE: u32 = 16_000;
 const MAX_RECORD_MS: usize = 10 * 60 * 1000;
 const MAX_SAMPLES: usize = (SAMPLE_RATE as usize / 1000) * MAX_RECORD_MS;
@@ -28,23 +31,49 @@ struct ModelFile {
     size: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum EngineKind {
+    Parakeet,
+    Nemotron,
+}
+
 struct DesktopModel {
     id: &'static str,
+    kind: EngineKind,
     repo: &'static str,
     files: &'static [ModelFile],
 }
 
+enum Engine {
+    Parakeet(ParakeetModel),
+    Nemotron(NemotronModel),
+}
+
 /// What `install` can fetch. Kept in step with `src/lib/speech/models.ts` (desktop section).
-const MODELS: &[DesktopModel] = &[DesktopModel {
-    id: "parakeet-tdt-0.6b-v3",
-    repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
-    files: &[
-        ModelFile { path: "encoder-model.int8.onnx", size: 620 * 1024 * 1024 },
-        ModelFile { path: "decoder_joint-model.int8.onnx", size: 14 * 1024 * 1024 },
-        ModelFile { path: "nemo128.onnx", size: 1 * 1024 * 1024 },
-        ModelFile { path: "vocab.txt", size: 96 * 1024 },
-    ],
-}];
+const MODELS: &[DesktopModel] = &[
+    DesktopModel {
+        id: "parakeet-tdt-0.6b-v3",
+        kind: EngineKind::Parakeet,
+        repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
+        files: &[
+            ModelFile { path: "encoder-model.int8.onnx", size: 620 * 1024 * 1024 },
+            ModelFile { path: "decoder_joint-model.int8.onnx", size: 14 * 1024 * 1024 },
+            ModelFile { path: "nemo128.onnx", size: 1 * 1024 * 1024 },
+            ModelFile { path: "vocab.txt", size: 96 * 1024 },
+        ],
+    },
+    DesktopModel {
+        id: "nemotron-labs-unified-asr-0.6b",
+        kind: EngineKind::Nemotron,
+        repo: "onashia/nemotron-labs-unified-asr-0.6b-webgpu",
+        files: &[
+            ModelFile { path: "encoder-model.q4.onnx", size: 374_187_608 },
+            ModelFile { path: "decoder_joint-model.int8.onnx", size: 12_938_242 },
+            ModelFile { path: "preprocessor.onnx", size: 136_430 },
+            ModelFile { path: "vocab.txt", size: 42_928 },
+        ],
+    },
+];
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +149,7 @@ pub struct Speech {
     models_dir: PathBuf,
     capture: Mutex<Capture>,
     downloads: Mutex<HashMap<String, DownloadInfo>>,
-    engines: Mutex<HashMap<String, ParakeetModel>>,
+    engines: Mutex<HashMap<String, Engine>>,
     client: reqwest::Client,
 }
 
@@ -345,7 +374,7 @@ impl Speech {
 
     // ---- Transcription ---------------------------------------------------------------------
 
-    pub fn transcribe(&self, wav_b64: &str, model_id: &str, _language: Option<&str>, _prompt: Option<&str>) -> Result<TranscribeResult, String> {
+    pub fn transcribe(&self, wav_b64: &str, model_id: &str, language: Option<&str>, _prompt: Option<&str>) -> Result<TranscribeResult, String> {
         let Some(model) = MODELS.iter().find(|m| m.id == model_id) else {
             return Err(format!("No on-device speech model \"{model_id}\" for this computer."));
         };
@@ -361,12 +390,17 @@ impl Speech {
         let mut engines = self.engines.lock().map_err(|_| "The speech engine is busy.".to_string())?;
         if !engines.contains_key(model.id) {
             let dir = self.model_dir(model.id);
-            let loaded = ParakeetModel::load(&dir, &Quantization::Int8).map_err(|e| format!("Couldn't load the speech model: {e}"))?;
+            let loaded = match model.kind {
+                EngineKind::Parakeet => Engine::Parakeet(ParakeetModel::load(&dir, &Quantization::Int8).map_err(|e| format!("Couldn't load the speech model: {e}"))?),
+                EngineKind::Nemotron => Engine::Nemotron(NemotronModel::load(&dir).map_err(|e| format!("Couldn't load the speech model: {e}"))?),
+            };
             engines.insert(model.id.to_string(), loaded);
         }
-        let engine = engines.get_mut(model.id).unwrap();
-        let result = engine.transcribe_with(&samples, &ParakeetParams::default()).map_err(|e| format!("Transcription failed: {e}"))?;
-        Ok(TranscribeResult { text: result.text.trim().to_string(), ms: started.elapsed().as_millis() as u64, audio_ms })
+        let text = match engines.get_mut(model.id).unwrap() {
+            Engine::Parakeet(engine) => engine.transcribe_with(&samples, &ParakeetParams::default()).map_err(|e| format!("Transcription failed: {e}"))?.text,
+            Engine::Nemotron(engine) => engine.transcribe(&samples, nemotron::language_id(language)).map_err(|e| format!("Transcription failed: {e}"))?,
+        };
+        Ok(TranscribeResult { text: text.trim().to_string(), ms: started.elapsed().as_millis() as u64, audio_ms })
     }
 }
 

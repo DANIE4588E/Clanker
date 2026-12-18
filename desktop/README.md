@@ -20,6 +20,16 @@ The desktop app is the same app as the phone app. The Expo web build of `src/` r
 - **Local API** (`/local/*`, 127.0.0.1 only, a token made at each launch). The page's file system, secrets, shell, dialogs and host settings. Its synchronous parts (expo-file-system's `exists`, `writeSync`, …) use synchronous XHR, which takes well under a millisecond over loopback.
 - **Device API** (`/v1/*`, on the LAN once a device is paired, port 8790 by default). Paired devices sign every request with HMAC, as the remote bridge's clients do: signed method, path, time, nonce and body hash, a replay cache, and signed answers to `/v1/info`. A device with full access reaches only the shared folders. A sync-only one reaches no files and no shell. `/v1/pair` and `/v1/app/*` are forwarded to the app itself and answered by `src/lib/devices/pairing.ts` and `rpc.ts`. Everything in `/v1/app/*` is also encrypted (AES-256-GCM, `seal.ts`) with a key made from the pair's token, as it carries chats and API keys.
 
+## Computer use on Windows
+
+Use `/computeruse` followed by a task. Moving the pointer, clicking, scrolling and typing do not pause the agent. You share the pointer and keyboard focus, so your input can change where an action lands. Use **Stop** or press **Esc Esc** for an immediate stop. You can also ask the agent to exit computer use. It calls `computer_stop` in chat or dictation and `stop` in live mode. This ends the session without changing your computer use settings. Start another task with `/computeruse`.
+
+**Hide Clanker while working** applies to chat, dictation and live mode. When enabled, only the main window minimizes to the taskbar. The orb stays on screen either way. If the orb cannot open, the main window stays available.
+
+`computer_window` tries to bring an existing window for the executable to the front before launching it. If the launcher uses a different process name or a dialog blocks focus, list the windows and focus the intended window by ID. During a computer task the owning chat cannot run shell commands or delegate to agents. End the session with `/computeruse off` before switching to shell work.
+
+Run `npm run test:computer` and `cargo test --manifest-path desktop/host/Cargo.toml --lib computer_tests` from the repository root. For an interactive check with Excel installed and closed, run `cargo test --manifest-path desktop/host/Cargo.toml --lib open_excel_twice -- --ignored --nocapture`. Leave the mouse and keyboard idle. The test opens Excel, checks that both requests foreground the same window and leaves it open for inspection. To check reuse when Windows may deny focus, minimize the single Excel window and run the same command with `reuse_minimized_excel` in place of `open_excel_twice`. This checks that both requests keep the same window handle, including when Windows refuses activation.
+
 ## The window, the background and the web version
 
 One page does all the work: the desktop window's. It runs the chats, keeps the data and answers other devices. Everything else is a view of it.

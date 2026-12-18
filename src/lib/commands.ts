@@ -157,7 +157,7 @@ export function changesThings(name: string) {
   if (CHANGING_TOOLS.has(name)) return true;
   if (name.startsWith('phone_')) return !PHONE_LOOKING.has(name);
   // Looking at the computer is fine in plan mode; acting on it is not.
-  if (name.startsWith('computer_')) return name !== 'computer_observe';
+  if (name.startsWith('computer_')) return name !== 'computer_observe' && name !== 'computer_stop';
   // Plugin tools say for themselves; for MCP servers, whatever isn't marked read-only counts.
   const plugin = pluginOfTool(name);
   return !!plugin && !!pluginTools(plugin).find((t) => t.name === name)?.write;

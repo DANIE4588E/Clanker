@@ -1,38 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import Feather from '@expo/vector-icons/Feather';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
+import { ComputerOrb } from '@/components/ComputerOrb';
 import * as host from '@/lib/computer/host';
 import type { ComputerState, MonitorInfo, ResolvedMark } from '@/lib/computer/types';
-import { useSettings } from '@/store/settings';
 
 /**
  * The computer-use overlay, shown by the desktop app in two borderless always-on-top windows:
  * `?part=canvas` covers the monitor being worked on (transparent and click-through) and draws the
- * model's marks, the ring where it is about to click, and the optional live preview; `?part=pill`
- * is the small clickable strip with the caption and Stop / Resume.
+ * model's marks (computer_annotate); it is only on screen while there are some. `?part=orb` is the
+ * session's draggable orb with its menu (components/ComputerOrb).
  */
 
-const POLL_MS = 180;
-const ACCENT = '#60a5fa';
+/** Fast while marks are up, slow otherwise (the window is hidden then, but its page still runs). */
+const POLL_MS = 200;
+const IDLE_POLL_MS = 1000;
 const MARK = '#fbbf24';
 
 function useComputerState() {
   const [state, setState] = useState<ComputerState | null>(null);
-  const frameSeq = useRef(0);
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const tick = async () => {
+      let marks = false;
       try {
-        const next = await host.hostComputerState(frameSeq.current);
+        const next = await host.hostComputerState(0, false);
         if (stopped) return;
-        if (next.frame) frameSeq.current = next.frame.seq;
-        setState((prev) => ({ ...next, frame: next.frame ?? prev?.frame ?? null }));
+        marks = next.armed && next.annotations.length > 0;
+        setState(next);
       } catch {
         // The host may be starting; try again on the next tick.
       }
-      if (!stopped) timer = setTimeout(tick, POLL_MS);
+      if (!stopped) timer = setTimeout(tick, marks ? POLL_MS : IDLE_POLL_MS);
     };
     void tick();
     return () => {
@@ -45,25 +45,27 @@ function useComputerState() {
 
 type ViewRef = React.ComponentRef<typeof View>;
 
-/** Clears the backgrounds of the page wrappers (the Tauri window is transparent; the app's aren't). */
+const CLEAR_ATTR = 'data-clanker-clear';
+
+/**
+ * Clears the backgrounds of the page wrappers (the Tauri window is transparent; the app's aren't).
+ * An `!important` stylesheet rather than inline styles: the root layout's effect runs after this one
+ * and paints `body` with the theme (expo-system-ui), which would turn the whole window black.
+ */
 function transparentizePage(node: HTMLElement | null): () => void {
   const touched: HTMLElement[] = [];
   let el: HTMLElement | null = node;
   while (el) {
-    el.style.setProperty('background', 'transparent');
-    el.style.setProperty('background-color', 'transparent');
+    el.setAttribute(CLEAR_ATTR, '');
     touched.push(el);
     el = el.parentElement;
   }
-  document.documentElement.style.setProperty('background', 'transparent');
-  document.body.style.setProperty('overflow', 'hidden');
+  const sheet = document.createElement('style');
+  sheet.textContent = `html, body, [${CLEAR_ATTR}] { background: transparent !important; } body { overflow: hidden !important; }`;
+  document.head.appendChild(sheet);
   return () => {
-    touched.forEach((n) => {
-      n.style.removeProperty('background');
-      n.style.removeProperty('background-color');
-    });
-    document.documentElement.style.removeProperty('background');
-    document.body.style.removeProperty('overflow');
+    touched.forEach((n) => n.removeAttribute(CLEAR_ATTR));
+    sheet.remove();
   };
 }
 
@@ -76,25 +78,12 @@ function useTransparentPage(rootRef: React.RefObject<ViewRef | null>) {
 
 export default function OverlayScreen() {
   const params = useLocalSearchParams<{ part?: string }>();
-  return params.part === 'pill' ? <PillOverlay /> : <CanvasOverlay />;
+  return params.part === 'orb' ? <OrbOverlay /> : <CanvasOverlay />;
 }
 
-// ---- Canvas (marks, ring, preview) ---------------------------------------------------------------
+// ---- Canvas (marks) ---------------------------------------------------------------------------
 
 const CSS = `
-.clanker-ring {
-  position: absolute;
-  border-radius: 50%;
-  border: 2.5px solid ${ACCENT};
-  box-shadow: 0 0 0 2px rgba(96,165,250,0.25), 0 0 16px rgba(96,165,250,0.7);
-  animation: clanker-ping 1s ease-out infinite;
-  box-sizing: border-box;
-}
-@keyframes clanker-ping {
-  0% { transform: scale(0.8); opacity: 1; }
-  70% { transform: scale(1.7); opacity: 0.25; }
-  100% { transform: scale(1.9); opacity: 0; }
-}
 .clanker-arrow { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }
 `;
 
@@ -102,7 +91,6 @@ function CanvasOverlay() {
   const rootRef = useRef<ViewRef | null>(null);
   useTransparentPage(rootRef);
   const state = useComputerState();
-  const preview = useSettings((s) => s.computer.preview);
   const monitor = state?.monitor ?? null;
   if (!state?.armed || !monitor) return <View ref={rootRef} style={styles.fill} />;
   const arrows = state.annotations.filter((a) => a.shape === 'arrow');
@@ -121,18 +109,6 @@ function CanvasOverlay() {
         .map((a) => (
           <Mark key={a.id} mark={a} monitor={monitor} />
         ))}
-      {state.cursorTarget && (
-        <div
-          className="clanker-ring"
-          style={{
-            left: (state.cursorTarget.x - monitor.x) / (monitor.scale || 1) - 17,
-            top: (state.cursorTarget.y - monitor.y) / (monitor.scale || 1) - 17,
-            width: 34,
-            height: 34,
-          }}
-        />
-      )}
-      {preview && state.frame && <Preview frame={state.frame} />}
     </View>
   );
 }
@@ -188,56 +164,14 @@ function Arrow({ mark, monitor }: { mark: ResolvedMark; monitor: MonitorInfo }) 
   );
 }
 
-function Preview({ frame }: { frame: NonNullable<ComputerState['frame']> }) {
-  const width = 360;
-  const height = Math.max(40, Math.round((width * frame.height) / frame.width));
-  return (
-    <View style={[styles.preview, { width, height }]}>
-      <Image source={{ uri: `data:image/jpeg;base64,${frame.jpeg}` }} style={{ width, height }} resizeMode="contain" />
-    </View>
-  );
-}
+// ---- Orb ------------------------------------------------------------------------------------------
 
-// ---- Pill (caption, Stop, Resume) -----------------------------------------------------------------
-
-function PillOverlay() {
+function OrbOverlay() {
   const rootRef = useRef<ViewRef | null>(null);
   useTransparentPage(rootRef);
-  const state = useComputerState();
-  const armed = !!state?.armed;
-  const paused = !!state?.takeover;
-  const waiting = /^Waiting for you/.test(state?.caption ?? '');
-  const stop = () => {
-    void host.hostComputerStop().catch(() => {});
-  };
-  const resume = () => {
-    void host.hostComputerResume().catch(() => {});
-  };
-  if (!armed) return <View ref={rootRef} style={styles.fill} pointerEvents="none" />;
-  const title = paused ? 'Paused — you have control' : waiting ? 'Waiting for your answer in Clanker' : 'Clanker is using the computer';
   return (
-    <View ref={rootRef} style={styles.pillWrap}>
-      <View style={styles.pill}>
-        <View style={[styles.dot, { backgroundColor: paused || waiting ? MARK : ACCENT }]} />
-        <View style={styles.pillText}>
-          <Text style={styles.pillTitle} numberOfLines={1}>
-            {title}
-          </Text>
-          <Text style={styles.pillCaption} numberOfLines={1}>
-            {state?.caption || 'Working…'}
-          </Text>
-        </View>
-        {paused && (
-          <Pressable onPress={resume} style={({ pressed }) => [styles.btn, pressed && { opacity: 0.7 }]} accessibilityRole="button" accessibilityLabel="Resume">
-            <Feather name="play" size={13} color="#f5f5f5" />
-            <Text style={styles.btnText}>Resume</Text>
-          </Pressable>
-        )}
-        <Pressable onPress={stop} style={({ pressed }) => [styles.btn, styles.stopBtn, pressed && { opacity: 0.7 }]} accessibilityRole="button" accessibilityLabel="Stop computer use">
-          <Feather name="square" size={11} color="#111" />
-          <Text style={[styles.btnText, { color: '#111' }]}>Stop</Text>
-        </Pressable>
-      </View>
+    <View ref={rootRef} style={styles.fill}>
+      <ComputerOrb />
     </View>
   );
 }
@@ -256,44 +190,4 @@ const styles = StyleSheet.create({
   markTag: { backgroundColor: 'rgba(20, 20, 20, 0.88)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, marginBottom: -30 },
   label: { position: 'absolute', backgroundColor: 'rgba(20, 20, 20, 0.9)', borderColor: MARK, borderWidth: 2, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
   labelText: { color: '#fafafa', fontSize: 14, fontWeight: '700' },
-  preview: {
-    position: 'absolute',
-    right: 18,
-    bottom: 18,
-    borderRadius: 12,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.28)',
-    backgroundColor: 'rgba(0,0,0,0.75)',
-    boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
-  },
-  pillWrap: { flex: 1, backgroundColor: 'transparent', justifyContent: 'center', paddingHorizontal: 6 },
-  pill: {
-    flex: 1,
-    maxHeight: 58,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingLeft: 16,
-    paddingRight: 8,
-    borderRadius: 29,
-    backgroundColor: 'rgba(18, 18, 21, 0.95)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
-  },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  pillText: { flex: 1, minWidth: 0 },
-  pillTitle: { color: '#f5f5f5', fontSize: 13, fontWeight: '700' },
-  pillCaption: { color: '#a3a3a3', fontSize: 12 },
-  btn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    height: 40,
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-  },
-  stopBtn: { backgroundColor: '#fbbf24' },
-  btnText: { color: '#f5f5f5', fontSize: 13, fontWeight: '700' },
 });
