@@ -1,3 +1,11 @@
+# Clanker 1.3.0-beta.31
+
+## Appearance
+- **Max effort reads better.** On a phone, the effort picker at its highest level no longer floods the screen in deep purple or hides the keyboard: the night sky stays faint over the chat, the veil behind the slider keeps the same shape as at lower levels (no more box around it) in a deep indigo, and the keys show through beneath it as they do at other levels. On a desktop, the fade behind the composer spans the whole chat pane instead of stopping at the reading column, and over the max-effort glow the chat fades itself out under the header and composer rather than being painted over, so the glow's own gradients stay visible at the top and bottom.
+- **Special effects switch.** **Settings → Appearance → Special effects** turns off the starry backgrounds at max effort — the glow behind the chat, the picker's night sky and the desktop effort card's — leaving the slider's own sparkles. It's on by default and set per device.
+
+---
+
 # Clanker 1.3.0-beta.30
 
 ## Chat
