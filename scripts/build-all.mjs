@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * Builds the Android APKs and the Windows installer, and puts them together in a new folder,
+ * Builds the Android APKs and the desktop app of the computer you run it on (the Windows installer,
+ * or the macOS app's dmg and updater archive), and puts them together in a new folder,
  * `builds/<version>/` (`builds/<version>-2/` and so on when that one exists).
  *
- * The APKs come from build-apk.mjs and the installer from desktop.mjs; both take the version from
- * app.json. When one fails the other is still built, and the command exits with an error.
+ * The APKs come from build-apk.mjs and the desktop files from desktop.mjs; both take the version
+ * from app.json. When one fails the other is still built, and the command exits with an error.
  *
  * Usage:
  *   npm run build:all
- *   npm run build:all -- --only windows        (or android)
+ *   npm run build:all -- --only macos          (or windows, or android)
  *   npm run build:all -- --arch arm64-v8a      (other options go to build-apk.mjs)
  *   npm run build:all -- --dry-run
  */
@@ -19,15 +20,21 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const NSIS_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle', 'nsis');
-const TARGETS = ['windows', 'android'];
+const MAC_DMG_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle', 'dmg');
+const MAC_APP_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle', 'macos');
+const TARGETS = ['windows', 'android', 'macos'];
+// Each desktop app builds only on its own OS, so the default is android plus the desktop for this
+// computer; ask for the other one with --only and it fails there.
+const DEFAULT_TARGETS = process.platform === 'darwin' ? ['macos', 'android'] : ['windows', 'android'];
 
-const HELP = `Build the Android APKs and the Windows installer into builds/<version>/.
+const HELP = `Build the Android APKs and the desktop app for this computer into builds/<version>/.
 
 Usage:
   npm run build:all -- [options]
 
 Options:
-  --only <target>  Build just "android" or "windows"
+  --only <target>  Build just "android", "windows" or "macos"
+                   (default: android plus the desktop app for this computer)
   --dry-run        Print what would be built, and where, without building
   -h, --help       Show this help message
 
@@ -36,23 +43,23 @@ Other options go to the APK build, e.g. --arch arm64-v8a, --clean or --install
 `;
 
 function parseArgs(argv) {
-  const opts = { targets: TARGETS, dryRun: false, help: false, apkArgs: [] };
+  const opts = { targets: DEFAULT_TARGETS, dryRun: false, help: false, apkArgs: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--only' || arg.startsWith('--only=')) {
       const value = arg.includes('=') ? arg.slice('--only='.length) : argv[++i];
-      if (!TARGETS.includes(value)) throw new Error('--only takes "android" or "windows".');
+      if (!TARGETS.includes(value)) throw new Error('--only takes "android", "windows" or "macos".');
       opts.targets = [value];
     } else if (arg === '--out' || arg.startsWith('--out=')) {
       throw new Error('--out is set by this command; set CLANKER_BUILD_DIR to build somewhere other than builds/.');
     } else if (arg === '--preview') {
-      throw new Error('There is no preview variant of the Windows app; use npm run build:apk -- --preview.');
+      throw new Error('There is no preview variant of the desktop app; use npm run build:apk -- --preview.');
     } else opts.apkArgs.push(arg);
   }
   if (opts.apkArgs.length && !opts.targets.includes('android')) {
-    throw new Error(`Unknown option for the Windows build: ${opts.apkArgs.join(' ')}`);
+    throw new Error(`Unknown option for the desktop build: ${opts.apkArgs.join(' ')}`);
   }
   return opts;
 }
@@ -78,6 +85,25 @@ function buildAndroid(outDir, opts) {
   runScript('build-apk.mjs', ['--out', outDir, ...opts.apkArgs, ...(opts.dryRun ? ['--dry-run'] : [])]);
 }
 
+// The bundle folders keep the files of earlier versions and builds, so copy only what this run
+// wrote: named for this version, touched after the build started.
+function freshArtifacts(dirs, version, started, matches) {
+  const found = [];
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.includes(`_${version}_`) || !matches(f)) continue;
+      const file = path.join(dir, f);
+      if (fs.statSync(file).mtimeMs >= started - 2000) found.push(file);
+    }
+  }
+  return found;
+}
+
+function copyArtifacts(files, outDir) {
+  for (const f of files) fs.copyFileSync(f, path.join(outDir, path.basename(f)));
+}
+
 function buildWindows(outDir, opts, version) {
   if (opts.dryRun) {
     console.log(`Would run desktop.mjs build and copy the ${version} installer from ${NSIS_DIR}`);
@@ -86,12 +112,24 @@ function buildWindows(outDir, opts, version) {
   if (process.platform !== 'win32') throw new Error('The Windows installer can only be built on Windows.');
   const started = Date.now();
   runScript('desktop.mjs', ['build']);
-  // The folder keeps installers of earlier versions: take only what this build wrote.
-  const installers = fs
-    .readdirSync(NSIS_DIR)
-    .filter((f) => f.includes(`_${version}_`) && f.endsWith('-setup.exe') && fs.statSync(path.join(NSIS_DIR, f)).mtimeMs >= started - 2000);
+  const installers = freshArtifacts([NSIS_DIR], version, started, (f) => f.endsWith('-setup.exe'));
   if (!installers.length) throw new Error(`No new ${version} installer in ${NSIS_DIR}`);
-  for (const f of installers) fs.copyFileSync(path.join(NSIS_DIR, f), path.join(outDir, f));
+  copyArtifacts(installers, outDir);
+}
+
+// desktop.mjs builds the app and the dmg (tauri.macos.conf.json lists those targets) and packs the
+// .app.tar.gz the updater installs from. The .app itself stays in the bundle folder.
+function buildMacos(outDir, opts, version) {
+  if (opts.dryRun) {
+    console.log(`Would run desktop.mjs build and copy the ${version} dmg from ${MAC_DMG_DIR} and the updater archive from ${MAC_APP_DIR}`);
+    return;
+  }
+  if (process.platform !== 'darwin') throw new Error('The macOS app can only be built on macOS.');
+  const started = Date.now();
+  runScript('desktop.mjs', ['build']);
+  const artifacts = freshArtifacts([MAC_DMG_DIR, MAC_APP_DIR], version, started, (f) => f.endsWith('.dmg') || f.endsWith('.app.tar.gz'));
+  if (!artifacts.length) throw new Error(`No new ${version} dmg or updater archive in ${MAC_DMG_DIR} or ${MAC_APP_DIR}`);
+  copyArtifacts(artifacts, outDir);
 }
 
 function main() {
@@ -110,6 +148,7 @@ function main() {
     console.log(`\n=== ${target} ===`);
     try {
       if (target === 'android') buildAndroid(outDir, opts);
+      else if (target === 'macos') buildMacos(outDir, opts, version);
       else buildWindows(outDir, opts, version);
     } catch (err) {
       failures.push(`${target}: ${err instanceof Error ? err.message : String(err)}`);
