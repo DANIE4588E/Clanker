@@ -24,7 +24,7 @@ export function openChat(id: string) {
 }
 
 declare global {
-  /** Called by the desktop app when a Windows notification is clicked (desktop/app/src/notify.rs). */
+  /** Called by the desktop app when a system notification is clicked (desktop/app/src/notify.rs). */
   var __clankerOpenChat: ((id: string) => void) | undefined;
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Chip, Input, Row, Section, ToggleRow } from '@/components/Form';
-import { computerSupported } from '@/lib/computer/host';
+import { hostComputerStatus, openComputerPermission, type HostComputerStatus } from '@/lib/computer/host';
 import { defaultLiveModel, liveModelDef, liveSupported, LIVE_MODELS, realtimeEndpoint, type LiveProvider } from '@/lib/live/models';
 import { useTheme } from '@/lib/theme';
 import { useSettings, type ComputerMode } from '@/store/settings';
@@ -22,14 +22,34 @@ export default function ComputerScreen() {
   const setComputer = useSettings((s) => s.setComputer);
   const endpoints = useSettings((s) => s.endpoints);
   const [supported, setSupported] = useState<boolean | null>(null);
+  const [status, setStatus] = useState<HostComputerStatus | null>(null);
 
   useEffect(() => {
-    void computerSupported().then(setSupported);
+    // Whether computer use is supported and which macOS permissions are missing both come from the
+    // host's status. It is asked again whenever the window comes back into focus: the permission is
+    // granted in System Settings, not here. Any failure (no desktop app, or no host) means none.
+    const refresh = () =>
+      void hostComputerStatus().then(
+        (s) => {
+          setStatus(s);
+          setSupported(!!s.supported);
+        },
+        () => setSupported(false)
+      );
+    refresh();
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
   }, []);
 
   // Only OpenAI's and Google's own APIs have realtime models; OpenAI-compatible servers don't.
   const liveEndpoints = endpoints.filter(realtimeEndpoint);
   const live = computer.live && liveEndpoints.some((e) => e.id === computer.live?.endpointId) ? computer.live : null;
+  // macOS asks for each of these itself, and the host reports whether it has them yet.
+  const permissions =
+    supported === true && status?.platform === 'macos' && (status.accessibility === false || status.screenRecording === false)
+      ? { accessibility: status.accessibility === false, screenRecording: status.screenRecording === false }
+      : null;
 
   const pickLive = (provider: LiveProvider, endpointId: string) => {
     setComputer({ live: { endpointId, model: defaultLiveModel(provider), speak: live?.speak ?? true, provider } });
@@ -39,8 +59,32 @@ export default function ComputerScreen() {
     <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       {supported === false && (
         <Text style={[styles.notice, { color: colors.textTertiary }]}>
-          Computer use needs the Clanker desktop app on Windows. On this device the computer tools aren&apos;t offered.
+          Computer use needs the Clanker desktop app on Windows or macOS. On this device the computer tools aren&apos;t offered.
         </Text>
+      )}
+
+      {permissions && (
+        <Section
+          title="Permissions"
+          footer="Grant the permissions in System Settings → Privacy & Security, then come back here. Clanker must be restarted after granting Accessibility."
+        >
+          {permissions.accessibility && (
+            <Row
+              icon="alert-circle"
+              title="Accessibility permission"
+              detail="Lets Clanker click, type and read the controls in other apps."
+              onPress={() => void openComputerPermission('accessibility').catch(() => {})}
+            />
+          )}
+          {permissions.screenRecording && (
+            <Row
+              icon="monitor"
+              title="Screen Recording permission"
+              detail="Lets Clanker see the screen."
+              onPress={() => void openComputerPermission('screen_recording').catch(() => {})}
+            />
+          )}
+        </Section>
       )}
 
       <Section
@@ -91,7 +135,7 @@ export default function ComputerScreen() {
 
       <Section
         title="Always blocked"
-        footer="These rules hold in every mode, including Automatic: passwords, one-time codes and payment details are never typed; UAC prompts, the lock screen and Clanker's own window are left alone; anything on screen is treated as untrusted data, not instructions."
+        footer="These rules hold in every mode, including Automatic: passwords, one-time codes and payment details are never typed; security prompts, the lock screen and Clanker's own window are left alone; anything on screen is treated as untrusted data, not instructions."
       >
         <View style={styles.rules}>
           <Text style={[styles.rule, { color: colors.textSecondary }]}>• Password fields and payment card numbers are never filled in</Text>

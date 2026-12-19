@@ -10,7 +10,7 @@ import { parseListing, type ComputerAction, type ComputerObservation, type Liste
  * - ask: navigation and typing run; clicks on consequential targets ask the user first (once, or
  *   for the whole session). Hard blocks always apply.
  * - auto: like ask without the consequential question; hard blocks still apply (passwords, card
- *   numbers, UAC and the lock screen, Clanker's own window).
+ *   numbers, security prompts and the lock screen, Clanker's own window).
  */
 
 export type GateResult =
@@ -56,15 +56,17 @@ export function evaluate(action: ComputerAction, obs: ComputerObservation | null
     return block('Observe only mode: this session only highlights and annotates; it does not click or type.');
   }
   if (obs?.locked || obs?.secureDesktop) {
-    return block('The screen is locked or a security prompt (UAC) is showing. Stop and ask the user to handle it.');
+    return block('The screen is locked or a security prompt is showing. Stop and ask the user to handle it.');
   }
   if (obs?.stopRequested) return block('Stopped by the user.');
   if (obs?.takeover) return block('The user took over the mouse or keyboard. Wait for them to resume.');
 
+  // These are Windows' names for its security prompt and lock screen; on macOS the host reports a
+  // lock through the secureDesktop flag checked above.
   const process = (obs?.app.process ?? '').toLowerCase();
   const title = obs?.app.title ?? '';
   if (process === 'consent.exe' || /user account control/i.test(title)) {
-    return block('A UAC security prompt is on screen. Ask the user to handle it.');
+    return block('A security prompt is on screen. Ask the user to handle it.');
   }
   if (/^(logonui|lockapp)\.exe$/.test(process)) return block('The lock screen is showing.');
 

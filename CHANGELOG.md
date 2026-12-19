@@ -18,6 +18,11 @@
 - **Automatic, now experimental.** The old way — whichever device is online when it's due, computers first — stays as **Automatic (experimental)** in the same picker.
 - **No more runs on two devices at once.** A device that had just opened or woken could catch up a run before syncing had told it another device already made it, and a device that couldn't be asked whether it had run it counted as agreeing. A schedule set to one device can't have either problem, and any other device's claim on it is now refused, including from devices on older versions. Automatic schedules now wait 30 seconds after the device wakes before running, need every device online to agree, and catch up a missed run only once every device that could have made it has said it didn't.
 
+## macOS
+- **Clanker on Apple Silicon Macs.** The desktop app now runs on macOS 13 or newer. `npm run desktop:build` on a Mac writes `Clanker.app`, a dmg and the updater archive, and the workbench, terminals, the web version, dictation and live voice work as on Windows with **Cmd** in place of **Ctrl**. Build steps and permissions are in `desktop/README.md`.
+- **Computer use on macOS.** Screen capture, window listing and focus, clicks, typing and the accessibility tree are implemented natively, behind Screen Recording and Accessibility permissions that **Settings → Computer** lists with buttons to their panes. The orb, live mode, the Esc Esc stop and the safety rules work as on Windows.
+- **Notifications and updates.** A reply that finishes while Clanker is hidden or in the background posts a banner; clicking it brings Clanker back and opens the chat. Updates download the `_aarch64.app.tar.gz` release asset, check it against the SHA-256 GitHub lists, swap `Clanker.app` for the new version and reopen.
+
 ---
 
 # Clanker 1.3.0-beta.27

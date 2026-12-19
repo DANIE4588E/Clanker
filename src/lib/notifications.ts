@@ -11,9 +11,9 @@ import { webInFront } from './presence';
  * (the user switched away, or the agent is operating other apps) is announced with a notification.
  * Tapping it opens the chat (components/ReplyNotifications).
  *
- * The desktop app shows a Windows notification instead (desktop/app/src/notify.rs) whenever its
- * window isn't the one in front: minimized, hidden in the tray, or behind another app. The web
- * version in front counts as well (lib/presence).
+ * The desktop app shows a system notification instead (desktop/app/src/notify.rs: a Windows toast
+ * or a macOS banner) whenever its window isn't the one in front: minimized, hidden in the tray, or
+ * behind another app. The web version in front counts as well (lib/presence).
  *
  * Settings → General → Notifications turns both off.
  */
@@ -87,7 +87,7 @@ function preview(text: string) {
 async function notify(conversationId: string, title: string, body: string) {
   if (!useSettings.getState().notifications) return;
   if (hasTauri()) {
-    // Turned off in Windows' settings, or not on Windows: the reply just goes unannounced.
+    // Turned off in the system's notification settings, or not supported on this system: the reply just goes unannounced.
     await invoke('notify', { title, body, chatId: conversationId }).catch(() => {});
     return;
   }

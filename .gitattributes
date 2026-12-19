@@ -1,0 +1,3 @@
+# The vendored ort-sys build script parses this table byte for byte; a CRLF checkout (git's
+# autocrlf=true on Windows) leaves a trailing \r on each hash and its build script panics.
+desktop/vendor/ort-sys/build/download/dist.txt text eol=lf

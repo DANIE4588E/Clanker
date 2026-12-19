@@ -5,9 +5,23 @@ import type { ComputerActResult, ComputerAction, ComputerEvent, ComputerObservat
 
 export const computerHostAvailable = () => isDesktop();
 
-export type HostComputerStatus = { supported: boolean; platform: string; armed: boolean };
+export type HostComputerStatus = {
+  supported: boolean;
+  platform: string;
+  armed: boolean;
+  /** macOS only: whether Clanker may click, type and read other apps' controls. */
+  accessibility?: boolean;
+  /** macOS only: whether Clanker may see the screen. */
+  screenRecording?: boolean;
+};
 
 export const hostComputerStatus = () => localJson<HostComputerStatus>('/local/computer/status', undefined, 'GET');
+
+export type ComputerPermission = 'accessibility' | 'screen_recording';
+
+/** Opens the macOS System Settings pane for a permission computer use needs. */
+export const openComputerPermission = (kind: ComputerPermission) =>
+  localJson<{ ok: true }>('/local/computer/permission/open', { kind });
 
 /** Whether this build can control the computer (the desktop app on a supported OS). */
 export async function computerSupported(): Promise<boolean> {

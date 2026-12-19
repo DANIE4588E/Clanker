@@ -161,7 +161,7 @@ export const pairDevice = engineAsync('pair.use', async (link: PairLink): Promis
   stopIfAlone();
   throw new Error(
     refusal ||
-      `Couldn’t reach ${link.name}. Keep its code on screen, and check that both devices are on the same network (or VPN). On Windows, Clanker has to be allowed through the firewall.`
+      `Couldn’t reach ${link.name}. Keep its code on screen, and check that both devices are on the same network (or VPN). Your computer’s firewall has to allow Clanker through.`
   );
 });
 

@@ -213,6 +213,8 @@ test('computer_stop disarms only the owning session, without observing or restar
     '@/lib/computer/host': host,
     '@/lib/attachments': {},
     '@/lib/storage': {},
+    // No desktop config: the OS-specific examples fall back to their neutral wording.
+    '@/platform/desktop': { desktopConfig: () => null },
     '@/store/computer': session,
   });
   const stop = COMPUTER_TOOLS.find((tool) => tool.name === 'computer_stop');

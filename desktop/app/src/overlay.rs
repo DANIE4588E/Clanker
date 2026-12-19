@@ -14,6 +14,7 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// The same `window.__CLANKER_DESKTOP__` script the main window gets, so the host token is there.
@@ -60,7 +61,7 @@ fn build<R: Runtime>(app: &AppHandle<R>, label: &str, part: &str, x: f64, y: f64
         init.push('\n');
         init.push_str(include_str!("orb-startup.js"));
     }
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(route(part).into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route(part).into()))
         .title("Clanker Computer")
         .position(x, y)
         .inner_size(width.max(1.0), height.max(1.0))
@@ -77,9 +78,12 @@ fn build<R: Runtime>(app: &AppHandle<R>, label: &str, part: &str, x: f64, y: f64
         .content_protected(true)
         .visible(false)
         .initialization_script(&init)
-        .additional_browser_args(crate::BROWSER_ARGS)
-        .build()
-        .map_err(|e| e.to_string())
+        // The overlays go on drawing and polling while they aren't in front. macOS 14+; 13 ignores it.
+        .background_throttling(BackgroundThrottlingPolicy::Disabled);
+    // Browser arguments are WebView2's alone.
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(crate::BROWSER_ARGS);
+    builder.build().map_err(|e| e.to_string())
 }
 
 // ---- Canvas (marks, ring, preview) ---------------------------------------------------------------

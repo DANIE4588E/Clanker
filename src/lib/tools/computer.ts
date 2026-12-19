@@ -3,13 +3,14 @@ import type { ComputerAction, ComputerMark, ComputerObservation } from '@/lib/co
 import { writeAttachmentBase64 } from '@/lib/attachments';
 import type { ImagePart } from '@/lib/providers';
 import { uid } from '@/lib/storage';
+import { desktopConfig } from '@/platform/desktop';
 import { useComputerSession } from '@/store/computer';
 import type { Tool, ToolOutcome } from './index';
 
 /**
- * Tools for driving the computer (desktop app, Windows). Mechanism lives in the Rust host and the
- * session store; these define the schemas the model sees and turn each result into a listing plus
- * an optional screenshot. The store applies the safety policy to every call.
+ * Tools for driving the computer (desktop app, Windows and macOS). Mechanism lives in the Rust
+ * host and the session store; these define the schemas the model sees and turn each result into a
+ * listing plus an optional screenshot. The store applies the safety policy to every call.
  */
 
 const int = (value: unknown) => {
@@ -18,6 +19,22 @@ const int = (value: unknown) => {
 };
 
 const truthy = (value: unknown) => value === true || value === 'true';
+
+/** Example apps for computer_window's "open" action, in the names the computer's system uses. */
+function openAppExamples() {
+  const os = desktopConfig()?.os;
+  if (os === 'macos') return '"TextEdit", "Safari", "Calculator"';
+  if (os === 'windows') return '"notepad", "calc", "msedge"';
+  return '"notepad" on Windows, "TextEdit" on macOS';
+}
+
+/** Example combos for computer_key, with the modifier and key names the computer's system uses. */
+function keyExamples() {
+  const os = desktopConfig()?.os;
+  if (os === 'macos') return '"enter", "tab", "esc", "cmd+s", "cmd+c", "cmd+v", "shift+click" is not a key, "f5", "cmd", "up", "backspace"';
+  if (os === 'windows') return '"enter", "tab", "esc", "ctrl+s", "alt+tab", "ctrl+c", "shift+click" is not a key, "f5", "win", "up", "backspace"';
+  return '"enter", "tab", "esc", "ctrl+s" (or "cmd+s" on macOS), "alt+tab" (or "cmd+tab"), "f5", "up", "backspace"';
+}
 
 const SHOT_PARAM = {
   type: 'boolean',
@@ -128,12 +145,13 @@ const computerType: Tool = {
 
 const computerKey: Tool = {
   name: 'computer_key',
-  description:
-    'Press a key or keyboard shortcut. Examples: "enter", "tab", "esc", "ctrl+s", "alt+tab", "ctrl+c", "shift+click" is not a key, "f5", "win", "up", "backspace".',
+  get description() {
+    return `Press a key or keyboard shortcut. Examples: ${keyExamples()}.`;
+  },
   parameters: {
     type: 'object',
     properties: {
-      combo: { type: 'string', description: 'Key or combo joined with +, e.g. "ctrl+s".' },
+      combo: { type: 'string', description: `Key or combo joined with +, e.g. ${desktopConfig()?.os === 'macos' ? '"cmd+s"' : '"ctrl+s"'}.` },
       screenshot: SHOT_PARAM,
     },
     required: ['combo'],
@@ -195,8 +213,9 @@ const computerDrag: Tool = {
 
 const computerWindow: Tool = {
   name: 'computer_window',
-  description:
-    'Windows on this computer: action "list" shows the open windows with their numbers, titles and apps; "focus" switches to one by window_id or title (or pid); "open" brings an existing app forward or launches it by name or path (e.g. "notepad", "calc", "msedge").',
+  get description() {
+    return `Windows on this computer: action "list" shows the open windows with their numbers, titles and apps; "focus" switches to one by window_id or title (or pid); "open" brings an existing app forward or launches it by name or path (e.g. ${openAppExamples()}).`;
+  },
   parameters: {
     type: 'object',
     properties: {

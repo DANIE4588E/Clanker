@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde::Serialize;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Url, Webview, WebviewUrl};
 
@@ -96,7 +97,12 @@ pub async fn browser_open<R: Runtime>(
     let on_popup = app.clone();
     let popup_label = label.clone();
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(start))
-        .additional_browser_args(crate::BROWSER_ARGS)
+        // A browser hidden behind another tab keeps running at full speed. macOS 14+; 13 ignores it.
+        .background_throttling(BackgroundThrottlingPolicy::Disabled);
+    // Browser arguments are WebView2's alone.
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(crate::BROWSER_ARGS);
+    let builder = builder
         .on_page_load(move |w, payload| {
             let url = payload.url().to_string();
             let loading = matches!(payload.event(), PageLoadEvent::Started);

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandIcon, type BrandId } from './BrandIcon';
 import { WorkbenchToggle } from './desktop/workbench';
 import { useTheme } from '@/lib/theme';
+import { desktopConfig } from '@/platform/desktop';
 
 type Props = {
   title: string;
@@ -41,7 +42,13 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
   if (desktop) {
     return (
       <View pointerEvents="box-none" style={styles.desktopHeader}>
-        {collapsed && <BarButton icon="sidebar" label="Expand sidebar (Ctrl+Shift+S)" onPress={useUI.getState().toggleSidebar} />}
+        {collapsed && (
+          <BarButton
+            icon="sidebar"
+            label={`Expand sidebar (${desktopConfig()?.os === 'macos' ? 'Cmd' : 'Ctrl'}+Shift+S)`}
+            onPress={useUI.getState().toggleSidebar}
+          />
+        )}
         {onBack && <BarButton icon="arrow-left" label="Back to project" onPress={onBack} />}
         <Text numberOfLines={1} style={[styles.desktopTitle, { color: colors.text }]}>
           {chatTitle ?? ''}

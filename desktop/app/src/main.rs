@@ -21,6 +21,7 @@ use std::sync::Arc;
 use clanker_host::{OnClose, StartIn};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 mod overlay;
@@ -46,11 +47,18 @@ struct HostHandle(Arc<clanker_host::Shared>);
 /// keep a hidden window's page at full speed: Chromium otherwise holds its timers to one a second,
 /// then one a minute, and replies, tools and sync run on them. Every webview of the app has to be
 /// given the same ones, as they share a browser process.
+///
+/// Windows only: the other systems take no browser arguments, and ask for
+/// [`BackgroundThrottlingPolicy::Disabled`] instead.
+#[cfg(windows)]
 pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling \
      --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 
 /// Brings the window up, from the tray, the taskbar or behind other windows.
 pub fn show_main<R: Runtime>(app: &tauri::AppHandle<R>) {
+    // Back in the Dock and the menu bar before the window comes up.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(page) = app.get_webview("main") {
         let _ = page.show();
     }
@@ -70,6 +78,9 @@ fn hide_main<R: Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(page) = app.get_webview("main") {
         let _ = page.hide();
     }
+    // No window, no Dock icon: the app is in the menu bar only until it's shown again.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 }
 
 /// Opens the web version in the default browser, already let in.
@@ -80,19 +91,88 @@ fn open_web(app: &tauri::AppHandle) {
     }
 }
 
+/// Windows names come in capitals; "DESKTOP-ABC" reads better as is, "DANIS-PC" as "Danis-PC".
+/// The Mac's names aren't written that way, so it isn't used there.
+#[cfg(not(target_os = "macos"))]
+fn readable_name(n: String) -> String {
+    let lower = n.to_lowercase();
+    let mut c = lower.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => n,
+    }
+}
+
+/// The computer's name: Windows' COMPUTERNAME, or the shell's HOSTNAME. Both come in capitals, so
+/// they're made readable. The Mac is the one system whose own name is written as its owner chose.
+#[cfg(not(target_os = "macos"))]
 fn computer_name() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .map(|n| {
-            // Windows names come in capitals; "DESKTOP-ABC" reads better as is, "DANIS-PC" as "Danis-PC".
-            let lower = n.to_lowercase();
-            let mut c = lower.chars();
-            match c.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                None => n,
-            }
-        })
-        .unwrap_or_else(|_| "This computer".into())
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        return readable_name(name);
+    }
+    std::env::var("HOSTNAME").map(readable_name).unwrap_or_else(|_| "This computer".into())
+}
+
+/// The computer's name: the Mac's name from System Settings, or the shell's HOSTNAME if that isn't
+/// set. Both are used as they are, since they're already written the way the owner chose.
+#[cfg(target_os = "macos")]
+fn computer_name() -> String {
+    if let Some(name) = macos_computer_name() {
+        return name;
+    }
+    std::env::var("HOSTNAME").unwrap_or_else(|_| "This computer".into())
+}
+
+/// The Mac's name as System Settings shows it ("Danis's MacBook Pro"), without the newline `scutil`
+/// prints. None when it isn't set, so the hostname is used instead. `scutil` is in /usr/sbin, which
+/// isn't on the PATH of an app started from the Dock or Finder.
+#[cfg(target_os = "macos")]
+fn macos_computer_name() -> Option<String> {
+    let out = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok()?;
+    let name = String::from_utf8(out.stdout).ok()?;
+    let name = name.trim();
+    if out.status.success() && !name.is_empty() {
+        Some(name.to_string())
+    } else {
+        None
+    }
+}
+
+/// Removes the bundles the update installer leaves beside the running app: it stages the new one as
+/// "<name>.new-<something>" and renames the old one to "<name>.old-<something>". A `.new-` left
+/// behind means the updater was killed between staging and the swap. Nothing to do when the app
+/// isn't running from a bundle (a development build runs desktop/target/debug).
+#[cfg(target_os = "macos")]
+fn remove_old_bundles() {
+    // <...>/Clanker.app/Contents/MacOS/Clanker: three folders up from the binary is the bundle.
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(_) => return,
+    };
+    let bundle = match exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+        Some(bundle) if bundle.extension().is_some_and(|e| e == "app") => bundle,
+        _ => return,
+    };
+    let (Some(folder), Some(name)) = (bundle.parent(), bundle.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let old_prefix = format!("{name}.old-");
+    let new_prefix = format!("{name}.new-");
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        // Only the folders the installer made: a file that happens to be named like one isn't
+        // ours to remove. `is_dir` follows symlinks, so a `.old-<pid>` link left when Clanker was
+        // launched through a symlink counts as one; removing it deletes the link, not its target.
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        let ours = file_name.starts_with(&old_prefix) || file_name.starts_with(&new_prefix);
+        if ours && entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Where the web version's pages come from: the build inside the app, or the dev server.
@@ -117,9 +197,13 @@ fn main() {
         context.config_mut().identifier = format!("{installed_id}.dev");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // A second launch shows the first: two hosts would fight over the port and state.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
+    // macOS notifications go through the notification plugin (notify.rs).
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .manage(browser::Browsers::default())
         .manage(overlay::Orb::default())
         .invoke_handler(tauri::generate_handler![
@@ -145,6 +229,23 @@ fn main() {
             computer_minimize_main,
         ])
         .setup(move |app| {
+            // macOS gives Cmd+C/V/X/A/Z and Cmd+Q to a window only through the app menu; a WKWebView
+            // with no menu never sees them. Tauri sets this menu by default on macOS, and setting it
+            // here keeps it whatever the builder's defaults become. A menu that can't be made
+            // shouldn't keep Clanker from starting, so it fails quietly.
+            #[cfg(target_os = "macos")]
+            if let Ok(menu) = Menu::default(app.handle()) {
+                let _ = app.set_menu(menu);
+            }
+            // Whatever the update installer left from replacing Clanker last time.
+            #[cfg(target_os = "macos")]
+            remove_old_bundles();
+            // macOS: clicks on a banner bring Clanker back and open its chat. Before any banner can
+            // be shown, since the plugin only reports clicks for banners shown while a listener is
+            // registered.
+            #[cfg(target_os = "macos")]
+            notify::register_actions(app.handle());
+
             let base = app.path().app_data_dir()?;
             let cache = app.path().app_cache_dir()?;
             // Development builds keep their own data, so they never touch a release install's chats. It's in
@@ -191,12 +292,17 @@ fn main() {
             app.manage(overlay::OverlayScript(script.clone()));
             notify::register(&data_dir);
 
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(APP_NAME)
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(420.0, 560.0)
                 .initialization_script(&script)
-                .additional_browser_args(BROWSER_ARGS)
+                // A hidden window's page keeps running at full speed. macOS 14+; 13 ignores it.
+                .background_throttling(BackgroundThrottlingPolicy::Disabled);
+            // Browser arguments are WebView2's alone.
+            #[cfg(windows)]
+            let builder = builder.additional_browser_args(BROWSER_ARGS);
+            let window = builder
                 // Files dropped on the window reach the page as HTML5 drops (the composer takes them);
                 // Tauri's own handler would swallow them on Windows.
                 .disable_drag_drop_handler()

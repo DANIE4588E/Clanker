@@ -1209,7 +1209,7 @@ export function Composer({
               accessibilityRole="button"
               accessibilityLabel={listening ? 'Stop dictation' : 'Dictate'}
               accessibilityHint="Speak instead of typing; the words are added to the draft"
-              {...({ title: 'Dictate (Ctrl+Shift+M)' } as object)}
+              {...({ title: 'Dictate (Ctrl+Shift+M or Cmd+Shift+M)' } as object)}
             >
               {finishingDictation ? (
                 <ActivityIndicator size="small" color={colors.text} />

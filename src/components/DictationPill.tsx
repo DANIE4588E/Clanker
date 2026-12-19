@@ -2,6 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { useTheme } from '@/lib/theme';
+import { desktopConfig } from '@/platform/desktop';
 import { useDictation } from '@/store/dictation';
 
 /** One bar of the wave, and the space after it. */
@@ -61,7 +62,7 @@ export function DictationPill({
         accessibilityLabel={finishing ? 'Finishing dictation' : 'Stop dictation'}
         accessibilityHint="Keeps the words in the draft"
         accessibilityState={{ busy: finishing }}
-        {...({ title: 'Stop (Ctrl+Shift+M)' } as object)}
+        {...({ title: `Stop (${desktopConfig()?.os === 'macos' ? 'Cmd' : 'Ctrl'}+Shift+M)` } as object)}
       >
         {finishing && !sending ? (
           <ActivityIndicator size="small" color={colors.text} />

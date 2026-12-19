@@ -35,7 +35,10 @@ export async function hideOverlay() {
   await invoke('overlay_hide').catch(() => {});
 }
 
-/** Minimize only the main window, keeping its taskbar button available for a quick return. */
+/**
+ * Minimize only the main window, keeping its taskbar button (Dock icon on macOS) available for a
+ * quick return.
+ */
 export async function hideMainForRun(hide: boolean) {
   if (!hasTauri()) return;
   const cmd = hide ? 'computer_minimize_main' : 'computer_show_main';

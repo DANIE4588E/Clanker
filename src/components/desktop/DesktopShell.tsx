@@ -12,7 +12,7 @@ import { useTheme } from '@/lib/theme';
 import { updatesSupported } from '@/lib/updates';
 import { usePlugins } from '@/store/plugins';
 import { useUI } from '@/store/ui';
-import { isDesktop } from '@/platform/desktop';
+import { desktopConfig, isDesktop } from '@/platform/desktop';
 
 type Icon = keyof typeof Feather.glyphMap;
 type Section = 'chats' | 'library' | 'customize' | 'settings';
@@ -31,6 +31,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const section = sectionOf(path);
   const collapsed = useUI((s) => s.sidebarCollapsed);
+  const mod = desktopConfig()?.os === 'macos' ? 'Cmd' : 'Ctrl';
   // Chats have their own header button. Other pages need room beside the navigation header.
   const outsideToggle = collapsed && path !== '/' && path !== '/projects/chat';
   const dragged = useUI((s) => s.sidebarWidth);
@@ -70,7 +71,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const [resizing, setResizing] = useState(false);
   const slide = !resizing && !reduceMotion();
 
-  // Ctrl+Shift+S folds the panel away and back, as in other desktop chat apps.
+  // Ctrl+Shift+S (Cmd+Shift+S on macOS) folds the panel away and back, as in other desktop chat apps.
   useEffect(() => {
     if (!wide || typeof window === 'undefined') return;
     const onKey = (e: KeyboardEvent) => {
@@ -88,7 +89,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
     <View style={[styles.shell, { backgroundColor: colors.sidebar }]}>
       {wide && outsideToggle && (
         <View style={{ width: 52, padding: 6, paddingTop: 8, backgroundColor: colors.background }}>
-          <SidebarButton icon="sidebar" label="Expand sidebar (Ctrl+Shift+S)" onPress={useUI.getState().toggleSidebar} />
+          <SidebarButton icon="sidebar" label={`Expand sidebar (${mod}+Shift+S)`} onPress={useUI.getState().toggleSidebar} />
         </View>
       )}
       {wide && (

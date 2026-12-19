@@ -1,5 +1,6 @@
-//! Computer use on Windows: screen capture (xcap), synthetic input (enigo), UI Automation
-//! listings (uiautomation, on one worker thread) and window management (Win32).
+//! Computer use on Windows and macOS: screen capture (xcap), synthetic input (enigo, and CGEvent
+//! on macOS), UI listings (UI Automation on Windows; the AX tree on macOS) and window management
+//! (Win32; CGWindowList, NSWorkspace and AX on macOS).
 //!
 //! This module is mechanism only: it sees and acts. What an action is allowed, when to ask the
 //! user, and the drivers (tool loop or live model) live in the app's TypeScript. The host also
@@ -95,6 +96,9 @@ struct Frame {
     screen_height: u32,
 }
 
+// Windows process names end in `.exe`: only the Windows module (and the test below) calls this, so
+// on macOS and Linux it would otherwise be dead code.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn executable_name(app: &str) -> Option<String> {
     let name = app.trim().rsplit(['/', '\\']).next()?.to_ascii_lowercase();
     if name.is_empty() || name.contains(':') {
@@ -245,7 +249,7 @@ impl Computer {
     /// Visible top-level windows: for computer_window's list action and focus errors.
     pub fn windows(&self) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         let list: Vec<Value> = platform::list_windows()
             .into_iter()
@@ -265,12 +269,23 @@ impl Computer {
 
     pub fn status(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({
+        let status = json!({
             "supported": platform::SUPPORTED,
             "platform": std::env::consts::OS,
             "armed": inner.armed,
             "sessionStartedAt": inner.session_started.map(|t| t.elapsed().as_millis() as u64),
-        })
+        });
+        // macOS keeps the two permissions computer use needs; Settings → Computer offers rows for them.
+        #[cfg(target_os = "macos")]
+        let status = {
+            let mut status = status;
+            if let Some(o) = status.as_object_mut() {
+                o.insert("accessibility".into(), json!(platform::accessibility_trusted()));
+                o.insert("screenRecording".into(), json!(platform::screen_capture_allowed()));
+            }
+            status
+        };
+        status
     }
 
     fn push_event(&self, kind: &str, data: Option<Value>) {
@@ -313,7 +328,9 @@ impl Computer {
 
     pub fn stop(&self) {
         {
-            let mut inner = self.inner.lock().unwrap();
+            // Recover from a poisoned lock: on macOS this is called from the stop tap's FFI
+            // callback, where a panic would unwind through CoreFoundation's run loop.
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.stop_requested = true;
             inner.busy = false;
         }
@@ -432,7 +449,7 @@ impl Computer {
 
     pub fn observe(&self, screenshot: bool, max_edge: u32, quality: u8) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         let secure = platform::secure_desktop();
         let fg = self.work_window();
@@ -452,7 +469,7 @@ impl Computer {
                 "seq": 0,
                 "app": { "title": "", "process": "", "pid": 0, "windowId": 0 },
                 "screen": monitor,
-                "listing": "The screen is locked or a security prompt (UAC) is showing. Computer use pauses here; ask the user to handle it.",
+                "listing": "The screen is locked or a security prompt is showing. Computer use pauses here; ask the user to handle it.",
                 "elements": 0,
                 "truncated": false,
                 "focused": Value::Null,
@@ -469,7 +486,7 @@ impl Computer {
         let walk = platform::uia_observe(fg.hwnd, fg.pid).unwrap_or_else(|e| platform::WalkOut {
             elements: Vec::new(),
             focused: None,
-            note: Some(format!("(UI Automation couldn't read this window: {e})")),
+            note: Some(format!("(Couldn't read this window's controls: {e})")),
             truncated: false,
         });
 
@@ -557,7 +574,7 @@ impl Computer {
     /// A screenshot only (no UI Automation walk): the fast path for live mode's frame stream.
     pub fn frame(&self, max_edge: u32, quality: u8) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         if platform::secure_desktop() {
             return Err("The screen is locked or a security prompt is showing.".into());
@@ -604,7 +621,7 @@ impl Computer {
 
     pub fn act(&self, req: Value) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         let ar: ActRequest = serde_json::from_value(req).map_err(|e| format!("Bad action: {e}"))?;
         {
@@ -843,7 +860,14 @@ fn capture_screen(focus: (i32, i32), want_image: bool) -> Result<(MonitorInfo, O
         {
             Some(platform::capture(info.x, info.y, info.width, info.height)?)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            // Without Screen Recording, xcap's capture would return a wallpaper-only image or fail
+            // with an opaque error; say what the user has to turn on instead.
+            platform::ensure_capture_allowed()?;
+            Some(m.capture_image().map_err(|e| format!("Screen capture failed: {e}"))?)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Some(m.capture_image().map_err(|e| format!("Screen capture failed: {e}"))?)
         }
@@ -907,6 +931,10 @@ fn downscale_rgb(img: &image::RgbaImage, nw: u32, nh: u32) -> Vec<u8> {
 }
 
 // ---- Platform implementation (Windows) ---------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+#[path = "computer_mac.rs"]
+mod platform;
 
 #[cfg(windows)]
 mod platform {
@@ -1688,7 +1716,7 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::{Element, FocusedInfo};
     pub const SUPPORTED: bool = false;
@@ -1708,39 +1736,39 @@ mod platform {
         pub rect: (i32, i32, i32, i32),
     }
     pub fn foreground() -> Result<WinInfo, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn window_info(_hwnd: isize) -> Option<WinInfo> {
         None
     }
-    pub fn focus_hwnd(_hwnd: isize) -> Result<(), String> { Err("Windows only.".into()) }
+    pub fn focus_hwnd(_hwnd: isize) -> Result<(), String> { Err("Computer use isn't supported on this system.".into()) }
     pub fn list_windows() -> Vec<WinInfo> {
         Vec::new()
     }
     pub fn focus_window(_id: Option<u64>, _title: Option<&str>, _pid: Option<u32>) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn open_app(_app: &str, _check: impl Fn() -> Result<(), String>) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn click(_x: i32, _y: i32, _button: &str, _count: u8) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn type_text(_text: &str) -> Result<(), String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn press_combo(_combo: &str) -> Result<(), String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn scroll(_x: Option<i32>, _y: Option<i32>, _dy: i32, _dx: i32) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn drag(_x1: i32, _y1: i32, _x2: i32, _y2: i32, _ms: u64) -> Result<(), String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     #[allow(dead_code)]
     pub fn capture(_x: i32, _y: i32, _w: u32, _h: u32) -> Result<image::RgbaImage, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub struct WalkOut {
         pub elements: Vec<Element>,
@@ -1749,7 +1777,7 @@ mod platform {
         pub truncated: bool,
     }
     pub fn uia_observe(_hwnd: isize, _pid: u32) -> Result<WalkOut, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
 }
 
