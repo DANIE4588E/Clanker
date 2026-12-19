@@ -1,5 +1,5 @@
 import { interruptContent, isWorking, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage, type StepStats } from '@/store/chats';
-import { resolveBudget, resolveEffort, resolveTaskModel, useSettings } from '@/store/settings';
+import { resolveBudget, resolveEffort, resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
 import { localToolsOn } from '@/store/localModels';
 import { useUI } from '@/store/ui';
@@ -213,8 +213,19 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   else useChats.getState().addMessage(id, message);
 }
 
+/** Whether this chat has a computer session running whose steps go quickly, without thinking first. */
+function computerStep(conversationId: string) {
+  if (useSettings.getState().computer.think) return false;
+  const s = useComputerSession.getState();
+  return s.conversationId === conversationId && s.phase !== 'idle' && s.phase !== 'stopped';
+}
+
 /** Switches computer use on for a /computeruse message: Ask-first if it was off, and its tools back on if hidden. */
 function enableComputerUse() {
+  // Stop disarms the host. Only a new explicit command can start another session.
+  if (useComputerSession.getState().phase === 'stopped') {
+    useComputerSession.setState({ phase: 'idle', sessionId: null, conversationId: null, stopReason: null });
+  }
   const s = useSettings.getState();
   if (s.computer.mode === 'off') s.setComputer({ mode: 'ask' });
   if (s.disabledTools.some((n) => n.startsWith('computer_'))) {
@@ -307,10 +318,11 @@ export function startScheduledRun(s: Schedule): { chatId: string; done: Promise<
 /**
  * Starts a new chat working on the task `taskId` of the board `key` (see lib/board): in the board's
  * project, titled after the task, with the task as its first message and its goal, so it keeps going
- * until it's done. The card moves to In progress and links to the chat. `model` is the one to use,
- * else the one picked on the page that asked. Returns the chat.
+ * until it's done. The card moves to In progress and links to the chat. The model it uses: `model`
+ * when given (an agent picked one), else the card's own, else `fallback` (the model of the chat that
+ * started it), else the one picked on the page that asked. Returns the chat.
  */
-export const startTask = engineSync('startTask', (key: string, taskId: string, model?: { endpointId: string; model: string }): string => {
+export const startTask = engineSync('startTask', (key: string, taskId: string, model?: ModelRef, fallback?: ModelRef): string => {
   const boards = useBoards.getState();
   const task = boards.boards[key]?.tasks[taskId];
   if (!task) throw new Error('That task is no longer on the board.');
@@ -320,8 +332,12 @@ export const startTask = engineSync('startTask', (key: string, taskId: string, m
   if (projectId && !project) throw new Error('That project is gone.');
   const host = projectHost(project);
   if (host && host !== selfDeviceId()) throw new Error('This project lives in a folder on another computer: its tasks start there, with auto-start on.');
-  const picked = model ?? currentView().active;
-  if (!picked || !useSettings.getState().endpoints.some((e) => e.id === picked.endpointId)) throw new Error('Add an endpoint in Settings to start chatting.');
+  const { endpoints } = useSettings.getState();
+  if (!model && task.model && !resolveTaskModel(endpoints, task.model)) {
+    throw new Error(`Its model, ${task.model.model}, isn’t set up on this device. Pick another one on the card.`);
+  }
+  const picked = model ?? task.model ?? fallback ?? currentView().active;
+  if (!picked || !endpoints.some((e) => e.id === picked.endpointId)) throw new Error('Add an endpoint in Settings to start chatting.');
 
   const chats = useChats.getState();
   const id = chats.create(picked.endpointId, picked.model, { ...(project ? { projectId: project.id } : {}), task: { board: key, taskId } });
@@ -333,7 +349,7 @@ export const startTask = engineSync('startTask', (key: string, taskId: string, m
   const images = duplicateImages(task.images);
   const lost = (task.images?.length ?? 0) - images.length;
   const note =
-    `This message is a task from the ${project ? `project's` : `chat's`} task board, started ${model ? 'by another chat' : 'from the board'}; its card is [${shortId(taskId)}]. ` +
+    `This message is a task from the ${project ? `project's` : `chat's`} task board, started ${model || fallback ? 'by another chat' : 'from the board'}; its card is [${shortId(taskId)}]. ` +
     'The user may not be watching: work on your own with sensible defaults rather than waiting on them. ' +
     'When it is done and checked, end with a short report of what you did (the card then moves to Review for the user). ' +
     'If it can’t be done, or only the user can unblock it, say why: with a goal, call goal_done with achieved: false.' +
@@ -1096,8 +1112,9 @@ async function runCompletion(
             endpoint,
             apiKey,
             model: conversation.model,
-            // Answering now shouldn't mean a long think first.
-            effort: final && effort ? endpoint.efforts?.[conversation.model]?.[0] ?? effort.level : effort?.level,
+            // Answering now shouldn't mean a long think first, and nor should a step on the computer
+            // (unless Settings → Computer → Think before each step).
+            effort: (final || computerStep(id)) && effort ? endpoint.efforts?.[conversation.model]?.[0] ?? effort.level : effort?.level,
             system,
             // Still offered when answering now: some APIs refuse tool calls in the history without them.
             tools,
@@ -1248,7 +1265,9 @@ async function runCompletion(
           return;
         }
         const started = Date.now();
+        const request = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'user');
         const outcome = await executeTool(call, {
+          computerTask: request?.content.some((p) => p.type === 'text' && !!computerUseCommand(p.text)),
           signal: stepSignal,
           conversationId: id,
           messageId: replyId,

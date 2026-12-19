@@ -109,7 +109,7 @@ export default function VoiceScreen() {
 
       {platform === 'desktop' && (
         <Text style={[styles.notice, { color: colors.textTertiary }]}>
-          On this computer dictation uses the ONNX engine (Parakeet). Whisper needs extra build tools and is offered on the phone for now.
+          On this computer dictation uses ONNX engines (Parakeet, Nemotron). Whisper needs extra build tools and is offered on the phone for now.
         </Text>
       )}
 
@@ -124,14 +124,14 @@ export default function VoiceScreen() {
             <Row
               icon={selected ? 'check-circle' : 'circle'}
               title={selected ? 'Selected' : 'Use this model'}
-              detail={`${def.languages} · ${def.quant[platform]}`}
+              detail={`${def.languages} · ${def.quant[platform] ?? ''}`}
               accessibilityRole="radio"
               accessibilityState={{ checked: selected }}
               onPress={() => setVoice({ model: id })}
             />
             {isInstalled ? (
               <>
-                <Row icon="hard-drive" title="Installed on this device" value={formatSpeechBytes(def.bytes[platform])} />
+                <Row icon="hard-drive" title="Installed on this device" value={formatSpeechBytes(def.bytes[platform] ?? 0)} />
                 <Row icon="trash-2" title={`Delete ${def.name}`} detail="Removes the model from this computer" tint="danger" onPress={() => remove(id)} />
               </>
             ) : isBusy ? (
@@ -145,7 +145,7 @@ export default function VoiceScreen() {
               <Row
                 icon="download"
                 title="Download"
-                detail={`${formatSpeechBytes(def.bytes[platform])} · stays on this device`}
+                detail={`${formatSpeechBytes(def.bytes[platform] ?? 0)} · stays on this device`}
                 onPress={() => void download(id)}
               />
             )}
@@ -163,7 +163,7 @@ export default function VoiceScreen() {
             ? !whisperOffered
               ? `${SPEECH_MODELS[chosenModel].name} doesn't cover this language, and Whisper isn't available on this computer yet. Choose another language or a model that covers it.`
               : `${SPEECH_MODELS[chosenModel].name} doesn't cover this language. Dictation will use Whisper large-v3-turbo for it.`
-            : 'The language you speak. Auto lets Whisper detect it; Parakeet works best with the right language set.'
+            : 'The language you speak. Auto lets Whisper and Nemotron detect it; Parakeet works best with the right language set.'
         }
       >
         <View style={styles.chips}>

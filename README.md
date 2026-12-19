@@ -17,6 +17,10 @@ In **Settings → Providers**, tap **Fetch models** on an endpoint or subscripti
 
 Expand a model row to set its **Context budget**, **Max output tokens**, **Input types**, and **Reasoning levels**. Clear a token field to use its automatic value. Text is always available. Turn on Images or Videos to send that media directly to the model. Attach videos through **Files** and enable video input for a compatible model. Each reasoning level can send its own API value. Turning the reasoning control off keeps your settings and uses the provider's default effort.
 
+**Workbench.** Open the right panel with the sidebar icon in the chat or project header. New workbenches start empty. Choose Files, Side chat, Subagents, Kanban, Browser or Terminal. On phones the panel fills the screen. Tap **+** to switch or add tabs, **×** to close the current tab, or the back arrow to return to the chat with your tabs intact. In Kanban, swipe the stage list to see more stages and use a task’s **⋯** menu to move it. Subagents shows counts for All and Running. Tap an agent to inspect its work.
+
+On phones, files open in the system viewer or share sheet. The Android build with shell support runs one command at a time in the local workspace, with a 60-second limit. iOS has no local shell. The desktop app and its web client use an interactive terminal on the computer.
+
 A blue dot to the left of a chat title in the sidebar means a reply finished while you were away from that chat. It appears in the same spot as the spinner and clears when you view the chat again.
 
 **Settings → General → Custom instructions** saves your default preferences for how chat models respond. Edits apply to the next reply in Clanker chats, including temporary chats. Remote chats keep the instructions saved when you first message them. Project instructions take precedence. To remove your defaults, clear the field and tap **Save**.

@@ -2,13 +2,12 @@ import * as Clipboard from 'expo-clipboard';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type HostInstance, type ViewStyle } from 'react-native';
 import { MenuGlyph, type MenuIcon } from '@/components/ContextMenu';
-import { askAbout } from '@/lib/ask';
+import { askAbout, askInSideChat } from '@/lib/ask';
 import { useWideLayout } from '@/lib/layout';
 import { popupRadius, useTheme } from '@/lib/theme';
 import { isDesktop } from '@/platform/desktop';
 import { dropFrameSelection, getFrameSelection, onFrameSelection, type FrameSelection } from '@/platform/web/frameSelection';
-import { useSideChatId, useSideChats } from '@/store/sideChats';
-import { useWorkbench } from '@/store/workbench';
+import { useSideChatId } from '@/store/sideChats';
 
 /**
  * Text selected in the chat (or the side chat) gets a small toolbar over it in the desktop app, as
@@ -265,9 +264,7 @@ function Toolbar() {
       onPress: () => {
         const quote = text();
         done();
-        if (!quote) return;
-        useWorkbench.getState().openTab({ kind: 'side' });
-        useSideChats.getState().addQuote(sideChatId, quote);
+        if (quote) askInSideChat(sideChatId, quote);
       },
     });
   }

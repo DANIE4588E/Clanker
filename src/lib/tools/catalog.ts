@@ -45,7 +45,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
   },
   {
     title: 'Schedules',
-    footer: 'Schedules run a prompt on their own at set times, on whichever of your devices has Clanker open. You find them in the sidebar.',
+    footer: 'Schedules run a prompt on their own at set times, on the device picked for each. You find them in the sidebar.',
     tools: [
       { names: ['schedule_list'], title: 'List schedules', detail: 'See your schedules and when they run next' },
       { names: ['schedule_create'], title: 'Create schedules', detail: 'Set up a task to run regularly or later' },
@@ -130,6 +130,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
           'computer_window',
           'computer_annotate',
           'computer_wait',
+          'computer_stop',
         ],
         title: 'Computer use',
         detail: 'See the screen, click, type, scroll, switch and open apps',

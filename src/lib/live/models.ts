@@ -36,5 +36,18 @@ export function liveProviderOf(id: string): LiveProvider {
   return /^gemini/i.test(id) ? 'gemini' : 'openai';
 }
 
+/**
+ * Whether an endpoint is OpenAI's or Google's own API, which have the realtime APIs. Servers that
+ * only speak the OpenAI format (llama.cpp, llama-swap, DeepSeek, OpenRouter, …) don't.
+ */
+export function realtimeEndpoint(e: { type: string; baseUrl: string }): boolean {
+  try {
+    const host = new URL(e.baseUrl).hostname;
+    return (e.type === 'openai' && host === 'api.openai.com') || (e.type === 'gemini' && host === 'generativelanguage.googleapis.com');
+  } catch {
+    return false;
+  }
+}
+
 /** Live sessions need the desktop app (the overlay, the host) — wherever the host is available. */
 export const liveSupported = () => isDesktop();

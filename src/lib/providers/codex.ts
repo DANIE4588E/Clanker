@@ -8,7 +8,7 @@ import {
   type SubscriptionCredentials,
 } from '../subscriptions';
 import { guessEfforts } from './effort';
-import { getJson, joinUrl, ProviderError, readSSE, request } from './http';
+import { getJson, joinUrl, ProviderError, readSSE, request, streamError } from './http';
 import { optionsForModel } from './modelOptions';
 import { withSubscriptionAccount } from './subscriptionRoute';
 import type { Endpoint, ModelInfo, ProviderAdapter, StreamUsage, ToolCall, Truncation, WireMessage } from './types';
@@ -290,8 +290,7 @@ export const codex: ProviderAdapter = {
           }
           const type = event.type;
           if (type === 'error' || type === 'response.failed') {
-            const msg = event.error?.message ?? event.response?.error?.message ?? event.message ?? 'Codex stream error';
-            throw new Error(String(msg));
+            throw streamError(event.error ?? event.response?.error ?? event);
           }
           if (type === 'response.output_text.delta' && typeof event.delta === 'string' && event.delta) {
             emitToken(event.delta);

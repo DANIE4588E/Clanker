@@ -1,6 +1,8 @@
 import { goalActive } from '@/lib/planning';
 import { columnTasks, COLUMNS, useBoards, type Board, type Column, type Task } from '@/store/boards';
 import { messageText, useChats, type Conversation } from '@/store/chats';
+import { friendlyModelName } from '@/lib/modelNames';
+import { resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
 
 /**
  * Task boards (store/boards): which board a chat works on, how the board reads to a model, and how a
@@ -40,6 +42,39 @@ export function findTask(key: string, ref: string): Task | undefined {
   return tasks.find((t) => t.id === want) ?? (want.length >= 4 ? tasks.find((t) => t.id.startsWith(want)) : undefined);
 }
 
+// ---- Models for tasks -------------------------------------------------------------------------
+
+/** Every model set up here, each by the name agents pick it by: its id, or "provider/id" when two providers offer it. */
+export function modelChoices(): { key: string; ref: ModelRef }[] {
+  const all = useSettings.getState().endpoints.flatMap((e) => e.models.map((m) => ({ ref: { endpointId: e.id, model: m }, provider: e.name })));
+  const count = new Map<string, number>();
+  for (const c of all) count.set(c.ref.model, (count.get(c.ref.model) ?? 0) + 1);
+  return all.map((c) => ({ ref: c.ref, key: (count.get(c.ref.model) ?? 0) > 1 ? `${c.provider}/${c.ref.model}` : c.ref.model }));
+}
+
+/** A task's model as agents see it. */
+export function modelKey(ref: ModelRef): string {
+  return modelChoices().find((c) => c.ref.endpointId === ref.endpointId && c.ref.model === ref.model)?.key ?? ref.model;
+}
+
+/**
+ * The model an agent named: by its id, "provider/id", or its friendly name, ignoring case. Throws,
+ * listing the choices, when none or several match.
+ */
+export function resolveModelName(name: string): ModelRef {
+  const want = name.trim().toLowerCase();
+  const choices = modelChoices();
+  const by = (fn: (c: (typeof choices)[number]) => boolean) => choices.filter(fn);
+  let hits = by((c) => c.key.toLowerCase() === want);
+  if (!hits.length) hits = by((c) => c.ref.model.toLowerCase() === want);
+  if (!hits.length) hits = by((c) => friendlyModelName(c.ref.model).toLowerCase() === want);
+  if (!hits.length) hits = by((c) => c.ref.model.toLowerCase().endsWith(`/${want}`));
+  if (hits.length === 1) return hits[0].ref;
+  const list = choices.slice(0, 60).map((c) => c.key).join(', ');
+  if (!choices.length) throw new Error('No models are set up on this device.');
+  throw new Error(`${hits.length ? `"${name}" matches more than one model` : `No model "${name}"`}. Use one of: ${list}${choices.length > 60 ? ', …' : ''}.`);
+}
+
 const MAX_NOTES = 300;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s);
 
@@ -59,6 +94,7 @@ export function boardText(key: string, opts: { full?: boolean; self?: string } =
           : ` [chat: ${chats[t.chatId]?.title ?? 'deleted'}]`
         : '';
       lines.push(`- [${shortId(t.id)}] ${t.title}${who}`);
+      if (t.model) lines.push(`  model: ${modelKey(t.model)}${resolveTaskModel(useSettings.getState().endpoints, t.model) ? '' : ' (not set up on this device)'}`);
       if (t.images?.length) lines.push(`  images: ${t.images.length} (the chat started on it sees them)`);
       if (t.notes) lines.push(`  notes: ${opts.full ? t.notes : clip(t.notes.replace(/\s+/g, ' '), MAX_NOTES)}`);
       if (t.result && (opts.full || id === 'review')) lines.push(`  result: ${opts.full ? t.result : clip(t.result.replace(/\s+/g, ' '), MAX_NOTES)}`);
@@ -100,7 +136,7 @@ export function boardNote(conversationId: string): string {
 
 // ---- Chats working on a card ------------------------------------------------------------------
 
-type Starter = (key: string, taskId: string, model?: { endpointId: string; model: string }) => string;
+type Starter = (key: string, taskId: string, model?: ModelRef, fallback?: ModelRef) => string;
 let starter: Starter | null = null;
 /** lib/chat hands over its startTask, which the tools can't import without going round in a circle. */
 export const setTaskStarter = (fn: Starter) => void (starter = fn);

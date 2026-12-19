@@ -5,8 +5,6 @@ import { Platform, useWindowDimensions } from 'react-native';
 export const WIDE_MIN_WIDTH = 900;
 /** Widest the chat column grows to on a desktop, for comfortable line lengths. */
 export const CHAT_COLUMN_MAX = 860;
-/** The desktop's icon rail, at the far left, and the section panel beside it. */
-export const RAIL_WIDTH = 60;
 /** The section panel's width until it's dragged, and how far a drag may take it. */
 export const PANEL_WIDTH = 280;
 export const PANEL_MIN = 200;
@@ -51,7 +49,7 @@ export function useSheetInset() {
 }
 
 /**
- * Opens a top-level page from the desktop rail or a section panel. Pages opened this way replace
+ * Opens a top-level page from the desktop sidebar. Pages opened this way replace
  * whatever was open rather than piling up: back to the chat first, then the page on top of it.
  */
 export function openSection(href: Href) {

@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The main window needs no Tauri APIs: everything goes through the device host's local API. The overlay windows call the app's own overlay commands only.",
-  "windows": ["main", "computer-canvas", "computer-pill"],
+  "windows": ["main", "computer-canvas", "computer-orb"],
   "permissions": []
 }

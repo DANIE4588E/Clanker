@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import * as host from '@/lib/computer/host';
-import { hideMainForRun, hideOverlay, syncOverlay } from '@/lib/computer/overlay';
+import { handleOrbCommand, startOrb, stopOrb } from '@/lib/computer/orb';
+import { hideMainForRun, hideOrb, hideOverlay, orbShowing, showOrb, syncOverlay } from '@/lib/computer/overlay';
 import { evaluate } from '@/lib/computer/policy';
 import { describeAction, type ComputerAction, type ComputerEvent, type ComputerObservation } from '@/lib/computer/types';
 import { uid } from '@/lib/storage';
@@ -10,12 +11,14 @@ import { useSettings } from '@/store/settings';
 
 /**
  * The computer-use session: one at a time, shared by the tool loop (`shell`) and live mode. It owns
- * the host session, the event loop (stop, takeover, captions), the safety gate and the action log.
+ * the host session, the event loop (stop, takeover, captions, the orb's commands), the safety gate
+ * and the action log. The orb stays on screen independently of the main window.
  */
 
 export type ActionRecord = { at: number; status: string; kind: string; blocked?: boolean };
 export type ComputerPhase = 'idle' | 'starting' | 'running' | 'awaiting_user' | 'paused_takeover' | 'stopped';
-export type ComputerDriver = 'shell' | 'live';
+/** `shell`: the chat's tool loop; `live`: a realtime voice model; `voice`: the orb's dictation into the chat (lib/computer/voice). */
+export type ComputerDriver = 'shell' | 'live' | 'voice';
 
 interface ComputerSessionState {
   phase: ComputerPhase;
@@ -42,6 +45,21 @@ let eventGen = 0;
 let lastEventSeq = 0;
 let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 let hidMain = false;
+let marksTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Puts the marks overlay over the screen for as long as the marks last (computer_annotate). It is
+ * a see-through window over the whole monitor, so it is only up while it has something to draw.
+ */
+function showMarks(action: Extract<ComputerAction, { kind: 'annotate' }>, screen: ComputerObservation['screen']) {
+  void syncOverlay(screen);
+  const ms = Math.max(...action.marks.map((m) => Math.min(60_000, Math.max(500, m.durationMs ?? 5000))), 500);
+  if (marksTimer) clearTimeout(marksTimer);
+  marksTimer = setTimeout(() => {
+    marksTimer = null;
+    void hideOverlay();
+  }, ms + 400);
+}
 
 function restoreMain() {
   if (!hidMain) return;
@@ -49,11 +67,28 @@ function restoreMain() {
   void hideMainForRun(false);
 }
 
+/** Takes the session's things off screen: the orb, the overlay, and Clanker's window back. */
+function clearScreen() {
+  if (marksTimer) clearTimeout(marksTimer);
+  marksTimer = null;
+  stopOrb();
+  void hideOrb();
+  void hideOverlay();
+  restoreMain();
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function clearDeadline() {
   if (deadlineTimer) clearTimeout(deadlineTimer);
   deadlineTimer = null;
+}
+
+const pauseMessage = 'Paused. Choose Resume in Clanker to continue. Esc Esc stops the session.';
+
+function resumed() {
+  // Input during the pause can change both the foreground app and every element number.
+  useComputerSession.setState({ phase: 'running', caption: 'Resumed.', observation: null });
 }
 
 async function eventLoop(gen: number) {
@@ -75,12 +110,14 @@ async function eventLoop(gen: number) {
         await st.stop(st.stopReason ?? 'Stopped by the user (Stop button or Esc Esc).');
         return;
       }
-      if (ev.kind === 'takeover' && st.phase === 'running') {
-        useComputerSession.setState({ phase: 'paused_takeover', caption: 'Paused: you took the mouse or keyboard. Resume when ready.' });
+      if (ev.kind === 'takeover' && (st.phase === 'running' || st.phase === 'awaiting_user')) {
+        useComputerSession.setState({ phase: 'paused_takeover', caption: pauseMessage });
       } else if (ev.kind === 'resume' && st.phase === 'paused_takeover') {
-        useComputerSession.setState({ phase: 'running' });
-      } else if (ev.kind === 'caption' && ev.data?.text && st.phase !== 'awaiting_user') {
+        resumed();
+      } else if (ev.kind === 'caption' && ev.data?.text && st.phase === 'running') {
         useComputerSession.setState({ caption: ev.data.text });
+      } else if (ev.kind === 'command' && ev.data) {
+        handleOrbCommand(ev.data);
       }
     }
   }
@@ -116,10 +153,8 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
       stopReason: null,
     });
     try {
-      await host.hostComputerSession(true);
-      // Read the event log's newest sequence number and ignore anything older (earlier sessions).
-      const latest = await host.hostComputerEvents(0, 0);
-      lastEventSeq = latest.next;
+      const armed = await host.hostComputerSession(true);
+      lastEventSeq = armed.since ?? (await host.hostComputerEvents(0, 0)).next;
     } catch (e) {
       set({ phase: 'idle', sessionId: null, caption: '', stopReason: host.computerErrorText(e) });
       throw new Error(host.computerErrorText(e));
@@ -127,12 +162,17 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     const gen = ++eventGen;
     set({ phase: 'running' });
     void eventLoop(gen);
-    if (settings.minimize) {
+    startOrb();
+    await showOrb();
+    // Keep the main controls available if the orb could not open or the session already ended.
+    if (eventGen !== gen) return;
+    if (settings.minimize && orbShowing()) {
       hidMain = true;
       await hideMainForRun(true);
       // Give the system a moment to activate the window behind Clanker, so the first observation
       // (and the overlay's screen) is the window the task is really about, not Clanker itself.
       await sleep(350);
+      if (eventGen !== gen) return;
     }
     clearDeadline();
     const minutes = Math.max(1, settings.limitMinutes);
@@ -151,8 +191,7 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     } catch {
       // The host may already be gone; nothing else to clean up.
     }
-    void hideOverlay();
-    restoreMain();
+    clearScreen();
     set({ phase: 'idle', sessionId: null, caption: '', observation: null, actions: [], allowedKeys: new Set<string>(), stopReason: null });
   },
 
@@ -166,19 +205,19 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     } catch {
       // Keep the local state consistent even if the host isn't answering.
     }
-    void hideOverlay();
-    restoreMain();
+    clearScreen();
     set({ phase: 'stopped', stopReason: reason, caption: reason });
   },
 
   resume: async () => {
     if (get().phase !== 'paused_takeover') return;
+    const id = get().sessionId;
     try {
       await host.hostComputerResume();
-    } catch {
-      // Resume locally anyway; the next action will report any host problem.
+      if (get().sessionId === id && get().phase === 'paused_takeover') resumed();
+    } catch (e) {
+      if (get().sessionId === id && get().phase === 'paused_takeover') set({ caption: host.computerErrorText(e) });
     }
-    set({ phase: 'running', caption: 'Resumed.' });
   },
 
   note: (text) => {
@@ -190,7 +229,7 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
 
   observe: async (screenshot = false, opts) => {
     if (get().phase === 'idle') await get().begin(opts?.conversationId ?? null, opts?.driver ?? 'shell');
-    const phase = get().phase;
+    const { phase, sessionId } = get();
     if (phase === 'stopped') throw new Error(get().stopReason ?? 'Stopped by the user.');
     let obs: ComputerObservation;
     try {
@@ -198,8 +237,10 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     } catch (e) {
       throw new Error(host.computerErrorText(e));
     }
-    set({ observation: obs, caption: `Looking at ${obs.app.title || obs.app.process || 'the screen'}` });
-    void syncOverlay(obs.screen);
+    if (get().sessionId !== sessionId || get().phase === 'stopped') throw new Error('Computer session ended.');
+    if (obs.takeover || get().phase === 'paused_takeover') {
+      set({ phase: 'paused_takeover', observation: obs, caption: pauseMessage });
+    } else set({ observation: obs, caption: `Looking at ${obs.app.title || obs.app.process || 'the screen'}` });
     if (obs.stopRequested) await get().stop('Stopped by the user (Stop button or Esc Esc).');
     return obs;
   },
@@ -208,7 +249,11 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     if (get().phase === 'idle') await get().begin(opts?.conversationId ?? null, opts?.driver ?? 'shell');
     const before = get();
     if (before.phase === 'stopped') throw new Error(before.stopReason ?? 'Stopped by the user.');
-    if (before.phase === 'paused_takeover') throw new Error('The user took over the mouse or keyboard. Wait for them to resume (or stop).');
+    if (before.phase === 'paused_takeover') throw new Error(pauseMessage);
+    if (before.phase !== 'running') throw new Error('Wait for the current computer action to finish.');
+    if (!before.observation && !['open_app', 'focus', 'wait', 'annotate'].includes(action.kind)) {
+      throw new Error('Observe the screen first. Use the new listing for input.');
+    }
     const settings = useSettings.getState().computer;
     const obs = before.observation;
     const gate = evaluate(action, obs, { mode: settings.mode, allowedKeys: before.allowedKeys });
@@ -218,12 +263,14 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     }
     if (gate.verdict === 'confirm') {
       const previous = get().phase;
-      // The confirmation card lives in Clanker's window: bring it back before asking.
-      restoreMain();
+      // The question shows in the orb, which opens for it; without the orb it is only in
+      // Clanker's window, so that comes back.
+      if (!orbShowing()) restoreMain();
       const summary = describeAction(action, obs);
       set({ phase: 'awaiting_user', caption: `Waiting for you: ${summary}` });
       if (isDesktop()) void host.hostComputerCaption(`Waiting for you: ${summary}`).catch(() => {});
       const answer = await askEverywhere({
+        source: 'computer',
         title: 'Allow this computer action?',
         message: `${gate.reason}\n\n${summary}${obs?.app.title ? `\nIn: ${obs.app.title}` : ''}`,
         choices: [
@@ -232,7 +279,10 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
           { label: "Don't allow", icon: 'x', value: 'no' },
         ],
       });
-      if (get().phase === 'awaiting_user') set({ phase: previous === 'starting' ? 'running' : previous });
+      if (get().sessionId !== before.sessionId || get().phase !== 'awaiting_user') {
+        throw new Error('Computer control changed while waiting. Observe again before continuing.');
+      }
+      set({ phase: previous });
       if (answer !== 'yes' && answer !== 'always') {
         get().pushRecord({ at: Date.now(), status: `You declined: ${summary}`, kind: action.kind, blocked: true });
         throw new Error("The user didn't allow that action. Ask them what they would prefer, or do something else.");
@@ -242,8 +292,11 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     try {
       const res = await host.hostComputerAct(action, { screenshot: !!opts?.screenshot });
       const st = get();
-      set({ caption: res.status, observation: res.observation });
-      void syncOverlay(res.observation.screen);
+      if (st.sessionId !== before.sessionId || st.phase === 'stopped') throw new Error('Computer session ended.');
+      if (res.observation.takeover || st.phase === 'paused_takeover') {
+        set({ phase: 'paused_takeover', observation: res.observation, caption: pauseMessage });
+      } else set({ caption: res.status, observation: res.observation });
+      if (action.kind === 'annotate') showMarks(action, res.observation.screen);
       st.pushRecord({ at: Date.now(), status: res.status, kind: action.kind });
       if (res.observation.stopRequested) await st.stop('Stopped by the user (Stop button or Esc Esc).');
       return res;

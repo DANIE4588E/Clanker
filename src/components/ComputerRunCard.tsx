@@ -5,7 +5,7 @@ import { useComputerSession } from '@/store/computer';
 
 /**
  * The chat's strip for a running computer session: what the model is doing, whether it is live
- * or working through tools, and Stop / Resume. The overlay shows the same caption on screen.
+ * or working through tools, and Stop / Resume. The orb on screen shows the same caption.
  */
 export function ComputerRunCard({ owner }: { owner?: string | null }) {
   const { colors } = useTheme();
@@ -16,7 +16,7 @@ export function ComputerRunCard({ owner }: { owner?: string | null }) {
   // Only the chat that started the session shows it.
   if (owner && session.conversationId && session.conversationId !== owner) return null;
 
-  const live = session.driver === 'live';
+  const live = session.driver !== 'shell';
   const paused = session.phase === 'paused_takeover';
   const waiting = session.phase === 'awaiting_user';
   const title = paused
@@ -25,9 +25,11 @@ export function ComputerRunCard({ owner }: { owner?: string | null }) {
       ? 'Waiting for your answer'
       : session.phase === 'starting'
         ? 'Starting…'
-        : live
+        : session.driver === 'live'
           ? 'Live mode: computer use'
-          : 'Using the computer';
+          : session.driver === 'voice'
+            ? 'Listening: computer use'
+            : 'Using the computer';
 
   return (
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]} accessibilityLiveRegion="polite">

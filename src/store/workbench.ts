@@ -100,7 +100,7 @@ const KEY = 'clanker-workbench';
 const storage = () => (typeof localStorage === 'undefined' ? null : localStorage);
 
 const newPane = (tabs: WorkbenchTab[] = []): PaneNode => ({ type: 'pane', id: uid(), tabs, active: tabs[0]?.id ?? null });
-const defaultRoot = (): LayoutNode => newPane([{ id: uid(), kind: 'files' }]);
+const defaultRoot = (): LayoutNode => newPane();
 
 type Saved = { width: number | null; boards: Record<string, Board>; pinned: WorkbenchTab[] };
 /** Before each chat had its own: one workbench for the whole window. */
@@ -322,13 +322,12 @@ function withPinnedEvery({ root, floats }: Panes, pinned: WorkbenchTab[]): Panes
 }
 
 /**
- * A closed workbench with nothing but the Files tab (and tabs pinned elsewhere): what a chat gets
- * anyway, so not saved. Tabs pinned in `key` itself are its own: they come back to it when unpinned.
+ * An empty, closed workbench only inherits tabs pinned elsewhere. Skip saving it. Tabs pinned in `key` itself are its own: they come back to it when unpinned.
  */
 function isBlank({ open, root, floats }: Board, key: string) {
   if (open || floats?.length || root.type !== 'pane') return false;
   const own = root.tabs.filter((t) => !t.pinned || t.origin === key);
-  return own.length === 0 || (own.length === 1 && own[0].kind === 'files' && !own[0].workspace);
+  return own.length === 0;
 }
 
 interface WorkbenchState {

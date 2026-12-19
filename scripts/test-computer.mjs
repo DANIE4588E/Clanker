@@ -135,3 +135,143 @@ test('isConsequential matches risky words and not ordinary ones', () => {
     assert.equal(policy.isConsequential(w), false, w);
   }
 });
+
+test('computer turns cannot fall back to the shell or delegate desktop control', () => {
+  const check = (tool, phase, task = false, chat = 'a') =>
+    policy.computerToolRefusal(tool, chat, task, { phase, conversationId: 'a' });
+  for (const tool of ['run_shell', 'spawn_agent', 'message_agent']) {
+    for (const phase of ['starting', 'running', 'awaiting_user', 'paused_takeover']) {
+      assert.ok(check(tool, phase));
+      assert.equal(check(tool, phase, false, 'b'), null);
+    }
+    assert.ok(check(tool, 'idle', true));
+    assert.ok(check(tool, 'stopped', true));
+    assert.equal(check(tool, 'idle'), null);
+  }
+  assert.ok(check('computer_window', 'running', true, 'b'));
+  assert.equal(check('computer_window', 'running'), null);
+  assert.equal(check('computer_observe', 'paused_takeover'), null);
+});
+
+test('resume requires host success and invalidates pre-takeover element numbers', async () => {
+  let fail = true;
+  let actions = 0;
+  const host = {
+    hostComputerResume: async () => {
+      if (fail) throw new Error('host unavailable');
+    },
+    computerErrorText: (e) => e.message,
+    hostComputerAct: async () => {
+      actions++;
+      return { status: 'Focused existing window', observation: obs() };
+    },
+  };
+  const { useComputerSession: store } = load('../store/computer.ts', {
+    zustand: nodeRequire('zustand'),
+    '@/lib/computer/host': host,
+    '@/lib/computer/orb': {},
+    '@/lib/computer/overlay': {},
+    '@/lib/computer/policy': policy,
+    '@/lib/computer/types': types,
+    '@/lib/storage': {},
+    '@/platform/desktop': {},
+    '@/store/asks': {},
+    '@/store/settings': { useSettings: { getState: () => ({ computer: { mode: 'ask' } }) } },
+  });
+  store.setState({ phase: 'paused_takeover', sessionId: 'test', observation: obs({ takeover: true }) });
+  await store.getState().resume();
+  assert.equal(store.getState().phase, 'paused_takeover');
+  await assert.rejects(store.getState().run({ kind: 'open_app', app: 'excel' }), /Resume/);
+  fail = false;
+  await store.getState().resume();
+  assert.equal(store.getState().phase, 'running');
+  assert.equal(store.getState().observation, null);
+  await assert.rejects(store.getState().run({ kind: 'click', element: 1 }), /Observe/);
+  await store.getState().run({ kind: 'open_app', app: 'excel' });
+  assert.equal(actions, 1);
+});
+
+test('computer_stop disarms only the owning session, without observing or restarting', async () => {
+  const calls = [];
+  const host = {
+    hostComputerStop: async () => calls.push('stop'),
+    hostComputerSession: async (armed) => calls.push({ armed }),
+  };
+  const session = load('../store/computer.ts', {
+    zustand: nodeRequire('zustand'),
+    '@/lib/computer/host': host,
+    '@/lib/computer/orb': { stopOrb: () => calls.push('orb') },
+    '@/lib/computer/overlay': { hideOrb() {}, hideOverlay() {} },
+    '@/lib/computer/policy': policy,
+    '@/lib/computer/types': types,
+    '@/lib/storage': {},
+    '@/platform/desktop': {},
+    '@/store/asks': {},
+    '@/store/settings': {},
+  });
+  const { COMPUTER_TOOLS } = load('tools/computer.ts', {
+    '@/lib/computer/host': host,
+    '@/lib/attachments': {},
+    '@/lib/storage': {},
+    // No desktop config: the OS-specific examples fall back to their neutral wording.
+    '@/platform/desktop': { desktopConfig: () => null },
+    '@/store/computer': session,
+  });
+  const stop = COMPUTER_TOOLS.find((tool) => tool.name === 'computer_stop');
+  const store = session.useComputerSession;
+  const run = (conversationId) => stop.run({}, { conversationId });
+  await run('a');
+  store.setState({ phase: 'running', conversationId: 'a', sessionId: 'test' });
+  await assert.rejects(run('b'), /Another session/);
+  assert.deepEqual(calls, []);
+  assert.match((await run('a')).output, /stopped/);
+  assert.equal(store.getState().phase, 'stopped');
+  await assert.rejects(store.getState().observe(false), /ended/);
+  await run('a');
+  assert.deepEqual(calls, ['stop', { armed: false }, 'orb']);
+});
+
+test('chat, dictation and live sessions minimize only the main window when requested and the orb is available', async () => {
+  const calls = [];
+  let failOrb = false;
+  const overlay = load('computer/overlay.ts', {
+    '@/platform/tauri': {
+      hasTauri: () => true,
+      invoke: async (cmd) => {
+        calls.push(cmd);
+        if (failOrb && cmd === 'orb_show') throw new Error('orb unavailable');
+      },
+    },
+  });
+  const computer = { mode: 'ask', minimize: false, limitMinutes: 10 };
+  const { useComputerSession: store } = load('../store/computer.ts', {
+    zustand: nodeRequire('zustand'),
+    '@/lib/computer/host': {
+      hostComputerSession: async () => ({ since: 0 }),
+      hostComputerEvents: () => new Promise(() => {}),
+    },
+    '@/lib/computer/orb': { startOrb() {}, stopOrb() {} },
+    '@/lib/computer/overlay': overlay,
+    '@/lib/computer/policy': policy,
+    '@/lib/computer/types': types,
+    '@/lib/storage': { uid: () => 'session' },
+    '@/platform/desktop': { isDesktop: () => true },
+    '@/store/asks': {},
+    '@/store/settings': { useSettings: { getState: () => ({ computer }) } },
+  });
+  for (const driver of ['shell', 'voice', 'live']) {
+    for (const minimize of [false, true]) {
+      computer.minimize = minimize;
+      await store.getState().begin('chat', driver);
+      assert.equal(overlay.orbShowing(), true);
+      await store.getState().end();
+      assert.deepEqual(calls.splice(0), minimize
+        ? ['orb_show', 'computer_minimize_main', 'orb_hide', 'computer_show_main']
+        : ['orb_show', 'orb_hide']);
+    }
+  }
+  failOrb = true;
+  await store.getState().begin('chat', 'voice');
+  await store.getState().end();
+  assert.deepEqual(calls, ['orb_show']);
+});

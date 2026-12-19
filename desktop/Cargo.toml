@@ -2,6 +2,10 @@
 resolver = "2"
 members = ["host", "headless", "app", "p2p", "p2p-android"]
 
+# Keep transcribe-rs's rc.12 API with the DLL path fix for newer Cargo layouts.
+[patch.crates-io]
+ort-sys = { path = "vendor/ort-sys" }
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

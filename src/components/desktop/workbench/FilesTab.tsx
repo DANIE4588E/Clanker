@@ -1,8 +1,10 @@
+import * as Clipboard from 'expo-clipboard';
+import { openFileExternally } from '@/lib/openFile';
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Directory, File } from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { confirm, notify, prompt } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
@@ -16,7 +18,7 @@ import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace, useWorkspac
 
 type Entry = { name: string; uri: string; dir: boolean };
 
-const ROW = 26;
+const ROW = Platform.OS === 'web' ? 26 : 44;
 const INDENT = 14;
 
 function list(uri: string): Entry[] {
@@ -48,6 +50,10 @@ const report = (title: string) => (e: unknown) => notify(title, e instanceof Err
 
 /** Opens a file in the workbench, beside the Files tab when another pane is open. */
 function openFile(uri: string, fromPane: string) {
+  if (Platform.OS !== 'web') {
+    void openFileExternally(new File(uri)).catch(report("Couldn't open the file"));
+    return;
+  }
   const wb = useWorkbench.getState();
   const other = wb.recent.find((p) => p !== fromPane);
   wb.openTab({ kind: 'file', uri }, other ?? fromPane);
@@ -247,20 +253,20 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
     const items: MenuItem[] = [];
     if (entry && !entry.dir) {
       items.push({ label: 'Open', icon: { feather: 'file-text' }, onPress: () => openFile(entry.uri, paneId) });
-      items.push({ label: 'Open with default app', icon: { feather: 'external-link' }, onPress: () => void openExternal(entry.uri).catch(report("Couldn't open it")) });
+      if (Platform.OS === 'web') items.push({ label: 'Open with default app', icon: { feather: 'external-link' }, onPress: () => void openExternal(entry.uri).catch(report("Couldn't open it")) });
     }
     items.push(
       { label: 'New file', icon: { feather: 'file-plus' }, onPress: () => create('file', entry), separated: !!entry && !entry.dir },
       { label: 'New folder', icon: { feather: 'folder-plus' }, onPress: () => create('folder', entry) }
     );
     const target = entry?.uri ?? root;
-    items.push(
-      {
+    if (Platform.OS === 'web') items.push({
         label: entry ? 'Show in file explorer' : 'Open in file explorer',
         icon: { feather: 'folder' },
         separated: true,
         onPress: () => void openExternal(entry ? target : root, !!entry).catch(report("Couldn't open the folder")),
-      },
+      });
+    items.push(
       ...(entry
         ? [
             {
@@ -273,7 +279,7 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
       {
         label: 'Copy path',
         icon: { feather: 'copy' },
-        onPress: () => void navigator.clipboard?.writeText(displayPath(target)).catch(() => {}),
+        onPress: () => void Clipboard.setStringAsync(displayPath(target)).catch(() => {}),
       }
     );
     if (entry) {
@@ -293,7 +299,7 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
     e.stopPropagation?.();
     ev.stopPropagation?.();
     if (entry) setSelected(entry.uri);
-    setMenu({ anchor: { x: ev.clientX, y: ev.clientY }, entry });
+    setMenu({ anchor: { x: ev.clientX ?? ev.pageX, y: ev.clientY ?? ev.pageY }, entry });
   };
 
   return (
@@ -311,7 +317,7 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
         <IconButton icon="folder-plus" label="New folder" onPress={() => create('folder', null)} />
         <IconButton icon="refresh-cw" label="Refresh" onPress={refresh} />
         <IconButton icon="minus-square" label="Collapse folders" onPress={() => expand(new Set())} />
-        <IconButton icon="external-link" label="Open in file explorer" onPress={() => void openExternal(root).catch(report("Couldn't open the folder"))} />
+        {Platform.OS === 'web' && <IconButton icon="external-link" label="Open in file explorer" onPress={() => void openExternal(root).catch(report("Couldn't open the folder"))} />}
       </View>
       <ScrollView
         style={styles.flex}
@@ -342,6 +348,7 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
                   if (entry.dir) toggle(trim(entry.uri));
                   else openFile(entry.uri, paneId);
                 }}
+                onLongPress={(e) => showMenu(e, entry)}
                 {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, entry), title: entry.name } as object)}
                 style={[
                   styles.row,
@@ -457,14 +464,14 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 28 },
   emptyText: { fontSize: 14, lineHeight: 20, textAlign: 'center', maxWidth: 340 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 1, height: TOOLBAR, paddingLeft: 12, paddingRight: 4, borderBottomWidth: StyleSheet.hairlineWidth },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 1, height: Platform.OS === 'web' ? TOOLBAR : 48, paddingLeft: 12, paddingRight: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   headTexts: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 7, marginRight: 4 },
   headTitle: { flexShrink: 1, fontSize: 12.5, fontWeight: '600' },
   list: { paddingVertical: 6, minHeight: '100%' as unknown as number },
   none: { fontSize: 13, padding: 16, lineHeight: 18 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6, height: ROW, paddingRight: 8, marginHorizontal: 6, borderRadius: 6 },
   chevronSpace: { width: 14 },
-  name: { flex: 1, fontSize: 13 },
+  name: { flex: 1, fontSize: Platform.OS === 'web' ? 13 : 15 },
   mention: {
     position: 'absolute',
     right: 10,
@@ -478,7 +485,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   mentionText: { fontSize: 11.5, fontWeight: '500' },
-  icon: { width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  icon: { width: Platform.OS === 'web' ? 28 : 40, height: Platform.OS === 'web' ? 28 : 40, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   small: { height: 30, borderRadius: 15, paddingHorizontal: 14, justifyContent: 'center' },
   smallText: { fontSize: 13, fontWeight: '500' },
 });

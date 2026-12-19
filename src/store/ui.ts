@@ -37,6 +37,9 @@ interface UIState extends ChatView {
    */
   hScrollTouch: boolean;
   setHScrollTouch: (on: boolean) => void;
+  /** The sidebar drawer is open on a phone: the workbench swipe waits till it shuts. */
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
   /**
    * Screens pushed over the main chat screen (a project page, a project's chat) each show their
    * own chat view. Each layer keeps the view beneath it, put back when the layer is popped.
@@ -105,6 +108,8 @@ export const useUI = create<UIState>()((set, get) => ({
   setWebTouch: (webTouch) => set({ webTouch }),
   hScrollTouch: false,
   setHScrollTouch: (hScrollTouch) => set({ hScrollTouch }),
+  drawerOpen: false,
+  setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   newChatMemoryOff: false,
   newChatProjectId: null,
   layers: [],

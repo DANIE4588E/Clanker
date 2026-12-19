@@ -1,7 +1,9 @@
 import { describeWhen, deviceTimeZone, nextRuns, parseCron, validTimeZone, type When } from '@/lib/schedules/cron';
+import { deviceChoices, deviceLabel, runsOn } from '@/lib/schedules/where';
 import { useChats } from '@/store/chats';
+import { selfDeviceId, useDevices } from '@/store/devices';
 import { useProjects } from '@/store/projects';
-import { MAX_SCHEDULE_PROMPT as MAX_PROMPT, MAX_SCHEDULE_TITLE as MAX_TITLE, runLimit, SCHEDULE_DEFAULTS, limitReached, useSchedules, type Schedule, type ScheduleMissed, type SchedulePatch, type ScheduleTarget } from '@/store/schedules';
+import { ANY_DEVICE, MAX_SCHEDULE_PROMPT as MAX_PROMPT, MAX_SCHEDULE_TITLE as MAX_TITLE, runLimit, SCHEDULE_DEFAULTS, limitReached, useSchedules, type Schedule, type ScheduleMissed, type SchedulePatch, type ScheduleTarget } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
 import type { Tool } from './index';
 
@@ -69,6 +71,21 @@ function model(value: unknown, conversationId: string): { endpointId: string; mo
   throw new Error('No model is set up to run it with.');
 }
 
+/** The device a schedule runs on: "this", "auto", or a paired device by handle or name; undefined when not given. */
+function device(value: unknown): string | undefined {
+  const v = text(value).toLowerCase();
+  if (!v) return undefined;
+  if (v === 'auto' || v === 'automatic') return ANY_DEVICE;
+  const choices = deviceChoices();
+  if (v === 'this' || v === 'here' || v === 'this device') return selfDeviceId();
+  const paired = useDevices.getState().devices;
+  const d =
+    choices.find((c) => c.id.toLowerCase() === v || c.name.toLowerCase() === v) ??
+    choices.find((c) => paired.find((p) => p.id === c.id)?.handle === v);
+  if (!d) throw new Error(`No device "${text(value)}" can run schedules. Use "this", "auto", or one of: ${choices.filter((c) => !c.self).map((c) => c.name).join(', ') || '(no other devices paired)'}.`);
+  return d.id;
+}
+
 function find(input: Record<string, unknown>): Schedule {
   const id = text(input.id);
   if (!id) throw new Error('Pass the schedule\'s "id" (schedule_list shows them).');
@@ -98,6 +115,7 @@ function show(s: Schedule, upcoming = 3) {
     ...(s.maxRuns ? [`  run limit: ${s.maxRuns} (${s.runCount ?? 0} done${limitReached(s) ? ', so it won\u2019t run again' : ''})`] : []),
     `  each run: ${s.target === 'new' ? 'starts a new chat' : 'adds to the same chat'}; missed runs: ${s.missed === 'catchUp' ? 'caught up once' : 'skipped'}`,
     `  model: ${s.model}${projectName ? `; project: ${projectName}` : ''}`,
+    `  runs on: ${deviceLabel(runsOn(s))}`,
     `  next: ${next.length ? next.map((t) => stamp(t, s.timezone)).join('; ') : s.enabled ? 'never again' : 'paused'}`,
     ...(last ? [`  last run: ${stamp(last.at, s.timezone)} on ${last.deviceName ?? 'a device'}, ${last.status}${last.error ? ` (${last.error})` : ''}`] : []),
     `  prompt: ${s.prompt.length > 300 ? `${s.prompt.slice(0, 300)}…` : s.prompt}`,
@@ -116,10 +134,15 @@ const WHEN_PROPS = {
   missed: {
     type: 'string',
     enum: ['catchUp', 'skip'],
-    description: 'When no device was online at the time: "catchUp" runs once when one comes back, within 24 hours (default); "skip" drops it.',
+    description: 'When it couldn\'t run at the time (Clanker was closed on its device): "catchUp" runs once when it can, within 24 hours (default); "skip" drops it.',
   },
   project: { type: 'string', description: 'Project name or id its runs go in, or "none". Default: this chat\'s project.' },
   model: { type: 'string', description: 'Model name to run it with. Default: this chat\'s model.' },
+  device: {
+    type: 'string',
+    description:
+      'Which device runs it, and only it: "this" (the device you run on; default for a new schedule), a paired device\'s name or handle, or "auto" (experimental: whichever device is online when it\'s due, computers first).',
+  },
   max_runs: { type: 'integer', description: 'Stop after this many runs at their set time (Run now doesn\'t count). 0 removes the limit. Default: no limit.' },
 };
 
@@ -137,7 +160,7 @@ export const scheduleList: Tool = {
 export const scheduleCreate: Tool = {
   name: 'schedule_create',
   description:
-    'Create a schedule: a prompt that runs on its own at set times (cron) or once (at), on whichever of the user\'s devices is online, computers first. Each run sends the prompt as a new user turn with your tools, while the user is away, so write it as a complete, self-contained instruction. ' +
+    'Create a schedule: a prompt that runs on its own at set times (cron) or once (at), on one of the user\'s devices ("device"; this one unless said), whose chats sync to the others. Each run sends the prompt as a new user turn with your tools, while the user is away, so write it as a complete, self-contained instruction. ' +
     'Use when the user asks for something to happen regularly or later ("every morning summarise…", "remind me at 5pm…"). Returns the next run times: confirm them to the user.',
   parameters: {
     type: 'object',
@@ -169,6 +192,7 @@ export const scheduleCreate: Tool = {
       target: choice<ScheduleTarget>(input.target, ['new', 'same'], 'target') ?? SCHEDULE_DEFAULTS.target,
       missed: choice<ScheduleMissed>(input.missed, ['catchUp', 'skip'], 'missed') ?? SCHEDULE_DEFAULTS.missed,
       ...(projectId ? { projectId } : {}),
+      runOn: device(input.device) ?? selfDeviceId(),
       ...(runLimit(input.max_runs) ? { maxRuns: runLimit(input.max_runs) } : {}),
       ...model(input.model, conversationId),
     });
@@ -209,6 +233,8 @@ export const scheduleUpdate: Tool = {
     const p = project(input.project);
     if (p !== undefined) patch.projectId = p ?? undefined;
     if (text(input.model)) Object.assign(patch, model(input.model, conversationId));
+    const runOn = device(input.device);
+    if (runOn) patch.runOn = runOn;
     if (input.max_runs !== undefined && input.max_runs !== null) patch.maxRuns = runLimit(input.max_runs);
     if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
     if (!Object.keys(patch).length) throw new Error('Nothing to change: pass the fields that change.');

@@ -1,11 +1,11 @@
-//! Computer use on Windows and macOS: screen capture (xcap), synthetic input (enigo), element
-//! listings (UI Automation on Windows, Accessibility on macOS in `computer_mac.rs`) and window
-//! management (Win32 / CoreGraphics + AppKit).
+//! Computer use on Windows and macOS: screen capture (xcap), synthetic input (enigo, and CGEvent
+//! on macOS), UI listings (UI Automation on Windows; the AX tree on macOS) and window management
+//! (Win32; CGWindowList, NSWorkspace and AX on macOS).
 //!
 //! This module is mechanism only: it sees and acts. What an action is allowed, when to ask the
 //! user, and the drivers (tool loop or live model) live in the app's TypeScript. The host also
 //! keeps the overlay's state: caption, AI cursor target, annotations with expiry, last frame,
-//! stop/takeover flags and a small event log the overlay long-polls.
+//! stop flag and a small event log the overlay long-polls.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -96,6 +96,23 @@ struct Frame {
     screen_height: u32,
 }
 
+// Windows process names end in `.exe`: only the Windows module (and the test below) calls this, so
+// on macOS and Linux it would otherwise be dead code.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn executable_name(app: &str) -> Option<String> {
+    let name = app.trim().rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    if name.is_empty() || name.contains(':') {
+        return None;
+    }
+    if name.ends_with(".exe") {
+        Some(name)
+    } else if !name.contains('.') {
+        Some(format!("{name}.exe"))
+    } else {
+        None
+    }
+}
+
 struct Inner {
     armed: bool,
     seq: u64,
@@ -107,11 +124,14 @@ struct Inner {
     annotation_seq: u64,
     frame: Option<Frame>,
     frame_seq: u64,
-    last_inject_tick: Option<u32>,
-    takeover: bool,
     stop_requested: bool,
     session_started: Option<Instant>,
     active_monitor: Option<MonitorInfo>,
+    /// The last foreground window that isn't one of Clanker's own (main window, orb, overlay). When
+    /// Clanker's window has the focus, observations and input go to this one instead.
+    last_external: Option<isize>,
+    /// What the orb shows, as the page that drives the session last published it.
+    ui: Value,
 }
 
 pub struct Computer {
@@ -198,23 +218,6 @@ struct Mark {
     duration_ms: Option<u64>,
 }
 
-/// Whether `last` and `now` (both `tick_now` times, wrapping milliseconds) show real input after
-/// our own injection at `inj`.
-///
-/// `last` is the OS's last real-or-injected input time and `inj` is stamped when our action
-/// finished, so whenever nobody has touched the mouse or keyboard since our own injection `last`
-/// sits just *before* `inj`. `after_inject` is a signed delta (wrapping subtraction read as `i32`),
-/// so that case is a small negative number and not real input; there is no upper bound on how long
-/// after our injection real input may arrive, because the model can think for any amount of time
-/// between two actions while the user grabs the mouse. A takeover needs `last` after `inj` by more
-/// than 120 ms (an event stamped slightly before `inj` is still our own input) and that input
-/// within 2500 ms of `now` (fresh, not something that happened long ago and then stopped).
-fn takeover_detected(inj: u32, last: u32, now: u32) -> bool {
-    let after_inject = last.wrapping_sub(inj) as i32;
-    let age = now.wrapping_sub(last);
-    after_inject > 120 && age < 2500
-}
-
 impl Computer {
     pub fn new() -> std::sync::Arc<Self> {
         let computer = std::sync::Arc::new(Computer {
@@ -229,11 +232,11 @@ impl Computer {
                 annotation_seq: 0,
                 frame: None,
                 frame_seq: 0,
-                last_inject_tick: None,
-                takeover: false,
                 stop_requested: false,
                 session_started: None,
                 active_monitor: None,
+                last_external: None,
+                ui: Value::Null,
             }),
             events: Mutex::new(VecDeque::new()),
             next_event: AtomicU64::new(1),
@@ -272,13 +275,13 @@ impl Computer {
             "armed": inner.armed,
             "sessionStartedAt": inner.session_started.map(|t| t.elapsed().as_millis() as u64),
         });
-        // macOS asks for each permission itself; the settings page reads these to show what is missing.
+        // macOS keeps the two permissions computer use needs; Settings → Computer offers rows for them.
         #[cfg(target_os = "macos")]
         let status = {
             let mut status = status;
-            if let Some(map) = status.as_object_mut() {
-                map.insert("accessibility".into(), json!(platform::accessibility_trusted()));
-                map.insert("screenRecording".into(), json!(platform::screen_capture_allowed()));
+            if let Some(o) = status.as_object_mut() {
+                o.insert("accessibility".into(), json!(platform::accessibility_trusted()));
+                o.insert("screenRecording".into(), json!(platform::screen_capture_allowed()));
             }
             status
         };
@@ -286,8 +289,8 @@ impl Computer {
     }
 
     fn push_event(&self, kind: &str, data: Option<Value>) {
-        let seq = self.next_event.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut events) = self.events.lock() {
+            let seq = self.next_event.fetch_add(1, Ordering::SeqCst);
             events.push_back(Event { seq, kind: kind.to_string(), data });
             while events.len() > 200 {
                 events.pop_front();
@@ -297,13 +300,13 @@ impl Computer {
     }
 
     /// Arms or disarms a computer session. Disarming clears everything the overlay shows.
-    pub fn arm(&self, on: bool) {
+    pub fn arm(&self, on: bool) -> u64 {
         let mut inner = self.inner.lock().unwrap();
         inner.armed = on;
         inner.stop_requested = false;
-        inner.takeover = false;
         inner.busy = false;
-        inner.last_inject_tick = if on { platform::tick_now() } else { None };
+        inner.last_external = None;
+        inner.ui = Value::Null;
         if on {
             inner.session_started = Some(Instant::now());
         } else {
@@ -314,6 +317,8 @@ impl Computer {
             inner.frame = None;
             inner.elements.clear();
         }
+        // The driver must see even events arriving immediately after arming.
+        self.next_event.load(Ordering::SeqCst) - 1
     }
 
     pub fn caption(&self, text: &str) {
@@ -332,44 +337,77 @@ impl Computer {
         self.push_event("stop", None);
     }
 
-    /// Clears a takeover pause and treats the present as the last injected input, so the click on
-    /// Resume doesn't count as the user taking over again.
+    /// Retain the resume endpoint for older clients. Ordinary input no longer pauses a session.
     pub fn resume(&self) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.takeover = false;
-        let now = platform::tick_now();
-        inner.last_inject_tick = now;
         self.push_event("resume", None);
     }
 
-    fn check_takeover(&self, inner: &mut Inner) -> bool {
-        if !inner.armed || inner.takeover || inner.stop_requested {
-            return inner.takeover;
-        }
-        let Some(inj) = inner.last_inject_tick else {
-            return false;
-        };
-        let (Some(now), Some(last)) = (platform::tick_now(), platform::last_input_tick()) else {
-            return false;
-        };
-        if takeover_detected(inj, last, now) {
-            inner.takeover = true;
-            inner.busy = false;
-            self.push_event("takeover", None);
-            return true;
-        }
-        false
+    /// What the orb polls: the session flags and the page's published `ui`, without frames.
+    pub fn orb_state(&self) -> Value {
+        let inner = self.inner.lock().unwrap();
+        json!({
+            "armed": inner.armed,
+            "busy": inner.busy,
+            "caption": inner.caption,
+            "takeover": false,
+            "stopRequested": inner.stop_requested,
+            "ui": inner.ui,
+        })
     }
 
-    pub fn state(&self, frame_since: u64) -> Value {
+    /// The driving page publishes what the orb should show (activity, transcript, a question).
+    pub fn set_ui(&self, ui: Value) {
+        self.inner.lock().unwrap().ui = ui;
+    }
+
+    /// A command from the orb (mute, answer, …) for the driving page, which long-polls events.
+    pub fn command(&self, data: Value) {
+        self.push_event("command", Some(data));
+    }
+
+    /// The window to look at and act on: the foreground one, unless that is Clanker's own (its
+    /// main window, the orb or the overlay), in which case the last other window still on screen.
+    fn work_window(&self) -> Option<platform::WinInfo> {
+        let own = std::process::id();
+        let fg = platform::foreground().ok();
+        let mut inner = self.inner.lock().unwrap();
+        match fg {
+            Some(f) if f.pid != own => {
+                inner.last_external = Some(f.hwnd);
+                Some(f)
+            }
+            other => {
+                let work = inner.last_external.and_then(platform::window_info)
+                    .filter(|w| w.pid != own)
+                    .or_else(|| platform::list_windows().into_iter().find(|w| w.pid != own && platform::window_info(w.hwnd).is_some()));
+                inner.last_external = work.as_ref().map(|w| w.hwnd);
+                work.or(other)
+            }
+        }
+    }
+
+    /// Before sending input: if Clanker's own window has the focus, give it back to the window the
+    /// session works on, so keys and clicks don't land in Clanker.
+    fn refocus_work_window(&self) -> Result<(), String> {
+        let own = std::process::id();
+        let fg = platform::foreground()?;
+        if fg.pid != own {
+            return Ok(());
+        }
+        let target = self.inner.lock().unwrap().last_external;
+        let info = target.and_then(platform::window_info).filter(|w| w.pid != own)
+            .ok_or("No external window selected. Use computer_window to focus one first.")?;
+        platform::focus_hwnd(info.hwnd)
+    }
+
+    pub fn state(&self, frame_since: u64, frames: bool) -> Value {
         {
             let mut inner = self.inner.lock().unwrap();
             let now = Instant::now();
             inner.annotations.retain(|(_, _, expires)| *expires > now);
-            self.check_takeover(&mut inner);
         }
         let inner = self.inner.lock().unwrap();
-        let frame = inner.frame.as_ref().filter(|f| f.seq != frame_since).map(|f| {
+        let frame = inner.frame.as_ref().filter(|f| frames && f.seq != frame_since).map(|f| {
             json!({
                 "seq": f.seq, "jpeg": f.jpeg, "width": f.width, "height": f.height,
                 "originX": f.origin_x, "originY": f.origin_y, "screenWidth": f.screen_width, "screenHeight": f.screen_height,
@@ -381,7 +419,7 @@ impl Computer {
             "caption": inner.caption,
             "cursorTarget": inner.cursor_target.map(|(x, y)| json!({ "x": x, "y": y })),
             "annotations": inner.annotations.iter().map(|(_, a, _)| a).collect::<Vec<_>>(),
-            "takeover": inner.takeover,
+            "takeover": false,
             "stopRequested": inner.stop_requested,
             "monitor": inner.active_monitor,
             "lastObservationSeq": inner.seq,
@@ -414,10 +452,7 @@ impl Computer {
             return Err("Computer use isn't supported on this system.".into());
         }
         let secure = platform::secure_desktop();
-        let fg = match platform::foreground() {
-            Ok(fg) => Some(fg),
-            Err(_) => None,
-        };
+        let fg = self.work_window();
         let cursor = platform::cursor_pos().unwrap_or((0, 0));
         let focus_point = match &fg {
             Some(f) if f.rect.2 - f.rect.0 > 40 && f.rect.3 - f.rect.1 > 40 => ((f.rect.0 + f.rect.2) / 2, (f.rect.1 + f.rect.3) / 2),
@@ -429,6 +464,7 @@ impl Computer {
         let cap_ms = t_cap.elapsed().as_millis();
 
         if secure {
+            let inner = self.inner.lock().unwrap();
             return Ok(json!({
                 "seq": 0,
                 "app": { "title": "", "process": "", "pid": 0, "windowId": 0 },
@@ -440,8 +476,8 @@ impl Computer {
                 "cursor": { "x": cursor.0, "y": cursor.1 },
                 "locked": true,
                 "secureDesktop": true,
-                "stopRequested": self.inner.lock().unwrap().stop_requested,
-                "takeover": self.inner.lock().unwrap().takeover,
+                "stopRequested": inner.stop_requested,
+                "takeover": false,
             }));
         }
 
@@ -508,14 +544,14 @@ impl Computer {
         if timing {
             eprintln!("computer observe: capture {cap_ms} ms, uia {uia_ms} ms, encode {enc_ms} ms, {} elements", walk.elements.len());
         }
-        let (seq, stop, takeover) = {
+        let (seq, stop) = {
             let mut inner = self.inner.lock().unwrap();
             inner.seq += 1;
             inner.elements = walk.elements.clone();
             inner.active_monitor = Some(monitor.clone());
             inner.frame_seq = frame_seq_out;
             inner.caption = format!("Looking at {}", if fg.title.is_empty() { fg.process.clone() } else { fg.title.clone() });
-            (inner.seq, inner.stop_requested, inner.takeover)
+            (inner.seq, inner.stop_requested)
         };
 
         Ok(json!({
@@ -530,7 +566,7 @@ impl Computer {
             "locked": false,
             "secureDesktop": false,
             "stopRequested": stop,
-            "takeover": takeover,
+            "takeover": false,
             "screenshot": frame_payload,
         }))
     }
@@ -543,7 +579,7 @@ impl Computer {
         if platform::secure_desktop() {
             return Err("The screen is locked or a security prompt is showing.".into());
         }
-        let fg = platform::foreground().ok();
+        let fg = self.work_window();
         let cursor = platform::cursor_pos().unwrap_or((0, 0));
         let focus_point = match &fg {
             Some(f) if f.rect.2 - f.rect.0 > 40 && f.rect.3 - f.rect.1 > 40 => ((f.rect.0 + f.rect.2) / 2, (f.rect.1 + f.rect.3) / 2),
@@ -567,7 +603,6 @@ impl Computer {
         });
         inner.active_monitor = Some(monitor.clone());
         let stop = inner.stop_requested;
-        let takeover = inner.takeover;
         drop(inner);
         Ok(json!({
             "seq": seq,
@@ -580,7 +615,7 @@ impl Computer {
             "screenHeight": monitor.height,
             "scale": width as f32 / monitor.width.max(1) as f32,
             "stopRequested": stop,
-            "takeover": takeover,
+            "takeover": false,
         }))
     }
 
@@ -619,12 +654,23 @@ impl Computer {
             _ => {}
         }
 
-        self.inner.lock().unwrap().busy = true;
+        let injecting = !matches!(ar.action, Action::Focus { .. } | Action::OpenApp { .. });
+        self.ensure_control()?;
+        if injecting {
+            self.refocus_work_window()?;
+            self.ensure_control()?;
+        }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.busy {
+                return Err("Another computer action is in progress. Observe before continuing.".into());
+            }
+            inner.busy = true;
+        }
         let result = self.execute(&ar.action);
         {
             let mut inner = self.inner.lock().unwrap();
             inner.busy = false;
-            inner.last_inject_tick = platform::tick_now();
             if let Ok((status, target)) = &result {
                 inner.caption = status.clone();
                 if let Some(t) = target {
@@ -646,6 +692,17 @@ impl Computer {
             .get(i)
             .cloned()
             .ok_or_else(|| format!("Element {index} isn't in the latest listing (it has {} elements). Call computer_observe and use a number from the new listing.", inner.elements.len()))
+    }
+
+    fn ensure_control(&self) -> Result<(), String> {
+        let inner = self.inner.lock().unwrap();
+        if !inner.armed || inner.stop_requested {
+            return Err("Computer use stopped.".into());
+        }
+        if platform::secure_desktop() {
+            return Err("Screen locked or security prompt active. Ask the user to handle it.".into());
+        }
+        Ok(())
     }
 
     fn execute(&self, action: &Action) -> Result<(String, Option<(i32, i32)>), String> {
@@ -690,7 +747,7 @@ impl Computer {
                 Ok((status, None))
             }
             Action::OpenApp { app } => {
-                let status = platform::open_app(app)?;
+                let status = platform::open_app(app, || self.ensure_control())?;
                 Ok((status, None))
             }
             Action::Wait { .. } | Action::Annotate { .. } => unreachable!(),
@@ -875,6 +932,10 @@ fn downscale_rgb(img: &image::RgbaImage, nw: u32, nh: u32) -> Vec<u8> {
 
 // ---- Platform implementation (Windows) ---------------------------------------------------------
 
+#[cfg(target_os = "macos")]
+#[path = "computer_mac.rs"]
+mod platform;
+
 #[cfg(windows)]
 mod platform {
     use std::ffi::c_void;
@@ -887,10 +948,10 @@ mod platform {
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
     use windows::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS};
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SW_RESTORE,
+        BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE,
+        GW_OWNER, SW_RESTORE,
     };
     use windows::core::{BOOL, PWSTR};
 
@@ -904,21 +965,6 @@ mod platform {
         ONCE.call_once(|| {
             let _ = enigo::set_dpi_awareness();
         });
-    }
-
-    pub fn tick_now() -> Option<u32> {
-        Some(unsafe { windows::Win32::System::SystemInformation::GetTickCount() })
-    }
-
-    pub fn last_input_tick() -> Option<u32> {
-        unsafe {
-            let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-            if GetLastInputInfo(&mut info).as_bool() {
-                Some(info.dwTime)
-            } else {
-                None
-            }
-        }
     }
 
     pub fn secure_desktop() -> bool {
@@ -998,6 +1044,18 @@ mod platform {
         })
     }
 
+    /// A window still on screen (exists, visible, not minimized), for going back to it.
+    pub fn window_info(hwnd: isize) -> Option<WinInfo> {
+        ensure_dpi_aware();
+        let h = HWND(hwnd as *mut c_void);
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return None;
+            }
+        }
+        info_for(h)
+    }
+
     pub fn foreground() -> Result<WinInfo, String> {
         ensure_dpi_aware();
         let hwnd = unsafe { GetForegroundWindow() };
@@ -1023,7 +1081,10 @@ mod platform {
             return BOOL(1);
         }
         if let Some(info) = info_for(hwnd) {
-            if !info.title.is_empty() && info.rect.2 - info.rect.0 >= 80 && info.rect.3 - info.rect.1 >= 60 {
+            // Minimized windows can have a tiny off-screen rectangle (Excel was 158x26).
+            // Keep them available for restore and reuse, even when the size filter fails.
+            let normal_size = info.rect.2 - info.rect.0 >= 80 && info.rect.3 - info.rect.1 >= 60;
+            if !info.title.is_empty() && (IsIconic(hwnd).as_bool() || normal_size) {
                 out.push(info);
             }
         }
@@ -1060,8 +1121,14 @@ mod platform {
             let names: Vec<String> = windows.iter().take(15).map(|w| format!("{:?} (pid {})", w.title, w.pid)).collect();
             return Err(format!("No matching window. Open windows: {}", names.join(", ")));
         };
+        focus_hwnd(win.hwnd)?;
+        Ok(format!("Focused window {:?} ({})", win.title, if win.process.is_empty() { "unknown" } else { &win.process }))
+    }
+
+    /// Brings a window to the front (restoring it if minimized) and waits a moment for it to settle.
+    pub fn focus_hwnd(hwnd: isize) -> Result<(), String> {
         unsafe {
-            let hwnd = HWND(win.hwnd as *mut c_void);
+            let hwnd = HWND(hwnd as *mut c_void);
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
@@ -1073,35 +1140,78 @@ mod platform {
             let _ = BringWindowToTop(hwnd);
             let _ = AttachThreadInput(me, fg_thread, false);
         }
-        std::thread::sleep(Duration::from_millis(120));
-        Ok(format!("Focused window {:?} ({})", win.title, if win.process.is_empty() { "unknown" } else { &win.process }))
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(50));
+            if unsafe { GetForegroundWindow().0 as isize } == hwnd {
+                return Ok(());
+            }
+        }
+        Err("Windows did not bring the window to the front. List windows and check for a dialog. Do not launch another copy.".into())
     }
 
     fn ps_quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', "''"))
     }
 
-    pub fn open_app(app: &str) -> Result<String, String> {
+    pub fn open_app(app: &str, check: impl Fn() -> Result<(), String>) -> Result<String, String> {
+        use std::os::windows::process::CommandExt;
         let app = app.trim();
         if app.is_empty() {
             return Err("Name an app to open.".into());
         }
-        let script = format!("Start-Process -FilePath {}", ps_quote(app));
+        let exe = super::executable_name(app);
+        let find = || {
+            let name = exe.as_ref()?;
+            list_windows().into_iter().find(|w| w.process.eq_ignore_ascii_case(name))
+        };
+        if let Some(win) = find() {
+            check()?;
+            focus_hwnd(win.hwnd)?;
+            return Ok(format!("Focused existing window {:?}", win.title));
+        }
+        check()?;
+        let script = format!("Start-Process -ErrorAction Stop -FilePath {}", ps_quote(app));
         let status = std::process::Command::new("powershell.exe")
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW for the PowerShell helper only
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
             .status()
             .map_err(|e| format!("Couldn't run Start-Process: {e}"))?;
         if !status.success() {
             return Err(format!("Windows couldn't open \"{app}\". Check the app's name or path."));
         }
-        std::thread::sleep(Duration::from_millis(450));
-        Ok(format!("Opened {app}"))
+        // A splash screen can be replaced between enumeration and activation. Wait for
+        // a stable handle and re-enumerate on failure, without repeating Start-Process.
+        let start = Instant::now();
+        let mut candidate = None;
+        let mut failed = None;
+        while exe.is_some() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(180));
+            check()?;
+            let Some(win) = find() else {
+                candidate = None;
+                continue;
+            };
+            if candidate.replace(win.hwnd) != Some(win.hwnd) || failed == Some(win.hwnd) {
+                continue;
+            }
+            check()?;
+            if focus_hwnd(win.hwnd).is_err() {
+                failed = Some(win.hwnd);
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            check()?;
+            if foreground().is_ok_and(|fg| fg.hwnd == win.hwnd) {
+                return Ok(format!("Opened {app} and focused {:?}", win.title));
+            }
+        }
+        Ok(format!("Launch requested for {app}. Foreground unverified. List windows and focus the target instead of opening it again."))
     }
 
     fn enigo() -> Result<Enigo, String> {
         ensure_dpi_aware();
         // Our own injected input carries this marker in dwExtraInfo.
-        let settings = Settings { windows_dw_extra_info: Some(0x434C4E4B), release_keys_when_dropped: true, ..Default::default() };
+        let settings = Settings { windows_dw_extra_info: Some(OWN_INPUT), release_keys_when_dropped: true, ..Default::default() };
         Enigo::new(&settings).map_err(|e| format!("Couldn't start input control: {e}"))
     }
 
@@ -1314,6 +1424,7 @@ mod platform {
         }
     }
 
+    const OWN_INPUT: usize = 0x434C4E4B;
     // ---- Esc Esc to stop ------------------------------------------------------------------------
 
     static ESC_STOP: std::sync::OnceLock<std::sync::Weak<super::Computer>> = std::sync::OnceLock::new();
@@ -1328,11 +1439,14 @@ mod platform {
             let _ = std::thread::Builder::new().name("clanker-stop-hook".into()).spawn(|| unsafe {
                 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
                 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
-                use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN};
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW,
+                    WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+                };
                 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-                    if code >= 0 && wparam.0 as u32 == WM_KEYDOWN {
+                    if code >= 0 && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
                         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-                        if kb.vkCode == VK_ESCAPE.0 as u32 {
+                        if kb.vkCode == VK_ESCAPE.0 as u32 && kb.dwExtraInfo != OWN_INPUT {
                             let now = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map(|d| d.as_millis() as u64)
@@ -1354,7 +1468,7 @@ mod platform {
                     }
                     CallNextHookEx(None, code, wparam, lparam)
                 }
-                let Ok(_hook) = windows::Win32::UI::WindowsAndMessaging::SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else {
+                let Ok(_hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else {
                     return;
                 };
                 let mut msg = MSG::default();
@@ -1374,35 +1488,55 @@ mod platform {
 
     type Job = Box<dyn FnOnce(&UIAutomation) + Send + 'static>;
 
+    /// How long a listing may take. UI Automation calls into the target app, and a busy or hung app
+    /// can hold one for minutes; past this the session goes on with a screenshot and no listing.
+    const UIA_TIMEOUT: Duration = Duration::from_secs(5);
+
     /// One UIAutomation instance on a dedicated thread; jobs run there in order.
     static UIA: std::sync::OnceLock<std::sync::Mutex<Sender<Job>>> = std::sync::OnceLock::new();
 
+    fn spawn_uia_worker() -> Sender<Job> {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let _ = std::thread::Builder::new().name("clanker-uia".into()).spawn(move || {
+            let Ok(automation) = UIAutomation::new() else {
+                return;
+            };
+            // Ends once its sender is replaced and the queue is empty.
+            while let Ok(job) = rx.recv() {
+                job(&automation);
+            }
+        });
+        tx
+    }
+
     fn uia_sender() -> &'static std::sync::Mutex<Sender<Job>> {
-        UIA.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<Job>();
-            let _ = std::thread::Builder::new().name("clanker-uia".into()).spawn(move || {
-                let Ok(automation) = UIAutomation::new() else {
-                    return;
-                };
-                while let Ok(job) = rx.recv() {
-                    job(&automation);
-                }
-            });
-            std::sync::Mutex::new(tx)
-        })
+        UIA.get_or_init(|| std::sync::Mutex::new(spawn_uia_worker()))
     }
 
     pub fn uia_observe(hwnd: isize, _pid: u32) -> Result<WalkOut, String> {
+        let unavailable = || "UI Automation is unavailable.".to_string();
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let job: Job = Box::new(move |automation: &UIAutomation| {
             let _ = reply_tx.send(walk_window(automation, hwnd));
         });
-        uia_sender()
-            .lock()
-            .map_err(|_| "UI Automation is unavailable.".to_string())?
-            .send(job)
-            .map_err(|_| "UI Automation is unavailable.".to_string())?;
-        reply_rx.recv().map_err(|_| "UI Automation is unavailable.".to_string())?
+        {
+            let mut sender = uia_sender().lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(std::sync::mpsc::SendError(job)) = sender.send(job) {
+                // The worker is gone (it couldn't start UI Automation, or panicked): start another.
+                *sender = spawn_uia_worker();
+                sender.send(job).map_err(|_| unavailable())?;
+            }
+        }
+        match reply_rx.recv_timeout(UIA_TIMEOUT) {
+            Ok(result) => result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Leave the stuck worker to finish on its own and give later listings a fresh one,
+                // so one unresponsive window doesn't hang every observation after it.
+                *uia_sender().lock().unwrap_or_else(|e| e.into_inner()) = spawn_uia_worker();
+                Err("the window didn't answer in time; it may be busy or not responding".into())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(unavailable()),
+        }
     }
 
     /// Control types worth listing, or any element with a non-empty name.
@@ -1582,21 +1716,11 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[path = "computer_mac.rs"]
-mod platform;
-
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::{Element, FocusedInfo};
     pub const SUPPORTED: bool = false;
     pub fn install_stop_hook(_computer: std::sync::Weak<super::Computer>) {}
-    pub fn tick_now() -> Option<u32> {
-        None
-    }
-    pub fn last_input_tick() -> Option<u32> {
-        None
-    }
     pub fn secure_desktop() -> bool {
         false
     }
@@ -1614,13 +1738,17 @@ mod platform {
     pub fn foreground() -> Result<WinInfo, String> {
         Err("Computer use isn't supported on this system.".into())
     }
+    pub fn window_info(_hwnd: isize) -> Option<WinInfo> {
+        None
+    }
+    pub fn focus_hwnd(_hwnd: isize) -> Result<(), String> { Err("Computer use isn't supported on this system.".into()) }
     pub fn list_windows() -> Vec<WinInfo> {
         Vec::new()
     }
     pub fn focus_window(_id: Option<u64>, _title: Option<&str>, _pid: Option<u32>) -> Result<String, String> {
         Err("Computer use isn't supported on this system.".into())
     }
-    pub fn open_app(_app: &str) -> Result<String, String> {
+    pub fn open_app(_app: &str, _check: impl Fn() -> Result<(), String>) -> Result<String, String> {
         Err("Computer use isn't supported on this system.".into())
     }
     pub fn click(_x: i32, _y: i32, _button: &str, _count: u8) -> Result<String, String> {
@@ -1654,29 +1782,81 @@ mod platform {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::takeover_detected;
+mod computer_tests {
+    use super::*;
 
     #[test]
-    fn takeover_needs_fresh_real_input_after_the_injection() {
-        let inj = 10_000u32;
-        // Nobody has touched the mouse since our injected input: `last` was stamped when the event
-        // was posted and `inj` after the action finished, so `last` sits just before `inj` and the
-        // signed delta is negative. That must not read as real input.
-        assert!(!takeover_detected(inj, inj - 30, inj + 10));
-        // Real input right after the injection is a takeover.
-        assert!(takeover_detected(inj, inj + 500, inj + 600));
-        // Real input seconds after our injection is still a takeover while it is fresh: the user
-        // grabbed the mouse after the model had been thinking for a while.
-        assert!(takeover_detected(inj, inj + 5_000, inj + 5_100));
-        // Input that isn't fresh either (nothing has moved for a while) isn't a takeover.
-        assert!(!takeover_detected(inj, inj + 500, inj + 9_000));
-        // Input long before our injection isn't a takeover whatever `now` is.
-        assert!(!takeover_detected(inj, inj - 5_000, inj + 100));
-        // The millisecond clock wraps at u32: the same answers hold across the wrap.
-        let inj = u32::MAX - 100;
-        assert!(takeover_detected(inj, inj.wrapping_add(500), inj.wrapping_add(700)));
-        assert!(takeover_detected(inj, inj.wrapping_add(5_000), inj.wrapping_add(5_100)));
-        assert!(!takeover_detected(inj, inj.wrapping_sub(30), inj.wrapping_add(10)));
+    fn app_names_match_processes_without_treating_documents_as_apps() {
+        for app in ["excel", "EXCEL.EXE", r"C:\Office\Excel.exe"] {
+            assert_eq!(executable_name(app).as_deref(), Some("excel.exe"));
+        }
+        assert_eq!(executable_name("report.xlsx"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_stop_blocks_control_without_a_takeover() {
+        let host = Computer::new();
+        host.arm(true);
+        assert_eq!(host.orb_state()["takeover"], false);
+        host.stop();
+        assert!(host.ensure_control().unwrap_err().contains("stopped"));
+        host.arm(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "interactive Windows test, requires one existing minimized Excel window"]
+    fn reuse_minimized_excel() {
+        let excel = || platform::list_windows().into_iter()
+            .filter(|w| w.process.eq_ignore_ascii_case("excel.exe")).collect::<Vec<_>>();
+        let before = excel();
+        assert_eq!(before.len(), 1);
+        let hwnd = before[0].hwnd;
+        assert!(platform::window_info(hwnd).is_none(), "Minimize Excel first");
+        let host = Computer::new();
+        host.arm(true);
+        for _ in 0..2 {
+            let result = host.act(json!({"action":{"kind":"open_app","app":"excel"}}));
+            let after = excel();
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].hwnd, hwnd);
+            match result {
+                Ok(v) => {
+                    eprintln!("{}: {}", v["status"], v["observation"]["app"]);
+                    assert!(v["status"].as_str().unwrap().starts_with("Focused existing"));
+                }
+                Err(err) => {
+                    eprintln!("Focus refused, retained {hwnd}: {err}");
+                    assert!(err.contains("did not bring the window"));
+                }
+            }
+        }
+        host.arm(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "interactive Windows test, opens Excel and leaves its start window for inspection"]
+    fn open_excel_twice() {
+        let excel_windows = || platform::list_windows().into_iter()
+            .filter(|w| w.process.eq_ignore_ascii_case("excel.exe")).collect::<Vec<_>>();
+        assert!(excel_windows().is_empty(), "Run only with Excel closed");
+        let host = Computer::new();
+        host.arm(true);
+        let open = || {
+            let result = host.act(json!({"action":{"kind":"open_app","app":"excel"}}))
+                .unwrap_or_else(|err| panic!("{err} Excel windows: {:?}", excel_windows().iter().map(|w| (&w.title, w.hwnd)).collect::<Vec<_>>()));
+            let app = &result["observation"]["app"];
+            eprintln!("{}: {app}", result["status"]);
+            assert_eq!(result["observation"]["takeover"], false);
+            assert_eq!(app["process"].as_str().unwrap().to_ascii_lowercase(), "excel.exe");
+            assert_eq!(excel_windows().len(), 1);
+            app["windowId"].as_u64().unwrap()
+        };
+        let first = open();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(open(), first);
+        host.arm(false);
     }
 }

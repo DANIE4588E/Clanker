@@ -94,6 +94,11 @@ export class PcmPlayer {
     source.onended = () => this.sources.delete(source);
   }
 
+  /** Whether queued speech is still playing. */
+  get playing() {
+    return !!this.ctx && this.sources.size > 0 && this.nextTime > this.ctx.currentTime;
+  }
+
   /** Stops everything queued (the user started talking over the model). */
   interrupt() {
     for (const s of this.sources) {

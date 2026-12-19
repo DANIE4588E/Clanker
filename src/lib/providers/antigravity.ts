@@ -18,8 +18,9 @@ import {
 import { fetch } from '@/lib/net';
 import { guessEfforts } from './effort';
 import { thinkingConfig, toGemini } from './gemini';
-import { ProviderError, readSSE } from './http';
+import { ProviderError, readSSE, streamError } from './http';
 import { optionsForModel } from './modelOptions';
+import { providerRetryAfterMs } from './retryAfter';
 import { withSubscriptionAccount } from './subscriptionRoute';
 import type { Endpoint, ModelInfo, ProviderAdapter, StreamUsage, ToolCall, ToolSpec, WireMessage } from './types';
 
@@ -125,7 +126,9 @@ async function streamFrom(host: string, accessToken: string, envelope: Record<st
       if (err) message = String(err);
     } catch {}
     // Google only puts the cooldown countdown in the 429 body prose.
-    const retryAfterMs = res.status === 429 ? parseAntigravityRetryMs(message) : undefined;
+    const retryAfterMs = res.status === 429
+      ? providerRetryAfterMs(res.headers, body) ?? parseAntigravityRetryMs(message)
+      : undefined;
     throw new ProviderError(
       `${res.status} ${res.statusText || 'Error'}${message ? `: ${message}` : ''}`,
       res.status,
@@ -247,8 +250,7 @@ export const antigravity: ProviderAdapter = {
           const chunk = json?.response ?? json;
           const err = chunk?.error ?? json?.error;
           if (err) {
-            const message = typeof err === 'string' ? err : (err?.message ?? 'Antigravity stream error');
-            throw new ProviderError(String(message), typeof err?.code === 'number' ? err.code : undefined);
+            throw streamError(err);
           }
           if (chunk?.candidates?.[0]?.finishReason === 'MAX_TOKENS') truncated = true;
           const u = chunk?.usageMetadata;

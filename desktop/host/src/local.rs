@@ -65,12 +65,16 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/computer/state", get(computer_state))
         .route("/local/computer/events", get(computer_events))
         .route("/local/computer/permission/open", post(computer_permission_open))
+        .route("/local/computer/orb", get(computer_orb))
+        .route("/local/computer/ui", post(computer_ui))
+        .route("/local/computer/command", post(computer_command))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))
         .route("/local/host/found", get(found))
         .route("/local/host/anywhere", get(anywhere_view).post(set_anywhere))
         .route("/local/dialog", post(dialog))
+        .route("/local/clipboard/files", post(clipboard_files))
         .route("/local/open", post(open_target))
         .route("/local/openwith/{op}", post(open_with))
         .route("/local/rpc/next", get(rpc_next))
@@ -539,6 +543,9 @@ struct ComputerSinceQuery {
     since: u64,
     #[serde(default)]
     wait: u64,
+    /// Leave the last screenshot out of the state (the overlay doesn't draw it).
+    #[serde(default)]
+    no_frame: bool,
 }
 
 #[derive(Deserialize)]
@@ -565,8 +572,8 @@ async fn computer_windows(State(s): State<AppState>, headers: HeaderMap, uri: Ur
 async fn computer_session(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     let req: ComputerSessionRequest = parse(&body)?;
-    s.computer.arm(req.armed);
-    Ok(Json(json!({ "ok": true })))
+    let since = s.computer.arm(req.armed);
+    Ok(Json(json!({ "ok": true, "since": since })))
 }
 
 async fn computer_observe(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
@@ -623,7 +630,7 @@ async fn computer_resume(State(s): State<AppState>, headers: HeaderMap, uri: Uri
 
 async fn computer_state(State(s): State<AppState>, Query(q): Query<ComputerSinceQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
-    Ok(Json(s.computer.state(q.frame_since)))
+    Ok(Json(s.computer.state(q.frame_since, !q.no_frame)))
 }
 
 async fn computer_events(State(s): State<AppState>, Query(q): Query<ComputerSinceQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
@@ -660,6 +667,28 @@ async fn computer_permission_open(State(s): State<AppState>, headers: HeaderMap,
     })
     .await
     .map_err(|e| ApiError::internal(format!("Opening System Settings failed: {e}")))??;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn computer_orb(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(s.computer.orb_state()))
+}
+
+async fn computer_ui(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let ui: Value = parse(&body)?;
+    s.computer.set_ui(ui);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn computer_command(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let data: Value = parse(&body)?;
+    if !data.get("cmd").is_some_and(Value::is_string) {
+        return Err(ApiError::bad("Pass a cmd.".to_string()));
+    }
+    s.computer.command(data);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -873,6 +902,64 @@ async fn set_anywhere(State(s): State<AppState>, headers: HeaderMap, uri: Uri, b
 }
 
 /// Native open/save dialogs, for attaching files and choosing folders to share.
+/// Files copied in the file manager, which a webview's paste event doesn't reliably carry.
+async fn clipboard_files(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let paths = tokio::task::spawn_blocking(copied_files).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let out: Vec<Value> = paths
+        .iter()
+        .filter_map(|p| {
+            let st = fsops::stat(p);
+            (st.exists && !st.dir).then(|| {
+                json!({ "path": p.to_string_lossy(), "uri": crate::paths::to_uri(p, false), "name": p.file_name().map(|n| n.to_string_lossy().into_owned()), "size": st.size })
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "paths": out })))
+}
+
+#[cfg(windows)]
+fn copied_files() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard};
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    const CF_HDROP: u32 = 15;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP).is_err() {
+            return Vec::new();
+        }
+        // Another app can hold the clipboard for a moment (a clipboard manager reading the copy).
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !opened {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Ok(handle) = GetClipboardData(CF_HDROP) {
+            let drop = HDROP(handle.0);
+            for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+                let len = DragQueryFileW(drop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(drop, i, Some(&mut buf));
+                out.push(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])));
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+#[cfg(not(windows))]
+fn copied_files() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 async fn dialog(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     #[derive(Deserialize, Default)]

@@ -97,7 +97,7 @@ export const LIVE_TOOLS: LiveToolDef[] = [
   {
     name: 'window',
     get description() {
-      return `Windows on the computer: action "list" lists open windows; "focus" switches to one by title or window_id; "open" launches an app such as ${openAppExamples()}.`;
+      return `Windows on the computer: action "list" lists open windows; "focus" switches to one by title or window_id; "open" brings an existing app forward or launches an app such as ${openAppExamples()}.`;
     },
     parameters: {
       type: 'object',

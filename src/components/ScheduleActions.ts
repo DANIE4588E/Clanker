@@ -2,10 +2,11 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { nextRun } from '@/lib/schedules/cron';
 import { runScheduleNow } from '@/lib/schedules/runner';
+import { deviceChoices, deviceLabel } from '@/lib/schedules/where';
 import { useChats } from '@/store/chats';
-import { limitReached, useSchedules, type Schedule } from '@/store/schedules';
+import { ANY_DEVICE, limitReached, useSchedules, type Schedule } from '@/store/schedules';
 import { useUI } from '@/store/ui';
-import { confirm, notify } from './Dialogs';
+import { choose, confirm, notify } from './Dialogs';
 import { openProjectChat } from './ProjectMenu';
 
 /** When a schedule runs next, or null when it won't (paused, a one-off that has run, or done all its runs). */
@@ -83,6 +84,36 @@ export function runNow(s: Schedule) {
   } catch (e) {
     notify('Couldn’t run it', e instanceof Error ? e.message : String(e));
   }
+}
+
+/**
+ * Picks the device a schedule runs on: this one, a paired one, or Automatic (experimental).
+ * `current` is the device it's set to now.
+ */
+export function pickScheduleDevice(current: string, onPick: (id: string) => void) {
+  const choices = deviceChoices();
+  choose({
+    title: 'Runs on',
+    message: 'It runs only there, at its set times, while Clanker is open (on a phone: open, or with “Stay reachable” on). Its chats sync to your other devices.',
+    choices: [
+      ...choices.map((d) => ({
+        label: d.self ? `This device (${d.name})` : d.name,
+        icon: { feather: d.phone ? 'smartphone' : 'monitor' } as const,
+        selected: current === d.id,
+        onPress: () => onPick(d.id),
+      })),
+      ...(current !== ANY_DEVICE && !choices.some((d) => d.id === current)
+        ? [{ label: deviceLabel(current), icon: { feather: 'alert-circle' } as const, selected: true, onPress: () => onPick(current) }]
+        : []),
+      {
+        label: 'Automatic (experimental)',
+        detail: 'Whichever device is online when it’s due, computers first',
+        icon: { feather: 'shuffle' } as const,
+        selected: current === ANY_DEVICE,
+        onPress: () => onPick(ANY_DEVICE),
+      },
+    ],
+  });
 }
 
 export function confirmDeleteSchedule(s: Schedule, onDeleted?: () => void) {

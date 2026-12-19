@@ -11,7 +11,7 @@ import { subscriptionAuth, type SubscriptionCredentials } from '@/lib/subscripti
 import { base64EncodeBytes } from '@/lib/subscriptions/pkce';
 import { SEARCH_PROVIDERS, searchKeyId } from '@/lib/tools/web';
 import { useBackends } from '@/store/backends';
-import { isColumn, isTaskImage, mergeBoards, useBoards, type Board } from '@/store/boards';
+import { isColumn, isModelRef, isTaskImage, mergeBoards, useBoards, type Board } from '@/store/boards';
 import { isWorking, useChats, type Conversation } from '@/store/chats';
 import { normalize, useMemory, type Memory } from '@/store/memory';
 import { usePlugins, type InstalledPlugin, type McpConnection, type PluginAccount, type PluginClient } from '@/store/plugins';
@@ -20,7 +20,7 @@ import { mergeSchedules, useSchedules, type Schedule } from '@/store/schedules';
 import { useSettings, type SearchProvider } from '@/store/settings';
 import { useSkills, type Skill } from '@/store/skills';
 import { useWidgetState, WIDGET_STATE_MAX, type SavedWidget } from '@/store/widgets';
-import { mergeChats } from './merge';
+import { canonical, mergeChats } from './merge';
 import { projectHost, staysHere } from './owner';
 
 /**
@@ -135,11 +135,25 @@ export function resolveEndpoint(id: string) {
 
 type SentEndpoint = { endpoint: Endpoint; key: string | null };
 
-/** What says that two endpoints are the same one, set up on each device before they were paired. */
-const identity = (e: Endpoint, key: string | null) =>
-  isSubscriptionType(e.type)
-    ? e.type
-    : [e.type, e.baseUrl.trim().replace(/\/+$/, '').toLowerCase(), key ?? '', JSON.stringify(Object.entries(e.headers ?? {}).sort())].join('\n');
+const address = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase();
+/** Every address a server was given: its main one and others, such as a LAN IP and a public one. */
+const addressesOf = (e: Endpoint) => [e.baseUrl, ...(e.altBaseUrls ?? [])].map(address).filter(Boolean);
+const headersOf = (e: Endpoint) => JSON.stringify(Object.entries(e.headers ?? {}).sort());
+
+/**
+ * Whether two endpoints are the same one, set up on each device before they were paired: the same
+ * kind of service with the same key and headers, at an address they share. One device may reach the
+ * server at its LAN address and another at its public one, and either may list the other as an
+ * alternative.
+ */
+async function sameEndpoint(a: Endpoint, aKey: () => Promise<string | null>, b: Endpoint, bKey: () => Promise<string | null>) {
+  if (a.type !== b.type) return false;
+  if (isSubscriptionType(a.type)) return true;
+  if (headersOf(a) !== headersOf(b)) return false;
+  const there = new Set(addressesOf(b));
+  if (!addressesOf(a).some((u) => there.has(u))) return false;
+  return ((await aKey()) ?? '') === ((await bKey()) ?? '');
+}
 
 const endpoints: Source = {
   store: useSettings,
@@ -153,7 +167,7 @@ const endpoints: Source = {
     const own = endpointOf(id);
     if (!own) {
       for (const e of useSettings.getState().endpoints) {
-        if (e.type === 'local' || identity(e, await apiKeys.get(e.id)) !== identity(endpoint, key)) continue;
+        if (e.type === 'local' || !(await sameEndpoint(e, () => apiKeys.get(e.id), endpoint, async () => key))) continue;
         return combine(e, endpoint, key);
       }
     }
@@ -189,6 +203,17 @@ async function combine(own: Endpoint, theirs: Endpoint, key: string | null) {
     mergedFrom: [...new Set([...(stays.mergedFrom ?? []), ...(goes.mergedFrom ?? []), goes.id])].sort(),
     ...(subscriptionAccounts ? { subscriptionAccount, subscriptionAccounts, accountMode, activeAccountId, subscriptionPlan } : {}),
   };
+  // Both addresses are kept, so a device that reached it one way still can.
+  const seen = new Set([address(stays.baseUrl)]);
+  const alts = [...(stays.altBaseUrls ?? []), goes.baseUrl, ...(goes.altBaseUrls ?? [])].filter((u) => {
+    const a = address(u);
+    if (!a || seen.has(a)) return false;
+    seen.add(a);
+    return true;
+  });
+  if (alts.length) one.altBaseUrls = alts;
+  else if (stays.altBaseUrls) one.altBaseUrls = stays.altBaseUrls;
+  else delete one.altBaseUrls;
   if (key) await apiKeys.set(stays.id, key);
   if (stays.id !== own.id) {
     for (const account of [undefined, ...(own.subscriptionAccounts ?? []).map((a) => a.id)]) {
@@ -196,8 +221,42 @@ async function combine(own: Endpoint, theirs: Endpoint, key: string | null) {
       if (creds) await subscriptionAuth.set(stays.id, creds, account);
     }
   }
-  useSettings.getState().upsertEndpoint(one);
+  // Already one: left as it is, so it doesn't count as changed again. Otherwise every sync that
+  // brought the other copy in would change it, and it would never be sent back.
+  if (stays.id !== own.id || canonical(one) !== canonical(own)) useSettings.getState().upsertEndpoint(one);
   if (goes.id === own.id) await repoint(goes.id, stays.id);
+}
+
+/**
+ * Makes one of endpoints on this device that are the same server, which syncing made before it
+ * knew them for the same (a LAN address on one device, a public one on the other). Every device
+ * does the same, so they agree: the lower id stays. Subscriptions are left alone: two of one kind on
+ * a device can be different accounts.
+ */
+export async function joinSameEndpoints() {
+  const keys = new Map<string, Promise<string | null>>();
+  const keyOf = (id: string) => () => {
+    if (!keys.has(id)) keys.set(id, apiKeys.get(id));
+    return keys.get(id)!;
+  };
+  for (;;) {
+    const list = useSettings
+      .getState()
+      .endpoints.filter((e) => e.type !== 'local' && !isSubscriptionType(e.type))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    let pair: [Endpoint, Endpoint] | undefined;
+    search: for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        if (await sameEndpoint(list[i], keyOf(list[i].id), list[j], keyOf(list[j].id))) {
+          pair = [list[i], list[j]];
+          break search;
+        }
+      }
+    }
+    if (!pair) return;
+    const [stays, goes] = pair;
+    await combine(goes, stays, null);
+  }
 }
 
 /** Moves everything that uses one endpoint to another, and removes it. */
@@ -213,12 +272,23 @@ async function repoint(from: string, to: string) {
     suggestionModel: move(s.suggestionModel),
     memoryModel: move(s.memoryModel),
     skillModel: move(s.skillModel),
+    sideModel: move(s.sideModel),
+    subagentModel: move(s.subagentModel),
+    subagentModels: s.subagentModels
+      .map(move)
+      .filter((r, i, all) => all.findIndex((o) => o.endpointId === r.endpointId && o.model === r.model) === i),
     efforts,
   });
   // The other device does the same to its copies, so these don't count as changes to sync.
   quietly(() => {
     const { conversations, setModel } = useChats.getState();
     for (const c of Object.values(conversations)) if (c.endpointId === from) setModel(c.id, to, c.model);
+    const { schedules: all } = useSchedules.getState();
+    if (Object.values(all).some((x) => x.endpointId === from)) {
+      useSchedules.setState({
+        schedules: Object.fromEntries(Object.entries(all).map(([id, x]) => [id, x.endpointId === from ? { ...x, endpointId: to } : x])),
+      });
+    }
   });
   if (endpointOf(from)) s.removeEndpoint(from);
 }
@@ -464,10 +534,9 @@ const boards: Source = {
       Object.entries(b.tasks)
         .filter(([id, t]) => t && t.id === id && typeof t.title === 'string' && isColumn(t.column) && typeof t.updatedAt === 'number')
         .map(([id, t]) => {
-          if (!('images' in t)) return [id, t];
-          const { images, ...rest } = t;
+          const { images, model, ...rest } = t;
           const good = Array.isArray(images) ? images.filter(isTaskImage) : [];
-          return [id, good.length ? { ...rest, images: good } : rest];
+          return [id, { ...rest, ...(good.length ? { images: good } : {}), ...(isModelRef(model) ? { model: { endpointId: model.endpointId, model: model.model } } : {}) }];
         })
     );
     useBoards.getState().put(key, { ...b, tasks });

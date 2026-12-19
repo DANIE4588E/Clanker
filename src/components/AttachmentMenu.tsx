@@ -26,7 +26,7 @@ const ITEMS: { key: AttachAction; icon: Icon; label: string }[] = [
   { key: 'photos', icon: 'image', label: 'Photos' },
   { key: 'files', icon: 'paperclip', label: 'Files' },
   // On the desktop app, Ctrl+V in the box does it.
-  ...(Platform.OS === 'web' ? [] : [{ key: 'paste', icon: 'clipboard', label: 'Paste image' } as const]),
+  ...(Platform.OS === 'web' ? [] : [{ key: 'paste', icon: 'clipboard', label: 'Paste image or video' } as const]),
 ];
 
 // Connected plugins, skills and commands, for browsing without typing "@" or "/" (see MentionMenu).

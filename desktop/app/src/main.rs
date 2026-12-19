@@ -26,12 +26,6 @@ use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 mod overlay;
 
-/// Lets the page hide Clanker's own window while a computer run works on the screen.
-#[tauri::command]
-fn computer_hide_main<R: Runtime>(app: tauri::AppHandle<R>) {
-    hide_main(&app);
-}
-
 /// "Hide Clanker while working": a real minimize, so the taskbar icon stays and one click brings
 /// Clanker back (hiding to the tray made the app look closed).
 #[tauri::command]
@@ -211,6 +205,7 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_notification::init());
     builder
         .manage(browser::Browsers::default())
+        .manage(overlay::Orb::default())
         .invoke_handler(tauri::generate_handler![
             browser::browser_open,
             browser::browser_place,
@@ -225,7 +220,11 @@ fn main() {
             overlay::overlay_show,
             overlay::overlay_move,
             overlay::overlay_hide,
-            computer_hide_main,
+            overlay::orb_show,
+            overlay::orb_hide,
+            overlay::orb_layout,
+            overlay::orb_drag,
+            overlay::orb_ready,
             computer_show_main,
             computer_minimize_main,
         ])
@@ -303,7 +302,12 @@ fn main() {
             // Browser arguments are WebView2's alone.
             #[cfg(windows)]
             let builder = builder.additional_browser_args(BROWSER_ARGS);
-            let window = builder.visible(start_in == StartIn::Window).build()?;
+            let window = builder
+                // Files dropped on the window reach the page as HTML5 drops (the composer takes them);
+                // Tauri's own handler would swallow them on Windows.
+                .disable_drag_drop_handler()
+                .visible(start_in == StartIn::Window)
+                .build()?;
             if start_in == StartIn::Background {
                 hide_main(app.handle());
             }

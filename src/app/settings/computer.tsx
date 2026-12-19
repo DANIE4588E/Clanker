@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Chip, Input, Row, Section, ToggleRow } from '@/components/Form';
 import { hostComputerStatus, openComputerPermission, type HostComputerStatus } from '@/lib/computer/host';
-import { defaultLiveModel, liveModelDef, liveSupported, LIVE_MODELS, type LiveProvider } from '@/lib/live/models';
+import { defaultLiveModel, liveModelDef, liveSupported, LIVE_MODELS, realtimeEndpoint, type LiveProvider } from '@/lib/live/models';
 import { useTheme } from '@/lib/theme';
 import { useSettings, type ComputerMode } from '@/store/settings';
 
@@ -42,8 +42,9 @@ export default function ComputerScreen() {
     return () => window.removeEventListener('focus', refresh);
   }, []);
 
-  const live = computer.live;
-  const liveEndpoints = endpoints.filter((e) => e.type === 'openai' || e.type === 'gemini');
+  // Only OpenAI's and Google's own APIs have realtime models; OpenAI-compatible servers don't.
+  const liveEndpoints = endpoints.filter(realtimeEndpoint);
+  const live = computer.live && liveEndpoints.some((e) => e.id === computer.live?.endpointId) ? computer.live : null;
   // macOS asks for each of these itself, and the host reports whether it has them yet.
   const permissions =
     supported === true && status?.platform === 'macos' && (status.accessibility === false || status.screenRecording === false)
@@ -88,7 +89,7 @@ export default function ComputerScreen() {
 
       <Section
         title="What the model may do"
-        footer="The model works while an overlay shows what it is doing, with a Stop button and Esc Esc ready at all times. Moving your mouse or typing pauses it until you resume. Switch the whole Computer group off under Tools to hide the tools completely."
+        footer="The model works while an overlay shows what it is doing, with a Stop button and Esc Esc ready at all times. Moving the mouse or typing won't pause the agent. Switch the whole Computer group off under Tools to hide the tools completely."
       >
         {MODES.map((m) => (
           <Row
@@ -105,7 +106,7 @@ export default function ComputerScreen() {
 
       <Section
         title="Session limit"
-        footer="A run ends on its own after this long, and you can start another. Stop it sooner with Esc Esc, the overlay's Stop button, or the stop button on the reply."
+        footer="A run ends on its own after this long, and you can start another. Stop it sooner with Esc Esc, the orb's Stop, or the stop button on the reply."
       >
         <View style={styles.chips}>
           {LIMITS.map((n) => (
@@ -115,18 +116,18 @@ export default function ComputerScreen() {
       </Section>
 
       <Section
-        title="Overlay"
-        footer="The overlay is a small always-on-top pill on the screen being used: what the model is doing, a ring where it will click, marks it draws, and Stop / Pause. It leaves itself out of screenshots."
+        title="While it works"
+        footer="During a session Clanker shows as a small orb at the top left of the screen (drag it anywhere): what you said, what it is doing, and a menu with Stop. It leaves itself out of the screenshots the model sees."
       >
         <ToggleRow
-          title="Show a live screen preview"
-          detail="See the screen being worked on, reduced, above the pill"
-          value={computer.preview}
-          onValueChange={(preview) => setComputer({ preview })}
+          title="Think before each step"
+          detail="Slower, but steadier on harder tasks. Off: the model answers at its lowest effort while it uses the computer"
+          value={computer.think}
+          onValueChange={(think) => setComputer({ think })}
         />
         <ToggleRow
           title="Hide Clanker while working"
-          detail="Minimize the Clanker window at the start of a run so the screen belongs to the task (bring it back from the taskbar or Dock)"
+          detail="Minimize the main window when chat, dictation or live computer use starts. The orb stays visible either way."
           value={computer.minimize}
           onValueChange={(minimize) => setComputer({ minimize })}
         />
@@ -139,17 +140,21 @@ export default function ComputerScreen() {
         <View style={styles.rules}>
           <Text style={[styles.rule, { color: colors.textSecondary }]}>• Password fields and payment card numbers are never filled in</Text>
           <Text style={[styles.rule, { color: colors.textSecondary }]}>• Security prompts and the lock screen pause the session</Text>
-          <Text style={[styles.rule, { color: colors.textSecondary }]}>• Your mouse or keyboard always takes priority</Text>
+          <Text style={[styles.rule, { color: colors.textSecondary }]}>• You can ask the agent to stop computer use</Text>
         </View>
       </Section>
 
       {liveSupported() && (
         <Section
           title="Live mode"
-          footer="Live mode is a spoken conversation with a realtime model that sees the screen frames and works the computer with the same tools, rules and Stop button. It needs an OpenAI or Gemini endpoint with an API key (subscription logins don't include realtime APIs)."
+          footer="Optional. The computer-use button in the chat box opens a listening orb: on-device dictation (Settings → Voice) writes down what you say and the chat's own model does it. With a realtime model picked here, it becomes a spoken conversation that also talks back. That needs an OpenAI or Gemini API key; OpenAI-compatible servers and subscription logins don't have realtime APIs."
         >
           {liveEndpoints.length === 0 ? (
-            <Row icon="info" title="Add a realtime-capable endpoint first" detail="Providers → add an OpenAI or Gemini API key, then come back here." />
+            <Row
+              icon="info"
+              title="No realtime endpoint"
+              detail="Add an OpenAI or Gemini API key under Providers to use one. Without it, the button uses dictation and your chat's model."
+            />
           ) : (
             <View style={styles.chips}>
               {liveEndpoints.map((e) => {
@@ -190,7 +195,7 @@ export default function ComputerScreen() {
                 value={live.speak}
                 onValueChange={(speak) => setComputer({ live: { ...live, speak } })}
               />
-              <Row icon="x-circle" title="Turn off live mode" detail="Keep computer use as typed commands only" onPress={() => setComputer({ live: null })} />
+              <Row icon="x-circle" title="Turn off live mode" detail="Use dictation and the chat's model instead" onPress={() => setComputer({ live: null })} />
             </>
           )}
         </Section>

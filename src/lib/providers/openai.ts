@@ -1,6 +1,6 @@
 import { guessEfforts } from './effort';
 import { isOpenAINative, optionsForModel } from './modelOptions';
-import { getJson, joinUrl, readSSE, request } from './http';
+import { getJson, joinUrl, readSSE, request, streamError } from './http';
 import { uid } from '../storage';
 import type { EffortParam, Endpoint, ProviderAdapter, StreamUsage, ToolCall, WireMessage } from './types';
 
@@ -158,7 +158,7 @@ export const openai: ProviderAdapter = {
     for await (const data of readSSE(res)) {
       if (data === '[DONE]') break;
       const json = JSON.parse(data);
-      if (json.error) throw new Error(json.error.message ?? String(json.error));
+      if (json.error) throw streamError(json.error);
       if (json.usage || json.timings) usage = usageOf(json);
       if (typeof json.choices?.[0]?.finish_reason === 'string') finish = json.choices[0].finish_reason;
       const delta = json.choices?.[0]?.delta;

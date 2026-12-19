@@ -1,19 +1,20 @@
+import { CompactToggle } from './CompactWorkbench';
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, usePathname } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewStyle } from 'react-native';
 import { create } from 'zustand';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { fileKind } from '@/components/FileIcon';
-import { isDialogPath } from '@/lib/layout';
+import { isDialogPath, useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
-import { closeTerminal, shellName, terminalOwner, terminalSessions, terminalShells, type ShellInfo } from '@/lib/terminals';
+import { closeTerminal, shellName, terminalOwner, terminalSessions, defaultShell } from '@/lib/terminals';
 import { desktopConfig, isDesktop } from '@/platform/desktop';
 import { hasNativeBrowser, invoke } from '@/platform/tauri';
 import { useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
-import { useUI } from '@/store/ui';
+import { isWorkbenchPath, useBoardForScreen } from './screen';
 import {
   allWorkbenchTabs,
   panesOf,
@@ -66,12 +67,6 @@ function newBrowser(pane?: string) {
   useWorkbench.getState().openTab({ kind: 'browser' }, pane);
 }
 
-/** The first shell the computer has, for a terminal opened without choosing (PowerShell on Windows). */
-async function defaultShell() {
-  const shells = await terminalShells().catch(() => [] as ShellInfo[]);
-  return shells.find((s) => s.available)?.id ?? 'powershell';
-}
-
 /**
  * The desktop app's sidebar on the right (DesktopShell mounts it in the desktop app only): the files of what's on screen, files opened from them,
  * browsers and terminals, in panes that split. Each chat has its own, folded away until opened
@@ -98,6 +93,22 @@ export function Workbench({ max }: { max: number }) {
   useWorkbenchShortcuts(cwd);
   useCleanup();
 
+  // The same element while only the width changes (`max` moves with every frame of a sidebar
+  // drag), so a resize doesn't re-render every pane.
+  const content = useMemo(
+    () =>
+      mounted && (
+        <>
+          <Header />
+          <View style={styles.flex}>
+            {/* Built afresh for each chat's: terminals reattach and browsers come back as they were. */}
+            <Layout key={board} node={root} shown={open} />
+          </View>
+        </>
+      ),
+    [mounted, board, root, open]
+  );
+
   return (
     <View
       {...({ inert: open ? undefined : true } as object)}
@@ -113,15 +124,7 @@ export function Workbench({ max }: { max: number }) {
           {...({ dataSet: { wbSidebar: '' } } as object)}
           style={[styles.panel, { width, backgroundColor: colors.background, borderLeftColor: colors.border }]}
         >
-          {mounted && (
-            <>
-              <Header />
-              <View style={styles.flex}>
-                {/* Built afresh for each chat's: terminals reattach and browsers come back as they were. */}
-                <Layout key={board} node={root} shown={open} />
-              </View>
-            </>
-          )}
+          {content}
         </View>
       </View>
       {open && <EdgeHandle width={width} max={max} onDragging={setResizing} />}
@@ -146,39 +149,6 @@ function useBesideChat(path: string) {
   const [besideChat, setBesideChat] = useState(() => isWorkbenchPath(path));
   if (!isDialogPath(path) && isWorkbenchPath(path) !== besideChat) setBesideChat(isWorkbenchPath(path));
   return besideChat;
-}
-
-/** The screens the workbench shows beside: the chat (new or open) and a project's page and chats. */
-const isWorkbenchPath = (path: string) => path === '/' || /^\/projects\/(?!(edit|instructions)$)[^/]+$/.test(path);
-
-/**
- * Which chat's workbench belongs beside the screen: an open chat's own; a project page's own; and
- * for a chat not yet started, one for new chats (in that project, or outside any).
- */
-function boardKey(path: string, currentId: string | null, projectId: string | null) {
-  if (currentId) return `chat:${currentId}`;
-  if (projectId) return path === '/projects/chat' ? `new:project:${projectId}` : `project:${projectId}`;
-  return 'new';
-}
-
-/** How soon after it was made a chat counts as the new chat that was on screen, getting its workbench. */
-const JUST_STARTED_MS = 30_000;
-
-/** Shows the workbench of the chat on screen, once the screen is a chat's or a project's. */
-function useBoardForScreen(path: string) {
-  const currentId = useUI((s) => s.currentId);
-  const projectId = useUI((s) => s.newChatProjectId);
-  const key = boardKey(path, currentId, projectId);
-  const onScreen = isWorkbenchPath(path) && !isDialogPath(path);
-  // Before paint, so the last chat's tabs never flash beside the next one.
-  useLayoutEffect(() => {
-    if (!onScreen) return;
-    const wb = useWorkbench.getState();
-    if (wb.key === key) return;
-    // A new chat that just got its id (its first message sent) keeps what was opened for it.
-    const born = currentId ? useChats.getState().conversations[currentId]?.createdAt : undefined;
-    wb.show(key, wb.key.startsWith('new') && born !== undefined && Date.now() - born < JUST_STARTED_MS);
-  }, [key, onScreen, currentId]);
 }
 
 /**
@@ -244,7 +214,7 @@ function Header() {
   const splitFocused = (dir: 'row' | 'column') => useWorkbench.getState().split(dockedFocus().id, dir);
 
   // Where the files of what's on screen live: its own folder on this computer, or the app's storage.
-  let where = 'Files, browsers and terminals';
+  let where = 'Tools for this chat';
   if (screen) {
     try {
       where = screen.workspace.external ? displayPath(screen.workspace.dir.uri) : screen.projectId ? 'Project files, stored in the app' : 'Chat files, stored in the app';
@@ -417,7 +387,7 @@ function tabTitle(tab: WorkbenchTab) {
     case 'agents':
       return 'Subagents';
     case 'board':
-      return 'Board';
+      return 'Kanban';
     case 'new':
       return 'New tab';
   }
@@ -879,7 +849,7 @@ function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 
     { key: 'files', icon: 'folder', label: 'Files', detail: 'The folder of what’s on screen' },
     { key: 'side', icon: 'message-circle', label: 'Side chat', detail: 'Ask about this chat without adding to it' },
     { key: 'agents', icon: 'git-branch', label: 'Subagents', detail: 'Watch the work this chat delegated' },
-    { key: 'board', icon: 'trello', label: 'Board', detail: 'Tasks to line up and hand to agents' },
+    { key: 'board', icon: 'trello', label: 'Kanban', detail: 'Tasks to line up and hand to agents' },
     { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you' },
     { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: `${modKey()}+\`` },
   ] as const;
@@ -992,7 +962,8 @@ function trackPointer(down: PointerEvent, cursor: string, move: (dx: number, dy:
  * belong to the chat on screen, like the sidebar's, and show whether the sidebar is open or not.
  * DesktopShell mounts them over the whole window.
  */
-export function WorkbenchFloats() {
+// Memoized: DesktopShell re-renders with every frame of a sidebar drag, and these don't depend on it.
+export const WorkbenchFloats = memo(function WorkbenchFloats() {
   const path = usePathname();
   const besideChat = useBesideChat(path);
   const floats = useWorkbench((s) => s.floats);
@@ -1016,7 +987,7 @@ export function WorkbenchFloats() {
       <TabDragLayer />
     </View>
   );
-}
+});
 
 /** How near a pane's edge, as a share of its size, a dropped window splits it rather than joining it. */
 const DOCK_EDGE = 0.28;
@@ -1245,14 +1216,20 @@ function EdgeHandle({ width, max, onDragging }: { width: number; max: number; on
     const shield = document.createElement('div');
     Object.assign(shield.style, { position: 'fixed', inset: '0', zIndex: '9999', cursor: 'col-resize' });
     document.body.appendChild(shield);
+    // Pointer events can come far faster than the screen draws: apply at most one width per frame.
+    let frame = 0;
     const move = (m: PointerEvent) => {
       latest = clamp(width - (m.clientX - startX), WORKBENCH_MIN, Math.max(WORKBENCH_MIN, max));
-      setWidth(latest);
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        setWidth(latest);
+      });
     };
     const end = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
+      cancelAnimationFrame(frame);
       shield.remove();
       body.cursor = before.cursor;
       body.userSelect = before.userSelect;
@@ -1281,10 +1258,12 @@ function EdgeHandle({ width, max, onDragging }: { width: number; max: number; on
 
 /** The button that shows and hides the workbench, for the top bars of chats and projects. */
 export function WorkbenchToggle() {
+  const wide = useWideLayout();
   const { colors } = useTheme();
   const open = useWorkbench((s) => s.open);
+  if (!wide) return <CompactToggle />;
   if (!isDesktop()) return null;
-  const label = `${open ? 'Hide' : 'Show'} files, browser and terminals (${modKey()}+Alt+B)`;
+  const label = `${open ? 'Hide' : 'Show'} workbench (${modKey()}+Alt+B)`;
   return (
     <Pressable
       onPress={() => useWorkbench.getState().toggle()}

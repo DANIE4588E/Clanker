@@ -1,3 +1,4 @@
+import { useWorkbench } from '@/store/workbench';
 import { router, useFocusEffect, useIsFocused } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -67,11 +68,12 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const currentId = useUI((s) => !onBack && s.layers.length ? null : s.currentId);
   const open = useUI((s) => s.open);
   const wide = useWideLayout();
+  const covered = useWorkbench((s) => !wide && s.open);
   const focused = useIsFocused();
   // Committed effort tier reported by the dock; the quiet page glow shows at max only.
   const [pageTier, setPageTier] = useState<EffortTier>(0);
   useFocusEffect(useCallback(() => {
-    if (!currentId || sidebarOpen || useUI.getState().currentId !== currentId) return;
+    if (!currentId || sidebarOpen || covered || useUI.getState().currentId !== currentId) return;
     useUI.setState({ visibleChatId: currentId });
     if (AppState.currentState === 'active') useChats.getState().markRead(currentId);
     const listener = AppState.addEventListener('change', (state) => {
@@ -83,7 +85,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       listener.remove();
       useUI.setState({ visibleChatId: null });
     };
-  }, [currentId, sidebarOpen]));
+  }, [currentId, sidebarOpen, covered]));
   // Only what this screen shows itself. The streaming bubble reads its own updates.
   const conversation = useChats(
     useShallow((s) => {

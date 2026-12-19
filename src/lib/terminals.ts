@@ -89,3 +89,9 @@ export function resizeTerminal(id: string, cols: number, rows: number) {
 export function closeTerminal(id: string) {
   return localJson(`/local/term/${id}/close`, {}).catch(() => {});
 }
+
+/** The first shell the computer has, for a terminal opened without choosing (PowerShell on Windows). */
+export async function defaultShell() {
+  const shells = await terminalShells().catch(() => [] as ShellInfo[]);
+  return shells.find((s) => s.available)?.id ?? 'powershell';
+}

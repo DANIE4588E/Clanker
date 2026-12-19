@@ -1,13 +1,12 @@
 import * as Clipboard from 'expo-clipboard';
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, StyleSheet, Text, View } from 'react-native';
-import { DrawerGestureContext } from 'react-native-drawer-layout';
-import { Gesture, GestureDetector, type GestureType, type TouchData } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, type TouchData } from 'react-native-gesture-handler';
 import { useSharedValue } from 'react-native-reanimated';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import { scheduleOnRN } from 'react-native-worklets';
-import { askAbout } from '@/lib/ask';
+import { askAbout, askInSideChat, useSideChatToAsk } from '@/lib/ask';
 import { submitMessage } from '@/lib/chat';
 import * as Haptics from '@/lib/haptics';
 import { useTheme } from '@/lib/theme';
@@ -16,7 +15,8 @@ import { checkWidgetCopy, checkWidgetSend, widgetUserActed } from '@/lib/widgetA
 import { useChats } from '@/store/chats';
 import { useWidgetState, WIDGET_STATE_MAX } from '@/store/widgets';
 import { ChatListGestures } from './chatGestures';
-import { useTextSelection } from './SelectionArea';
+import { useDrawerGestures } from './drawerGestures';
+import { useInSideChat, useTextSelection } from './SelectionArea';
 import { hashKey, useStudyReply } from './study/shared';
 
 // Tall enough for a long quiz or answer sheet; past this the page is clipped.
@@ -35,6 +35,9 @@ const SELECTION_MENU = [
   { label: 'Copy', key: 'copy' },
   { label: 'Ask Clanker', key: 'ask' },
 ];
+/** With a side chat on screen: in the chat, and in the side chat's own thread. */
+const SELECTION_MENU_SIDE = [...SELECTION_MENU, { label: 'Ask in side chat', key: 'side' }];
+const SELECTION_MENU_IN_SIDE = [...SELECTION_MENU, { label: 'Ask again here', key: 'side' }];
 
 // Heights already measured, so a widget scrolled back into view takes its size at once.
 const heights = new Map<string, number>();
@@ -193,8 +196,8 @@ function WidgetInner({ source }: { source: string }) {
   const finger = useSharedValue(-1);
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
-  // Typed as the new gesture API's PanGesture, but the drawer builds it with the legacy one.
-  const drawer = useContext(DrawerGestureContext) as unknown as GestureType | undefined;
+  // The sidebar's swipe and the workbench's.
+  const drawers = useDrawerGestures();
   const list = useContext(ChatListGestures);
   const touch = relay.send;
   const touched = relay.touched;
@@ -261,9 +264,9 @@ function WidgetInner({ source }: { source: string }) {
         if (mode.get() === DRAGGING) scheduleOnRN(touch, 'cancel', 0, 0);
         mode.set(IDLE);
       });
-    const held = drawer ? [drawer, ...list] : [...list];
+    const held = [...drawers, ...list];
     return held.length ? manual.blocksExternalGesture(...held) : manual;
-  }, [drawer, list, zones, mode, finger, startX, startY, touch, touched]);
+  }, [drawers, list, zones, mode, finger, startX, startY, touch, touched]);
 
   const openUrl = useCallback((url: string) => {
     if (!/^(https?:|mailto:|tel:)/i.test(url)) return;
@@ -379,12 +382,17 @@ function WidgetInner({ source }: { source: string }) {
   // On the phone, text selected in the page offers Ask Clanker beside Copy, as the chat's own text
   // does (the desktop's toolbar learns of it from the page itself, see platform/web/frameSelection).
   const textSelects = useTextSelection();
+  const sideChat = useSideChatToAsk();
+  const inSide = useInSideChat();
+  const menu = sideChat ? (inSide ? SELECTION_MENU_IN_SIDE : SELECTION_MENU_SIDE) : SELECTION_MENU;
   const onMenu = useCallback((e: { nativeEvent: { key: string; selectedText: string } }) => {
     const text = e.nativeEvent.selectedText ?? '';
     if (!text.trim()) return;
     if (e.nativeEvent.key === 'ask') askAbout(text.trim());
-    else void Clipboard.setStringAsync(text);
-  }, []);
+    else if (e.nativeEvent.key === 'side') {
+      if (sideChat) askInSideChat(sideChat, text.trim());
+    } else void Clipboard.setStringAsync(text);
+  }, [sideChat]);
 
   const restart = useCallback(() => {
     setError(null);
@@ -417,7 +425,7 @@ function WidgetInner({ source }: { source: string }) {
             mediaPlaybackRequiresUserAction
             onMessage={onMessage}
             onShouldStartLoadWithRequest={onShouldStartLoad}
-            menuItems={Platform.OS === 'android' && textSelects ? SELECTION_MENU : undefined}
+            menuItems={Platform.OS === 'android' && textSelects ? menu : undefined}
             onCustomMenuSelection={onMenu}
             onRenderProcessGone={restart}
             onContentProcessDidTerminate={restart}

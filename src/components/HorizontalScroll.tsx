@@ -1,9 +1,9 @@
-import { useContext, useMemo, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Platform, ScrollView, type StyleProp, type ViewStyle } from 'react-native';
-import { DrawerGestureContext } from 'react-native-drawer-layout';
-import { Gesture, GestureDetector, type GestureType } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { runOnJS } from 'react-native-reanimated';
 import { useUI } from '@/store/ui';
+import { useDrawerGestures } from './drawerGestures';
 
 type Props = {
   children: ReactNode;
@@ -24,12 +24,12 @@ const touchOff = () => useUI.getState().setHScrollTouch(false);
  * drawer also waits for this scroller to pass on the touch once scrolling actually starts.
  */
 export function HorizontalScroll({ children, style, contentContainerStyle, webScrollbar }: Props) {
-  // Typed as the new gesture API's PanGesture, but the drawer builds it with the legacy one.
-  const drawer = useContext(DrawerGestureContext) as unknown as GestureType | undefined;
+  // The sidebar's swipe and the workbench's.
+  const drawers = useDrawerGestures();
   const native = useMemo(() => {
     const gesture = Gesture.Native();
-    return drawer ? gesture.blocksExternalGesture(drawer) : gesture;
-  }, [drawer]);
+    return drawers.length ? gesture.blocksExternalGesture(...drawers) : gesture;
+  }, [drawers]);
   // Fires as the finger lands, before either the drawer or this scroller decides who wins, so
   // there's no race. It never activates itself — nothing drags 10000px — so the scroll, the
   // long-press menu and the selection drag all carry on untouched.

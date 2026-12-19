@@ -38,8 +38,8 @@ const handlers: Record<string, Handler> = {
   ...scheduleHandlers,
 };
 
-/** Running chats here uses this device's files, shell and keys. */
-const needsFull = (method: string) => method in hostedHandlers;
+/** Running chats here (a schedule's Run now among them) uses this device's files, shell and keys. */
+const needsFull = (method: string) => method in hostedHandlers || method === 'schedule.run';
 
 const refuse = (status: number, error: string): AppAnswer => ({ status, body: { error } });
 

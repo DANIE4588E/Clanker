@@ -48,7 +48,19 @@ const store = load('store/boards.ts', {
 const { useBoards, columnTasks, mergeBoards } = store;
 
 const chats = create(() => ({ conversations: {} }));
+const settings = create(() => ({
+  endpoints: [
+    { id: 'e1', name: 'OpenAI', models: ['gpt-5', 'shared-model'] },
+    { id: 'e2', name: 'Local', models: ['qwen3-8b', 'shared-model'] },
+  ],
+}));
+const resolveTaskModel = (endpoints, ref) => {
+  const e = ref && endpoints.find((x) => x.id === ref.endpointId);
+  return e?.models.includes(ref.model) ? { endpoint: e, model: ref.model } : null;
+};
 const board = load('lib/board/index.ts', {
+  '@/lib/modelNames': { friendlyModelName: (m) => (m === 'gpt-5' ? 'GPT-5' : m) },
+  '@/store/settings': { useSettings: settings, resolveTaskModel },
   '@/lib/planning': { goalActive: (g) => !!g && !g.paused },
   '@/store/boards': store,
   '@/store/chats': {
@@ -230,4 +242,31 @@ test('an image\u2019s name can\u2019t lead out of the attachments folder', () =>
   assert.ok(store.isTaskImage(image('a-1.jpg')));
   for (const file of ['../settings.json', 'a/b.jpg', '..', '.x', '', null]) assert.equal(store.isTaskImage(image(file)), false);
   assert.equal(store.isTaskImage(null), false);
+});
+
+test('a task keeps its own model: added, cleared, and only a well-formed one', () => {
+  const M = 'project:models';
+  const s = useBoards.getState();
+  const id = s.addTask(M, { title: 'On GPT', by: 'user', model: { endpointId: 'e1', model: 'gpt-5' } });
+  assert.deepEqual(useBoards.getState().boards[M].tasks[id].model, { endpointId: 'e1', model: 'gpt-5' });
+  assert.match(board.boardText(M), /model: gpt-5\n?/);
+  s.updateTask(M, id, { title: 'Still on GPT' });
+  assert.equal(useBoards.getState().boards[M].tasks[id].model.model, 'gpt-5');
+  s.updateTask(M, id, { model: { endpointId: 'e2', model: 'gone' } });
+  assert.match(board.boardText(M), /model: gone \(not set up on this device\)/);
+  s.updateTask(M, id, { model: undefined });
+  assert.equal('model' in useBoards.getState().boards[M].tasks[id], false);
+  const bad = s.addTask(M, { title: 'Bad', by: 'user', model: { endpointId: '', model: 'x' } });
+  assert.equal('model' in useBoards.getState().boards[M].tasks[bad], false);
+  assert.equal(store.isModelRef({ endpointId: 'e1', model: 'm' }), true);
+  assert.equal(store.isModelRef({ endpointId: 1, model: 'm' }), false);
+});
+
+test('agents name a task\u2019s model by id, provider/id or friendly name', () => {
+  assert.deepEqual(board.resolveModelName('gpt-5'), { endpointId: 'e1', model: 'gpt-5' });
+  assert.deepEqual(board.resolveModelName('GPT-5'), { endpointId: 'e1', model: 'gpt-5' });
+  assert.deepEqual(board.resolveModelName('Local/shared-model'), { endpointId: 'e2', model: 'shared-model' });
+  assert.throws(() => board.resolveModelName('shared-model'), /more than one model/);
+  assert.throws(() => board.resolveModelName('nope'), /No model "nope"\. Use one of: gpt-5, OpenAI\/shared-model, qwen3-8b, Local\/shared-model/);
+  assert.equal(board.modelKey({ endpointId: 'e2', model: 'shared-model' }), 'Local/shared-model');
 });

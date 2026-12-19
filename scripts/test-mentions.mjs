@@ -72,7 +72,9 @@ const catalog = {
 // The Study plugin, which brings /study, is off unless a test adds it.
 let studyAdded = false;
 const study = { studyAvailable: () => studyAdded };
-const commands = load('commands.ts', { './plugins/catalog': catalog, './quotes': quotes, './study': study });
+// /computeruse needs the desktop host, which this test's world doesn't have.
+const computer = { computerHostAvailable: () => false };
+const commands = load('commands.ts', { './plugins/catalog': catalog, './quotes': quotes, './study': study, './computer/host': computer });
 const mentions = load('mentions.ts', {
   '@/store/chats': { useChats: { getState: () => ({ conversations }) }, messageCount: (c) => c.messages.length },
   '@/store/library': { useLibrary: { getState: () => ({ deleted: {}, purged: {} }) } },

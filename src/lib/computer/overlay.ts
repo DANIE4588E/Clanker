@@ -36,10 +36,35 @@ export async function hideOverlay() {
 }
 
 /**
- * Moves the main Clanker window out of the way around a run ("Hide Clanker while working").
- * It minimizes (the taskbar or Dock button stays, one click restores it) rather than hiding to the tray.
+ * Minimize only the main window, keeping its taskbar button (Dock icon on macOS) available for a
+ * quick return.
  */
 export async function hideMainForRun(hide: boolean) {
   if (!hasTauri()) return;
-  await invoke(hide ? 'computer_minimize_main' : 'computer_show_main').catch(() => {});
+  const cmd = hide ? 'computer_minimize_main' : 'computer_show_main';
+  await invoke(cmd).catch(() => {});
+}
+
+// ---- The orb (desktop/app/src/overlay.rs) -------------------------------------------------------
+
+let orbOn = false;
+
+/** Whether the orb is on screen, so questions go to it instead of bringing Clanker's window back. */
+export const orbShowing = () => orbOn;
+
+/** Shows the session's orb at the top left of the screen (or where it was last dragged). */
+export async function showOrb() {
+  if (!hasTauri()) return;
+  orbOn = true;
+  try {
+    await invoke('orb_show');
+  } catch {
+    orbOn = false;
+  }
+}
+
+export async function hideOrb() {
+  if (!hasTauri() || !orbOn) return;
+  orbOn = false;
+  await invoke('orb_hide').catch(() => {});
 }

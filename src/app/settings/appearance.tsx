@@ -18,10 +18,10 @@ const DETAILS: { value: ChatDetail; label: string }[] = [
 ];
 
 const DETAIL_FOOTERS: Record<ChatDetail, string> = {
-  compact: 'While the model works, only "Working for…" shows. Tap it to see the steps.',
-  normal: 'While the model works, "Working for…" shows with the step it is on. Tap it to see every step.',
-  detailed: 'Every step shows while the model works, and folds away once the answer comes.',
-  verbose: 'Every step and thought shows, and stays open until you fold it.',
+  compact: 'Work stays collapsed, with the current step shown while the model works. When it finishes, only "Worked for…" remains. Tap to look inside.',
+  normal: 'Work opens while the model works, with its summaries collapsed. Everything collapses when it finishes.',
+  detailed: 'Work opens with the current summary expanded. When the next summary starts, the previous one collapses. Everything collapses when it finishes.',
+  verbose: 'Work and all summaries open while the model works. Summary headers stay visible: tap one to collapse or reopen just that group. When it finishes, only the summaries collapse; work stays open.',
 };
 
 /** Settings → Appearance: theme, model names, the new chat screen, chat text selection and what shows alongside replies. */

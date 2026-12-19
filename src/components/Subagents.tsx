@@ -3,13 +3,11 @@ import { router } from 'expo-router';
 import { createContext, Fragment, memo, useContext, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
-import { isDesktop } from '@/platform/desktop';
 import { friendlyModelName } from '@/lib/modelNames';
 import { splitNotes } from '@/lib/notes';
 import type { AgentRun, ContentPart, ToolPart } from '@/lib/providers';
 import { agentTree, answerAgentNow, shownStatus, stopAgent, type AgentNode } from '@/lib/subagents';
 import { useTheme } from '@/lib/theme';
-import { useWideLayout } from '@/lib/layout';
 import { isWorking, useChats, type Message } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { useWorkbench } from '@/store/workbench';
@@ -77,22 +75,14 @@ function useChatWorking(conversationId: string | null | undefined): boolean | un
 const ChatWorking = createContext<boolean | undefined>(undefined);
 const useShown = (part: AgentPart) => shownStatus(part, useContext(ChatWorking));
 
-/** Shows the chat's subagents: the desktop's Subagents tab, else the Subagents page. */
-export function openAgents(conversationId: string, wide: boolean) {
-  if (wide && isDesktop()) {
-    useWorkbench.getState().openTab({ kind: 'agents' });
+// A transcript can also be shown outside its chat. Only target the matching workbench.
+export function openAgents(conversationId: string, agent?: string) {
+  const wb = useWorkbench.getState();
+  if (wb.key === `chat:${conversationId}`) {
+    wb.openTab({ kind: 'agents', agent });
     return;
   }
-  router.push({ pathname: '/chats/agents', params: { chat: conversationId } });
-}
-
-/** Shows a subagent where there's room: the desktop's Subagents tab, else the Subagents page. */
-export function openAgent(conversationId: string, key: string, wide: boolean) {
-  if (wide && isDesktop()) {
-    useWorkbench.getState().openTab({ kind: 'agents', agent: key });
-    return;
-  }
-  router.push({ pathname: '/chats/agents', params: { chat: conversationId, agent: key } });
+  router.push({ pathname: '/chats/agents', params: { chat: conversationId, agent } });
 }
 
 function StatusMark({ part, size = 14 }: { part: AgentPart; size?: number }) {
@@ -132,7 +122,6 @@ function SubagentCallInner({ part, conversationId, agentKey }: { part: ToolPart;
 
 function SubagentCallRow({ part, conversationId, agentKey, working }: { part: ToolPart; conversationId?: string; agentKey?: string; working?: boolean }) {
   const { colors } = useTheme();
-  const wide = useWideLayout();
   const [open, setOpen] = useState(false);
   const description = typeof part.input.description === 'string' && part.input.description ? part.input.description : 'Subagent';
   const prompt = typeof part.input.prompt === 'string' ? part.input.prompt : '';
@@ -184,7 +173,7 @@ function SubagentCallRow({ part, conversationId, agentKey, working }: { part: To
           )}
           {canOpen && (
             <Pressable
-              onPress={() => openAgent(conversationId!, agentKey!, wide)}
+              onPress={() => openAgents(conversationId!, agentKey!)}
               accessibilityRole="button"
               style={({ pressed }) => [styles.openButton, { borderColor: colors.border }, pressed && { backgroundColor: colors.surfaceHover }]}
             >
@@ -271,7 +260,7 @@ export function SubagentsView({
   const [onlyRunning, setOnlyRunning] = useState(false);
   const working = useChatWorking(conversationId);
 
-  if (!conversationId) return <Empty title="Subagents" detail="Open a chat to see the subagents it started." />;
+  if (!conversationId) return <Empty title="Subagents" detail="Open a chat to follow its subagents and review their results." />;
   if (node) {
     return (
       <ChatWorking.Provider value={working}>
@@ -280,7 +269,7 @@ export function SubagentsView({
     );
   }
   if (!groups.length) {
-    return <Empty title="No subagents yet" detail="When a reply hands work to subagents, they show here, live, with everything they do." />;
+    return <Empty title="No subagents yet" detail="When this chat delegates a task, you can follow its steps and read the result here." />;
   }
 
   const all = groups.reduce((n, g) => n + countNodes(g.nodes), 0);
@@ -290,19 +279,20 @@ export function SubagentsView({
   return (
     <ChatWorking.Provider value={working}>
     <ScrollView style={styles.flex} contentContainerStyle={styles.list}>
-      <View style={styles.listHeader}>
-        <Text style={[styles.summary, { color: colors.textSecondary }]}>
-          {all} subagent{all === 1 ? '' : 's'}
-          {live ? ` · ${live} working` : ''}
-        </Text>
-        <Pressable
-          onPress={() => setOnlyRunning(!onlyRunning)}
-          accessibilityRole="button"
-          accessibilityState={{ selected: onlyRunning }}
-          style={[styles.filter, { borderColor: onlyRunning ? colors.text : colors.border, backgroundColor: onlyRunning ? colors.surface : 'transparent' }]}
-        >
-          <Text style={[styles.filterText, { color: colors.text }]}>Working only</Text>
-        </Pressable>
+      <View style={[styles.listHeader, { backgroundColor: colors.surface }]}>
+        {[false, true].map((running) => {
+          const selected = running === onlyRunning;
+          return (
+            <Pressable key={String(running)} onPress={() => setOnlyRunning(running)}
+              accessibilityRole="tab" accessibilityState={{ selected }}
+              style={({ pressed }) => [styles.filter, selected && { backgroundColor: colors.segmentThumb }, pressed && { opacity: 0.7 }]}>
+              <Text style={[styles.filterText, { color: selected ? colors.text : colors.textSecondary }]}>
+                {running ? 'Running' : 'All'}
+              </Text>
+              <Text style={[styles.countText, { color: running && live ? colors.accentText : colors.textSecondary }]}>{running ? live : all}</Text>
+            </Pressable>
+          );
+        })}
       </View>
       {shown.map((g) => (
         <View key={g.messageId} style={styles.group}>
@@ -314,7 +304,7 @@ export function SubagentsView({
           </View>
         </View>
       ))}
-      {onlyRunning && !shown.length && <Text style={[styles.summary, { color: colors.textTertiary }]}>None working right now.</Text>}
+      {onlyRunning && !shown.length && <Text style={[styles.summary, { color: colors.textTertiary }]}>No subagents running. Select All to review past tasks.</Text>}
     </ScrollView>
     </ChatWorking.Provider>
   );
@@ -337,16 +327,16 @@ function AgentRow({ node, level, onSelect }: { node: AgentNode; level: number; o
       <Pressable
         onPress={() => onSelect(node.key)}
         accessibilityRole="button"
-        style={({ pressed }) => [styles.agentRow, { paddingLeft: 12 + level * 16 }, pressed && { backgroundColor: colors.surfaceHover }]}
+        style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.agentRow, { paddingLeft: 12 + Math.min(level, 5) * 14 }, (pressed || hovered) && { backgroundColor: colors.surfaceHover }]}
       >
         {level > 0 && <Feather name="corner-down-right" size={13} color={colors.textTertiary} />}
         <StatusMark part={node.part} />
         <View style={styles.flex}>
-          <Text numberOfLines={1} style={[styles.agentTitle, { color: colors.text }]}>
+          <Text numberOfLines={2} style={[styles.agentTitle, { color: colors.text }]}>
             {node.part.agent.description}
           </Text>
           <Text numberOfLines={1} style={[styles.agentMeta, { color: status === 'error' ? colors.danger : colors.textTertiary }]}>
-            {status === 'running' ? `${currentStep(node.part.agent)} · ${meta}` : `${STATUS_LABEL[status]} · ${meta}`}
+            {status === 'running' ? `Running · ${currentStep(node.part.agent)} · ${meta}` : `${STATUS_LABEL[status]} · ${meta}`}
           </Text>
         </View>
         <Feather name="chevron-right" size={16} color={colors.textTertiary} />
@@ -378,7 +368,7 @@ function AgentDetail({ conversationId, node, onSelect }: { conversationId: strin
         </Pressable>
         <StatusMark part={node.part} />
         <View style={styles.flex}>
-          <Text numberOfLines={1} style={[styles.agentTitle, { color: colors.text }]}>
+          <Text numberOfLines={2} style={[styles.agentTitle, { color: colors.text }]}>
             {run.description}
           </Text>
           <Text numberOfLines={1} style={[styles.agentMeta, { color: colors.textTertiary }]}>
@@ -526,12 +516,11 @@ function Thought({ text, ms, live }: { text: string; ms?: number; live: boolean 
 /** Under a reply that has ended its turn to let its subagents work: how many are at it, and a way to watch. */
 export function AgentsWaiting({ conversationId }: { conversationId: string }) {
   const { colors } = useTheme();
-  const wide = useWideLayout();
   const groups = useChatAgents(conversationId);
   const count = groups.reduce((n, g) => n + runningIn(g.nodes, true), 0);
   return (
     <Pressable
-      onPress={() => openAgents(conversationId, wide)}
+      onPress={() => openAgents(conversationId)}
       accessibilityRole="button"
       accessibilityLabel={`Waiting for ${count} subagents, show them`}
       style={({ pressed }) => [styles.waiting, pressed && { opacity: 0.6 }]}
@@ -629,16 +618,17 @@ const styles = StyleSheet.create({
   },
   openText: { fontSize: 13.5, fontWeight: '500' },
   list: { padding: 12, paddingBottom: 32, gap: 4 },
-  listHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 },
-  summary: { fontSize: 13 },
-  filter: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
-  filterText: { fontSize: 12.5 },
+  listHeader: { flexDirection: 'row', borderRadius: 12, padding: 4, marginBottom: 12 },
+  summary: { fontSize: 13, textAlign: 'center', marginTop: 16 },
+  filter: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 9, minHeight: 38 },
+  filterText: { fontSize: 14, fontWeight: '500' },
+  countText: { fontSize: 13, fontVariant: ['tabular-nums'] },
   group: { marginBottom: 14 },
-  groupTitle: { fontSize: 11.5, fontWeight: '600', letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 6, marginLeft: 4 },
+  groupTitle: { fontSize: 13, fontWeight: '500', marginBottom: 6, marginLeft: 4 },
   card: { borderRadius: 12, overflow: 'hidden' },
-  agentRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 10, paddingVertical: 9, minHeight: 48 },
+  agentRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 10, paddingVertical: 12, minHeight: 60 },
   agentTitle: { fontSize: 14.5, fontWeight: '500' },
-  agentMeta: { fontSize: 12, marginTop: 1, fontVariant: ['tabular-nums'] },
+  agentMeta: { fontSize: 12.5, marginTop: 4, fontVariant: ['tabular-nums'] },
   detailHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   transcript: { padding: 14, paddingBottom: 40 },
   briefToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },

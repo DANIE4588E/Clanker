@@ -8,16 +8,20 @@ import {
   editSchedule,
   editScheduleInChat,
   openScheduleChat,
+  pickScheduleDevice,
   runNow,
   shortTime,
   useMinute,
 } from '@/components/ScheduleActions';
-import { cantRunHere } from '@/lib/schedules/runner';
+import { useReach } from '@/lib/devices/reach';
+import { cantRunNow } from '@/lib/schedules/runner';
 import { describeWhen, nextRuns } from '@/lib/schedules/cron';
+import { deviceChoices, deviceLabel, runsOn } from '@/lib/schedules/where';
 import { useTheme } from '@/lib/theme';
 import { useChatList } from '@/store/chats';
+import { selfDeviceId, useDevices } from '@/store/devices';
 import { useProjects } from '@/store/projects';
-import { limitReached, useSchedules } from '@/store/schedules';
+import { ANY_DEVICE, limitReached, useSchedules } from '@/store/schedules';
 
 const RUN_CHATS_SHOWN = 20;
 
@@ -29,6 +33,9 @@ export default function ScheduleScreen() {
   const project = useProjects((st) => (s?.projectId ? st.projects[s.projectId] : undefined));
   const conversations = useChatList();
   const now = useMinute();
+  // Which device it runs on, and whether Run now can reach it, change with these.
+  useDevices((st) => st.devices);
+  useReach();
 
   const runs = useMemo(
     () =>
@@ -55,7 +62,8 @@ export default function ScheduleScreen() {
   }
   const update = useSchedules.getState().update;
   const last = s.lastRun;
-  const why = cantRunHere(s);
+  const why = cantRunNow(s);
+  const where = runsOn(s);
   const lastStatus = last
     ? last.status === 'running'
       ? 'Running now'
@@ -117,7 +125,24 @@ export default function ScheduleScreen() {
         />
       </Section>
 
-      <Section title="If no device was online" footer="Catching up runs it once when a device comes back within 24 hours, however many times it was due.">
+      <Section
+        title="Runs on"
+        footer={
+          where === ANY_DEVICE
+            ? 'Experimental: whichever of your devices has Clanker open when it’s due, computers first. A phone counts while it’s open or has “Stay reachable” on.'
+            : 'Only this device runs it, while Clanker is open there (a phone: open, or with “Stay reachable” on). The chats its runs make sync to your other devices.'
+        }
+      >
+        <Row
+          icon={where === ANY_DEVICE ? 'shuffle' : deviceChoices().find((d) => d.id === where)?.phone ? 'smartphone' : 'monitor'}
+          title={deviceLabel(where)}
+          tint="link"
+          detail="Tap to change"
+          onPress={() => pickScheduleDevice(where, (runOn) => update(s.id, { runOn }))}
+        />
+      </Section>
+
+      <Section title="If it couldn’t run on time" footer="Catching up runs it once when it can within 24 hours, however many times it was due.">
         <Row
           icon="rotate-ccw"
           title="Catch up once"
@@ -165,7 +190,15 @@ export default function ScheduleScreen() {
         </Section>
       )}
 
-      <Section footer={why ? `Run now isn’t available here: ${why}` : 'Schedules run on whichever of your devices has Clanker open, computers first. A phone counts while it’s open or has “Stay reachable” on.'}>
+      <Section
+        footer={
+          why
+            ? `Run now isn’t available: ${why}`
+            : where !== ANY_DEVICE && where !== selfDeviceId()
+              ? `Run now runs it on ${deviceLabel(where)}.`
+              : undefined
+        }
+      >
         <Row icon="play" title="Run now" tint="link" disabled={!!why || last?.status === 'running'} onPress={() => runNow(s)} />
         <Row icon="edit-2" title="Edit" tint="link" onPress={() => editSchedule(s.id)} />
         <Row icon="message-circle" title="Change in chat" tint="link" onPress={() => editScheduleInChat(s)} />

@@ -113,3 +113,23 @@ export function evaluate(action: ComputerAction, obs: ComputerObservation | null
 export function changesThingsOnComputer(action: ComputerAction) {
   return action.kind !== 'annotate' && action.kind !== 'wait';
 }
+
+/** Apply before local or device dispatch, including calls resolved through tool_call. */
+export function computerToolRefusal(
+  name: string,
+  chatId: string,
+  computerTask: boolean,
+  session: { conversationId: string | null; phase: string }
+): string | null {
+  const active = session.phase !== 'idle' && session.phase !== 'stopped';
+  const owner = session.conversationId === chatId;
+  if (active && !owner && name.startsWith('computer_')) {
+    return 'Another session controls the computer. Wait for it to end.';
+  }
+  if (computerTask || (active && owner)) {
+    if (name === 'run_shell' || name === 'spawn_agent' || name === 'message_agent') {
+      return 'Computer tasks use computer_* tools only for desktop control. If paused, end the turn and wait for Resume in Clanker. Never bypass a pause or stop.';
+    }
+  }
+  return null;
+}

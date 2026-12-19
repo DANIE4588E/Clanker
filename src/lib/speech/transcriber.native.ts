@@ -14,7 +14,14 @@ export const transcriberSupported = Platform.OS === 'android' && !!ClankerSpeech
 
 const speechDir = () => new Directory(Paths.document, 'speech-models');
 
-const modelFile = (id: SpeechModelId) => new File(speechDir(), SPEECH_MODELS[id].phone.file);
+/** The phone build of a model, or an error for one only the desktop runs. */
+function phoneBuild(id: SpeechModelId) {
+  const build = SPEECH_MODELS[id].phone;
+  if (!build) throw new Error(`${SPEECH_MODELS[id].name} isn't available on this phone.`);
+  return build;
+}
+
+const modelFile = (id: SpeechModelId) => new File(speechDir(), phoneBuild(id).file);
 
 type W = typeof import('whisper.rn');
 let lib: W | null = null;
@@ -59,27 +66,27 @@ export function getTranscriber(): Transcriber | null {
   if (!transcriberSupported) return null;
   return {
     async installed(model) {
-      return modelFile(model).exists;
+      return modelOfferedOn(model, 'phone') && modelFile(model).exists;
     },
     async install(model, onProgress) {
-      if (!modelOfferedOn(model, 'phone')) throw new Error('This model is not available on this phone.');
-      const def = SPEECH_MODELS[model];
+      const build = phoneBuild(model);
+      const expected = SPEECH_MODELS[model].bytes.phone ?? 0;
       const dir = speechDir();
       if (!dir.exists) dir.create({ intermediates: true });
       const final = modelFile(model);
       if (final.exists) {
-        onProgress(final.size, Math.max(final.size, def.bytes.phone));
+        onProgress(final.size, Math.max(final.size, expected));
         return;
       }
-      const part = new File(dir, `${def.phone.file}.part`);
+      const part = new File(dir, `${build.file}.part`);
       if (part.exists) part.delete();
       let last = 0;
-      const task = new DownloadTask(def.phone.url, part, {
+      const task = new DownloadTask(build.url, part, {
         onProgress: ({ bytesWritten }) => {
           const now = Date.now();
           if (now - last < 250) return;
           last = now;
-          onProgress(bytesWritten, def.bytes.phone);
+          onProgress(bytesWritten, expected);
         },
       });
       const result = await task.downloadAsync();
@@ -92,8 +99,8 @@ export function getTranscriber(): Transcriber | null {
         throw new Error('The model download failed. Check your connection and try again.');
       }
       if (final.exists) final.delete();
-      got.rename(def.phone.file);
-      onProgress(final.size, Math.max(final.size, def.bytes.phone));
+      got.rename(build.file);
+      onProgress(final.size, Math.max(final.size, expected));
     },
     async remove(model) {
       if (loaded?.model === model) {
@@ -102,6 +109,7 @@ export function getTranscriber(): Transcriber | null {
         } catch {}
         loaded = null;
       }
+      if (!modelOfferedOn(model, 'phone')) return;
       const file = modelFile(model);
       if (file.exists) file.delete();
     },

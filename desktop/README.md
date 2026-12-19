@@ -20,6 +20,18 @@ The desktop app is the same app as the phone app. The Expo web build of `src/` r
 - **Local API** (`/local/*`, 127.0.0.1 only, a token made at each launch). The page's file system, secrets, shell, dialogs and host settings. Its synchronous parts (expo-file-system's `exists`, `writeSync`, …) use synchronous XHR, which takes well under a millisecond over loopback.
 - **Device API** (`/v1/*`, on the LAN once a device is paired, port 8790 by default). Paired devices sign every request with HMAC, as the remote bridge's clients do: signed method, path, time, nonce and body hash, a replay cache, and signed answers to `/v1/info`. A device with full access reaches only the shared folders. A sync-only one reaches no files and no shell. `/v1/pair` and `/v1/app/*` are forwarded to the app itself and answered by `src/lib/devices/pairing.ts` and `rpc.ts`. Everything in `/v1/app/*` is also encrypted (AES-256-GCM, `seal.ts`) with a key made from the pair's token, as it carries chats and API keys.
 
+## Computer use
+
+Computer use works in the desktop app on Windows and macOS; the macOS section below covers the permissions it needs there.
+
+Use `/computeruse` followed by a task. Moving the pointer, clicking, scrolling and typing do not pause the agent. You share the pointer and keyboard focus, so your input can change where an action lands. Use **Stop** or press **Esc Esc** for an immediate stop. You can also ask the agent to exit computer use. It calls `computer_stop` in chat or dictation and `stop` in live mode. This ends the session without changing your computer use settings. Start another task with `/computeruse`.
+
+**Hide Clanker while working** applies to chat, dictation and live mode. When enabled, only the main window minimizes to the taskbar (the Dock on macOS). The orb stays on screen either way. If the orb cannot open, the main window stays available.
+
+`computer_window` tries to bring an existing window for the executable to the front before launching it. If the launcher uses a different process name or a dialog blocks focus, list the windows and focus the intended window by ID. During a computer task the owning chat cannot run shell commands or delegate to agents. End the session with `/computeruse off` before switching to shell work.
+
+Run `npm run test:computer` and `cargo test --manifest-path desktop/host/Cargo.toml --lib computer_tests` from the repository root. On Windows, for an interactive check with Excel installed and closed, run `cargo test --manifest-path desktop/host/Cargo.toml --lib open_excel_twice -- --ignored --nocapture`. Leave the mouse and keyboard idle. The test opens Excel, checks that both requests foreground the same window and leaves it open for inspection. To check reuse when Windows may deny focus, minimize the single Excel window and run the same command with `reuse_minimized_excel` in place of `open_excel_twice`. This checks that both requests keep the same window handle, including when Windows refuses activation.
+
 ## The window, the background and the web version
 
 One page does all the work: the desktop window's. It runs the chats, keeps the data and answers other devices. Everything else is a view of it.
@@ -45,6 +57,8 @@ So only the engine writes to disk, and there's nothing to merge. Keep to that in
 
 You need Rust (rustup) and the repo's npm packages. Tauri on Windows also needs WebView2, which Windows 11 includes.
 
+The workspace uses a local copy of `ort-sys` 2.0.0-rc.12 from crates.io. The only source change is in `vendor/ort-sys/build/dynamic_link.rs` so Cargo's nested build paths put DirectML.dll beside the executable. Remove the Cargo patch and local copy together once `transcribe-rs` supports an ONNX Runtime wrapper with the upstream path fix.
+
 ```powershell
 npm run desktop:dev      # the app with live reload, served by the Expo web dev server on :8081
 npm run desktop:build    # installer: desktop/target/release/bundle/nsis/Clanker_<version>_x64-setup.exe
@@ -56,6 +70,8 @@ npm run desktop:host -- --data C:\clanker-host --name "Home PC" --share D:\Proje
 The scripts take the version from `app.json`, so both apps carry the same one. `desktop:dev` keeps its data in a `dev` subfolder and uses the "Clanker Dev" keychain service, so it never touches the installed app's chats. It also has its own app identifier (`com.danie4588e.clanker.dev`) and is called "Clanker Dev", so both can run at the same time. If both share with paired devices, give one of them another port in Settings → Devices, as both start with 8790.
 
 In development the web version is the dev server's page, let in by the same link.
+
+Keep `desktop:dev` running while editing the frontend. If the window stops reflecting saved edits, focus **Clanker Dev** and press **Ctrl+R** once. This reloads the page and reconnects Expo Fast Refresh without restarting Metro or the Rust host. Rust host changes still need a rebuild, which Tauri's dev watcher handles.
 
 To try it without the app, build the web version with `npx expo export --platform web --output-dir desktop/dist`, run the host with `--web desktop/dist --local-port 8955 --local-token test`, and open `http://127.0.0.1:8791/?desktop=8955:test` as the engine. The host prints a link for the clients.
 
@@ -94,8 +110,10 @@ The installed app looks for new versions on GitHub releases, like the phone app 
 
 ## Projects and the workbench
 
+The desktop sidebar puts Schedules, Library, Skills, Plugins and Usage below Search. Use Ctrl+Shift+S (Cmd+Shift+S on macOS) or the sidebar button to collapse or expand it. Search includes individual schedules.
+
 - **Project folders.** A new project is either managed by Clanker, which keeps its files and syncs it, or uses a folder on this computer (New project → A folder on this computer; the picker can also make a new folder). In a folder project, the chats read and write files there, and `run_shell` and terminals start there. New project and Edit project open as a popup. The folder is stored as `Project.folders[deviceId]`. Such a project stays on that computer, and paired devices use it there (see "Devices"). Deleting a project never deletes its folder, and "Delete all files" isn't offered for one. The agent lists such a folder the way git would (`/local/fs/glob`): ignored and hidden files such as `node_modules` and `.git` are left out.
-- **The workbench** is the sidebar on the right (`src/components/desktop/workbench/`, web build only). It's closed by default. Open it with the button at the right of the chat's top bar or with Ctrl+Alt+B (Cmd+Alt+B on macOS). It holds tabs in panes that split right or down (drag a divider to resize it, double-click it to even out):
+- **The workbench** is the sidebar on the right (`src/components/desktop/workbench/`, shared with the mobile layout). A new workbench starts closed with no tabs. Saved tabs and tabs pinned across chats are restored. Open it with the button at the right of the chat's top bar or with Ctrl+Alt+B (Cmd+Alt+B on macOS). It holds tabs in panes that split right or down (drag a divider to resize it, double-click it to even out):
   - **Files**: the folder of the chat or project on screen, as a tree that refreshes as the agent writes. Right-click for new file or folder, rename, delete, copy path, open with the default app, or show in Explorer (Finder on macOS).
   - **Files opened from it**: PDFs in WebView2's own viewer (the webview's own on macOS), HTML pages live with their scripts, styles and images (served from a host URL scoped to their folder), Markdown rendered, images, video and audio (the host answers Range requests, so players can seek), and text and code in an editor (Ctrl+S saves; Cmd+S on macOS). Views reload when the file changes on disk; an editor with unsaved changes asks first.
   - **Browser**: a real WebView2 view laid over the pane (`app/src/browser.rs`, Tauri's multiwebview API; a WKWebView on macOS), so any site loads and stays signed in. The page places it every frame it moves and hides it while a menu or dialog is over it. Only the app's own page may call its commands.

@@ -35,6 +35,8 @@ class SelectionScopeView(context: Context, appContext: AppContext) : ExpoView(co
   private var extending = false
   // Set while the hold cancels the content's own touch handling, a cancel this sends itself.
   private var cancellingContent = false
+  /** Whether this is the side chat's own text, where "Ask in side chat" reads "Ask again here". */
+  var side = false
 
   private val longPress = Runnable {
     val event = down ?: return@Runnable
@@ -152,15 +154,25 @@ class ClankerSelectionModule : Module() {
       Selector.clear()
     }
 
-    View(SelectionScopeView::class) {}
+    // Whether the screen has a side chat that "Ask in side chat" can quote into.
+    Function("setSideChat") { on: Boolean ->
+      Selector.sideChat = on
+    }
+
+    View(SelectionScopeView::class) {
+      Prop("side") { view: SelectionScopeView, side: Boolean ->
+        view.side = side
+      }
+    }
   }
 
   companion object {
-    /** Where "Ask Clanker" sends the selected text. */
+    /** Where "Ask Clanker" and "Ask in side chat" send the selected text. */
     internal var current: ClankerSelectionModule? = null
 
-    internal fun ask(text: String) {
-      current?.sendEvent("onAsk", mapOf("text" to text))
+    /** `target` is "chat" (the chat's box) or "side" (the side chat's). */
+    internal fun ask(text: String, target: String) {
+      current?.sendEvent("onAsk", mapOf("text" to text, "target" to target))
     }
   }
 }

@@ -22,6 +22,7 @@ pub mod fsops;
 pub mod link;
 pub mod local;
 pub mod mdns;
+pub mod nemotron;
 pub mod openwith;
 pub mod pairing;
 pub mod paths;

@@ -1,4 +1,5 @@
 import { fetch } from '@/lib/net';
+import { providerRetryAfterMs, providerStreamError } from './retryAfter';
 
 export function joinUrl(base: string, path: string) {
   return base.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '');
@@ -14,14 +15,10 @@ export class ProviderError extends Error {
   }
 }
 
-function parseRetryAfter(res: Response): number | undefined {
-  const raw = res.headers?.get?.('retry-after');
-  if (!raw) return undefined;
-  const sec = Number(raw);
-  if (Number.isFinite(sec) && sec > 0) return Math.min(sec * 1000, 60 * 60 * 1000);
-  const ts = Date.parse(raw);
-  if (Number.isFinite(ts) && ts > Date.now()) return Math.min(ts - Date.now(), 60 * 60 * 1000);
-  return undefined;
+/** Turns in-stream errors into the same typed errors as failed HTTP requests. */
+export function streamError(error: unknown): ProviderError {
+  const { message, status, retryAfterMs } = providerStreamError(error);
+  return new ProviderError(message, status, retryAfterMs);
 }
 
 async function errorFrom(res: Response): Promise<ProviderError> {
@@ -35,7 +32,7 @@ async function errorFrom(res: Response): Promise<ProviderError> {
   return new ProviderError(
     `${res.status} ${res.statusText || 'Error'}${message ? `: ${message}` : ''}`,
     res.status,
-    parseRetryAfter(res)
+    providerRetryAfterMs(res.headers, body)
   );
 }
 

@@ -1,7 +1,7 @@
 import { messageText, useChats, withDrafts, withReasoning, withText } from '@/store/chats';
 import { engineSync } from '@/platform/link';
 import { localToolsOn } from '@/store/localModels';
-import { resolveBudget, resolveEffort, useSettings } from '@/store/settings';
+import { resolveBudget, resolveEffort, resolveTaskModel, useSettings } from '@/store/settings';
 import { useSideChats, type SideMessage } from '@/store/sideChats';
 import { untilAborted } from './abort';
 import { readAttachmentBase64 } from './attachments';
@@ -21,9 +21,9 @@ import { systemPrompt } from './tools/prompt';
 import { currentView } from './view';
 
 /**
- * A side chat asks the chat's model about the chat without adding to it: the request is the one
- * the chat's next reply would send (system prompt, tools, history), so it reads from the prompt
- * cache, followed by the side chat's own questions and answers. An answer can look things up in
+ * A side chat asks the chat's model (or the side chat's own, when one is picked) about the chat
+ * without adding to it: the request is the one the chat's next reply would send (system prompt,
+ * tools, history), so on the chat's model it reads from the prompt cache, followed by the side chat's own questions and answers. An answer can look things up in
  * steps of its own, with the tools that only read (SIDE_TOOLS). Nothing is written to the chat.
  * The desktop app's page runs it for the web version too (engineSync, see platform/link).
  */
@@ -82,15 +82,20 @@ function withInlineThoughts(content: ContentPart[]): ContentPart[] {
   });
 }
 
-/** The model to answer with: the one picked, as the chat's next reply would use (opening a chat picks its own). */
+/**
+ * The model to answer with: the side chat's own when one is picked (Settings' sideModel), else the
+ * one picked for the chat, as its next reply would use (opening a chat picks its own).
+ */
 function modelFor(chatId: string): { endpoint: Endpoint; model: string } | null {
-  const { endpoints } = useSettings.getState();
+  const { endpoints, sideModel } = useSettings.getState();
+  const own = resolveTaskModel(endpoints, sideModel);
+  if (own) return own;
   const { active } = currentView();
   const chat = useChats.getState().conversations[chatId];
   const picked = active && endpoints.find((e) => e.id === active.endpointId);
   if (picked && active) return { endpoint: picked, model: active.model };
-  const own = chat && !isRemoteChat(chatId) ? endpoints.find((e) => e.id === chat.endpointId) : undefined;
-  return own && chat ? { endpoint: own, model: chat.model } : null;
+  const chats = chat && !isRemoteChat(chatId) ? endpoints.find((e) => e.id === chat.endpointId) : undefined;
+  return chats && chat ? { endpoint: chats, model: chat.model } : null;
 }
 
 /** Asks `text` in `chatId`'s side chat and streams the answer into it. Attachments go as they are, not into the workspace. */

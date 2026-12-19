@@ -67,23 +67,6 @@ fn monotonic_ms() -> u64 {
     ORIGIN.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Monotonic milliseconds on a process-wide origin. `last_input_tick` is reported on the same
-/// clock, so the shared takeover check can compare them with wrapping subtraction.
-pub fn tick_now() -> Option<u32> {
-    Some(monotonic_ms() as u32)
-}
-
-/// Last mouse or keyboard input (real or injected), as a `tick_now` time.
-pub fn last_input_tick() -> Option<u32> {
-    // kCGAnyInputEventType is (CGEventType)~0 in the SDK; objc2-core-graphics gives it no name.
-    let secs = CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(u32::MAX));
-    if !secs.is_finite() || secs < 0.0 {
-        return None;
-    }
-    let ago_ms = (secs * 1000.0).min(u32::MAX as f64) as u32;
-    Some(tick_now()?.wrapping_sub(ago_ms))
-}
-
 /// True when the screen is locked, the login window is up, another user owns the console or the
 /// display is asleep: the same "pause here" state the Windows module reports for the lock screen.
 pub fn secure_desktop() -> bool {
@@ -204,6 +187,12 @@ pub fn list_windows() -> Vec<WinInfo> {
     layer0_windows(true)
 }
 
+/// The window with this CGWindowID when it is on screen. A minimized or closed window is `None`,
+/// matching the Windows module's `window_info`.
+pub fn window_info(hwnd: isize) -> Option<WinInfo> {
+    list_windows().into_iter().find(|w| w.hwnd == hwnd)
+}
+
 /// The frontmost application and its front-most listed window, or the app alone when it has no
 /// normal on-screen window (menu-bar apps, or between window transitions).
 pub fn foreground() -> Result<WinInfo, String> {
@@ -253,22 +242,9 @@ pub fn focus_window(window_id: Option<u64>, title: Option<&str>, pid: Option<u32
         let names: Vec<String> = list_windows().iter().take(15).map(|w| format!("{:?} (pid {})", w.title, w.pid)).collect();
         return Err(format!("No matching window. Open windows: {}", names.join(", ")));
     };
-    let activated = activate_app(win.pid);
-    // Restores the window if it is minimized, then raises it inside its app. Best effort: skipped
-    // without Accessibility permission.
-    raise_window(&win);
-    // Activation is a request, not a command: macOS can refuse it (a modal panel in another app, a
-    // window on another Space, no Accessibility permission), and an accepted request can take a
-    // moment to change the frontmost app. Poll for up to ~800 ms, checking after each step, and
-    // report what actually happened rather than claiming success.
-    let started = Instant::now();
-    let mut frontmost = frontmost_pid();
-    while frontmost != Some(win.pid) && started.elapsed() < Duration::from_millis(800) {
-        std::thread::sleep(Duration::from_millis(80));
-        frontmost = frontmost_pid();
-    }
+    let activated = present_window(&win);
     let process: &str = if win.process.is_empty() { "unknown" } else { &win.process };
-    if frontmost == Some(win.pid) {
+    if frontmost_pid() == Some(win.pid) {
         return Ok(format!("Focused window {:?} ({process})", win.title));
     }
     let reason = if activated {
@@ -280,6 +256,39 @@ pub fn focus_window(window_id: Option<u64>, title: Option<&str>, pid: Option<u32
         "Window {:?} ({process}) wasn't brought to the front: {reason}. It may be minimized, on another Space, or Clanker may need Accessibility permission.",
         win.title
     ))
+}
+
+/// Activates the app and raises the window, then waits for the app to become frontmost: activation
+/// is a request, not a command (macOS can refuse it: a modal panel in another app, a window on
+/// another Space, no Accessibility permission) and an accepted request can take a moment. Polls for
+/// up to ~800 ms and returns whether the activation request was accepted.
+fn present_window(win: &WinInfo) -> bool {
+    let activated = activate_app(win.pid);
+    // Restores the window if it is minimized, then raises it inside its app. Best effort: skipped
+    // without Accessibility permission.
+    raise_window(win);
+    let started = Instant::now();
+    while frontmost_pid() != Some(win.pid) && started.elapsed() < Duration::from_millis(800) {
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    activated
+}
+
+/// Brings a window with this CGWindowID to the front by app and window id, restoring it if it is
+/// minimized. Used by the shared code to take focus back from Clanker's own window.
+pub fn focus_hwnd(hwnd: isize) -> Result<(), String> {
+    let Some(win) = layer0_windows(false).into_iter().find(|w| w.hwnd == hwnd) else {
+        return Err("No matching window.".into());
+    };
+    let activated = present_window(&win);
+    if frontmost_pid() == Some(win.pid) {
+        return Ok(());
+    }
+    Err(if activated {
+        format!("Window {:?} wasn't brought to the front: macOS accepted the activation but another app is still frontmost.", win.title)
+    } else {
+        format!("Window {:?} wasn't brought to the front: macOS refused the activation request.", win.title)
+    })
 }
 
 /// Asks macOS to bring the app forward; true when it accepted the request. AppKit objects stay
@@ -355,11 +364,13 @@ fn raise_window(win: &WinInfo) {
 
 // ---- Opening apps ------------------------------------------------------------------------------
 
-pub fn open_app(app: &str) -> Result<String, String> {
+pub fn open_app(app: &str, check: impl Fn() -> Result<(), String>) -> Result<String, String> {
     let app = app.trim();
     if app.is_empty() {
         return Err("Name an app to open.".into());
     }
+    // The shared code's gate (armed, not stopped): a stopped session must not launch anything.
+    check()?;
     // `open -a <name>` launches an application by name; `open -- <path>` opens a bundle or file path.
     // Arguments go in an argv array, never through a shell. `--` ends `open`'s own options so a name
     // or path starting with '-' isn't parsed as one.

@@ -6,14 +6,18 @@ import { Calendar } from '@/components/Calendar';
 import type { MenuIcon } from '@/components/ContextMenu';
 import { choose } from '@/components/Dialogs';
 import { Chip, Disclosure, Input, Label, Row, Section } from '@/components/Form';
-import { confirmDeleteSchedule, shortTime, useMinute } from '@/components/ScheduleActions';
+import { confirmDeleteSchedule, pickScheduleDevice, shortTime, useMinute } from '@/components/ScheduleActions';
 import { Select, SelectField } from '@/components/Select';
+import { projectHost } from '@/lib/devices/owner';
 import { friendlyModelName } from '@/lib/modelNames';
 import { describeWhen, deviceTimeZone, nextRun, type When } from '@/lib/schedules/cron';
 import { dateIn, formOf, nameFrom, newWhen, parseTime, timeText, whenOf, type Repeat, type WhenForm } from '@/lib/schedules/form';
+import { deviceLabel, runsOn } from '@/lib/schedules/where';
 import { fonts, useTheme } from '@/lib/theme';
+import { selfDeviceId, useDevices } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import {
+  ANY_DEVICE,
   MAX_SCHEDULE_PROMPT,
   MAX_SCHEDULE_TITLE,
   runLimit,
@@ -92,6 +96,11 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
   const [projectId, setProjectId] = useState(s?.projectId);
   const [limit, setLimit] = useState(s?.maxRuns ? String(s.maxRuns) : '');
   const [picked, setPicked] = useState<ModelRef | null>(s ? { endpointId: s.endpointId, model: s.model } : active);
+  // A new one runs on the device it's made on.
+  const [runOn, setRunOn] = useState(() => (s ? runsOn(s) : selfDeviceId()));
+  const devices = useDevices((st) => st.devices);
+  const host = projectHost(projectId ? projects[projectId] : undefined);
+  const hostName = host && (host === selfDeviceId() ? 'this device' : (devices.find((d) => d.id === host)?.name ?? 'another computer'));
 
   const change = (patch: Partial<WhenForm>) => setForm((f) => ({ ...f, ...patch }));
   const tz = timezone.trim();
@@ -131,6 +140,7 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
       target,
       missed,
       projectId,
+      runOn,
       maxRuns: runLimit(limit),
       endpointId: picked.endpointId,
       model: picked.model,
@@ -294,6 +304,16 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
         <Label>Project</Label>
         <SelectField label="Project" value={(projectId && projects[projectId]?.name) || 'No project'} onPress={pickProject} />
 
+        <Label>Runs on</Label>
+        <SelectField label="Runs on" value={deviceLabel(runOn)} onPress={() => pickScheduleDevice(runOn, setRunOn)} />
+        <Text style={[styles.note, { color: host && runOn !== host && runOn !== ANY_DEVICE ? colors.danger : colors.textTertiary }]}>
+          {host && runOn !== host && runOn !== ANY_DEVICE
+            ? `Its project’s folder is on ${hostName}, so it can only run there.`
+            : runOn === ANY_DEVICE
+              ? 'Experimental: whichever of your devices has Clanker open when it’s due, computers first.'
+              : 'Only that device runs it, while Clanker is open there. Its chats sync to your other devices.'}
+        </Text>
+
         <Disclosure title="Advanced" initiallyOpen={!picked}>
           <Label>Model</Label>
           <SelectField label="Model" value={picked ? modelName(picked.model) : 'Choose a model'} onPress={pickModel} />
@@ -303,8 +323,8 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
           <Select label="Missed runs" options={MISSED} value={missed} onChange={setMissed} />
           <Text style={[styles.note, note]}>
             {missed === 'catchUp'
-              ? 'If none of your devices was online, it runs once when one comes back within 24 hours.'
-              : 'If none of your devices was online, it waits for the next time.'}
+              ? 'If it couldn’t run at the time (Clanker was closed there), it runs once when it can within 24 hours.'
+              : 'If it couldn’t run at the time (Clanker was closed there), it waits for the next time.'}
           </Text>
 
           <Label>Run limit</Label>

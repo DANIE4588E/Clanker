@@ -4,6 +4,7 @@ import { deleteAttachment } from '@/lib/attachments';
 import { mirror } from '@/lib/mirror';
 import type { ImagePart } from '@/lib/providers';
 import { jsonFileStorage, uid } from '@/lib/storage';
+import type { ModelRef } from './settings';
 
 /**
  * Task boards (Kanban): the work the user and the agents line up, delegate and pick up. Every chat in
@@ -34,6 +35,8 @@ export interface Task {
   order: number;
   /** The chat started to work on it. */
   chatId?: string;
+  /** The model the chat started on it uses; without one, the model picked where it's started (auto-start: this device's). */
+  model?: ModelRef;
   /** Who added it, and from which chat when an agent did. */
   by: 'user' | 'agent';
   from?: string;
@@ -79,8 +82,18 @@ export const isTaskImage = (v: unknown): v is ImagePart => {
 export const boardFiles = (board: Board | undefined): string[] =>
   Object.values(board?.tasks ?? {}).flatMap((t) => (t.images ?? []).filter(isTaskImage).map((i) => i.file));
 
-export type NewTask = { title: string; notes?: string; images?: ImagePart[]; column?: Column; by: 'user' | 'agent'; from?: string };
-export type TaskPatch = Partial<Pick<Task, 'title' | 'notes' | 'images' | 'result' | 'chatId'>>;
+/** Whether `v` is a model a task could name: boards come from other devices too. */
+export const isModelRef = (v: unknown): v is ModelRef => {
+  const r = v as ModelRef | null;
+  return !!r && typeof r === 'object' && typeof r.endpointId === 'string' && !!r.endpointId && typeof r.model === 'string' && !!r.model;
+};
+
+export type NewTask = { title: string; notes?: string; images?: ImagePart[]; model?: ModelRef; column?: Column; by: 'user' | 'agent'; from?: string };
+/** Changes to a task: a key given as undefined (or an empty string or list) takes that field off. */
+export type TaskPatch = Partial<Pick<Task, 'title' | 'notes' | 'images' | 'result' | 'chatId' | 'model'>>;
+
+/** Whether a patch's value takes its field off the task. */
+const cleared = (v: unknown) => v === undefined || v === null || ((typeof v === 'string' || Array.isArray(v)) && !v.length);
 
 interface BoardsState {
   boards: Record<string, Board>;
@@ -134,7 +147,7 @@ export const useBoards = create<BoardsState>()(
 
       return {
         boards: {},
-        addTask: (key, { title, notes, images, column = 'backlog', by, from }) => {
+        addTask: (key, { title, notes, images, model, column = 'backlog', by, from }) => {
           const id = uid();
           change(key, (b, now) => {
             if (Object.keys(b.tasks).length >= MAX_TASKS) throw new Error(`The board is full (${MAX_TASKS} tasks). Delete some done ones first.`);
@@ -144,6 +157,7 @@ export const useBoards = create<BoardsState>()(
               title: title.trim(),
               ...(notes?.trim() ? { notes: notes.trim() } : {}),
               ...(images?.length ? { images } : {}),
+              ...(isModelRef(model) ? { model: { endpointId: model.endpointId, model: model.model } } : {}),
               column,
               order: (last?.order ?? -1) + 1,
               by,
@@ -160,7 +174,7 @@ export const useBoards = create<BoardsState>()(
             const t = b.tasks[id];
             if (!t) return null;
             const next: Task = { ...t, ...patch, updatedAt: now };
-            for (const k of Object.keys(patch) as (keyof TaskPatch)[]) if (!patch[k]?.length) delete next[k];
+            for (const k of Object.keys(patch) as (keyof TaskPatch)[]) if (cleared(patch[k])) delete next[k];
             if (!next.title) next.title = t.title;
             return { ...b, tasks: { ...b.tasks, [id]: next } };
           }),

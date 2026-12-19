@@ -38,8 +38,9 @@ export type FollowUpMode = 'queue' | 'steer';
 export type SuggestionRefresh = 'daily' | 'launch' | 'chat';
 
 /**
- * How much of a reply's work shows: only how long it has run (compact), that plus the current step
- * (normal), every step until the answer comes (detailed), or every step until the user folds it (verbose).
+ * Reply work: collapsed (compact), open with folded summaries (normal), open with only
+ * the current summary expanded (detailed), or fully open (verbose). At completion all summaries
+ * fold, and only verbose keeps the work open.
  */
 export type ChatDetail = 'compact' | 'normal' | 'detailed' | 'verbose';
 
@@ -84,8 +85,11 @@ export type ComputerSettings = {
   live: ComputerLive | null;
   /** End a run on its own after this many minutes. */
   limitMinutes: number;
-  /** Show the live screen preview in the overlay. */
-  preview: boolean;
+  /**
+   * Let the model think (reason) before each step while it uses the computer. Off, a chat with a
+   * computer session running answers at the model's lowest effort, which is much quicker per step.
+   */
+  think: boolean;
   /** Hide Clanker's own window while the agent works on the computer. */
   minimize: boolean;
 };
@@ -94,7 +98,7 @@ export const COMPUTER_DEFAULTS: ComputerSettings = {
   mode: 'off',
   live: null,
   limitMinutes: 10,
-  preview: true,
+  think: false,
   minimize: false,
 };
 
@@ -173,6 +177,8 @@ interface SettingsState {
   subagentModel: ModelRef | null;
   /** Models agents may pick for a subagent; empty means they always get the default. */
   subagentModels: ModelRef[];
+  /** The model the side chat answers with, or null for the one picked for the chat (see lib/sideChat). */
+  sideModel: ModelRef | null;
   /** Whether providers and models show as brand marks with tidied names instead of raw ids. */
   friendlyModelNames: boolean;
   chatDetail: ChatDetail;
@@ -213,6 +219,7 @@ interface SettingsState {
   setSubagentParallelism: (n: number) => void;
   setSubagentModel: (ref: ModelRef | null) => void;
   setSubagentModels: (refs: ModelRef[]) => void;
+  setSideModel: (ref: ModelRef | null) => void;
   setFriendlyModelNames: (on: boolean) => void;
   setChatDetail: (detail: ChatDetail) => void;
   setFollowUp: (mode: FollowUpMode) => void;
@@ -257,6 +264,7 @@ export const useSettings = create<SettingsState>()(
       subagentParallelism: SUBAGENT_DEFAULTS.parallelism,
       subagentModel: null,
       subagentModels: [],
+      sideModel: null,
       friendlyModelNames: true,
       chatDetail: 'normal',
       followUp: 'queue',
@@ -298,7 +306,8 @@ export const useSettings = create<SettingsState>()(
         const skillModel = get().skillModel?.endpointId === id ? null : get().skillModel;
         const subagentModel = get().subagentModel?.endpointId === id ? null : get().subagentModel;
         const subagentModels = get().subagentModels.filter((r) => r.endpointId !== id);
-        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels });
+        const sideModel = get().sideModel?.endpointId === id ? null : get().sideModel;
+        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel });
       },
       setActive: (active) => set({ active }),
       setTheme: (theme) => set({ theme }),
@@ -337,6 +346,7 @@ export const useSettings = create<SettingsState>()(
         set({ subagentParallelism: wholeAtLeast(n, SUBAGENT_MIN.parallelism, SUBAGENT_DEFAULTS.parallelism) }),
       setSubagentModel: (subagentModel) => set({ subagentModel }),
       setSubagentModels: (subagentModels) => set({ subagentModels }),
+      setSideModel: (sideModel) => set({ sideModel }),
       setFriendlyModelNames: (friendlyModelNames) => set({ friendlyModelNames }),
       setChatDetail: (chatDetail) => set({ chatDetail }),
       setFollowUp: (followUp) => set({ followUp }),
@@ -478,6 +488,11 @@ export function resolveTaskModel(endpoints: Endpoint[], ref: ModelRef | null) {
   if (!ref) return null;
   const endpoint = endpoints.find((e) => e.id === ref.endpointId);
   return endpoint?.models.includes(ref.model) ? { endpoint, model: ref.model } : null;
+}
+
+/** The model the side chat answers with: its own choice while that model is still here, else the one picked for the chat. */
+export function sideModelRef(state: Pick<SettingsState, 'endpoints' | 'active' | 'sideModel'>): ModelRef | null {
+  return resolveTaskModel(state.endpoints, state.sideModel) ? state.sideModel : state.active;
 }
 
 export function useEndpoint(id: string | undefined) {

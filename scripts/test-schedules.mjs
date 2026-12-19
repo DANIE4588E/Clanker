@@ -29,9 +29,10 @@ const cron = load('schedules/cron.ts');
 const form = load('schedules/form.ts', { './cron': cron });
 const { create } = nodeRequire('zustand');
 const middleware = nodeRequire('zustand/middleware');
-const memory = new Map();
 let ids = 0;
-const schedules = (() => {
+/** A fresh schedules store (src/store/schedules.ts), kept in memory of its own. */
+function loadStore() {
+  const memory = new Map();
   const source = readFileSync(path.join(root, 'src/store/schedules.ts'), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const stubs = {
@@ -43,7 +44,8 @@ const schedules = (() => {
   const module = { exports: {} };
   vm.runInThisContext(`(function(require,module,exports){${code}\n})`, { filename: 'schedules.ts' })((n) => stubs[n], module, module.exports);
   return module.exports;
-})();
+}
+const schedules = loadStore();
 const iso = (t) => new Date(t).toISOString();
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -158,7 +160,7 @@ function loadClaims({ self = { id: 'm', desktop: true }, schedules = {} } = {}) 
     'react-native': { Platform: { OS: 'android' } },
     '@/platform/desktop': { isDesktop: () => self.desktop },
     '@/store/devices': { selfDeviceId: () => self.id },
-    '@/store/schedules': { slotTime, useSchedules: { getState: () => ({ schedules }) } },
+    '@/store/schedules': { ANY_DEVICE: 'auto', slotTime, useSchedules: { getState: () => ({ schedules }) } },
   });
 }
 
@@ -197,6 +199,252 @@ test('claims: one device per slot', () => {
   const ran = loadClaims({ schedules: { s: { lastRun: { slot: '500' } } } });
   assert.equal(ran.scheduleHandlers['schedule.claim']({ id: 's', slot: '400' }, phone).ok, false);
   assert.equal(ran.scheduleHandlers['schedule.claim']({ id: 's', slot: '600' }, phone).ok, true);
+});
+
+test('claims: a schedule set to one device is refused to every other', () => {
+  const phone = { id: 'p', platform: 'android' };
+  const pinned = (runOn) => loadClaims({ schedules: { s: { runOn } } }).scheduleHandlers['schedule.claim']({ id: 's', slot: '100' }, phone);
+  assert.equal(pinned('m').ok, false);
+  assert.equal(pinned('p').ok, true);
+  assert.equal(pinned('auto').ok, true);
+  assert.equal(pinned(undefined).ok, true);
+  // Run now from another device runs it here.
+  const claims = loadClaims();
+  assert.throws(() => claims.scheduleHandlers['schedule.run']({ id: 's' }), /haven’t started/);
+  const ran = [];
+  claims.setRunHere((id) => ran.push(id));
+  assert.deepEqual(claims.scheduleHandlers['schedule.run']({ id: 's' }), { ok: true });
+  assert.deepEqual(ran, ['s']);
+});
+
+// ---- Which device runs it ------------------------------------------------------------------------
+
+const withSchedules = (d) => ({ features: ['schedules'], ...d });
+
+function loadWhere({ self = 'me', desktop = true, devices = [] } = {}) {
+  const claims = loadClaims({ self: { id: self, desktop } });
+  return load('schedules/where.ts', {
+    '@/lib/devices/host': { selfName: () => 'Me' },
+    '@/store/devices': { selfDeviceId: () => self, useDevices: { getState: () => ({ devices }) } },
+    '@/store/schedules': { ANY_DEVICE: 'auto' },
+    './claims': claims,
+  });
+}
+
+test('runsOn: the device picked, else where it last ran, else the same device for everyone', () => {
+  const pc = withSchedules({ id: 'pc', name: 'PC', platform: 'desktop' });
+  const phone = withSchedules({ id: 'ph', name: 'Phone', platform: 'android' });
+  const onPhone = loadWhere({ self: 'ph', desktop: false, devices: [pc] });
+  const onPc = loadWhere({ self: 'pc', desktop: true, devices: [phone] });
+  for (const w of [onPhone, onPc]) {
+    assert.equal(w.runsOn({ runOn: 'ph' }), 'ph');
+    assert.equal(w.runsOn({ runOn: 'auto' }), 'auto');
+    // Older ones: where it last ran at its set time…
+    assert.equal(w.runsOn({ lastRun: { slot: '100', deviceId: 'ph' } }), 'ph');
+    // …not where it was run by hand, nor on a device no longer paired: computers first.
+    assert.equal(w.runsOn({ lastRun: { slot: 'manual:100', deviceId: 'ph' } }), 'pc');
+    assert.equal(w.runsOn({ lastRun: { slot: '100', deviceId: 'gone' } }), 'pc');
+    assert.equal(w.runsOn({}), 'pc');
+  }
+  // A server, or a device on a version without schedules, isn't picked.
+  const alone = loadWhere({ self: 'ph', desktop: false, devices: [{ id: 'srv', platform: 'server', features: ['schedules'] }, { id: 'old', platform: 'desktop' }] });
+  assert.equal(alone.runsOn({}), 'ph');
+  // This device first, then paired ones by name.
+  assert.deepEqual(onPc.deviceChoices().map((d) => [d.id, d.self, d.phone]), [['pc', true, false], ['ph', false, true]]);
+});
+
+// ---- The runner ----------------------------------------------------------------------------------
+
+/**
+ * The runner on one device, with a real schedules store and stubbed devices: `online` says which
+ * paired devices can be reached, `answer(device, method, body)` what they say when asked.
+ */
+function loadRunner({ self = 'pc', desktop = true, devices = [], online = {}, endpoints = ['e'], answer = () => ({ ok: true }) } = {}) {
+  const store = loadStore();
+  const hydrated = { persist: { hasHydrated: () => true } };
+  const started = [];
+  const calls = [];
+  const deviceStore = { getState: () => ({ devices, stayReachable: false }), ...hydrated };
+  const devicesStub = { selfDeviceId: () => self, useDevices: deviceStore };
+  const claims = load('schedules/claims.ts', {
+    'react-native': { Platform: { OS: 'android' } },
+    '@/platform/desktop': { isDesktop: () => desktop },
+    '@/store/devices': devicesStub,
+    '@/store/schedules': store,
+  });
+  const where = load('schedules/where.ts', {
+    '@/lib/devices/host': { selfName: () => self.toUpperCase() },
+    '@/store/devices': devicesStub,
+    '@/store/schedules': store,
+    './claims': claims,
+  });
+  const runner = load('schedules/runner.ts', {
+    'react-native': { AppState: { currentState: 'active', addEventListener() {} } },
+    '@/lib/chat': {
+      startScheduledRun: (s) => {
+        started.push(s.id);
+        return { chatId: `chat-${started.length}`, done: Promise.resolve(undefined) };
+      },
+    },
+    '@/lib/devices/client': {
+      RemoteDevice: class {
+        constructor(d) {
+          this.d = d;
+        }
+        async app(method, body) {
+          calls.push([this.d.id, method, body]);
+          return answer(this.d, method, body);
+        }
+      },
+    },
+    '@/lib/devices/host': { selfName: () => self.toUpperCase() },
+    '@/lib/devices/owner': { projectHost: () => undefined },
+    '@/lib/devices/reach': { isOnline: (id) => !!online[id], onReached() {} },
+    '@/lib/devices/runs': { useHostModels: { getState: () => ({ offers: {} }) } },
+    '@/platform/desktop': { isDesktop: () => desktop, isWebClient: () => false },
+    '@/platform/link': { engineAsync: (_, fn) => fn },
+    '@/store/devices': devicesStub,
+    '@/store/projects': { useProjects: { getState: () => ({ projects: {} }), ...hydrated } },
+    '@/store/schedules': store,
+    '@/store/settings': { useSettings: { getState: () => ({ endpoints: endpoints.map((id) => ({ id })) }), ...hydrated } },
+    './claims': claims,
+    './cron': cron,
+    './where': where,
+  });
+  return { store, runner, claims, started, calls, online };
+}
+
+/** Runs `fn` with Date.now at `t` (moved on with `clock.t`). */
+async function at(t, fn) {
+  const real = Date.now;
+  const clock = { t };
+  Date.now = () => clock.t;
+  try {
+    return await fn(clock);
+  } finally {
+    Date.now = real;
+  }
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 5));
+const T0 = Date.UTC(2026, 11, 19, 0, 0);
+const scheduleAt = (store, due, extra = {}) =>
+  store.useSchedules.getState().add({ title: 't', prompt: 'p', when: { at: due }, timezone: 'UTC', enabled: true, target: 'same', missed: 'catchUp', endpointId: 'e', model: 'm', ...extra });
+
+test('runner: a schedule set to this device runs here once, asking no one', async () => {
+  await at(T0, async (clock) => {
+    const r = loadRunner({ self: 'pc', devices: [withSchedules({ id: 'ph', platform: 'android' })], online: { ph: true } });
+    const id = scheduleAt(r.store, T0 + 60_000, { runOn: 'pc' });
+    clock.t = T0 + 70_000;
+    r.runner.tick();
+    await settle();
+    r.runner.tick();
+    await settle();
+    assert.deepEqual(r.started, [id]);
+    assert.equal(r.calls.length, 0);
+    assert.equal(r.store.useSchedules.getState().schedules[id].lastRun.status, 'done');
+  });
+});
+
+test('runner: a schedule set to another device doesn\u2019t run here, even caught up after waking', async () => {
+  await at(T0, async (clock) => {
+    // The phone was away when the computer ran it, and hasn't synced that run yet.
+    const r = loadRunner({ self: 'ph', desktop: false, devices: [withSchedules({ id: 'pc', platform: 'desktop' })], online: {} });
+    const id = scheduleAt(r.store, T0 + 60_000, { runOn: 'pc' });
+    clock.t = T0 + 3_600_000;
+    for (let i = 0; i < 5; i++) {
+      r.runner.tick();
+      clock.t += 40_000;
+    }
+    await settle();
+    assert.deepEqual(r.started, []);
+    assert.equal(r.store.useSchedules.getState().schedules[id].lastRun, undefined);
+  });
+});
+
+test('runner: an older schedule is settled on one device, which says so', async () => {
+  await at(T0, async (clock) => {
+    const onPc = loadRunner({ self: 'pc', devices: [withSchedules({ id: 'ph', platform: 'android' })] });
+    const onPhone = loadRunner({ self: 'ph', desktop: false, devices: [withSchedules({ id: 'pc', platform: 'desktop' })] });
+    const a = scheduleAt(onPc.store, T0 + 60_000);
+    const b = scheduleAt(onPhone.store, T0 + 60_000);
+    clock.t = T0 + 70_000;
+    onPc.runner.tick();
+    onPhone.runner.tick();
+    await settle();
+    assert.equal(onPc.store.useSchedules.getState().schedules[a].runOn, 'pc');
+    assert.equal(onPhone.store.useSchedules.getState().schedules[b].runOn, undefined);
+    assert.deepEqual([onPc.started.length, onPhone.started.length], [1, 0]);
+  });
+});
+
+test('runner: set here without its model, the run fails visibly instead of moving elsewhere', async () => {
+  await at(T0, async (clock) => {
+    const r = loadRunner({ self: 'pc', endpoints: [] });
+    const id = scheduleAt(r.store, T0 + 60_000, { runOn: 'pc' });
+    clock.t = T0 + 70_000;
+    r.runner.tick();
+    await settle();
+    const last = r.store.useSchedules.getState().schedules[id].lastRun;
+    assert.deepEqual([last.status, r.started.length], ['error', 0]);
+    assert.match(last.error, /model/);
+  });
+});
+
+test('runner, automatic: waits after waking, and asks the others first', async () => {
+  await at(T0, async (clock) => {
+    const r = loadRunner({ self: 'pc', devices: [withSchedules({ id: 'ph', platform: 'android' })], online: { ph: true } });
+    const id = scheduleAt(r.store, T0 + 60_000, { runOn: 'auto' });
+    clock.t = T0 + 70_000;
+    r.runner.tick();
+    await settle();
+    assert.equal(r.started.length, 0, 'not straight after waking');
+    clock.t += 31_000;
+    r.runner.tick();
+    await settle();
+    assert.deepEqual(r.calls.map(([d, m]) => [d, m]), [['ph', 'schedule.claim']]);
+    assert.deepEqual(r.started, [id]);
+  });
+});
+
+test('runner, automatic: a refusal, or a device that can\u2019t be asked, keeps it from running', async () => {
+  for (const answer of [() => ({ ok: false }), () => Promise.reject(new Error('unreachable'))]) {
+    await at(T0, async (clock) => {
+      const r = loadRunner({ self: 'pc', devices: [withSchedules({ id: 'ph', platform: 'android' })], online: { ph: true }, answer });
+      scheduleAt(r.store, T0 + 60_000, { runOn: 'auto' });
+      clock.t = T0 + 70_000;
+      r.runner.tick();
+      clock.t += 31_000;
+      r.runner.tick();
+      await settle();
+      assert.equal(r.started.length, 0);
+    });
+  }
+});
+
+test('runner, automatic: a missed run is caught up only once every device that could have run it agrees', async () => {
+  await at(T0, async (clock) => {
+    const r = loadRunner({ self: 'pc', devices: [withSchedules({ id: 'ph', platform: 'android' })], online: {} });
+    const id = scheduleAt(r.store, T0 + 60_000, { runOn: 'auto' });
+    // An hour late, with the phone (which may have run it) out of reach: not yet.
+    clock.t = T0 + 3_600_000;
+    r.runner.tick();
+    clock.t += 31_000;
+    r.runner.tick();
+    await settle();
+    assert.equal(r.started.length, 0);
+    assert.equal(r.calls.length, 0);
+    // The phone is back and says it didn't: caught up, after the wait.
+    r.online.ph = true;
+    clock.t += 61_000;
+    r.runner.tick();
+    await settle();
+    assert.equal(r.started.length, 0, 'not straight after the gap');
+    clock.t += 40_000;
+    r.runner.tick();
+    await settle();
+    assert.deepEqual(r.started, [id]);
+  });
 });
 
 test('time zones: valid and invalid', () => {

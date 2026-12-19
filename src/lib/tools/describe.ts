@@ -171,6 +171,8 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return `Open ${p('app')}`;
     case 'phone_list_apps':
       return 'List apps';
+    case 'computer_stop':
+      return 'Stop computer use';
     case 'computer_observe':
       return input.screenshot ? 'Look at the screen (with a screenshot)' : 'Look at the screen';
     case 'computer_click': {

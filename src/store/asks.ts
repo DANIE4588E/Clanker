@@ -13,6 +13,8 @@ export type Ask = {
   message: string;
   /** Buttons to answer with; a notice, with just OK, when there are none. */
   choices?: { label: string; icon: 'check' | 'check-circle' | 'x'; value: string }[];
+  /** A computer session's question: the orb shows it too, and can answer it. */
+  source?: 'computer';
 };
 
 interface AsksState {

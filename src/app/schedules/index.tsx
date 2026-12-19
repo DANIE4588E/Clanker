@@ -39,8 +39,8 @@ export default function SchedulesScreen() {
         ListFooterComponent={
           list.length ? (
             <Text style={[styles.footer, { color: colors.textTertiary }]}>
-              Schedules run on whichever of your devices has Clanker open, computers first. A phone counts while it’s open or has “Stay
-              reachable” on. You can also ask in any chat to add, change or delete one.
+              Each schedule runs on the device picked for it (the one it was made on, unless you change it), while Clanker is open
+              there. A phone counts while it’s open or has “Stay reachable” on. You can also ask in any chat to add, change or delete one.
             </Text>
           ) : undefined
         }

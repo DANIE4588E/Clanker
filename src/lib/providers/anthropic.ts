@@ -1,4 +1,4 @@
-import { getJson, joinUrl, readSSE, request } from './http';
+import { getJson, joinUrl, readSSE, request, streamError } from './http';
 import { optionsForModel } from './modelOptions';
 import type { Endpoint, ProviderAdapter, StreamUsage, ToolCall, Truncation, WireMessage } from './types';
 
@@ -150,7 +150,7 @@ export async function consumeAnthropicStream(
   let truncated: Truncation | undefined;
   for await (const data of readSSE(res)) {
     const event = JSON.parse(data);
-    if (event.type === 'error') throw new Error(event.error?.message ?? 'Stream error');
+    if (event.type === 'error') throw streamError(event.error);
     // Prompt counts come at the start; the output count grows in message_delta to its total.
     if (event.type === 'message_start' && event.message?.usage) {
       const u = event.message.usage;

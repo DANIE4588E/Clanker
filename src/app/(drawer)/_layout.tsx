@@ -4,6 +4,7 @@ import { Sidebar } from '@/components/Sidebar';
 import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useUI } from '@/store/ui';
+import { useWorkbench } from '@/store/workbench';
 
 export default function DrawerLayout() {
   const { colors } = useTheme();
@@ -14,6 +15,8 @@ export default function DrawerLayout() {
   const webTouch = useUI((s) => s.webTouch);
   // and so is a finger on a sideways scroller, whose swipe should scroll, not open.
   const hScrollTouch = useUI((s) => s.hScrollTouch);
+  // The workbench drawer is open on the other side: a swipe there is for closing it.
+  const workbenchOpen = useWorkbench((s) => s.open);
   // A desktop window shows the chats in its section panel (DesktopShell) instead, so the drawer
   // stays shut and out of the way there.
   const wide = useWideLayout();
@@ -24,7 +27,7 @@ export default function DrawerLayout() {
       screenOptions={{
         headerShown: false,
         drawerType: wide ? 'front' : 'slide',
-        swipeEnabled: !wide && !effortOpen && !webTouch && !hScrollTouch,
+        swipeEnabled: !wide && !workbenchOpen && !effortOpen && !webTouch && !hScrollTouch,
         drawerStyle: {
           width: Math.min(width * 0.85, 360),
           backgroundColor: colors.sidebar,

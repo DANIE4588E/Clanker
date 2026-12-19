@@ -68,12 +68,16 @@ export function historyOf(conversation: Conversation, replyId?: string) {
   return conversation.messages.filter((m) => m.status === 'done' || m.id === replyId);
 }
 
+// A model reads a video by the second, not by the byte: about 300 tokens a second, at the ~2.5 Mbit/s of
+// a screen recording or a shared clip. Other binaries are read as documents.
+const bytesPerToken = (mimeType: string) => (mimeType.startsWith('video/') ? 1000 : 50);
+
 function userTokens(m: Message) {
   let n = tokensOf(messageText(m));
   for (const p of m.content) {
     if (p.type === 'text' && p.context) n += tokensOf(p.context);
     else if (p.type === 'image') n += IMAGE_TOKENS;
-    else if (p.type === 'file') n += p.text != null ? tokensOf(p.text) : Math.max(1000, Math.round((p.size ?? 0) / 50));
+    else if (p.type === 'file') n += p.text != null ? tokensOf(p.text) : Math.max(1000, Math.round((p.size ?? 0) / bytesPerToken(p.mimeType)));
   }
   return n;
 }

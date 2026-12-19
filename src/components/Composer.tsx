@@ -4,7 +4,7 @@ import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import { ActivityIndicator, Alert, Dimensions, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type GestureResponderEvent, type HostInstance, type TextInputInstance, type TextStyle } from 'react-native';
+import { ActivityIndicator, Dimensions, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type GestureResponderEvent, type HostInstance, type TextInputInstance, type TextStyle } from 'react-native';
 import Animated, { Easing, interpolate, useAnimatedStyle, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentMenu, type AttachAction } from '@/components/AttachmentMenu';
@@ -12,7 +12,17 @@ import { BrandIcon, type BrandId } from '@/components/BrandIcon';
 import { showGoalDetails } from '@/components/GoalSheet';
 import { MentionBackdrop } from '@/components/MentionBackdrop';
 import { MentionMenu } from '@/components/MentionMenu';
-import { attachmentUri, deleteAttachment, importBlobs, importFile, pasteImages, pickFiles, pickImages } from '@/lib/attachments';
+import {
+  attachmentUri,
+  copiedLocalFiles,
+  deleteAttachment,
+  importCopied,
+  importDropped,
+  importFile,
+  pasteMedia,
+  pickFiles,
+  pickMedia,
+} from '@/lib/attachments';
 import { canCompact } from '@/lib/chat';
 import { compactCommand, goalCommand } from '@/lib/commands';
 import { attachmentFor, type LibraryItem } from '@/lib/library';
@@ -53,7 +63,8 @@ import { QUOTA_METER_WIDTH, QuotaMeter, QuotaPopover, quotaMeterLabel } from '@/
 import type { AttachmentPart, FilePart, ImagePart } from '@/lib/providers';
 import type { EffortTier } from '@/lib/effortTheme';
 import { describeEffort } from '@/lib/providers/effort';
-import { useWebImagePaste } from '@/components/useWebImagePaste';
+import { useWebFileAttach } from '@/components/useWebFileAttach';
+import { notify } from '@/components/Dialogs';
 import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import type { ContextUsage } from '@/lib/usage';
@@ -62,13 +73,15 @@ import { useProjects } from '@/store/projects';
 import { useUI } from '@/store/ui';
 import type { SubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { DictationBar } from '@/components/DictationBar';
+import { DictationPill } from '@/components/DictationPill';
 import { ComputerRunCard } from '@/components/ComputerRunCard';
 import { speechOffered } from '@/lib/speech';
 import { uid } from '@/lib/storage';
 import { useDictation } from '@/store/dictation';
 import { useSettings } from '@/store/settings';
 import { startLiveSession } from '@/lib/live/driver';
-import { liveSupported } from '@/lib/live/models';
+import { liveSupported, realtimeEndpoint } from '@/lib/live/models';
+import { startVoiceSession } from '@/lib/computer/voice';
 
 // The composer is a one-line pill while the keyboard is down and a two-row box (text above,
 // toolbar below) while the keyboard is available to it. One progress value drives every dimension
@@ -233,8 +246,21 @@ export function Composer({
   const dictationOwner = useDictation((s) => s.owner);
   const listening = dictationOwner === composerId && (dictationPhase === 'recording' || dictationPhase === 'requesting');
   const finishingDictation = dictationOwner === composerId && dictationPhase === 'finishing';
+  // While dictating, the bottom row turns into the dictation pill (Cancel, the wave, Stop, Send).
+  const dictating = listening || finishingDictation;
+  // Send was tapped mid-dictation: it goes once the last words are in the draft.
+  const [sendAfterDictation, setSendAfterDictation] = useState(false);
   // Live mode: a spoken conversation with a realtime model that sees the screen and uses the computer.
-  const liveConfig = useSettings((s) => (liveSupported() && s.computer.mode !== 'off' ? s.computer.live : null));
+  // The orb shows progress while it runs (lib/computer/orb, components/ComputerOrb).
+  // Shown whenever computer use is on in the desktop app. With a realtime model set up (Settings →
+  // Computer → Live mode) it is a spoken conversation; otherwise the orb listens through on-device
+  // dictation and the chat's own model does the work (lib/computer/voice).
+  const liveConfig = useSettings((s) => liveSupported() && s.computer.mode !== 'off');
+  const liveReady = useSettings((s) => {
+    const live = s.computer.live;
+    const endpoint = live ? s.endpoints.find((e) => e.id === live.endpointId) : undefined;
+    return !!endpoint && realtimeEndpoint(endpoint);
+  });
   const [liveOn, setLiveOn] = useState(false);
   const liveAbort = useRef<AbortController | null>(null);
   const toggleLive = () => {
@@ -245,10 +271,10 @@ export function Composer({
     const controller = new AbortController();
     liveAbort.current = controller;
     setLiveOn(true);
-    startLiveSession({ conversationId, signal: controller.signal })
+    (liveReady ? startLiveSession : startVoiceSession)({ conversationId, signal: controller.signal })
       .then(({ ended }) => ended)
       .catch((e) => {
-        Alert.alert('Live mode', e instanceof Error ? e.message : String(e));
+        notify('Computer use', e instanceof Error ? e.message : String(e));
         return '';
       })
       .finally(() => {
@@ -371,12 +397,21 @@ export function Composer({
       const parts = await load();
       setAttachments((prev) => [...prev, ...parts]);
     } catch (e) {
-      Alert.alert(failure, e instanceof Error ? e.message : String(e));
+      notify(failure, e instanceof Error ? e.message : String(e));
     } finally {
       setImporting(false);
     }
   };
-  useWebImagePaste(input, (blobs) => void bringIn(() => importBlobs(blobs), 'Could not paste'));
+  // The chat's own box takes files dropped anywhere on the window; the side chat's, those dropped on it.
+  const dragging = useWebFileAttach(input, {
+    onFiles: (blobs) => void bringIn(() => importDropped(blobs), 'Could not attach'),
+    onCopiedFiles: async () => {
+      const copied = await copiedLocalFiles();
+      if (copied.length) await bringIn(() => importCopied(copied), 'Could not paste');
+    },
+    dropZone: side ? box : 'window',
+    enabled: !hidden,
+  });
 
   const attach = async (source: AttachAction) => {
     setPopover(null);
@@ -385,9 +420,9 @@ export function Composer({
       openPopover('browse');
       return;
     }
-    if (source === 'paste') await bringIn(pasteImages, 'Could not paste');
+    if (source === 'paste') await bringIn(pasteMedia, 'Could not paste');
     else if (source === 'files') await bringIn(pickFiles);
-    else await bringIn(() => pickImages(source === 'camera' ? 'camera' : 'library'));
+    else await bringIn(() => pickMedia(source === 'camera' ? 'camera' : 'library'));
   };
 
   // Dismissing the keyboard or folding/unfolding moves the composer out from under an open popover.
@@ -465,6 +500,37 @@ export function Composer({
   }, [dictate]);
   // Leaving the composer while dictating keeps the words: finish and insert them.
   useEffect(() => () => useDictation.getState().release(composerId), [composerId]);
+  const pendingSend = useRef(false);
+  const finishAndSend = () => {
+    pendingSend.current = true;
+    setSendAfterDictation(true);
+    const d = useDictation.getState();
+    if (d.phase === 'recording') d.stop();
+  };
+  const cancelDictation = () => {
+    pendingSend.current = false;
+    setSendAfterDictation(false);
+    useDictation.getState().cancel();
+  };
+  // Once dictation is done, send. It waits a turn so the final draft has rendered and send() (via
+  // sendRef) sees it. A polished result is kept as it is (no review strip); an error stops the
+  // send so it can be read.
+  const sendRef = useRef<() => void>(() => {});
+  useEffect(
+    () =>
+      useDictation.subscribe((s) => {
+        if (!pendingSend.current || s.phase === 'requesting' || s.phase === 'recording' || s.phase === 'finishing') return;
+        pendingSend.current = false;
+        const phase = s.phase;
+        setTimeout(() => {
+          setSendAfterDictation(false);
+          if (phase === 'error') return;
+          if (phase === 'review') useDictation.getState().dismiss();
+          sendRef.current();
+        }, 0);
+      }),
+    []
+  );
   // Where a mention's list was closed (with back, or by picking from it): it stays shut until the
   // cursor leaves that mention.
   const [dismissed, setDismissed] = useState<number | null>(null);
@@ -554,7 +620,7 @@ export function Composer({
       const part = await importFile({ uri, name, mimeType, size });
       setAttachments((prev) => [...prev, part]);
     } catch (e) {
-      Alert.alert(`Could not attach ${name}`, e instanceof Error ? e.message : String(e));
+      notify(`Could not attach ${name}`, e instanceof Error ? e.message : String(e));
     } finally {
       setImporting(false);
     }
@@ -566,7 +632,7 @@ export function Composer({
       const part = await attachmentFor(item);
       setAttachments((prev) => [...prev, part]);
     } catch (e) {
-      Alert.alert('Could not attach', e instanceof Error ? e.message : String(e));
+      notify('Could not attach', e instanceof Error ? e.message : String(e));
     } finally {
       setImporting(false);
     }
@@ -733,7 +799,7 @@ export function Composer({
     const goalCmd = remote || side ? null : goalCommand(text);
     if (goalCmd && !('goal' in goalCmd)) {
       if (!(conversationId && useChats.getState().conversations[conversationId]?.goal)) {
-        Alert.alert('What’s the goal?', 'Write what to work toward after /goal, like “/goal Get every test passing”.');
+        notify('What’s the goal?', 'Write what to work toward after /goal, like “/goal Get every test passing”.');
         return;
       }
       if ('status' in goalCmd && conversationId) {
@@ -745,11 +811,11 @@ export function Composer({
     // /compact summarises the chat as it is; it needs a chat to summarise and takes no files.
     if (!remote && !side && compactCommand(text)) {
       if (attachments.length) {
-        Alert.alert('Send the files on their own', '/compact only summarises the chat. Send the attachments in a message of their own.');
+        notify('Send the files on their own', '/compact only summarises the chat. Send the attachments in a message of their own.');
         return;
       }
       if (!canCompact(conversationId ?? null)) {
-        Alert.alert('Nothing to compact', '/compact summarises the chat so far to free up context, and there’s nothing new here to summarise yet.');
+        notify('Nothing to compact', '/compact summarises the chat so far to free up context, and there’s nothing new here to summarise yet.');
         return;
       }
     }
@@ -760,6 +826,9 @@ export function Composer({
     setAttachments([]);
     afterPaint(() => onSend(message, sent));
   };
+  useLayoutEffect(() => {
+    sendRef.current = send;
+  });
 
   const continueTurn = () => {
     if (!showContinue || sending) return;
@@ -884,6 +953,15 @@ export function Composer({
         onLayout={typedOpen ? () => measureBox() : undefined}
         style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle, tray && styles.overTray]}
       >
+        {dragging && (
+          <View
+            pointerEvents="none"
+            style={[styles.dropHint, { backgroundColor: colors.composer, borderColor: colors.accent }]}
+          >
+            <Feather name="paperclip" size={16} color={colors.accentText} />
+            <Text style={[styles.dropHintText, { color: colors.accentText }]}>Drop to attach</Text>
+          </View>
+        )}
         {(attachments.length > 0 || quotes.length > 0 || importing) && (
           <HorizontalScroll contentContainerStyle={styles.thumbs}>
             {quotes.map((q, i) => (
@@ -937,7 +1015,9 @@ export function Composer({
           </HorizontalScroll>
         )}
 
-      <Animated.View style={inputStyle}>
+      {/* Collapsed, the pill row would sit over the draft's last line: dictating into a draft
+          (or with live insertion on), the box keeps a row for it below the text. */}
+      <Animated.View style={[inputStyle, dictating && !keyboardVisible && !!text && { marginBottom: ROW }]}>
         <ComputerRunCard owner={conversationId} />
         <DictationBar owner={composerId} />
         <View>
@@ -983,7 +1063,8 @@ export function Composer({
             if (key.key !== 'Enter' || key.shiftKey || key.ctrlKey || key.altKey || key.metaKey || key.isComposing) return;
             if (mentionOpen) return;
             e.preventDefault();
-            send();
+            if (dictating) finishAndSend();
+            else send();
           } : undefined}
           // The browser's focus ring would box the text in; the composer itself shows it's active.
           style={[
@@ -1109,11 +1190,11 @@ export function Composer({
                 pressed && { opacity: 0.5 },
               ]}
               accessibilityRole="button"
-              accessibilityLabel={liveOn ? 'End live mode' : 'Start live mode'}
-              accessibilityHint="Talk to a realtime model that can see the screen and use the computer"
-              {...({ title: 'Live computer mode' } as object)}
+              accessibilityLabel={liveOn ? 'Stop computer use' : 'Start computer use'}
+              accessibilityHint="A small orb appears. Say what you want Clanker to do on your computer."
+              {...({ title: 'Computer use: talk while Clanker works' } as object)}
             >
-              <Feather name={liveOn ? 'square' : 'radio'} size={liveOn ? 14 : 18} color={liveOn ? colors.accentFg : colors.text} />
+              <Feather name={liveOn ? 'square' : 'mouse-pointer'} size={liveOn ? 14 : 18} color={liveOn ? colors.accentFg : colors.text} />
             </Pressable>
           )}
           {dictate && (
@@ -1183,6 +1264,9 @@ export function Composer({
           )}
         </View>
       </View>
+      {dictating && (
+        <DictationPill height={ROW} button={BUTTON} pad={TOOLBAR_PAD} sending={sendAfterDictation} onSend={finishAndSend} onCancel={cancelDictation} />
+      )}
     </Animated.View>
     {tray && (
       // A tab tucked under the box, as in ChatGPT's desktop app.
@@ -1250,6 +1334,22 @@ function useWebAutoGrow(input: RefObject<TextInputInstance | null>, text: string
 
 const styles = StyleSheet.create({
   box: { borderRadius: ROW / 2, overflow: 'hidden' },
+  dropHint: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderWidth: 2,
+    borderStyle: 'dashed',
+    borderRadius: ROW / 2,
+  },
+  dropHintText: { fontSize: 15, fontWeight: '500' },
   thumbs: { gap: 8, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 2 },
   thumb: { width: 64, height: 64, borderRadius: 14 },
   fileChip: {

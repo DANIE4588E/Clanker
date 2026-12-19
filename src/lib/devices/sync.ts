@@ -22,7 +22,7 @@ import { ATTACHMENTS, fileHandlers, listing, pullFile, pushFile, signature, sync
 import { canonical } from './merge';
 import { newerHere, planSync, type Key, type Manifest, type Match } from './plan';
 import { checkAll, isOnline, onReached } from './reach';
-import { fingerprint, idOf, inOrder, isQuiet, kindOf, searchKeyIds, sourceOf, SOURCES, type Source } from './sources';
+import { fingerprint, idOf, inOrder, isQuiet, joinSameEndpoints, kindOf, searchKeyIds, sourceOf, SOURCES, type Source } from './sources';
 
 /**
  * Keeps paired devices in step, directly between them: chats, projects, their files, providers,
@@ -617,6 +617,7 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
   setStatus(device.id, { running: true, moving: false, progress: undefined });
   try {
     await startTracking();
+    await joinSameEndpoints();
     if (fresh) scanWorkspaces();
     await lookAround(device.id);
     const places = await exchangeItems();
@@ -747,6 +748,7 @@ export const syncHandlers = {
     if (own) own.stop = true;
     return answeringRequest(from.id, false, async () => {
       takeChoices(choices);
+      await joinSameEndpoints();
       if (fresh) scanWorkspaces();
       if (!itemsOnly) await lookAround(from.id);
       return manifest();
