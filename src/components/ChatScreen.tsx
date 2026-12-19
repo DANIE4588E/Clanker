@@ -1,7 +1,7 @@
 import { useWorkbench } from '@/store/workbench';
 import { router, useFocusEffect, useIsFocused } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -14,7 +14,7 @@ import { usePromptOpen } from '@/components/Dialogs';
 import { FindBar } from '@/components/FindBar';
 import { composerGrowth } from '@/components/Composer';
 import { COMPOSER_FADE, ComposerDock } from '@/components/ComposerDock';
-import { EdgeFade } from '@/components/EdgeFade';
+import { EdgeFade, edgeFadeMask } from '@/components/EdgeFade';
 import { EffortAmbient } from '@/components/EffortAmbient';
 import { DesktopHome } from '@/components/desktop/DesktopHome';
 import { EmptyState } from '@/components/EmptyState';
@@ -27,7 +27,7 @@ import { brandOfBackendKind, brandOfModel, friendlyModelName } from '@/lib/model
 import type { AttachmentPart } from '@/lib/providers';
 import { splitQuotes, withQuotes } from '@/lib/quotes';
 import { useTheme } from '@/lib/theme';
-import type { EffortTier } from '@/lib/effortTheme';
+import { pageGlowEdgeColor, type EffortTier } from '@/lib/effortTheme';
 import { useContextUsage } from '@/lib/usage';
 import { messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
@@ -60,7 +60,7 @@ export function reportSendError(e: unknown) {
  * to it instead.
  */
 export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => void; onBack?: () => void; sidebarOpen?: boolean }) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const insets = useSafeAreaInsets();
 
   // The drawer stays mounted under project routes (notably on web). Don't load and
@@ -121,6 +121,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const remoteModel = useBackends((s) => s.remotes.find((b) => b.id === backendId)?.model);
   const hasEndpoint = useSettings((s) => s.endpoints.some((e) => e.models.length > 0));
   const friendly = useSettings((s) => s.friendlyModelNames);
+  const effects = useSettings((s) => s.specialEffects);
   const showUsage = useSettings((s) => s.contextUsage);
   const usage = useContextUsage(currentId, showUsage);
   const memorySetting = useSettings((s) => s.memory);
@@ -167,6 +168,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const [composerBase, setComposerBase] = useState(0);
   // The chat column's height, for placing a desktop new chat's composer partway down it.
   const [columnHeight, setColumnHeight] = useState(0);
+  // The chat pane's width on a desktop, so the composer's fade can reach past the reading column.
+  const [paneWidth, setPaneWidth] = useState(0);
+  const listBox = useRef<ComponentRef<typeof View>>(null);
   const composerProgress = useSharedValue(0);
   const composerSlide = useSharedValue(0);
   const topInset = headerHeight - HEADER_FADE;
@@ -389,11 +393,24 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const ready = remote ? !!remoteModel : !!run || hasEndpoint;
   const hero = wide && !hasMessages && !arriving && !blocked && ready && columnHeight > 0;
   const heroTop = Math.max(topInset + 140, Math.round(columnHeight * 0.4));
+  const pageGlow = focused && pageTier === 3 && effects;
+  const fadeBleed = wide ? Math.max(0, Math.ceil((paneWidth - CHAT_COLUMN_MAX) / 2)) : 0;
+  // Over the glow on a desktop, the list fades itself out under the header and composer (a CSS
+  // mask) instead of the fades painting over it, so the glow's own gradients stay visible there.
+  const maskList = Platform.OS === 'web' && wide && pageGlow && hasMessages;
+  const dockFull = composerBase ? composerBase + composerGrowth(1) : 0;
+  useEffect(() => {
+    const el = listBox.current as unknown as HTMLElement | null;
+    if (Platform.OS !== 'web' || !el?.style) return;
+    const mask = maskList ? edgeFadeMask(headerHeight, dockFull) : '';
+    el.style.setProperty('mask-image', mask);
+    el.style.setProperty('-webkit-mask-image', mask);
+  }, [maskList, headerHeight, dockFull, currentId]);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* A quiet starfield glow behind the conversation while max effort is active. */}
-      <EffortAmbient variant="page" active={focused && pageTier === 3} />
+      <EffortAmbient variant="page" active={pageGlow} />
       {/* With KeyboardProvider mounted the Android window no longer resizes for the keyboard,
           so both platforms pad from the keyboard height. */}
       <KeyboardAvoidingView style={styles.container} behavior="padding">
@@ -403,9 +420,17 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             centres its messages itself; the rest keeps to the reading column. */}
         <View
           style={styles.container}
-          onLayout={wide ? (e) => setColumnHeight(e.nativeEvent.layout.height) : undefined}
+          onLayout={
+            wide
+              ? (e) => {
+                  setColumnHeight(e.nativeEvent.layout.height);
+                  setPaneWidth(e.nativeEvent.layout.width);
+                }
+              : undefined
+          }
         >
           {hasMessages && currentId ? (
+            <ListBox web={Platform.OS === 'web'} boxRef={listBox}>
             <MessageList
               key={Platform.OS === 'web' ? currentId : undefined}
               conversationId={currentId}
@@ -419,6 +444,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
               onPullNewChat={streaming || finding ? undefined : pullNewChat}
               contentMaxWidth={wide ? CHAT_COLUMN_MAX : undefined}
             />
+            </ListBox>
           ) : arriving ? (
             <View style={[styles.container, styles.arriving]}>
               {!blocked && <ActivityIndicator color={colors.textSecondary} />}
@@ -479,6 +505,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             // On a desktop the model is picked in the composer, as in ChatGPT's desktop app.
             model={wide ? { title, brand: titleBrand, backend: elsewhere ? backendName : undefined, onPress: () => setPickerOpen(true) } : undefined}
             onEffortTierChange={setPageTier}
+            fadeBleed={fadeBleed}
+            pageGlow={pageGlow}
+            noFade={maskList}
           />
           </ColumnOverlay>
         </View>
@@ -490,7 +519,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         onLayout={(e) => setHeaderHeight(e.nativeEvent.layout.height)}
         style={styles.headerArea}
       >
-        <EdgeFade solid="top" style={StyleSheet.absoluteFill} />
+        {!maskList && <EdgeFade solid="top" style={StyleSheet.absoluteFill} />}
+        {/* Over the max-effort glow the fade washes into the glow's colour instead of plain background. */}
+        {pageGlow && !maskList && <EdgeFade solid="top" color={pageGlowEdgeColor(scheme, colors.background, 'top')} style={StyleSheet.absoluteFill} />}
         {finding ? (
           <FindBar conversationId={currentId} onClose={closeFind} onChange={setFind} />
         ) : (
@@ -523,6 +554,19 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       <ContextMenu anchor={menuAnchor} items={menuItems} onClose={() => setMenuAnchor(null)} />
 
       <ModelPicker visible={pickerOpen} onClose={() => setPickerOpen(false)} conversationId={currentId} />
+    </View>
+  );
+}
+
+/**
+ * On the web, a box around the message list for the CSS mask that fades it under the header and
+ * composer over the max-effort glow. Native keeps the list unwrapped, exactly as it was.
+ */
+function ListBox({ web, boxRef, children }: { web: boolean; boxRef: RefObject<ComponentRef<typeof View> | null>; children: ReactNode }) {
+  if (!web) return children;
+  return (
+    <View ref={boxRef} style={styles.container}>
+      {children}
     </View>
   );
 }

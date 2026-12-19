@@ -184,6 +184,8 @@ interface SettingsState {
   swarmBoardPlacement: 'popup' | 'side';
   /** Whether providers and models show as brand marks with tidied names instead of raw ids. */
   friendlyModelNames: boolean;
+  /** Starry, glowing backgrounds behind the chat and effort picker while effort is at its highest. */
+  specialEffects: boolean;
   chatDetail: ChatDetail;
   followUp: FollowUpMode;
   voice: VoiceSettings;
@@ -226,6 +228,7 @@ interface SettingsState {
   setSwarmLeadName: (name: string) => void;
   setSwarmBoardPlacement: (placement: 'popup' | 'side') => void;
   setFriendlyModelNames: (on: boolean) => void;
+  setSpecialEffects: (on: boolean) => void;
   setChatDetail: (detail: ChatDetail) => void;
   setFollowUp: (mode: FollowUpMode) => void;
   setVoice: (patch: Partial<VoiceSettings>) => void;
@@ -273,6 +276,7 @@ export const useSettings = create<SettingsState>()(
       swarmLeadName: DEFAULT_SWARM_LEAD,
       swarmBoardPlacement: 'popup',
       friendlyModelNames: true,
+      specialEffects: true,
       chatDetail: 'normal',
       followUp: 'queue',
       voice: VOICE_DEFAULTS,
@@ -360,6 +364,7 @@ export const useSettings = create<SettingsState>()(
       },
       setSwarmBoardPlacement: (swarmBoardPlacement) => set({ swarmBoardPlacement }),
       setFriendlyModelNames: (friendlyModelNames) => set({ friendlyModelNames }),
+      setSpecialEffects: (specialEffects) => set({ specialEffects }),
       setChatDetail: (chatDetail) => set({ chatDetail }),
       setFollowUp: (followUp) => set({ followUp }),
       setVoice: (patch) => {

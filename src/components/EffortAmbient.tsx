@@ -13,6 +13,7 @@ import { Defs, Ellipse, RadialGradient, Svg, Stop } from 'react-native-svg';
 import { SHOOT_ANGLE, StarShape, type StarKind } from '@/components/EffortSky';
 import { EFFORT_AMBIENT, type EffortAmbientPalette } from '@/lib/effortTheme';
 import { useTheme } from '@/lib/theme';
+import { useSettings } from '@/store/settings';
 
 /**
  * selector: the full-screen wash over the mobile effort sheet, with the chat still visible
@@ -24,6 +25,7 @@ import { useTheme } from '@/lib/theme';
 export type AmbientVariant = 'selector' | 'sheet' | 'card' | 'page';
 
 type Props = {
+  /** Lit; stays dark whatever this says while special effects are off in Settings → Appearance. */
   active: boolean;
   variant: AmbientVariant;
   style?: StyleProp<ViewStyle>;
@@ -36,23 +38,27 @@ type Config = {
   twinkle: number;
   scale: number;
   seed: number;
+  /** Where stars and streaks start, as a fraction of the height from the top. */
+  top: number;
 };
 
 const CONFIG: Record<AmbientVariant, Config> = {
-  selector: { stars: 20, shooters: 3, drift: 0.03, twinkle: 1.6, scale: 1, seed: 31 },
+  // The selector keeps its sky to the lower half, so the chat above it stays readable.
+  selector: { stars: 14, shooters: 2, drift: 0.03, twinkle: 1.6, scale: 1, seed: 31, top: 0.42 },
   // The slider draws its own sky, so the sheet base only carries the glow clouds.
-  sheet: { stars: 0, shooters: 0, drift: 0, twinkle: 1, scale: 1, seed: 7 },
-  card: { stars: 12, shooters: 2, drift: 0.04, twinkle: 2.2, scale: 0.72, seed: 47 },
-  page: { stars: 11, shooters: 1, drift: 0.004, twinkle: 0.9, scale: 0.82, seed: 59 },
+  sheet: { stars: 0, shooters: 0, drift: 0, twinkle: 1, scale: 1, seed: 7, top: 0.05 },
+  card: { stars: 12, shooters: 2, drift: 0.04, twinkle: 2.2, scale: 0.72, seed: 47, top: 0.05 },
+  page: { stars: 11, shooters: 1, drift: 0.004, twinkle: 0.9, scale: 0.82, seed: 59, top: 0.05 },
 };
 
 type Glow = { cx: number; cy: number; rx: number; ry: number; color: 0 | 1 | 2; opacity: number };
 
 // Positions in a 0–100 box; the SVG stretches to fill whatever it is laid over.
 const GLOWS: Record<AmbientVariant, Glow[]> = {
+  // Faint over the header and chat, gathering toward the slider at the bottom.
   selector: [
-    { cx: 84, cy: 6, rx: 58, ry: 34, color: 0, opacity: 0.34 },
-    { cx: 8, cy: 82, rx: 56, ry: 40, color: 1, opacity: 0.34 },
+    { cx: 84, cy: 6, rx: 58, ry: 30, color: 0, opacity: 0.1 },
+    { cx: 8, cy: 86, rx: 56, ry: 34, color: 1, opacity: 0.26 },
     { cx: 52, cy: 100, rx: 66, ry: 34, color: 2, opacity: 0.38 },
   ],
   sheet: [
@@ -113,7 +119,7 @@ function makeStars(cfg: Config): SkyStar[] {
     const base = kind === 'sparkle' ? 4.5 + rand() * 6 : 5.5 + rand() * 5;
     stars.push({
       x: rand(),
-      y: 0.05 + rand() * 0.88,
+      y: cfg.top + rand() * (0.93 - cfg.top),
       size: base * cfg.scale * (0.75 + depth * 0.25),
       depth,
       alpha: 0.45 + rand() * 0.55,
@@ -137,7 +143,7 @@ function makeShooters(variant: AmbientVariant): Shooter[] {
   const shooters: Shooter[] = [];
   for (let i = 0; i < cfg.shooters; i++) {
     shooters.push({
-      y: 0.12 + rand() * (page ? 0.5 : 0.58),
+      y: Math.max(0.12, cfg.top) + rand() * (page ? 0.5 : variant === 'selector' ? 0.3 : 0.58),
       phase: rand(),
       period: page ? 7 + rand() * 3 : card ? 2.6 + rand() * 1.6 : 2.8 + rand() * 1.8,
       flight: page ? 0.9 + rand() * 0.3 : card ? 0.65 + rand() * 0.2 : 0.75 + rand() * 0.25,
@@ -152,7 +158,9 @@ function makeShooters(variant: AmbientVariant): Shooter[] {
  * A glowing starfield backdrop that fades in when `active`. It only runs its clock while
  * active, so idle pages cost nothing, and reduced motion keeps the glow and still stars.
  */
-export function EffortAmbient({ active, variant, style }: Props) {
+export function EffortAmbient({ active: lit, variant, style }: Props) {
+  const effects = useSettings((s) => s.specialEffects);
+  const active = lit && effects;
   const { scheme } = useTheme();
   const palette = EFFORT_AMBIENT[scheme];
   const reduceMotion = useReducedMotion();

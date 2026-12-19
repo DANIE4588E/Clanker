@@ -14,6 +14,21 @@ type Props = {
   style?: StyleProp<ViewStyle>;
 };
 
+/**
+ * The same fades as a CSS mask (web only): content shows fully in the middle and fades out over
+ * `top` px at the top and `bottom` px at the bottom, exactly where EdgeFades of those heights
+ * would paint over it. Unlike painted fades it leaves whatever is behind the content showing,
+ * such as the max-effort glow.
+ */
+export function edgeFadeMask(top: number, bottom: number) {
+  const last = EASE.length - 1;
+  const stops = [
+    ...EASE.map((_, i) => `rgba(0,0,0,${1 - EASE[last - i]}) ${Math.round((i / last) * top)}px`),
+    ...EASE.map((o, i) => `rgba(0,0,0,${1 - o}) calc(100% - ${Math.round(((last - i) / last) * bottom)}px)`),
+  ];
+  return `linear-gradient(180deg, ${stops.join(', ')})`;
+}
+
 // A wash of the background colour that fades content scrolling underneath it, as ChatGPT
 // does under its header and composer.
 export function EdgeFade({ solid, color, style }: Props) {
@@ -26,7 +41,9 @@ export function EdgeFade({ solid, color, style }: Props) {
 
   return (
     <View pointerEvents="none" style={style}>
-      <Svg width="100%" height="100%">
+      {/* Keyed by the gradient id: an Svg whose id changed under it (a hot reload, a new sibling
+          shifting useId) can keep painting with a stale fill and draw nothing on Android. */}
+      <Svg key={id} width="100%" height="100%">
         <Defs>
           <LinearGradient id={id} x1="0" y1="0" x2="0" y2="1">
             {ramp.map((o, i) => (

@@ -6,6 +6,7 @@ import { OverlayPortal } from '@/components/OverlayHost';
 import { EFFORT_AMBIENT } from '@/lib/effortTheme';
 import { useWideLayout } from '@/lib/layout';
 import { popupRadius, useTheme } from '@/lib/theme';
+import { useSettings } from '@/store/settings';
 
 // Same motion as the attach menu: a quick ease-out in, a shorter exit.
 const ENTER = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1) };
@@ -47,8 +48,11 @@ type Props = {
  * Lives in the root in-window overlay host (not a Modal, which grabs focus and closes the
  * keyboard, and not OverKeyboardView, which breaks touch hit-testing on some Android devices).
  */
-export function ComposerPopover({ visible, right, left, bottom, top, width: cardWidth, flush, background, clip, lit, ambient: backdrop, maxWidth, onClose, closeLabel, children }: Props) {
+export function ComposerPopover({ visible, right, left, bottom, top, width: cardWidth, flush, background, clip, lit: litProp, ambient: backdrop, maxWidth, onClose, closeLabel, children }: Props) {
   const { colors, scheme } = useTheme();
+  // With special effects off, the max-effort card keeps its usual outline.
+  const effects = useSettings((s) => s.specialEffects);
+  const lit = !!litProp && effects;
   const ambient = EFFORT_AMBIENT[scheme];
   const wide = useWideLayout();
   const reduceMotion = useReducedMotion();

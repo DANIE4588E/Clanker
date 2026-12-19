@@ -99,7 +99,7 @@ export const EFFORT_AMBIENT: Record<'light' | 'dark', EffortAmbientPalette> = {
     starDim: '#8B6BE8',
     streakHead: '#6D28D9',
     streakTail: '#A78BFA',
-    selectorWash: ['rgba(139,92,246,0.10)', 'rgba(124,58,237,0.20)', 'rgba(109,40,217,0.36)'],
+    selectorWash: ['rgba(139,92,246,0)', 'rgba(124,58,237,0.06)', 'rgba(109,40,217,0.22)'],
     pageWash: ['rgba(139,92,246,0.03)', 'rgba(124,58,237,0.09)'],
   },
   dark: {
@@ -111,7 +111,43 @@ export const EFFORT_AMBIENT: Record<'light' | 'dark', EffortAmbientPalette> = {
     starDim: '#C4B5FD',
     streakHead: '#FFFFFF',
     streakTail: '#A78BFA',
-    selectorWash: ['rgba(13,6,38,0.32)', 'rgba(20,9,58,0.64)', 'rgba(13,6,38,0.92)'],
+    selectorWash: ['rgba(13,6,38,0)', 'rgba(20,9,58,0.2)', 'rgba(13,6,38,0.62)'],
     pageWash: ['rgba(76,29,149,0.10)', 'rgba(76,29,149,0.28)'],
   },
 };
+
+/** `#RRGGBB` or `rgba(r, g, b, a)` as channels and alpha. */
+function parseColor(color: string): [number, number, number, number] {
+  if (color.startsWith('#')) {
+    const n = parseInt(color.slice(1, 7), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255, 1];
+  }
+  const [r = 0, g = 0, b = 0, a = 1] = (color.match(/[\d.]+/g) ?? []).map(Number);
+  return [r, g, b, a];
+}
+
+/** `layers` painted in turn over the solid `base`, as one solid `#RRGGBB`. */
+function flatten(base: string, layers: [string, number][]) {
+  let [r, g, b] = parseColor(base);
+  for (const [color, alpha] of layers) {
+    const [lr, lg, lb, la] = parseColor(color);
+    const a = la * alpha;
+    r = r * (1 - a) + lr * a;
+    g = g * (1 - a) + lg * a;
+    b = b * (1 - a) + lb * a;
+  }
+  const hex = (v: number) => Math.round(v).toString(16).padStart(2, '0');
+  return `#${hex(r)}${hex(g)}${hex(b)}`;
+}
+
+/**
+ * The quiet max-effort page glow's colour along the top or bottom of the page, as one solid
+ * colour: the header and composer fades wash into it, so they blend into the glow instead of
+ * cutting a plain-background band out of it.
+ */
+export function pageGlowEdgeColor(scheme: 'light' | 'dark', background: string, edge: 'top' | 'bottom') {
+  const p = EFFORT_AMBIENT[scheme];
+  return edge === 'top'
+    ? flatten(background, [[p.pageWash[0], 1], [p.glows[0], 0.05]])
+    : flatten(background, [[p.pageWash[1], 1], [p.glows[1], 0.06]]);
+}

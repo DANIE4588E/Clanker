@@ -24,7 +24,7 @@ const DETAIL_FOOTERS: Record<ChatDetail, string> = {
   verbose: 'Work and all summaries open while the model works. Summary headers stay visible: tap one to collapse or reopen just that group. When it finishes, only the summaries collapse; work stays open.',
 };
 
-/** Settings → Appearance: theme, model names, the new chat screen, chat text selection and what shows alongside replies. */
+/** Settings → Appearance: theme, model names, the new chat screen, chat text selection, special effects and what shows alongside replies. */
 export default function AppearanceScreen() {
   const { colors } = useTheme();
   const theme = useSettings((s) => s.theme);
@@ -41,6 +41,8 @@ export default function AppearanceScreen() {
   const setActivityCalendar = useSettings((s) => s.setActivityCalendar);
   const textSelection = useSettings((s) => s.textSelection);
   const setTextSelection = useSettings((s) => s.setTextSelection);
+  const specialEffects = useSettings((s) => s.specialEffects);
+  const setSpecialEffects = useSettings((s) => s.setSpecialEffects);
   const chatDetail = useSettings((s) => s.chatDetail);
   const setChatDetail = useSettings((s) => s.setChatDetail);
 
@@ -79,6 +81,13 @@ export default function AppearanceScreen() {
           detail="Hold chat text to select it, copy it or ask Clanker about it"
           value={textSelection}
           onValueChange={setTextSelection}
+        />
+        <ToggleRow
+          icon="star"
+          title="Special effects"
+          detail="Turn the background into a starry night sky while effort is at its highest"
+          value={specialEffects}
+          onValueChange={setSpecialEffects}
         />
       </Section>
 

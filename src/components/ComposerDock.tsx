@@ -18,7 +18,7 @@ import { resolveEffort, useSettings } from '@/store/settings';
 import { useBackends } from '@/store/backends';
 import { resolveRemoteEffort } from '@/lib/remote/effort';
 import { defaultEffort } from '@/lib/providers/effort';
-import { EFFORT_AMBIENT, effortTier, type EffortTier } from '@/lib/effortTheme';
+import { EFFORT_AMBIENT, effortTier, pageGlowEdgeColor, type EffortTier } from '@/lib/effortTheme';
 import { useUI } from '@/store/ui';
 import { useSubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { Composer, composerGrowth, type ComposerModel } from './Composer';
@@ -96,6 +96,13 @@ type Props = {
   model?: ComposerModel;
   /** Reports the effective effort tier, so the page behind the dock can carry the max-effort glow. */
   onEffortTierChange?: (tier: EffortTier) => void;
+  /** How far the fade behind the box reaches past each side of the dock: on a desktop the dock
+   *  keeps to the reading column, while the fade spans the window, as the header's does. */
+  fadeBleed?: number;
+  /** The page behind carries the max-effort glow, so the fade washes into its colour. */
+  pageGlow?: boolean;
+  /** The content fades itself out (a mask on the desktop list over the glow), so paint no fade. */
+  noFade?: boolean;
 };
 
 /**
@@ -125,6 +132,9 @@ export function ComposerDock({
   heroTop,
   model,
   onEffortTierChange,
+  fadeBleed = 0,
+  pageGlow = false,
+  noFade = false,
 }: Props) {
   const { colors, scheme } = useTheme();
   const ambientTheme = EFFORT_AMBIENT[scheme];
@@ -293,12 +303,20 @@ export function ComposerDock({
   const composerStyle = useAnimatedStyle(() => ({ opacity: 1 - effortFade.value }));
   // The keyboard fade beneath the slider cross-fades from the page background to the night-sky
   // sheet colour, so keys emerge from the same themed base while max is shown.
-  const maxShown = showEffort && shownTier === 3;
+  const effects = useSettings((s) => s.specialEffects);
+  const maxShown = showEffort && shownTier === 3 && effects;
   const themedFade = useSharedValue(0);
   useEffect(() => {
     themedFade.set(withTiming(maxShown ? 1 : 0, { duration: maxShown ? 340 : 180, easing: Easing.out(Easing.cubic) }));
   }, [maxShown, themedFade]);
   const themedFadeStyle = useAnimatedStyle(() => ({ opacity: themedFade.value }));
+  // The composer's fade turns the page glow's colour along with the glow (EffortAmbient's timing).
+  const glowFade = useSharedValue(pageGlow ? 1 : 0);
+  useEffect(() => {
+    glowFade.set(withTiming(pageGlow ? 1 : 0, { duration: pageGlow ? 340 : 180, easing: Easing.out(Easing.cubic) }));
+  }, [pageGlow, glowFade]);
+  const glowFadeStyle = useAnimatedStyle(() => ({ opacity: glowFade.value }));
+  const fadeFrame = fadeBleed ? [StyleSheet.absoluteFill, { left: -fadeBleed, right: -fadeBleed }] : StyleSheet.absoluteFill;
 
   // Picking "Ask Clanker" on some text opens the box to ask about it.
   const quoteCount = quotes.length;
@@ -373,7 +391,12 @@ export function ComposerDock({
           dockStyle,
         ]}
       >
-        {heroTop == null && <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />}
+        {heroTop == null && !noFade && <EdgeFade solid="bottom" style={fadeFrame} />}
+        {heroTop == null && !noFade && (
+          <Animated.View pointerEvents="none" style={[fadeFrame, glowFadeStyle]}>
+            <EdgeFade solid="bottom" color={pageGlowEdgeColor(scheme, colors.background, 'bottom')} style={StyleSheet.absoluteFill} />
+          </Animated.View>
+        )}
         {/* Faded out rather than unmounted while the slider is up, so attached images survive,
             and untouchable as a backstop in case the overlay window mounts a beat late. */}
         <Animated.View style={composerStyle} pointerEvents={showEffort ? 'none' : 'auto'}>
@@ -464,9 +487,11 @@ export function ComposerDock({
             <Pressable style={styles.scrim} onPress={() => setEffortOpen(false)} accessibilityLabel="Close effort" />
           )}
           {effortMounted && effort && (
-            // At max effort the whole selector page takes the night-sky wash. It sits above the
-            // chat and below the sheet, never catching touches.
-            <EffortAmbient variant="selector" active={maxShown} />
+            // At max effort the selector page takes a night-sky wash, faint over the chat and
+            // deepening toward the sheet. It sits above the chat and below the sheet, never
+            // catching touches.
+            // It stops at the keyboard, which stays readable under the same fade as lower levels.
+            <EffortAmbient variant="selector" active={maxShown} style={{ bottom: keyboardVisible ? keyboard.height : 0 }} />
           )}
           {effortMounted && effort && (
             // A full-width column from the top of the fade to the screen bottom. Every veil
@@ -489,9 +514,21 @@ export function ComposerDock({
                   }}
                 />
               </View>
-              {/* At max effort the sheet blends into the night-sky base, above the normal
-                  background and below the slider. */}
-              <EffortAmbient variant="sheet" active={maxShown} />
+              {/* At max effort the same veil cross-fades to the night-sky colour, so it keeps
+                  the lower levels' shape (no box around the slider) and stops at the keyboard. */}
+              <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, themedFadeStyle]}>
+                <EdgeFade solid="bottom" color={ambientTheme.sheet} style={styles.veilFade} />
+                <View
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: VEIL_FADE,
+                    bottom: keyboardVisible ? panelBottom : 0,
+                    backgroundColor: ambientTheme.sheet,
+                  }}
+                />
+              </Animated.View>
               {/* In-flow spacers and content set the column's height. */}
               <View pointerEvents="none" style={styles.veilFade} />
               <View
