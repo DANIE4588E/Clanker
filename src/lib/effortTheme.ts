@@ -20,19 +20,24 @@ const NAMED: Record<string, EffortTier> = {
   extreme: 3,
 };
 
+/** Levels that switch thinking on or off rather than setting an amount of it. */
+const MODES = new Set(['off', 'none', 'on']);
+
 /**
- * The tier of `level` within `levels`. Known names keep the same look on every model; a name
- * the app doesn't know (remote backends report their own) is placed by its position: past
- * `high` it's charged, and the top of the range always gets the full look.
+ * The tier of `level` within `levels`. The top of a model's range is that model's ceiling and
+ * always gets the full look, whatever it is called, so a model that stops at `high` charges up
+ * there. Known names below the ceiling keep the same look on every model; a name the app
+ * doesn't know (remote backends report their own) is placed by its position past `high`.
  */
 export function effortTier(levels: string[], level: string): EffortTier {
   const key = level.toLowerCase();
+  if (MODES.has(key)) return 0;
+  const i = levels.indexOf(level);
+  if (i > 0 && i === levels.length - 1) return 3;
   const named = NAMED[key];
   if (named !== undefined) return named;
-  const i = levels.indexOf(level);
   const high = levels.findIndex((l) => NAMED[l.toLowerCase()] === 1);
-  if (i < 0 || high < 0 || i <= high) return 0;
-  return i === levels.length - 1 ? 3 : 2;
+  return high >= 0 && i > high ? 2 : 0;
 }
 
 /**

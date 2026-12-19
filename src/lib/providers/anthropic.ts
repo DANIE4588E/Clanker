@@ -1,4 +1,5 @@
 import { getJson, joinUrl, readSSE, request, streamError } from './http';
+import { isTopEffort } from './effort';
 import { optionsForModel } from './modelOptions';
 import type { Endpoint, ProviderAdapter, StreamUsage, ToolCall, Truncation, WireMessage } from './types';
 
@@ -33,7 +34,13 @@ function thinkingBody(endpoint: Endpoint, model: string, effort?: string, maxOut
   if (!effort) return {};
   if (effort === 'off' || effort === 'none') return { thinking: { type: 'disabled' } };
   if (isLegacyExtended(model)) {
-    const budget = Math.min(EXTENDED_BUDGETS[effort] ?? 8192, maxOutput ? maxOutput - 1 : Infinity);
+    // The top stop of a model's range is that model's ceiling whatever it is called, so it gets the
+    // biggest budget the app asks for; the per-name budgets are for levels below the ceiling.
+    const ceiling = isTopEffort(endpoint.efforts?.[model], effort);
+    const budget = Math.min(
+      ceiling ? EXTENDED_BUDGETS.max : EXTENDED_BUDGETS[effort] ?? 8192,
+      maxOutput ? maxOutput - 1 : Infinity
+    );
     if (budget < 1024) return { thinking: { type: 'disabled' } };
     return { thinking: { type: 'enabled', budget_tokens: budget }, max_tokens: budget + 8192 };
   }

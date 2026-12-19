@@ -170,6 +170,52 @@ test('providers serialize model output caps and video using their wire formats',
   assert.equal(buildAnthropicBody({ endpoint: anthropic, model: claude, messages: [] }).max_tokens, 8192);
 });
 
+test('the top level of a model range gets the hardest thinking the provider takes', () => {
+  const deps = { '../storage': { uid: () => 'test' }, '@/lib/net': { fetch: async () => new Response('') } };
+  const { buildAnthropicBody } = loadSrc('lib/providers/anthropic', deps);
+  const { thinkingConfig } = loadSrc('lib/providers/gemini', deps);
+  const model = 'claude-sonnet-4-5';
+  const range = ['low', 'medium', 'high'];
+  const endpoint = {
+    id: 'test', type: 'anthropic', baseUrl: 'https://api.anthropic.com', models: [model], efforts: { [model]: range },
+  };
+  const thinking = (effort, levels) =>
+    buildAnthropicBody({
+      endpoint: { ...endpoint, efforts: levels ? { [model]: levels } : undefined },
+      model,
+      messages: [],
+      effort,
+    }).thinking;
+
+  // This model's range stops at "high", and the top stop still means everything the app can ask for.
+  assert.deepEqual(thinking('high', range), { type: 'enabled', budget_tokens: 30000 });
+  assert.deepEqual(thinking('medium', range), { type: 'enabled', budget_tokens: 8192 });
+  // Below the ceiling, or with no range known for the model, the level's own budget stands.
+  assert.equal(thinking('high', undefined).budget_tokens, 16384);
+  // The output cap still trims the ceiling.
+  assert.equal(
+    buildAnthropicBody({
+      endpoint: { ...endpoint, modelOptions: { [model]: { maxOutputTokens: 4096 } } },
+      model,
+      messages: [],
+      effort: 'high',
+    }).thinking.budget_tokens,
+    4095
+  );
+
+  // Gemini 2.x budgets tokens the same way, so its top stop gets the biggest ask even at "medium".
+  assert.deepEqual(thinkingConfig('gemini-2.5-pro', 'medium', ['low', 'medium']), {
+    thinkingBudget: 24576,
+    includeThoughts: true,
+  });
+  assert.deepEqual(thinkingConfig('gemini-2.5-pro', 'medium'), { thinkingBudget: 8192, includeThoughts: true });
+  // Newer models take the level's name, which is already the hardest name that model reported.
+  assert.deepEqual(thinkingConfig('gemini-3-pro', 'high', ['low', 'high']), {
+    thinkingLevel: 'high',
+    includeThoughts: true,
+  });
+});
+
 test('pure-JS SHA-256 and PKCE S256 match Node crypto', () => {
   const pkce = loadSrc('lib/subscriptions/pkce');
   for (const sample of ['', 'abc', 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk', 'x'.repeat(200)]) {

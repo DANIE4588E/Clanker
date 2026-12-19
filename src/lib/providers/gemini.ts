@@ -1,4 +1,4 @@
-import { guessEfforts } from './effort';
+import { guessEfforts, isTopEffort } from './effort';
 import { optionsForModel } from './modelOptions';
 import { getJson, joinUrl, readSSE, request, streamError } from './http';
 import { uid } from '../storage';
@@ -12,14 +12,18 @@ type GeminiModel = { name: string; supportedGenerationMethods?: string[]; thinki
 
 // Gemini 2.x takes a thinking token budget; later models take a named thinking level.
 const THINKING_BUDGETS: Record<string, number> = { none: 0, minimal: 512, low: 1024, medium: 8192, high: 24576 };
+/** The hardest budget the app asks of a Gemini 2.x model: what it asks for its top level. */
+const MAX_THINKING_BUDGET = Math.max(...Object.values(THINKING_BUDGETS));
 
-export function thinkingConfig(model: string, effort: string) {
-  const levels = !/gemini-2\./.test(model)
+export function thinkingConfig(model: string, effort: string, levels?: string[]) {
+  const top = isTopEffort(levels, effort);
+  const config = !/gemini-2\./.test(model)
     ? { thinkingLevel: effort }
-    : { thinkingBudget: effort === 'off' ? 0 : THINKING_BUDGETS[effort] ?? -1 };
+    // The top of the model's range gets the biggest budget whatever it is called.
+    : { thinkingBudget: effort === 'off' ? 0 : top ? MAX_THINKING_BUDGET : (THINKING_BUDGETS[effort] ?? -1) };
   // Thought summaries are withheld unless asked for; without this the panel would stay empty.
   // REST takes camelCase here, unlike the snake_case inline_data elsewhere in this body.
-  return { ...levels, includeThoughts: true };
+  return { ...config, includeThoughts: true };
 }
 
 export const gemini: ProviderAdapter = {
@@ -43,7 +47,7 @@ export const gemini: ProviderAdapter = {
     const body = {
       ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
       ...(effort || maxOutput ? { generationConfig: {
-        ...(effort ? { thinkingConfig: thinkingConfig(model, effort) } : {}),
+        ...(effort ? { thinkingConfig: thinkingConfig(model, effort, endpoint.efforts?.[model]) } : {}),
         ...(maxOutput ? { maxOutputTokens: maxOutput } : {}),
       } } : {}),
       ...(tools?.length
