@@ -64,6 +64,7 @@ import { STUDY_TOOLS } from './study';
 import { PLUGIN_TOOLS } from './plugins';
 import { SCHEDULE_TOOLS } from './schedules';
 import { BOARD_TOOLS } from './board';
+import { SWARM_TOOLS, SWARM_TOOL_NAMES } from './swarm';
 import { forgetObserved, isObserved, markObserved, observeWrites, observerFor, requireObserved, signature } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { COMPUTER_TOOLS } from './computer';
@@ -101,6 +102,8 @@ export type ToolContext = {
   side?: { grants: ReadGrant[] };
   /** A subagent's call (see lib/subagents): `depth` 1 is one the chat's model started. */
   agent?: { id: string; depth: number };
+  /** A /megaswarm worker's call: which run, agent and task the board belongs to. */
+  swarm?: { runId: string; agentId: string; taskId: string };
   /** Whose reads count for read-before-write: the chat's model or the subagent (see ./observe). */
   observer: string;
   /** The folder the chat's file tools work in. */
@@ -1225,6 +1228,7 @@ const TOOLS: Tool[] = [
   ...PLUGIN_TOOLS,
   ...SCHEDULE_TOOLS,
   ...BOARD_TOOLS,
+  ...SWARM_TOOLS,
 ];
 
 /** Android's own shell, or the desktop app's (through its host). */
@@ -1308,7 +1312,7 @@ export function availableTools(conversationId: string | null, opts?: { agentDept
   const agent = depth > 0;
   // Subagents can't collect background jobs, so their run tools have no background option.
   const jobs = jobsOn() && !agent;
-  const direct = TOOLS.filter((t) => enabled(t, conversationId) && !(agent && isSubagentExcluded(t.name))).flatMap(({ name, description, parameters }): ToolSpec[] => {
+  const direct = TOOLS.filter((t) => enabled(t, conversationId) && !(agent && isSubagentExcluded(t.name)) && !SWARM_TOOL_NAMES.includes(t.name)).flatMap(({ name, description, parameters }): ToolSpec[] => {
     if (name === SPAWN_AGENT) {
       const spec = spawnAgentSpec(depth);
       return spec ? [spec] : [];
@@ -1366,6 +1370,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
   }
   if (ctx.side && !SIDE_TOOLS.includes(call.name)) return { output: SIDE_REFUSAL, isError: true };
   if (ctx.agent && isSubagentExcluded(call.name)) return { output: SUBAGENT_REFUSAL, isError: true };
+  if (SWARM_TOOL_NAMES.includes(call.name) && !ctx.swarm) return { output: 'Not run: swarm_board is only for /megaswarm workers.', isError: true };
   if (call.name === SPAWN_AGENT && !spawnAgentSpec(ctx.agent?.depth ?? 0)) {
     return { output: 'Not run: subagents can’t be nested this deep (see the maximum depth in Settings). Do the work yourself.', isError: true };
   }

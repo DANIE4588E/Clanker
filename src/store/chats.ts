@@ -57,7 +57,7 @@ export interface Message {
    * the reports of subagents that worked in the background, 'schedule' is a schedule's prompt sent
    * when it came due (see lib/schedules), 'task' starts a chat on a task board card (see lib/board).
    */
-  auto?: 'goal' | 'agents' | 'schedule' | 'task';
+  auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm';
   /** Set while a reply waits for its subagents to finish working in the background. */
   awaitingAgents?: true;
 }

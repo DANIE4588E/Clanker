@@ -26,6 +26,7 @@ import { EdgeFade } from './EdgeFade';
 import { EffortAmbient } from './EffortAmbient';
 import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
+import { SwarmCard } from './SwarmCard';
 import { QueuedMessages } from './QueuedMessages';
 import { setChatRun, useRun } from '@/lib/devices/runs';
 import { useOutgoing } from '@/lib/devices/sending';
@@ -387,6 +388,7 @@ export function ComposerDock({
               allowSteer={!remote}
             />
           ) : null}
+          {!!conversationId && !editing && !remote && <SwarmCard conversationId={conversationId} progress={progress} />}
           {!!conversationId && !editing && !remote && <ChatStatus conversationId={conversationId} progress={progress} />}
           {editing && (
             <View style={[styles.editing, { backgroundColor: colors.surface, borderColor: colors.border }]}>

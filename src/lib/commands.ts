@@ -8,7 +8,7 @@ import { studyAvailable } from './study';
  * Slash commands: typed at the start of a message, they change how the chat handles it rather
  * than pointing the model at something (that is "@", in lib/mentions).
  */
-export type CommandName = 'goal' | 'plan' | 'study' | 'computeruse' | 'compact';
+export type CommandName = 'goal' | 'plan' | 'study' | 'computeruse' | 'compact' | 'btw' | 'megaswarm';
 
 export type Command = { name: CommandName; description: string; icon: keyof typeof Feather.glyphMap };
 
@@ -18,6 +18,8 @@ export const COMMANDS: Command[] = [
   { name: 'study', description: 'Learn step by step: guided answers, quizzes and flashcards', icon: 'book-open' },
   { name: 'computeruse', description: 'Do this on my computer: see the screen, click, type and open apps', icon: 'mouse-pointer' },
   { name: 'compact', description: 'Summarise the chat so far to free up context', icon: 'minimize-2' },
+  { name: 'btw', description: 'Ask a side question without interrupting this chat', icon: 'message-circle' },
+  { name: 'megaswarm', description: 'Run a team of named agents in parallel on a shared board', icon: 'users' },
 ];
 
 /** The commands that work now: /study comes with the Study plugin, /computeruse with the desktop host. */
@@ -124,6 +126,24 @@ export function computerUseCommand(text: string): ComputerUseCommand | null {
 export function compactCommand(text: string): { focus: string } | null {
   const m = /^\/compact(?=\s|$)([\s\S]*)$/i.exec(body(text));
   return m ? { focus: m[1].trim() } : null;
+}
+
+/**
+ * What a message starting with /btw asks for: a side question about the chat. With nothing after
+ * the command the question is empty and the side panel simply opens. Null for any other message.
+ */
+export function btwCommand(text: string): { question: string } | null {
+  const m = /^\/btw(?=\s|$)([\s\S]*)$/i.exec(body(text));
+  return m ? { question: m[1].trim() } : null;
+}
+
+/**
+ * What a message starting with /megaswarm asks for: a goal for a team of named agents. With
+ * nothing after the command the goal is empty and the setup sheet opens with an empty box.
+ */
+export function megaSwarmCommand(text: string): { goal: string } | null {
+  const m = /^\/megaswarm(?=\s|$)([\s\S]*)$/i.exec(body(text));
+  return m ? { goal: m[1].trim() } : null;
 }
 
 // Built-in tools that change files, run code or act; everything else only looks.

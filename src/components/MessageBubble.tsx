@@ -686,6 +686,13 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
             <Text style={[styles.autoText, { color: colors.textTertiary }]}>Task from the board</Text>
           </View>
         )}
+        {message.auto === 'swarm' && (
+          // The goal of a /megaswarm run, posted on the user's behalf.
+          <View style={[styles.autoRow, { alignSelf: 'flex-end' }]} accessibilityRole="text">
+            <Feather name="users" size={13} color={colors.textTertiary} />
+            <Text style={[styles.autoText, { color: colors.textTertiary }]}>Swarm goal</Text>
+          </View>
+        )}
         <Images images={images} align="flex-end" />
         <Files files={files} align="flex-end" />
         {quotes.map((q, i) => (

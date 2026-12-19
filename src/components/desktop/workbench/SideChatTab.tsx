@@ -1,7 +1,7 @@
 import { useWideLayout } from '@/lib/layout';
 import Feather from '@expo/vector-icons/Feather';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View, type ScrollViewInstance, type TextInputInstance } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance, type TextInputInstance } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 import { useShallow } from 'zustand/react/shallow';
 import { Composer } from '@/components/Composer';
@@ -12,7 +12,7 @@ import { SideChatSelection } from '@/components/SelectionArea';
 import { ModelPicker } from '@/components/ModelPicker';
 import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import type { AttachmentPart } from '@/lib/providers';
-import { defaultEffort } from '@/lib/providers/effort';
+import { defaultEffort, describeEffort } from '@/lib/providers/effort';
 import { withQuotes } from '@/lib/quotes';
 import { isRemoteChat } from '@/lib/remote/chat';
 import { answerSideNow, askSide, clearSide, retrySide, stopSide } from '@/lib/sideChat';
@@ -114,8 +114,40 @@ export function SideChatTab({ visible }: { visible: boolean }) {
           onPress={() => chatId && clearSide(chatId)}
         />
       </View>
+      {chatId && started && <ReasoningRow chatId={chatId} />}
       {body}
       {chatId && started && <SideComposer chatId={chatId} busy={busy} visible={visible} onSend={() => (atEnd.current = true)} />}
+    </View>
+  );
+}
+
+/** The reasoning effort for this side thread alone; the chat's own effort stays as it is. */
+function ReasoningRow({ chatId }: { chatId: string }) {
+  const { colors } = useTheme();
+  const active = useSettings(useShallow((s) => sideModelRef(s)));
+  const effort = useSettings(useShallow((s) => resolveEffort(s, sideModelRef(s))));
+  const picked = useSideChats((s) => sideChatOf(s, chatId).effort);
+  if (!effort || !active) return null;
+  const level = picked && effort.levels.includes(picked) ? picked : effort.level;
+  return (
+    <View style={[styles.reasonRow, { borderBottomColor: colors.border }]}>
+      <Text style={[styles.reasonLabel, { color: colors.textTertiary }]}>Effort</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.reasonChips}>
+        {effort.levels.map((l) => {
+          const on = l === level;
+          return (
+            <Pressable
+              key={l}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              onPress={() => useSideChats.getState().setEffort(chatId, l)}
+              style={[styles.reasonChip, { backgroundColor: on ? colors.accent : colors.surface, borderColor: on ? colors.accent : colors.border }]}
+            >
+              <Text style={{ color: on ? colors.accentFg : colors.textSecondary, fontSize: 12, fontWeight: '600' }}>{describeEffort(l)[0]}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
     </View>
   );
 }
@@ -157,6 +189,8 @@ function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy:
   const active = useSettings(useShallow((s) => sideModelRef(s)));
   const friendly = useSettings((s) => s.friendlyModelNames);
   const effort = useSettings(useShallow((s) => resolveEffort(s, sideModelRef(s))));
+  const pickedEffort = useSideChats((s) => sideChatOf(s, chatId).effort);
+  const effortLevel = effort ? (pickedEffort && effort.levels.includes(pickedEffort) ? pickedEffort : effort.level) : undefined;
   const showUsage = useSettings((s) => s.contextUsage);
   // A remote chat's is its backend's, which doesn't answer here.
   const usage = useContextUsage(chatId, showUsage && !remote);
@@ -196,8 +230,8 @@ function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy:
         keyboardVisible
         hidden={!visible}
         effort={
-          effort && active
-            ? { ...effort, defaultLevel: defaultEffort(effort.levels), onChange: (level) => useSettings.getState().setEffort(active, level) }
+          effort && active && effortLevel
+            ? { ...effort, level: effortLevel, defaultLevel: defaultEffort(effort.levels), onChange: (level) => useSideChats.getState().setEffort(chatId, level) }
             : undefined
         }
         model={{
@@ -219,6 +253,10 @@ function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy:
 const styles = StyleSheet.create({
   flex: { flex: 1, minHeight: 0 },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, height: TOOLBAR, paddingLeft: 12, paddingRight: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  reasonRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
+  reasonLabel: { fontSize: 11.5, fontWeight: '600', letterSpacing: 0.3, textTransform: 'uppercase' },
+  reasonChips: { gap: 6, alignItems: 'center' },
+  reasonChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
   about: { flex: 1, fontSize: 12.5 },
   thread: { paddingTop: 12, paddingBottom: 12 + COMPOSER_FADE },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 6 },

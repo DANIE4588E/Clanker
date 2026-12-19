@@ -1,4 +1,6 @@
 import { router } from 'expo-router';
+import { useState } from 'react';
+import { SwarmSettingsHost } from '@/components/SwarmSettings';
 import { Platform, ScrollView, StyleSheet } from 'react-native';
 import { Row, Section, ToggleRow } from '@/components/Form';
 import { useTheme } from '@/lib/theme';
@@ -10,6 +12,9 @@ import { useSkills } from '@/store/skills';
 /** Settings → Agent: the tools models can call on this phone. */
 export default function AgentScreen() {
   const { colors } = useTheme();
+  const [showSwarm, setShowSwarm] = useState(false);
+  const lead = useSettings((s) => s.swarmLeadName);
+  const board = useSettings((s) => s.swarmBoardPlacement);
   const tools = useSettings((s) => s.tools);
   const setTools = useSettings((s) => s.setTools);
   const disabledTools = useSettings((s) => s.disabledTools);
@@ -56,7 +61,9 @@ export default function AgentScreen() {
           detail={tools ? subagentDetail : 'Needs files & code'}
           onPress={() => router.push('/settings/subagents')}
         />
+        <Row icon="users" title="Megaswarm" detail={`${lead} leads${Platform.OS === 'web' ? (board === 'side' ? ' · Side board' : ' · Popup') : ''}`} onPress={() => setShowSwarm(true)} />
       </Section>
+      <SwarmSettingsHost visible={showSwarm} onClose={() => setShowSwarm(false)} />
 
       <Section
         title="Skills"

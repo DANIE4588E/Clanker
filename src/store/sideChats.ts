@@ -22,6 +22,8 @@ type SideChat = {
   messages: SideMessage[];
   /** Text picked from the chat to ask about, waiting in the box for the next question. */
   quotes: string[];
+  /** Reasoning effort chosen for this thread's answers; unset follows the model's setting. */
+  effort?: string;
   updatedAt: number;
 };
 
@@ -68,6 +70,8 @@ interface SideChatsState {
   clear: (chatId: string) => void;
   addQuote: (chatId: string, text: string) => void;
   setQuotes: (chatId: string, quotes: string[]) => void;
+  /** Picks the reasoning effort for this thread alone; undefined goes back to the model's setting. */
+  setEffort: (chatId: string, effort: string | undefined) => void;
   /** Writes the threads to storage. Streaming replies call it once they end, not per token. */
   save: () => void;
 }
@@ -124,6 +128,10 @@ export const useSideChats = create<SideChatsState>()((set, get) => {
     },
     setQuotes: (chatId, quotes) => {
       patch(chatId, () => ({ quotes }));
+      save();
+    },
+    setEffort: (chatId, effort) => {
+      patch(chatId, () => ({ effort, updatedAt: Date.now() }));
       save();
     },
     save,

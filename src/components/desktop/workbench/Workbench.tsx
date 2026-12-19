@@ -35,6 +35,7 @@ import { BrowserTab } from './BrowserTab';
 import { FilesTab, IconButton } from './FilesTab';
 import { FileTab } from './FileTab';
 import { SideChatTab } from './SideChatTab';
+import { SwarmBoardTab } from './SwarmBoardTab';
 import { SubagentsTab } from './SubagentsTab';
 import { BoardTab } from './BoardTab';
 import { browserLabel, closePane, closeTab, displayPath, nameOf, useCover, useCovered, useScreenWorkspace } from './shared';
@@ -388,6 +389,8 @@ function tabTitle(tab: WorkbenchTab) {
       return 'Subagents';
     case 'board':
       return 'Kanban';
+    case 'swarm':
+      return 'Swarm board';
     case 'new':
       return 'New tab';
   }
@@ -401,7 +404,7 @@ function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
   if (tab.kind === 'terminal') {
     return <MaterialCommunityIcons name={tab.shell === 'powershell' ? 'powershell' : tab.shell === 'cmd' ? 'console-line' : 'bash'} size={15} color={color} />;
   }
-  const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : tab.kind === 'agents' ? 'git-branch' : tab.kind === 'board' ? 'trello' : 'globe';
+  const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : tab.kind === 'agents' ? 'git-branch' : tab.kind === 'board' ? 'trello' : tab.kind === 'swarm' ? 'users' : 'globe';
   return <Feather name={icon} size={13} color={color} />;
 }
 
@@ -571,7 +574,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
 
   // From an empty tab these fill it in place (see openTab).
   // Files, the side chat and the subagents open once per chat.
-  const openOnce = (kind: 'files' | 'side' | 'agents' | 'board') => () => {
+  const openOnce = (kind: 'files' | 'side' | 'agents' | 'board' | 'swarm') => () => {
     const wb = useWorkbench.getState();
     const empty = pane.tabs.find((t) => t.id === pane.active && t.kind === 'new');
     const shown = wb.openTab({ kind }, pane.id);
@@ -583,6 +586,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
     side: openOnce('side'),
     agents: openOnce('agents'),
     board: openOnce('board'),
+    swarm: openOnce('swarm'),
     browser: () => newBrowser(pane.id),
     terminal: () => void defaultShell().then((s) => newTerminal(s, cwd(), pane.id)),
   };
@@ -799,6 +803,8 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
                 <SubagentsTab tab={tab} />
               ) : tab.kind === 'board' ? (
                 <BoardTab />
+              ) : tab.kind === 'swarm' ? (
+                <SwarmBoardTab />
               ) : tab.kind === 'new' ? (
                 <Launcher open={open} title="Open in this tab" />
               ) : (
@@ -843,13 +849,14 @@ function tabMenuItems(tab: WorkbenchTab, screen: string | null, where: { float: 
 }
 
 /** An empty pane or tab: what it can show, each a click away, with the keys that open it from anywhere. */
-function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 'board' | 'browser' | 'terminal', () => void>; title: string }) {
+function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 'board' | 'swarm' | 'browser' | 'terminal', () => void>; title: string }) {
   const { colors } = useTheme();
   const rows = [
     { key: 'files', icon: 'folder', label: 'Files', detail: 'The folder of what’s on screen' },
     { key: 'side', icon: 'message-circle', label: 'Side chat', detail: 'Ask about this chat without adding to it' },
     { key: 'agents', icon: 'git-branch', label: 'Subagents', detail: 'Watch the work this chat delegated' },
     { key: 'board', icon: 'trello', label: 'Kanban', detail: 'Tasks to line up and hand to agents' },
+    { key: 'swarm', icon: 'users', label: 'Swarm board', detail: 'Teams, tasks and shared board of /megaswarm' },
     { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you' },
     { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: `${modKey()}+\`` },
   ] as const;

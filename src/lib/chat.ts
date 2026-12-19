@@ -1,4 +1,4 @@
-import { interruptContent, isWorking, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage, type StepStats } from '@/store/chats';
+import { interruptContent, isWorking, messageCount, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage, type StepStats } from '@/store/chats';
 import { resolveBudget, resolveEffort, resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
 import { localToolsOn } from '@/store/localModels';
@@ -14,7 +14,8 @@ import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, his
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
-import { compactCommand, computerUseCommand, goalCommand, goalControl, planCommand, planControl, studyCommand, studyControl, type GoalCommand } from './commands';
+import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, planCommand, planControl, studyCommand, studyControl, type GoalCommand } from './commands';
+import { openBtw } from './btwBridge';
 import { useComputerSession } from '@/store/computer';
 import { resolveMentions } from './mentions';
 import { enterStudyMode, leaveStudyMode } from './study';
@@ -57,6 +58,10 @@ import { useBoards } from '@/store/boards';
 import { selfDeviceId } from '@/store/devices';
 import { boardProject, setTaskStarter, shortId, taskReplyEnded } from './board';
 import { projectHost } from './devices/owner';
+import { clampTeamSize, rosterFor, ZERO_STATS, type SwarmRun } from './swarm/core';
+import { runSwarm } from './swarm/engine';
+import { newSwarmId, useSwarms } from '@/store/swarms';
+import { showSwarmSetup } from '@/store/swarmSetup';
 
 // What's below runs in one place: the functions the interface calls are passed to engineSync or
 // engineAsync, so that in the web version the desktop app's page runs them (platform/link).
@@ -117,7 +122,7 @@ function fallbackTitle(text: string) {
  * Adds the user's message to the conversation, or with `replacing`, a new version of that message.
  * `auto` marks a message the app sends for the user (see keepGoalGoing).
  */
-function postUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task', note?: string) {
+function postUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm', note?: string) {
   const { tools } = useSettings.getState();
   // With tools on, attachments are also copied into the workspace so the agent can work on them,
   // unless they're there already (an edited message keeping its files).
@@ -141,8 +146,8 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   // /goal and /plan change the chat's mode as they are sent; anything else the user sends starts
   // the count of automatic turns over and picks up a goal the app paused.
   const chats = useChats.getState();
-  // Subagents' reports are the app's, not commands, whatever they say.
-  const commands = auto !== 'agents' && auto !== 'task';
+  // Subagents' reports and swarm goals are the app's, not commands, whatever they say.
+  const commands = auto !== 'agents' && auto !== 'task' && auto !== 'swarm';
   const goalCmd = commands ? goalCommand(text) : null;
   const planCmd = commands ? planCommand(text) : null;
   if (goalCmd) {
@@ -544,6 +549,25 @@ const queueOf = (conversationId: string) => useChats.getState().conversations[co
  * Settings choose, to steer the reply at its next step.
  */
 export const submitMessage = engineSync('submitMessage', (conversationId: string | null, text: string, attachments: AttachmentPart[]): string => {
+  // /btw asks beside the chat and never interrupts or joins it, even while a reply is running.
+  if (!attachments.length) {
+    const btw = btwCommand(text);
+    if (btw) {
+      const chat = conversationId ? useChats.getState().conversations[conversationId] : undefined;
+      if (!conversationId || !chat || messageCount(chat) < 1) throw new Error('Send a message first, then /btw can ask about this chat.');
+      openBtw(conversationId, btw.question);
+      return conversationId;
+    }
+    const swarm = megaSwarmCommand(text);
+    if (swarm) {
+      const chat = conversationId ? useChats.getState().conversations[conversationId] : undefined;
+      const elsewhere = chat ? runOf(chat) : null;
+      if (elsewhere) throw new Error(`This chat runs on ${elsewhere.name}. Start /megaswarm in a chat that runs on this computer.`);
+      const id = conversationId ?? startSwarmChat(swarm.goal);
+      showSwarmSetup(id, swarm.goal);
+      return id;
+    }
+  }
   const { projectId, device } = currentView();
   const run = conversationId ? runOf(useChats.getState().conversations[conversationId]) : newChatRun(projectId, device);
   // A chat that runs on another device: Clanker there takes the message, commands included.
@@ -569,6 +593,98 @@ function startThere(run: Run, text: string): string {
   chats.rename(id, fallbackTitle(text), false);
   return id;
 }
+
+/** A fresh chat for /megaswarm, on the endpoint and model picked for new chats. */
+function startSwarmChat(goal: string): string {
+  const { active } = currentView();
+  if (!active) throw new Error('Add an endpoint in Settings to start chatting.');
+  const view = currentView();
+  const chats = useChats.getState();
+  const id = chats.create(active.endpointId, active.model, {
+    ...(view.memoryOff ? { memory: false as const } : {}),
+    ...(view.projectId ? { projectId: view.projectId } : {}),
+  });
+  chats.setModel(id, active.endpointId, active.model);
+  chats.rename(id, fallbackTitle(goal || 'New swarm'), false);
+  return id;
+}
+
+/**
+ * Runs a /megaswarm team in `conversationId`: posts the goal as the user's message, adds a
+ * streaming reply for the final answer, registers the chat as busy (so follow-ups queue and Stop
+ * works), and drives the scheduler in the background. Returns the run's id.
+ */
+export const startSwarm = engineSync('startSwarm', (conversationId: string, goal: string, options: { teamSize: number; effort?: string | null; verify: boolean }): string => {
+  const text = goal.trim();
+  if (!text) throw new Error('Describe what the swarm should do.');
+  const chats = useChats.getState();
+  const chat = chats.conversations[conversationId];
+  if (!chat) throw new Error('This chat no longer exists.');
+  if (isRemoteChat(conversationId)) throw new Error('Swarms run in chats on this computer.');
+  const elsewhere = runOf(chat);
+  if (elsewhere) throw new Error(`This chat runs on ${elsewhere.name}. Start /megaswarm in a chat that runs on this computer.`);
+  if (controllers.has(conversationId)) throw new Error('This chat is busy. Wait for the current task to finish, or stop it, then start the swarm.');
+  const settings = useSettings.getState();
+  const endpoint = settings.endpoints.find((e) => e.id === chat.endpointId);
+  if (!endpoint || !endpoint.models.includes(chat.model)) throw new Error('The model for this chat is not set up on this device.');
+  const worker = resolveTaskModel(settings.endpoints, settings.subagentModel);
+  const teamSize = clampTeamSize(options.teamSize);
+  const effort = options.effort ?? undefined;
+  const runId = newSwarmId();
+  const run: SwarmRun = {
+    id: runId,
+    conversationId,
+    goal: text,
+    status: 'planning',
+    phase: 'Waiting to start',
+    options: { teamSize, ...(effort ? { effort } : {}), verify: options.verify !== false },
+    endpointId: endpoint.id,
+    model: chat.model,
+    ...(worker ? { workerEndpointId: worker.endpoint.id, workerModel: worker.model } : {}),
+    ...(effort ? { effort } : {}),
+    createdAt: Date.now(),
+    agents: rosterFor(teamSize, chat.model, worker?.model ?? chat.model, settings.swarmLeadName),
+    tasks: {},
+    order: [],
+    messages: [],
+    seq: 0,
+    stats: ZERO_STATS(),
+    fixes: 0,
+  };
+  postUserMessage(conversationId, text, [], undefined, 'swarm');
+  const messageId = chats.addMessage(conversationId, { role: 'assistant', content: [], status: 'streaming', model: chat.model });
+  run.messageId = messageId;
+  useSwarms.getState().create(run);
+  const controller = new AbortController();
+  controllers.set(conversationId, controller);
+  void runSwarm(runId, controller.signal)
+    .then((final) => {
+      const out = final.summary || (final.status === 'error' ? `Swarm failed: ${final.error ?? 'Unknown error'}` : 'Swarm finished.');
+      useChats.getState().updateMessage(conversationId, messageId, {
+        status: final.status === 'error' ? 'error' : 'done',
+        content: [{ type: 'text', text: out }],
+        ...(final.status === 'error' ? { error: final.error ?? 'Swarm failed.' } : {}),
+      });
+    })
+    .catch((e) => {
+      const error = e instanceof Error ? e.message : String(e);
+      useChats.getState().updateMessage(conversationId, messageId, { status: 'error', error, content: [{ type: 'text', text: `Swarm failed: ${error}` }] });
+    })
+    .finally(() => {
+      controllers.delete(conversationId);
+      flushJsonStorage();
+      if (controller.signal.aborted) pauseGoal(conversationId, 'You stopped the swarm.');
+      else if (queueOf(conversationId).length) {
+        try {
+          carryOn(conversationId, () => sendFromQueue(conversationId));
+        } catch {
+          // The queued message waits for a model.
+        }
+      }
+      if (!controller.signal.aborted && !controllers.has(conversationId)) void notifyReplyFinished(conversationId, messageId);
+    });
+  return runId;
+});
 
 function submitHere(conversationId: string | null, text: string, attachments: AttachmentPart[]): string {
   if (conversationId && isRemoteChat(conversationId)) {

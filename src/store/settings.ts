@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { defaultEffort, isSubscriptionType, type Endpoint } from '@/lib/providers';
 import { DEFAULT_SPEECH_MODEL, isSpeechModelId, type SpeechModelId } from '@/lib/speech/models';
 import { isDesktop } from '@/platform/desktop';
+import { DEFAULT_SWARM_LEAD, swarmLeadNameError } from '@/lib/swarm/core';
 import { mirror } from '@/lib/mirror';
 import { endpointHeaderSecrets, persistedEndpoint } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
@@ -179,6 +180,8 @@ interface SettingsState {
   subagentModels: ModelRef[];
   /** The model the side chat answers with, or null for the one picked for the chat (see lib/sideChat). */
   sideModel: ModelRef | null;
+  swarmLeadName: string;
+  swarmBoardPlacement: 'popup' | 'side';
   /** Whether providers and models show as brand marks with tidied names instead of raw ids. */
   friendlyModelNames: boolean;
   chatDetail: ChatDetail;
@@ -220,6 +223,8 @@ interface SettingsState {
   setSubagentModel: (ref: ModelRef | null) => void;
   setSubagentModels: (refs: ModelRef[]) => void;
   setSideModel: (ref: ModelRef | null) => void;
+  setSwarmLeadName: (name: string) => void;
+  setSwarmBoardPlacement: (placement: 'popup' | 'side') => void;
   setFriendlyModelNames: (on: boolean) => void;
   setChatDetail: (detail: ChatDetail) => void;
   setFollowUp: (mode: FollowUpMode) => void;
@@ -265,6 +270,8 @@ export const useSettings = create<SettingsState>()(
       subagentModel: null,
       subagentModels: [],
       sideModel: null,
+      swarmLeadName: DEFAULT_SWARM_LEAD,
+      swarmBoardPlacement: 'popup',
       friendlyModelNames: true,
       chatDetail: 'normal',
       followUp: 'queue',
@@ -347,6 +354,11 @@ export const useSettings = create<SettingsState>()(
       setSubagentModel: (subagentModel) => set({ subagentModel }),
       setSubagentModels: (subagentModels) => set({ subagentModels }),
       setSideModel: (sideModel) => set({ sideModel }),
+      setSwarmLeadName: (name) => {
+        if (swarmLeadNameError(name)) return;
+        set({ swarmLeadName: name.trim().normalize('NFKC') });
+      },
+      setSwarmBoardPlacement: (swarmBoardPlacement) => set({ swarmBoardPlacement }),
       setFriendlyModelNames: (friendlyModelNames) => set({ friendlyModelNames }),
       setChatDetail: (chatDetail) => set({ chatDetail }),
       setFollowUp: (followUp) => set({ followUp }),

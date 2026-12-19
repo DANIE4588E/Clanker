@@ -19,6 +19,8 @@ import { apiKeys, uid } from './storage';
 import { availableTools, executeTool } from './tools';
 import { systemPrompt } from './tools/prompt';
 import { currentView } from './view';
+import { useWorkbench } from '@/store/workbench';
+import { setBtwHooks } from './btwBridge';
 
 /**
  * A side chat asks the chat's model (or the side chat's own, when one is picked) about the chat
@@ -99,8 +101,9 @@ function modelFor(chatId: string): { endpoint: Endpoint; model: string } | null 
 }
 
 /** Asks `text` in `chatId`'s side chat and streams the answer into it. Attachments go as they are, not into the workspace. */
-export const askSide = engineSync('askSide', (chatId: string, text: string, attachments: AttachmentPart[] = []) => {
+export const askSide = engineSync('askSide', (chatId: string, text: string, attachments: AttachmentPart[] = [], opts: { effort?: string } = {}) => {
   if (controllers.has(chatId) || !(text.trim() || attachments.length)) return;
+  if (opts.effort) useSideChats.getState().setEffort(chatId, opts.effort);
   let resolved: ReturnType<typeof resolveMentions> = { mentions: [], grants: [] };
   try {
     resolved = resolveMentions(chatId, text, attachments.flatMap((a) => (a.type === 'file' ? [a.name] : [])), false);
@@ -131,6 +134,14 @@ export const retrySide = engineSync('retrySide', (chatId: string) => {
 
 export const stopSide = engineSync('stopSide', (chatId: string) => {
   controllers.get(chatId)?.abort();
+});
+
+// /btw opens this panel and asks through it (see lib/btwBridge and lib/chat).
+setBtwHooks({
+  ask: (chatId, question) => askSide(chatId, question),
+  open: () => {
+    useWorkbench.getState().openTab({ kind: 'side' });
+  },
 });
 
 /** Has the running answer stop looking things up and answer from what it has (see answerNow in lib/chat). */
@@ -219,6 +230,10 @@ async function answer(chatId: string) {
     const request = sideRequest(offered.flatMap((t) => (SIDE_TOOLS.includes(t.name) ? [t.name] : [])));
     const system = remote ? undefined : systemPrompt(chatId, withTools);
     const effort = resolveEffort(settings, { endpointId: endpoint.id, model });
+    // A level picked for this side thread wins over the model's setting, so a /btw question can
+    // think harder or cheaper without changing the chat's own reasoning effort.
+    const pickedEffort = useSideChats.getState().chats[chatId]?.effort;
+    const effortLevel = pickedEffort && effort?.levels.includes(pickedEffort) ? pickedEffort : effort?.level;
     const budget = resolveBudget(endpoint, model);
     const base64Cache = new Map<string, string | null>();
     const readBase64 = async (file: string) => {
@@ -263,7 +278,7 @@ async function answer(chatId: string) {
           apiKey,
           model,
           // Answering now shouldn't mean a long think first.
-          effort: final && effort ? (endpoint.efforts?.[model]?.[0] ?? effort.level) : effort?.level,
+          effort: final && effort ? effort.levels[0] : effortLevel,
           system,
           tools: withTools ? offered : undefined,
           cacheKey: chatId,

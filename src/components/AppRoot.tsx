@@ -9,6 +9,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Asks } from '@/components/Asks';
 import { DialogHost } from '@/components/Dialogs';
 import { GoalSheetHost } from '@/components/GoalSheet';
+import { SwarmSetupSheetHost } from '@/components/SwarmSetupSheet';
 import { OverlayHost } from '@/components/OverlayHost';
 import { ReplyNotifications } from '@/components/ReplyNotifications';
 import { PageCheckHost } from '@/components/PageCheckHost';
@@ -206,6 +207,7 @@ export function AppRoot() {
             </DesktopShell>
             <OverlayHost />
             <GoalSheetHost />
+            <SwarmSetupSheetHost />
             <DialogHost />
             <Asks />
             <UpdateCheck />

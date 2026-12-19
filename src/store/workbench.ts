@@ -14,7 +14,7 @@ import { uid } from '@/lib/storage';
  * asking about the chat on screen without adding to it (one per chat). agents: the subagents the
  * chat on screen started, and what each is doing (one per chat).
  */
-export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agents' | 'board' | 'new';
+export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agents' | 'board' | 'swarm' | 'new';
 
 export type WorkbenchTab = {
   id: string;
@@ -552,6 +552,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
             (tab.kind === 'side' && t.kind === 'side') ||
             (tab.kind === 'agents' && t.kind === 'agents') ||
             (tab.kind === 'board' && t.kind === 'board') ||
+            (tab.kind === 'swarm' && t.kind === 'swarm') ||
             (tab.kind === 'file' && t.kind === 'file' && t.uri === tab.uri)
         );
       // The sidebar opens for what's in it; a floating window shows anyway.
