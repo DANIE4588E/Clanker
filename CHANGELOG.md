@@ -1,3 +1,15 @@
+# Clanker 1.3.0-beta.29
+
+## Agent tools and development
+- **Multiline edits** match across mixed Windows and Unix line endings and detect duplicates across both styles. Search accepts a leading `(?i)` for case-insensitive matches.
+- **File search** understands character classes and folder alternatives such as `{src/lib/**,src/components/**}/*.ts`, including files directly in either folder, and `**/` now stands for no folder at all, so `src/**/index.ts` covers `src/index.ts` as well. A `[` or `{` that never closes is matched as the plain text it is instead of failing the search, and a glob that no file can satisfy says so ("No searchable files matched the glob …") rather than reporting a search of nothing. The desktop host matches globs the same way, so searching a paired computer's files answers the same as everywhere else.
+- **Two chats, one project, no lost work.** An edit checks the file again the moment before writing, so a file another chat changed in between is refused rather than quietly overwritten, and a read that finished after the file had changed no longer grants permission to edit it. A shell's file list, a moved file and a background job's results replayed later count as reads only when the agent actually wrote the file itself. The context note says when another chat in the project is working, so the agent rechecks before editing.
+- **Script cleanup** reports failed file deletions and warns when hidden files saved to a project will be excluded from later snapshots.
+- **Python** checks whether a missing input exists on disk and explains snapshot exclusions — oversized and skipped files are named, with a pointer to the shell tool when one is available — and puts the error above the output instead of under it. The Windows shell description identifies its private temporary folder.
+- **Developer checks:** `npm run typecheck` refreshes Expo Router's route types before checking (`npm run typegen` does that alone), so a new screen no longer fails on stale route declarations. The background polls, watchdogs and sync retries that held a Node process open are unref'd, so `npm run test:sync` ends without `--test-force-exit`, and a regression test catches timers that would hold it again.
+
+---
+
 # Clanker 1.3.0-beta.28
 
 ## Models
