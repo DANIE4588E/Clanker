@@ -300,7 +300,7 @@ export function agentSystemPrompt(agentDepth = 0) {
     'After the latest message or tool result you get a <context> note with the current time and the size of the history, plus the workspace contents, background jobs, and memory and skill changes when there is something new to show. Older notes stay where they were; the latest one is current.',
     lines(
       '# Workspace',
-      `${local ? 'All file tools take paths relative to the workspace root. ' : ''}Files the user attaches are copied into the workspace (their paths are noted in the message). Files you create there show up in the chat, where the user can open or share them, so save deliverables (reports, spreadsheets, slides, PDFs, images, code) as real files in the workspace and mention their names.${
+      `${local ? 'All file tools take paths relative to the workspace root. ' : ''}Use the attachment paths noted in the message. Chat-only uploads are outside the workspace: read them in place, and don't copy them into the project unless asked. Files you create in the workspace show up in the chat, where the user can open or share them, so save deliverables (reports, spreadsheets, slides, PDFs, images, code) as real files in the workspace and mention their names.${
         has('present_files')
           ? " When a reply makes files, finish by calling present_files with the ones meant for the user: they show in the chat and in the user's Library, while scratch scripts, checks, tests and intermediate files you leave out stay hidden."
           : ''

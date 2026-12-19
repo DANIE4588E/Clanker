@@ -72,8 +72,28 @@ export function duplicateImages(images: ImagePart[] = []): ImagePart[] {
   return images.filter((i) => attachmentExists(i.file)).map((i) => ({ ...i, file: duplicateAttachment(i.file) }));
 }
 
-/** Copies an attachment into the agent workspace under its own name, returning the workspace path. */
-export function saveToWorkspace(ws: Workspace, part: FilePart | ImagePart) {
+/** Resolve only at request time: device paths don't belong in synced messages. */
+export function attachmentDevicePath(handle: string, file: string) {
+  if (!file || file === '.' || file === '..' || /[\\/:\r\n]/.test(file)) return undefined;
+  const path = decodeURIComponent(attachmentUri(file).replace(/^file:\/\//, '')).replace(/^\/(?=[a-z]:\/)/i, '');
+  return `${handle}:${path}`;
+}
+
+/** Only Clanker-managed workspaces get working copies. Drop stale paths on edits in linked folders. */
+export function prepareAttachment(ws: Workspace, part: AttachmentPart): AttachmentPart {
+  if (ws.external) {
+    const { path: _, ...upload } = part;
+    return upload;
+  }
+  try {
+    if (part.path && ws.fileAt(part.path).exists) return part;
+    return { ...part, path: saveToWorkspace(ws, part) };
+  } catch {
+    return part;
+  }
+}
+
+function saveToWorkspace(ws: Workspace, part: FilePart | ImagePart) {
   ws.ensure();
   const name = part.type === 'image' ? 'photo.jpg' : sanitize(part.name);
   const path = ws.freePath(name);

@@ -8,7 +8,8 @@ import { engineAsync, engineSync } from '@/platform/link';
 import { needReachable, sendThere } from './devices/hosted';
 import { chatActions, newChatModel, newChatRun, runOf, setRunsHere, whereItRuns, type Run } from './devices/runs';
 import { untilAborted } from './abort';
-import { deleteAttachment, duplicateAttachment, duplicateImages, readAttachmentBase64, saveToWorkspace } from './attachments';
+import { attachmentDevicePath, deleteAttachment, duplicateAttachment, duplicateImages, prepareAttachment, readAttachmentBase64 } from './attachments';
+import { selfHandle } from './devices/tools';
 import { killChatJobs } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, tokensOf, unitsOf } from './context';
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
@@ -124,19 +125,8 @@ function fallbackTitle(text: string) {
  */
 function postUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm', note?: string) {
   const { tools } = useSettings.getState();
-  // With tools on, attachments are also copied into the workspace so the agent can work on them,
-  // unless they're there already (an edited message keeping its files).
   const ws = workspaceFor(id);
-  const parts = tools
-    ? attachments.map((a) => {
-        try {
-          if (a.path && ws.fileAt(a.path).exists) return a;
-          return { ...a, path: saveToWorkspace(ws, a) };
-        } catch {
-          return a;
-        }
-      })
-    : attachments;
+  const parts = tools || ws.external ? attachments.map((a) => prepareAttachment(ws, a)) : attachments;
   // A text file inlined whole is already read, as far as read-before-write goes.
   markObserved(
     id,
@@ -1159,6 +1149,8 @@ async function runCompletion(
     if (!base64Cache.has(file)) base64Cache.set(file, await readAttachmentBase64(file).catch(() => null));
     return base64Cache.get(file)!;
   };
+  const handle = tools && workspaceOf(conversation).external ? selfHandle() : null;
+  const attachmentPath = handle ? (file: string) => attachmentDevicePath(handle, file) : undefined;
   // Rebuilt every step: tool results grow the history and compression reshapes it.
   const buildMessages = () => {
     const current = useChats.getState().conversations[id];
@@ -1169,6 +1161,7 @@ async function runCompletion(
       withTools: !!tools,
       tagged: !!tools,
       notes: tools ? current.notes : undefined,
+      attachmentPath,
       readBase64,
     });
   };

@@ -214,6 +214,7 @@ type WireOptions = {
   /** True for the newest step: computer screenshots from older steps are left out to save tokens. */
   latest?: boolean;
   readBase64: (file: string) => Promise<string | null>;
+  attachmentPath?: (file: string) => string | undefined;
 };
 
 async function userToWire(unit: Unit, opts: WireOptions): Promise<WireMessage> {
@@ -233,9 +234,14 @@ ${part.context}`;
       // A missing attachment file sends the text alone rather than failing the request.
       if (base64) images.push({ base64, mimeType: part.mimeType });
       if (part.path) text += `\n\n[Attached image saved in the workspace as "${part.path}".]`;
-      else if (opts.mediaInputs?.image === false) text += '\n\n[Image input is disabled for this model.]';
+      else {
+        const path = opts.attachmentPath?.(part.file);
+        if (path) text += `\n\n[Attached image (chat-only, read with read_file at "${path}").]`;
+        else if (opts.mediaInputs?.image === false) text += '\n\n[Image input is disabled for this model.]';
+      }
     } else if (part.type === 'file') {
-      const saved = part.path ? ` (saved in the workspace as "${part.path}")` : '';
+      const path = !part.path && part.file && opts.attachmentPath?.(part.file);
+      const saved = part.path ? ` (saved in the workspace as "${part.path}")` : path ? ` (chat-only, read with read_file at "${path}")` : '';
       if (part.text != null) {
         // Text-like file: inline it so every provider can read it.
         text += `\n\nAttached file "${part.name}"${saved}:\n\n${part.text}`;
@@ -252,6 +258,8 @@ ${part.context}`;
         } else if (base64) {
           files.push({ name: part.name, mimeType, base64 });
           if (saved) text += `\n\n[Attached file "${part.name}"${saved}.]`;
+        } else if (path) {
+          text += `\n\n[Attached ${mimeType} file "${part.name}"${saved}.]`;
         } else if (saved) {
           text += `\n\n[Attached ${mimeType} file "${part.name}"${saved}. Open it with read_file or a script.]`;
         } else {
