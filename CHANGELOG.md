@@ -1,3 +1,17 @@
+# Clanker 1.3.0-beta.30
+
+## Chat
+- **/btw asks beside the run.** Type `/btw what does this line do?` while Clanker is working and the question goes to the chat's side thread instead of into the chat: the run is not interrupted, nothing is added to it, and the answer is filed under the reply it belongs to. A bare `/btw` just opens the panel. The side thread can think at a level of its own — harder or cheaper than the chat's — and keeps that choice while the thread lasts, without touching the chat's own reasoning effort.
+- **/megaswarm runs a named team.** `/megaswarm <goal>` has a lead plan the work into tasks, hand them to a team that runs at the same time in the chat's workspace, then verify and fix what came back. A sheet before it starts takes the goal, the **team size** (2–20 agents including the lead, 5 by default), the reasoning level, and whether to verify. The lead is named **Atlas** and renameable under **Settings → Agent → Megaswarm**. The run sits in a **Megaswarm** card in the chat with its status, how many tasks are done, **Open board** and **Stop**; the board shows every task, who holds it, what the agents have posted, what is blocking them, and each agent's token use beside its name. It opens as a popup, or as a workbench tab when **Swarm board** is set to **Side board** (web). Workers coordinate through a `swarm_board` tool — post a finding, or record a blocker and end the turn — and reading it returns only what changed since that agent last looked, so checking the board costs a few hundred tokens. Swarms run in chats on this computer.
+
+## Models
+- **The hardest level a model offers is its ceiling.** A model whose range stops at **high** now gets the biggest thinking budget Clanker asks for at that top stop — 30 000 tokens on 4.5-era Claude, the top budget on Gemini 2.x — instead of the budget the word "high" happens to carry, so the top of the slider means the same on the wire as it looks on screen. Levels below the ceiling still cost what their names say. Where a provider takes the level's name, the name goes out unchanged: that range is what the model reported, and asking for a harder one it never advertised fails the request outright.
+
+## Attachments
+- **Linked folders keep their files.** In a chat linked to a folder, sending or editing a message with an image, document or other attachment no longer drops a copy into that folder. The upload stays in chat storage and the agent reads it in place — the message names the path to `read_file` it at, including for a PDF or video a model can't take natively — and an edit no longer keeps a workspace path that has since gone. A chat with its own managed workspace still gets a working copy, reused when its message is edited.
+
+---
+
 # Clanker 1.3.0-beta.29
 
 ## Agent tools and development
