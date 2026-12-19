@@ -1,3 +1,10 @@
+# Clanker 1.3.0-beta.32
+
+## Chat
+- **Side chat drops its effort row.** The desktop side chat no longer shows a row of effort chips under its header; its thinking level is set from the effort control in its composer, as before, and still applies to the side thread alone.
+
+---
+
 # Clanker 1.3.0-beta.31
 
 ## Appearance
