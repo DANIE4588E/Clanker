@@ -1,5 +1,6 @@
-//! Computer use on Windows: screen capture (xcap), synthetic input (enigo), UI Automation
-//! listings (uiautomation, on one worker thread) and window management (Win32).
+//! Computer use on Windows and macOS: screen capture (xcap), synthetic input (enigo), element
+//! listings (UI Automation on Windows, Accessibility on macOS in `computer_mac.rs`) and window
+//! management (Win32 / CoreGraphics + AppKit).
 //!
 //! This module is mechanism only: it sees and acts. What an action is allowed, when to ask the
 //! user, and the drivers (tool loop or live model) live in the app's TypeScript. The host also
@@ -197,6 +198,23 @@ struct Mark {
     duration_ms: Option<u64>,
 }
 
+/// Whether `last` and `now` (both `tick_now` times, wrapping milliseconds) show real input after
+/// our own injection at `inj`.
+///
+/// `last` is the OS's last real-or-injected input time and `inj` is stamped when our action
+/// finished, so whenever nobody has touched the mouse or keyboard since our own injection `last`
+/// sits just *before* `inj`. `after_inject` is a signed delta (wrapping subtraction read as `i32`),
+/// so that case is a small negative number and not real input; there is no upper bound on how long
+/// after our injection real input may arrive, because the model can think for any amount of time
+/// between two actions while the user grabs the mouse. A takeover needs `last` after `inj` by more
+/// than 120 ms (an event stamped slightly before `inj` is still our own input) and that input
+/// within 2500 ms of `now` (fresh, not something that happened long ago and then stopped).
+fn takeover_detected(inj: u32, last: u32, now: u32) -> bool {
+    let after_inject = last.wrapping_sub(inj) as i32;
+    let age = now.wrapping_sub(last);
+    after_inject > 120 && age < 2500
+}
+
 impl Computer {
     pub fn new() -> std::sync::Arc<Self> {
         let computer = std::sync::Arc::new(Computer {
@@ -228,7 +246,7 @@ impl Computer {
     /// Visible top-level windows: for computer_window's list action and focus errors.
     pub fn windows(&self) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         let list: Vec<Value> = platform::list_windows()
             .into_iter()
@@ -248,12 +266,23 @@ impl Computer {
 
     pub fn status(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({
+        let status = json!({
             "supported": platform::SUPPORTED,
             "platform": std::env::consts::OS,
             "armed": inner.armed,
             "sessionStartedAt": inner.session_started.map(|t| t.elapsed().as_millis() as u64),
-        })
+        });
+        // macOS asks for each permission itself; the settings page reads these to show what is missing.
+        #[cfg(target_os = "macos")]
+        let status = {
+            let mut status = status;
+            if let Some(map) = status.as_object_mut() {
+                map.insert("accessibility".into(), json!(platform::accessibility_trusted()));
+                map.insert("screenRecording".into(), json!(platform::screen_capture_allowed()));
+            }
+            status
+        };
+        status
     }
 
     fn push_event(&self, kind: &str, data: Option<Value>) {
@@ -294,7 +323,9 @@ impl Computer {
 
     pub fn stop(&self) {
         {
-            let mut inner = self.inner.lock().unwrap();
+            // Recover from a poisoned lock: on macOS this is called from the stop tap's FFI
+            // callback, where a panic would unwind through CoreFoundation's run loop.
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.stop_requested = true;
             inner.busy = false;
         }
@@ -321,10 +352,7 @@ impl Computer {
         let (Some(now), Some(last)) = (platform::tick_now(), platform::last_input_tick()) else {
             return false;
         };
-        let after_inject = last.wrapping_sub(inj);
-        let age = now.wrapping_sub(last);
-        // Real mouse or keyboard input arrived after our own injection, just now.
-        if after_inject > 120 && age < 2500 {
+        if takeover_detected(inj, last, now) {
             inner.takeover = true;
             inner.busy = false;
             self.push_event("takeover", None);
@@ -383,7 +411,7 @@ impl Computer {
 
     pub fn observe(&self, screenshot: bool, max_edge: u32, quality: u8) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         let secure = platform::secure_desktop();
         let fg = match platform::foreground() {
@@ -405,7 +433,7 @@ impl Computer {
                 "seq": 0,
                 "app": { "title": "", "process": "", "pid": 0, "windowId": 0 },
                 "screen": monitor,
-                "listing": "The screen is locked or a security prompt (UAC) is showing. Computer use pauses here; ask the user to handle it.",
+                "listing": "The screen is locked or a security prompt is showing. Computer use pauses here; ask the user to handle it.",
                 "elements": 0,
                 "truncated": false,
                 "focused": Value::Null,
@@ -422,7 +450,7 @@ impl Computer {
         let walk = platform::uia_observe(fg.hwnd, fg.pid).unwrap_or_else(|e| platform::WalkOut {
             elements: Vec::new(),
             focused: None,
-            note: Some(format!("(UI Automation couldn't read this window: {e})")),
+            note: Some(format!("(Couldn't read this window's controls: {e})")),
             truncated: false,
         });
 
@@ -510,7 +538,7 @@ impl Computer {
     /// A screenshot only (no UI Automation walk): the fast path for live mode's frame stream.
     pub fn frame(&self, max_edge: u32, quality: u8) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         if platform::secure_desktop() {
             return Err("The screen is locked or a security prompt is showing.".into());
@@ -558,7 +586,7 @@ impl Computer {
 
     pub fn act(&self, req: Value) -> Result<Value, String> {
         if !platform::SUPPORTED {
-            return Err("Computer use is Windows only for now.".into());
+            return Err("Computer use isn't supported on this system.".into());
         }
         let ar: ActRequest = serde_json::from_value(req).map_err(|e| format!("Bad action: {e}"))?;
         {
@@ -775,7 +803,14 @@ fn capture_screen(focus: (i32, i32), want_image: bool) -> Result<(MonitorInfo, O
         {
             Some(platform::capture(info.x, info.y, info.width, info.height)?)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            // Without Screen Recording, xcap's capture would return a wallpaper-only image or fail
+            // with an opaque error; say what the user has to turn on instead.
+            platform::ensure_capture_allowed()?;
+            Some(m.capture_image().map_err(|e| format!("Screen capture failed: {e}"))?)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Some(m.capture_image().map_err(|e| format!("Screen capture failed: {e}"))?)
         }
@@ -1547,7 +1582,11 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "computer_mac.rs"]
+mod platform;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::{Element, FocusedInfo};
     pub const SUPPORTED: bool = false;
@@ -1573,35 +1612,35 @@ mod platform {
         pub rect: (i32, i32, i32, i32),
     }
     pub fn foreground() -> Result<WinInfo, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn list_windows() -> Vec<WinInfo> {
         Vec::new()
     }
     pub fn focus_window(_id: Option<u64>, _title: Option<&str>, _pid: Option<u32>) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn open_app(_app: &str) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn click(_x: i32, _y: i32, _button: &str, _count: u8) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn type_text(_text: &str) -> Result<(), String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn press_combo(_combo: &str) -> Result<(), String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn scroll(_x: Option<i32>, _y: Option<i32>, _dy: i32, _dx: i32) -> Result<String, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub fn drag(_x1: i32, _y1: i32, _x2: i32, _y2: i32, _ms: u64) -> Result<(), String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     #[allow(dead_code)]
     pub fn capture(_x: i32, _y: i32, _w: u32, _h: u32) -> Result<image::RgbaImage, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
     }
     pub struct WalkOut {
         pub elements: Vec<Element>,
@@ -1610,6 +1649,34 @@ mod platform {
         pub truncated: bool,
     }
     pub fn uia_observe(_hwnd: isize, _pid: u32) -> Result<WalkOut, String> {
-        Err("Computer use is Windows only for now.".into())
+        Err("Computer use isn't supported on this system.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takeover_detected;
+
+    #[test]
+    fn takeover_needs_fresh_real_input_after_the_injection() {
+        let inj = 10_000u32;
+        // Nobody has touched the mouse since our injected input: `last` was stamped when the event
+        // was posted and `inj` after the action finished, so `last` sits just before `inj` and the
+        // signed delta is negative. That must not read as real input.
+        assert!(!takeover_detected(inj, inj - 30, inj + 10));
+        // Real input right after the injection is a takeover.
+        assert!(takeover_detected(inj, inj + 500, inj + 600));
+        // Real input seconds after our injection is still a takeover while it is fresh: the user
+        // grabbed the mouse after the model had been thinking for a while.
+        assert!(takeover_detected(inj, inj + 5_000, inj + 5_100));
+        // Input that isn't fresh either (nothing has moved for a while) isn't a takeover.
+        assert!(!takeover_detected(inj, inj + 500, inj + 9_000));
+        // Input long before our injection isn't a takeover whatever `now` is.
+        assert!(!takeover_detected(inj, inj - 5_000, inj + 100));
+        // The millisecond clock wraps at u32: the same answers hold across the wrap.
+        let inj = u32::MAX - 100;
+        assert!(takeover_detected(inj, inj.wrapping_add(500), inj.wrapping_add(700)));
+        assert!(takeover_detected(inj, inj.wrapping_add(5_000), inj.wrapping_add(5_100)));
+        assert!(!takeover_detected(inj, inj.wrapping_sub(30), inj.wrapping_add(10)));
     }
 }

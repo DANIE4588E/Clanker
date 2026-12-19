@@ -8,6 +8,7 @@
 //! Both load the app's `/overlay?part=…` page, which talks to the host's local API for state, so
 //! these commands only create, place, show and hide the windows.
 
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// The same `window.__CLANKER_DESKTOP__` script the main window gets, so the host token is there.
@@ -33,7 +34,7 @@ fn place<R: Runtime>(
         let _ = existing.set_size(LogicalSize::new(width.max(1.0), height.max(1.0)));
         return Ok(existing);
     }
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title("Clanker Computer")
         .position(x, y)
         .inner_size(width.max(1.0), height.max(1.0))
@@ -46,9 +47,12 @@ fn place<R: Runtime>(
         .focused(false)
         .visible(false)
         .initialization_script(&script(app))
-        .additional_browser_args(crate::BROWSER_ARGS)
-        .build()
-        .map_err(|e| e.to_string())?;
+        // The overlay goes on drawing and polling while it isn't in front. macOS 14+; 13 ignores it.
+        .background_throttling(BackgroundThrottlingPolicy::Disabled);
+    // Browser arguments are WebView2's alone.
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(crate::BROWSER_ARGS);
+    let window = builder.build().map_err(|e| e.to_string())?;
     if click_through {
         let _ = window.set_ignore_cursor_events(true);
     }

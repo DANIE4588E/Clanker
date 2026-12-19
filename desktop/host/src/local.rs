@@ -64,6 +64,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/computer/resume", post(computer_resume))
         .route("/local/computer/state", get(computer_state))
         .route("/local/computer/events", get(computer_events))
+        .route("/local/computer/permission/open", post(computer_permission_open))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))
@@ -540,6 +541,12 @@ struct ComputerSinceQuery {
     wait: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComputerPermissionRequest {
+    kind: String,
+}
+
 async fn computer_status(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     Ok(Json(s.computer.status()))
@@ -622,6 +629,38 @@ async fn computer_state(State(s): State<AppState>, Query(q): Query<ComputerSince
 async fn computer_events(State(s): State<AppState>, Query(q): Query<ComputerSinceQuery>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     Ok(Json(s.computer.wait_events(q.since, q.wait).await))
+}
+
+/// Opens the macOS System Settings pane for a permission computer use needs:
+/// `{ "kind": "accessibility" | "screen_recording" }`. The page calls it from the permission rows
+/// in Settings → Computer, then refreshes the status when the window comes back into focus.
+async fn computer_permission_open(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: ComputerPermissionRequest = parse(&body)?;
+    if !cfg!(target_os = "macos") {
+        return Err(ApiError::bad("Opening permission settings is only available on macOS."));
+    }
+    let url = match req.kind.as_str() {
+        "accessibility" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "screen_recording" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        _ => return Err(ApiError::bad("Unknown permission kind.")),
+    };
+    let url = url.to_string();
+    tokio::task::spawn_blocking(move || -> ApiResult<()> {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg(&url)
+            .status()
+            .map_err(|e| ApiError::bad(format!("Couldn't open System Settings: {e}")))?;
+        if !status.success() {
+            return Err(ApiError::bad(format!(
+                "Couldn't open System Settings ({status}). Open System Settings → Privacy & Security yourself."
+            )));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Opening System Settings failed: {e}")))??;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn term_close(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {

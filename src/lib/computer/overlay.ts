@@ -37,7 +37,7 @@ export async function hideOverlay() {
 
 /**
  * Moves the main Clanker window out of the way around a run ("Hide Clanker while working").
- * It minimizes (taskbar button stays, one click restores it) rather than hiding to the tray.
+ * It minimizes (the taskbar or Dock button stays, one click restores it) rather than hiding to the tray.
  */
 export async function hideMainForRun(hide: boolean) {
   if (!hasTauri()) return;

@@ -1,4 +1,5 @@
 import type { ComputerAction, ComputerMark, ComputerObservation } from '@/lib/computer/types';
+import { desktopConfig } from '@/platform/desktop';
 import { useComputerSession } from '@/store/computer';
 import type { LiveToolDef } from './types';
 
@@ -7,6 +8,22 @@ import type { LiveToolDef } from './types';
  * driver maps each call to a ComputerAction and runs it through the same session store, so the
  * safety policy, confirmations and Stop button apply to live mode exactly as to the tool loop.
  */
+
+/** Example apps for the window tool's "open" action, in the names the computer's system uses. */
+function openAppExamples() {
+  const os = desktopConfig()?.os;
+  if (os === 'macos') return '"TextEdit" or "Safari"';
+  if (os === 'windows') return '"notepad" or "calc"';
+  return '"notepad" on Windows or "TextEdit" on macOS';
+}
+
+/** Example shortcuts for the key tool, with the modifier and key names the computer's system uses. */
+function keyExamples() {
+  const os = desktopConfig()?.os;
+  if (os === 'macos') return '"enter", "tab", "esc", "cmd+s", "cmd+c", "f5"';
+  if (os === 'windows') return '"enter", "tab", "esc", "ctrl+s", "f5", "alt+tab"';
+  return '"enter", "tab", "esc", "ctrl+s" (or "cmd+s" on macOS), "f5"';
+}
 
 export const LIVE_TOOLS: LiveToolDef[] = [
   {
@@ -45,7 +62,9 @@ export const LIVE_TOOLS: LiveToolDef[] = [
   },
   {
     name: 'key',
-    description: 'Press a key or shortcut: "enter", "tab", "esc", "ctrl+s", "f5", "alt+tab" and so on.',
+    get description() {
+      return `Press a key or shortcut: ${keyExamples()} and so on.`;
+    },
     parameters: {
       type: 'object',
       properties: { combo: { type: 'string', description: 'Key or combo joined with +.' } },
@@ -77,7 +96,9 @@ export const LIVE_TOOLS: LiveToolDef[] = [
   },
   {
     name: 'window',
-    description: 'Windows: action "list" lists open windows; "focus" switches to one by title or window_id; "open" launches an app such as "notepad" or "calc".',
+    get description() {
+      return `Windows on the computer: action "list" lists open windows; "focus" switches to one by title or window_id; "open" launches an app such as ${openAppExamples()}.`;
+    },
     parameters: {
       type: 'object',
       properties: {

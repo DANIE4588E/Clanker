@@ -9,7 +9,7 @@ import { fileKind } from '@/components/FileIcon';
 import { isDialogPath } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { closeTerminal, shellName, terminalOwner, terminalSessions, terminalShells, type ShellInfo } from '@/lib/terminals';
-import { isDesktop } from '@/platform/desktop';
+import { desktopConfig, isDesktop } from '@/platform/desktop';
 import { hasNativeBrowser, invoke } from '@/platform/tauri';
 import { useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
@@ -43,6 +43,8 @@ const SLIDE_MS = 240;
 const SLIDE_EASE = 'cubic-bezier(0.32, 0.72, 0, 1)';
 const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max);
+/** The modifier the user's system calls Ctrl in shortcut hints: Cmd on macOS. */
+const modKey = () => (desktopConfig()?.os === 'macos' ? 'Cmd' : 'Ctrl');
 
 /** The folder new terminals start in: the screen's workspace, or the home folder without one. */
 function useTerminalCwd() {
@@ -73,7 +75,7 @@ async function defaultShell() {
 /**
  * The desktop app's sidebar on the right (DesktopShell mounts it in the desktop app only): the files of what's on screen, files opened from them,
  * browsers and terminals, in panes that split. Each chat has its own, folded away until opened
- * there (its toggle is in the chat's top bar, or Ctrl+Alt+B); pinned tabs show in every chat's.
+ * there (its toggle is in the chat's top bar, or Ctrl+Alt+B, Cmd+Alt+B on macOS); pinned tabs show in every chat's.
  * Terminals keep running while their chat's workbench is folded or another chat is on screen.
  */
 export function Workbench({ max }: { max: number }) {
@@ -179,16 +181,20 @@ function useBoardForScreen(path: string) {
   }, [key, onScreen, currentId]);
 }
 
-/** Ctrl+Alt+B shows or hides the workbench; Ctrl+` goes to a terminal, opening one if there's none. */
+/**
+ * Ctrl+Alt+B shows or hides the workbench and Ctrl+` goes to a terminal, opening one if there's
+ * none; on macOS both are Cmd combos. At a Mac, Option+B puts '∫' in e.key, so the toggle goes by
+ * e.code too.
+ */
 function useWorkbenchShortcuts(cwd: () => string) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKey = (e: KeyboardEvent) => {
       const wb = useWorkbench.getState();
-      if (e.ctrlKey && e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'b' || e.code === 'KeyB')) {
         e.preventDefault();
         wb.toggle();
-      } else if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote')) {
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote')) {
         e.preventDefault();
         const found = panesOf(wb.root)
           .flatMap((p) => p.tabs.map((t) => ({ p, t })))
@@ -272,7 +278,7 @@ function Header() {
       </View>
       <View style={[styles.divider, { backgroundColor: colors.border }]} />
       <View style={styles.mirrored}>
-        <IconButton icon="sidebar" label="Hide sidebar (Ctrl+Alt+B)" onPress={() => useWorkbench.getState().setOpen(false)} />
+        <IconButton icon="sidebar" label={`Hide sidebar (${modKey()}+Alt+B)`} onPress={() => useWorkbench.getState().setOpen(false)} />
       </View>
     </View>
   );
@@ -875,7 +881,7 @@ function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 
     { key: 'agents', icon: 'git-branch', label: 'Subagents', detail: 'Watch the work this chat delegated' },
     { key: 'board', icon: 'trello', label: 'Board', detail: 'Tasks to line up and hand to agents' },
     { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you' },
-    { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: 'Ctrl+`' },
+    { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: `${modKey()}+\`` },
   ] as const;
   return (
     <View style={styles.launcher}>
@@ -1278,7 +1284,7 @@ export function WorkbenchToggle() {
   const { colors } = useTheme();
   const open = useWorkbench((s) => s.open);
   if (!isDesktop()) return null;
-  const label = open ? 'Hide files, browser and terminals (Ctrl+Alt+B)' : 'Show files, browser and terminals (Ctrl+Alt+B)';
+  const label = `${open ? 'Hide' : 'Show'} files, browser and terminals (${modKey()}+Alt+B)`;
   return (
     <Pressable
       onPress={() => useWorkbench.getState().toggle()}

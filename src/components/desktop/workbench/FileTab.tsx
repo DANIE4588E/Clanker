@@ -7,7 +7,7 @@ import { fileKind } from '@/components/FileIcon';
 import { Markdown } from '@/components/Markdown';
 import { useTheme } from '@/lib/theme';
 import { formatSize, workspaceFilesChanged } from '@/lib/workspace';
-import { displayUrl, folderUrl, openExternal } from '@/platform/desktop';
+import { desktopConfig, displayUrl, folderUrl, openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
 import { IconButton, SmallButton } from './FilesTab';
 import { displayPath, nameOf, TOOLBAR } from './shared';
@@ -360,7 +360,11 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
             {conflict ? 'The file changed on disk while you were editing it.' : 'Unsaved changes'}
           </Text>
           {conflict && <SmallButton label="Load theirs" onPress={load} />}
-          <SmallButton label={conflict ? 'Keep mine' : 'Save (Ctrl+S)'} primary onPress={conflict ? keepMine : save} />
+          <SmallButton
+            label={conflict ? 'Keep mine' : `Save (${desktopConfig()?.os === 'macos' ? 'Cmd' : 'Ctrl'}+S)`}
+            primary
+            onPress={conflict ? keepMine : save}
+          />
         </View>
       )}
       {createElement('textarea', {

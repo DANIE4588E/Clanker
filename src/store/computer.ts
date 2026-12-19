@@ -130,7 +130,7 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     if (settings.minimize) {
       hidMain = true;
       await hideMainForRun(true);
-      // Give Windows a moment to activate the window behind Clanker, so the first observation
+      // Give the system a moment to activate the window behind Clanker, so the first observation
       // (and the overlay's screen) is the window the task is really about, not Clanker itself.
       await sleep(350);
     }

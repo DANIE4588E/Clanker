@@ -51,7 +51,7 @@ npm run desktop:build    # installer: desktop/target/release/bundle/nsis/Clanker
 npm run desktop:host -- --data C:\clanker-host --name "Home PC" --share D:\Projects --lan --pair
 ```
 
-`npm run build:all` builds the installer and the Android APKs, and puts both in `builds/<version>/`.
+`npm run build:all` builds the Windows installer (on Windows) and the Android APKs, and puts both in `builds/<version>/`.
 
 The scripts take the version from `app.json`, so both apps carry the same one. `desktop:dev` keeps its data in a `dev` subfolder and uses the "Clanker Dev" keychain service, so it never touches the installed app's chats. It also has its own app identifier (`com.danie4588e.clanker.dev`) and is called "Clanker Dev", so both can run at the same time. If both share with paired devices, give one of them another port in Settings → Devices, as both start with 8790.
 
@@ -61,18 +61,45 @@ To try it without the app, build the web version with `npx expo export --platfor
 
 Host tests: `cd desktop; cargo test -p clanker-host -p clanker-p2p`. `cargo test -p clanker-p2p -- --ignored --nocapture` also connects two over the internet.
 
+### macOS
+
+macOS 13 or newer. You need the Xcode Command Line Tools (`xcode-select --install`), Rust (rustup), Node 22, and the repo's npm packages (`npm install`).
+
+macOS 14 or newer is recommended. On macOS 13, WebKit ignores the hidden-window background policy (background throttling), so replies and sync can slow down while the window is closed to the menu bar.
+
+```sh
+npm run desktop:dev      # the app with live reload, as on Windows
+npm run desktop:build    # Clanker.app, its dmg and the updater archive
+```
+
+`npm run desktop:build` writes three things:
+
+- `desktop/target/release/bundle/macos/Clanker.app`
+- `desktop/target/release/bundle/dmg/Clanker_<version>_<arch>.dmg` (`aarch64` on an M-series Mac, `x64` on an Intel one)
+- `desktop/target/release/bundle/macos/Clanker_<version>_<arch>.app.tar.gz`, which is the auto-update asset
+
+Making the dmg has Tauri drive Finder through AppleScript. The first time, macOS may ask whether your terminal may control Finder (System Settings → Privacy & Security → Automation); allow it and rerun the build.
+
+Dictation needs Microphone, and computer use needs Screen Recording and Accessibility. Grant them under System Settings → Privacy & Security: macOS asks for Microphone when dictation first records, and Settings → Computer lists whichever permissions are still missing, each row opening its pane. Clanker must be restarted after granting Accessibility (the Esc Esc stop key is set up at launch). If a pane doesn't list Clanker yet, add it there with the + button. Dictation and notifications are set up by the app; computer use needs Accessibility as well as Screen Recording.
+
+Reply notifications show as banners when a reply finishes while Clanker isn't in front (hidden, minimized or behind another app); clicking one brings Clanker back and opens the chat. Allow Clanker under System Settings → Notifications to see them.
+
+The build isn't signed with a Developer ID or notarized. An app built on this Mac opens normally. One copied from GitHub or downloaded in a browser is quarantined. On macOS 15 (Sequoia) and newer, right-click → Open no longer works: try to open the app, then allow it in System Settings → Privacy & Security → Open Anyway, or run `xattr -dr com.apple.quarantine /Applications/Clanker.app`.
+
+For macOS auto-update to find a release, attach the `.app.tar.gz` to it, under the name the build gives it (and the dmg for new installs). The app installs its updates from the archive, and looks for the Apple Silicon `Clanker_<version>_aarch64.app.tar.gz` or the universal `Clanker_<version>_universal.app.tar.gz`, so a release with only an Intel (`_x64.app.tar.gz`) build isn't offered as an update.
+
 ## Updates
 
-The installed app looks for new versions on GitHub releases, like the phone app (Settings → Updates, `../src/lib/updates.ts`). A release reaches it only if `Clanker_<version>_x64-setup.exe` is attached under the name the build gives it. The window's page downloads the installer, and `app/src/update.rs` checks it against the SHA-256 GitHub lists, runs it and quits; the installer opens the new version. The installer isn't code-signed, so the checksum catches a bad download but not a release someone else put on the repo. Development builds check, but refuse to install.
+The installed app looks for new versions on GitHub releases, like the phone app (Settings → Updates, `../src/lib/updates.ts`). A release reaches it only if the build for its system is attached under the name the build gives it: `Clanker_<version>_x64-setup.exe` on Windows, `Clanker_<version>_aarch64.app.tar.gz` or `Clanker_<version>_universal.app.tar.gz` on macOS. The window's page downloads it, and `app/src/update.rs` checks it against the SHA-256 GitHub lists, then on Windows runs the installer and quits (the installer opens the new version), or on macOS extracts the `.app.tar.gz`, swaps `Clanker.app` for the new one and relaunches. Neither the installer nor the macOS app is signed with a Developer ID (the Mac app is only ad-hoc signed), so the checksum catches a bad download but not a release someone else put on the repo. Development builds check, but refuse to install. On macOS Clanker updates only a copy in a writable folder such as Applications: one running from a read-only quarantine copy (opened from where it was downloaded) says to move it to Applications and update again, and an app in a read-only folder says to download the new version from GitHub.
 
 ## Projects and the workbench
 
 - **Project folders.** A new project is either managed by Clanker, which keeps its files and syncs it, or uses a folder on this computer (New project → A folder on this computer; the picker can also make a new folder). In a folder project, the chats read and write files there, and `run_shell` and terminals start there. New project and Edit project open as a popup. The folder is stored as `Project.folders[deviceId]`. Such a project stays on that computer, and paired devices use it there (see "Devices"). Deleting a project never deletes its folder, and "Delete all files" isn't offered for one. The agent lists such a folder the way git would (`/local/fs/glob`): ignored and hidden files such as `node_modules` and `.git` are left out.
-- **The workbench** is the sidebar on the right (`src/components/desktop/workbench/`, web build only). It's closed by default. Open it with the button at the right of the chat's top bar or with Ctrl+Alt+B. It holds tabs in panes that split right or down (drag a divider to resize it, double-click it to even out):
-  - **Files**: the folder of the chat or project on screen, as a tree that refreshes as the agent writes. Right-click for new file or folder, rename, delete, copy path, open with the default app, or show in Explorer.
-  - **Files opened from it**: PDFs in WebView2's own viewer, HTML pages live with their scripts, styles and images (served from a host URL scoped to their folder), Markdown rendered, images, video and audio (the host answers Range requests, so players can seek), and text and code in an editor (Ctrl+S saves). Views reload when the file changes on disk; an editor with unsaved changes asks first.
-  - **Browser**: a real WebView2 view laid over the pane (`app/src/browser.rs`, Tauri's multiwebview API), so any site loads and stays signed in. The page places it every frame it moves and hides it while a menu or dialog is over it. Only the app's own page may call its commands.
-  - **Terminals**: PowerShell, Command Prompt and Bash (Git Bash, or WSL's bash), in a pseudo-console in the host (`host/src/terminal.rs`) and xterm.js in the page. Ctrl+` goes to a terminal. A shell keeps running while its tab is hidden or the sidebar is closed. Its last 512 KB of output are replayed when a view reattaches, including after the page reloads. Ctrl+C copies when text is selected; Ctrl+Shift+C / V copy and paste.
+- **The workbench** is the sidebar on the right (`src/components/desktop/workbench/`, web build only). It's closed by default. Open it with the button at the right of the chat's top bar or with Ctrl+Alt+B (Cmd+Alt+B on macOS). It holds tabs in panes that split right or down (drag a divider to resize it, double-click it to even out):
+  - **Files**: the folder of the chat or project on screen, as a tree that refreshes as the agent writes. Right-click for new file or folder, rename, delete, copy path, open with the default app, or show in Explorer (Finder on macOS).
+  - **Files opened from it**: PDFs in WebView2's own viewer (the webview's own on macOS), HTML pages live with their scripts, styles and images (served from a host URL scoped to their folder), Markdown rendered, images, video and audio (the host answers Range requests, so players can seek), and text and code in an editor (Ctrl+S saves; Cmd+S on macOS). Views reload when the file changes on disk; an editor with unsaved changes asks first.
+  - **Browser**: a real WebView2 view laid over the pane (`app/src/browser.rs`, Tauri's multiwebview API; a WKWebView on macOS), so any site loads and stays signed in. The page places it every frame it moves and hides it while a menu or dialog is over it. Only the app's own page may call its commands.
+  - **Terminals**: PowerShell, Command Prompt and Bash (Git Bash, or WSL's bash) on Windows; zsh, Bash and PowerShell on macOS, in a pseudo-console in the host (`host/src/terminal.rs`) and xterm.js in the page. Ctrl+` (Cmd+` on macOS) goes to a terminal. A shell keeps running while its tab is hidden or the sidebar is closed. Its last 512 KB of output are replayed when a view reattaches, including after the page reloads. Ctrl+C copies when text is selected; Ctrl+Shift+C / V copy and paste (Cmd+C, Cmd+Shift+C / V on macOS).
 - The layout is saved per window (`localStorage`). Terminals end when the app quits.
 
 ## Devices
@@ -102,4 +129,4 @@ The installed app looks for new versions on GitHub releases, like the phone app 
 - A folder project's files and sources can't be browsed from another device, and chats can't be moved into or out of one from there.
 - The agent's file and shell calls on other devices (`handle:path`) are signed, but not encrypted.
 - Sign-ins that use the system browser (OAuth subscriptions, Google plugins) aren't supported in the desktop app yet. API keys work.
-- The desktop app has no on-device models (llama.rn), notifications or haptics.
+- The desktop app has no on-device models (llama.rn) or haptics.

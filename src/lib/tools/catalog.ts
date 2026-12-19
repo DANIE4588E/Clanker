@@ -117,7 +117,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
   {
     title: 'Computer',
     footer:
-      'Desktop app on Windows. The model sees the screen, clicks, types and opens apps while a Stop button and Esc Esc stay ready and you watch an overlay. Consequential clicks ask you first in Ask mode; passwords, one-time codes and payment details are never typed. Turn it on in Settings → Computer.',
+      'Desktop app on Windows and macOS. The model sees the screen, clicks, types and opens apps while a Stop button and Esc Esc stay ready and you watch an overlay. Consequential clicks ask you first in Ask mode; passwords, one-time codes and payment details are never typed. Turn it on in Settings → Computer.',
     tools: [
       {
         names: [

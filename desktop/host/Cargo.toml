@@ -41,9 +41,42 @@ transcribe-rs = { version = "0.3.12", features = ["onnx"] }
 ort = "=2.0.0-rc.12"
 xcap = "0.10.1"
 enigo = "0.6.1"
-uiautomation = "0.26.0"
+
+[target.'cfg(unix)'.dependencies]
+# Signals a timed-out command's whole process group (see exec.rs).
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Computer use on macOS (computer_mac.rs): Accessibility (AX) element listings, CoreGraphics
+# window/event queries, AppKit app activation. Features are the minimal set computer_mac.rs names.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSRunningApplication", "libc"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+  "CFArray",
+  "CFDictionary",
+  "CFString",
+  "CFNumber",
+  "CFCGTypes",
+  "CFRunLoop",
+  "CFMachPort",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+  "CGWindow",
+  "CGEvent",
+  "CGEventSource",
+  "CGEventTypes",
+  "CGSession",
+  "CGGeometry",
+  "CGDirectDisplay",
+  "CGDisplayConfiguration",
+  "CGError",
+  "libc",
+] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["HIServices", "AXUIElement", "AXValue", "AXError", "libc"] }
 
 [target.'cfg(windows)'.dependencies]
+uiautomation = "0.26.0"
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
