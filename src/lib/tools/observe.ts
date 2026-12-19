@@ -91,3 +91,11 @@ export function requireObserved(observer: string, path: string, action: 'overwri
     );
   }
 }
+
+// A shell diff includes concurrent edits, job_output can replay stale results, and
+// move_path propagates only known sources itself. None of those prove a read.
+export function observeWrites(observer: string, tool: string, files?: string[]) {
+  if (files?.length && ['write_file', 'edit_file', 'run_python', 'run_javascript'].includes(tool)) {
+    markObserved(observer, files);
+  }
+}

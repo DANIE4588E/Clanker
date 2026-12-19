@@ -5,6 +5,7 @@ import { desktopConfig, localFetch } from '@/platform/desktop';
 import { devicesReady, useDevices, type DeviceFolder, type DevicePermission, type PairedDevice } from '@/store/devices';
 import { foundUrls, isTunnel } from './host';
 import { isSealed, openReply, sealRequest } from './seal';
+import { noHold } from './timers';
 
 /**
  * Talking to a device: the signed device API of a paired one (desktop/host on a computer,
@@ -339,9 +340,9 @@ export class RemoteDevice implements DeviceClient {
         // Twice, as one may just have been lost on the way.
         misses = there ? 0 : misses + 1;
         if (misses > 1) return gone(`Lost the connection to ${this.device.name}.`);
-        timer = setTimeout(look, misses ? 1000 : WATCH_MS);
+        timer = noHold(setTimeout(look, misses ? 1000 : WATCH_MS));
       };
-      timer = setTimeout(look, WATCH_MS);
+      timer = noHold(setTimeout(look, WATCH_MS));
       if (signal?.aborted) return cancelled();
       signal?.addEventListener('abort', cancelled);
       run(controller.signal).then(

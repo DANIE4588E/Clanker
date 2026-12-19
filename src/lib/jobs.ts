@@ -1,6 +1,6 @@
 import { useChats } from '@/store/chats';
 import type { ToolOutcome } from './tools';
-import { markObserved } from './tools/observe';
+import { observeWrites } from './tools/observe';
 import { workspaceFilesChanged } from './workspace';
 
 /**
@@ -101,7 +101,7 @@ export function startJob(opts: {
       job.outcome = outcome;
       job.finishedAt = Date.now();
       if (job.status === 'running') job.status = outcome.isError ? 'error' : 'done';
-      if (outcome.files?.length) markObserved(job.conversationId, outcome.files);
+      if (!outcome.isError) observeWrites(job.conversationId, job.tool, outcome.files);
       // Scripts and commands write files.
       workspaceFilesChanged();
       useChats.getState().patchTool(job.conversationId, job.messageId, job.toolId, {

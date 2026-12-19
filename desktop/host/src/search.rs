@@ -51,14 +51,135 @@ pub struct SearchResult {
 /// any folder, as the app's own list_files does.
 fn glob_matcher(pattern: &str) -> ApiResult<globset::GlobMatcher> {
     let p = pattern.trim().replace('\\', "/");
-    let p = p.trim_start_matches("./");
-    let full = if p.contains('/') { p.to_string() } else { format!("**/{p}") };
+    let p = p.trim_start_matches("./").to_string();
+    // A brace part is a whole glob, so the parts are written out first: `{src/lib/**}` with `/*.ts`
+    // after it has to read as the two in a row, or a file straight inside `src/lib` is missed.
+    if p.matches('{').count() > 64 {
+        return Err(ApiError::bad("Glob has too many brace groups (maximum 64)."));
+    }
+    let p = expand_braces(&p).unwrap_or(p);
+    let full = if p.contains('/') { p } else { format!("**/{p}") };
     globset::GlobBuilder::new(&full)
         .case_insensitive(true)
         .literal_separator(true)
         .build()
         .map(|g| g.compile_matcher())
         .map_err(|e| ApiError::bad(format!("Invalid glob: {e}")))
+}
+
+/// More brace groups than this are matched where they stand instead of being written out.
+const MAX_COMBINATIONS: usize = 256;
+
+/// `p` with every brace group replaced by one group of whole patterns, or None when there is
+/// nothing to rewrite or the groups hold more paths than the cap.
+fn expand_braces(p: &str) -> Option<String> {
+    let parts = expand(p)?;
+    if parts.len() < 2 {
+        return None;
+    }
+    // A part still holding a brace is a literal one, which would not survive being joined up.
+    if parts.iter().any(|part| part.contains('{') || part.contains('}')) {
+        return None;
+    }
+    Some(format!("{{{}}}", parts.join(",")))
+}
+
+/// The cross product of `g`'s brace groups, each held together with the text around it.
+fn expand(g: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = g.chars().collect();
+    let mut patterns = vec![String::new()];
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '{' {
+            let mut end = i;
+            while end < chars.len() && chars[end] != '{' {
+                end += 1;
+            }
+            let text: String = chars[i..end].iter().collect();
+            patterns.iter_mut().for_each(|part| part.push_str(&text));
+            i = end;
+            continue;
+        }
+        let Some((alts, next)) = brace_at(&chars, i) else {
+            patterns.iter_mut().for_each(|part| part.push('{')); // never closed, so plain text
+            i += 1;
+            continue;
+        };
+        let mut opts: Vec<String> = Vec::new();
+        for alt in alts {
+            let inner = expand(&alt).unwrap_or_else(|| vec![alt.clone()]);
+            opts.extend(inner);
+            if opts.len() > MAX_COMBINATIONS {
+                return None;
+            }
+        }
+        let mut joined: Vec<String> = Vec::new();
+        for part in &patterns {
+            for opt in &opts {
+                joined.push(format!("{part}{opt}"));
+                if joined.len() > MAX_COMBINATIONS {
+                    return None;
+                }
+            }
+        }
+        patterns = joined;
+        i = next;
+    }
+    Some(patterns)
+}
+
+/// The `{...}` group at `i`: the parts between its top-level commas, and where the text after it
+/// starts. None when the group is never closed.
+fn brace_at(chars: &[char], i: usize) -> Option<(Vec<String>, usize)> {
+    let mut alts: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut start = i + 1;
+    let mut j = i + 1;
+    while j < chars.len() {
+        let c = chars[j];
+        if c == '[' {
+            if let Some(end) = class_end(chars, j) {
+                j = end; // a class holds its own commas and braces
+            }
+            j += 1;
+            continue;
+        }
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => {
+                alts.push(chars[start..j].iter().collect());
+                return Some((alts, j + 1));
+            }
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                alts.push(chars[start..j].iter().collect());
+                start = j + 1;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Where the `[...]` class opened at `i` closes (at its `]`), or None when it never does. A `]`
+/// first is a member of the class.
+fn class_end(chars: &[char], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    if matches!(chars.get(j), Some('!') | Some('^')) {
+        j += 1;
+    }
+    if chars.get(j) == Some(&']') {
+        j += 1;
+    }
+    while j < chars.len() && chars[j] != ']' {
+        j += 1;
+    }
+    if j < chars.len() {
+        Some(j)
+    } else {
+        None
+    }
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -202,6 +323,36 @@ pub fn root_of(path: PathBuf) -> ApiResult<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn globs_with_classes_and_braced_folders_match() {
+        let m = |p: &str| glob_matcher(p).unwrap();
+        // A class of letters spelled either way, and its negation.
+        assert!(m("**/[Tt][Oo][Dd][Oo]*.md").is_match("TODO.md"));
+        assert!(m("**/[Tt][Oo][Dd][Oo]*.md").is_match("docs/todo.md"));
+        assert!(!m("**/[Tt][Oo][Dd][Oo]*.md").is_match("notes.md"));
+        assert!(m("src/[ab]pp.ts").is_match("src/app.ts"));
+        assert!(m("src/[!_]*.ts").is_match("src/app.ts"));
+        assert!(!m("src/[!_]*.ts").is_match("src/_tmp.ts"));
+        // Brace parts that hold whole folders, with `**` walking inside them.
+        let deep = m("{src/lib/**,src/components/**}/*.ts");
+        assert!(deep.is_match("src/lib/schedules.ts"));
+        assert!(deep.is_match("src/lib/tools/index.ts"));
+        assert!(!deep.is_match("src/app/settings/agent.tsx"));
+        assert!(m("{src/lib,src/components}/**/*.ts").is_match("src/lib/tools/index.ts"));
+        // A part ending in `**` reaches the folder it names and every folder under it.
+        let two = m("{src/lib/**,scripts}/*.ts");
+        assert!(two.is_match("src/lib/a.ts"));
+        assert!(two.is_match("src/lib/deep/b.ts"));
+        assert!(two.is_match("scripts/c.ts"));
+        assert!(!two.is_match("android/app.ts"));
+        assert!(m("*.{docx,pdf}").is_match("docs/a/notes.PDF"));
+        assert!(m("{a,{b,c}}/x.ts").is_match("c/x.ts"));
+        // The pattern's own folders anchor it; a bare name matches in any folder.
+        assert!(m("src/a.ts").is_match("src/a.ts"));
+        assert!(!m("src/a.ts").is_match("app/src/a.ts"));
+        assert!(m("a.ts").is_match("app/src/a.ts"));
+    }
 
     #[test]
     fn finds_lines_and_respects_globs() {

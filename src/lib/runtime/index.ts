@@ -245,12 +245,16 @@ async function applyChanges(worker: string, ws: Workspace, msg: ResultMessage) {
   }
   const deleted: string[] = [];
   for (const path of msg.deleted) {
+    // The worker has already removed its copy. Resend the disk version if deletion fails.
+    known.delete(path);
     try {
       const file = ws.fileAt(path);
       if (file.exists) file.delete();
-      known.delete(path);
       deleted.push(path);
-    } catch {}
+    } catch (e) {
+      const problem = `Could not delete ${path}: ${e instanceof Error ? e.message : String(e)}`;
+      msg.error = msg.error ? `${msg.error}\n${problem}` : problem;
+    }
   }
   return { written, deleted };
 }

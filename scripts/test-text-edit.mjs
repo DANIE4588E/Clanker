@@ -38,3 +38,13 @@ test('overwriting keeps a CRLF file CRLF; new and LF files are written as given'
   assert.equal(keepLineEndings('a\nb\n', 'x\ny\n'), 'x\ny\n');
   assert.equal(keepLineEndings('a\r\nb\r\n', 'x\r\ny\n'), 'x\r\ny\n');
 });
+
+test('mixed line endings count across styles and preserve untouched bytes', () => {
+  const input = 'head\r\na\r\nb\nc\r\ntail';
+  assert.deepEqual(applyEdit(input, 'a\nb\nc', 'ok'), { text: 'head\r\nok\r\ntail', count: 1 });
+  const both = 'a\r\nb | a\nb';
+  assert.deepEqual(applyEdit(both, 'a\nb', 'x'), { error: 'ambiguous', count: 2 });
+  assert.deepEqual(applyEdit(both, 'a\nb', 'x\ny', true), { text: 'x\r\ny | x\ny', count: 2 });
+  assert.deepEqual(applyEdit('a\nb', 'a\r\nb', '$&'), { text: '$&', count: 1 });
+  assert.deepEqual(applyEdit('\u2013flag', '-flag', 'oops'), { error: 'missing' });
+});

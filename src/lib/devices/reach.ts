@@ -5,6 +5,7 @@ import { isDesktop } from '@/platform/desktop';
 import { useDevices, type PairedDevice } from '@/store/devices';
 import { DeviceError, MAX_URLS, RemoteDevice } from './client';
 import { applyAnywhere, callbackUrl, contact, keepReachable, letIn, listen, type Contact } from './host';
+import { noHold } from './timers';
 
 /**
  * Which paired devices can be reached right now. Each is asked every few seconds while this app
@@ -132,7 +133,7 @@ let timer: ReturnType<typeof setInterval> | undefined;
 export function watchDevices() {
   if (timer) return;
   const awake = () => isDesktop() || AppState.currentState !== 'background' || useDevices.getState().stayReachable;
-  timer = setInterval(() => awake() && void checkAll(), EVERY_MS);
+  timer = noHold(setInterval(() => awake() && void checkAll(), EVERY_MS));
   AppState.addEventListener('change', (state) => {
     if (state !== 'active') return;
     void keepReachable();

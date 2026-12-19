@@ -23,6 +23,7 @@ import { canonical } from './merge';
 import { newerHere, planSync, type Key, type Manifest, type Match } from './plan';
 import { checkAll, isOnline, onReached } from './reach';
 import { fingerprint, idOf, inOrder, isQuiet, joinSameEndpoints, kindOf, searchKeyIds, sourceOf, SOURCES, type Source } from './sources';
+import { noHold } from './timers';
 
 /**
  * Keeps paired devices in step, directly between them: chats, projects, their files, providers,
@@ -712,7 +713,7 @@ function answerTo(id: string, moving: boolean) {
   clearTimeout(quietTimers.get(id));
   quietTimers.set(
     id,
-    setTimeout(() => endAnswering(id), ANSWERING_MS)
+    noHold(setTimeout(() => endAnswering(id), ANSWERING_MS))
   );
 }
 
@@ -831,11 +832,13 @@ function retryLater(id: string) {
   if (!started || !useDevices.getState().autoSync) return;
   const delay = Math.min((retries.get(id)?.delay ?? 2500) * 2, EVERY_MS);
   clearRetry(id);
-  const timer = setTimeout(() => {
-    if (!awake() || !useDevices.getState().autoSync || !isOnline(id) || running.has(id)) return;
-    if (isAnswering(id)) soon(ANSWERING_MS / 4);
-    else void syncWith(id).catch(() => {});
-  }, delay);
+  const timer = noHold(
+    setTimeout(() => {
+      if (!awake() || !useDevices.getState().autoSync || !isOnline(id) || running.has(id)) return;
+      if (isAnswering(id)) soon(ANSWERING_MS / 4);
+      else void syncWith(id).catch(() => {});
+    }, delay)
+  );
   retries.set(id, { delay, timer });
 }
 
@@ -860,10 +863,12 @@ function soon(ms: number, again = false) {
   if (timer && due <= at && !again) return;
   clearTimeout(timer);
   due = at;
-  timer = setTimeout(() => {
-    timer = undefined;
-    if (awake()) syncReachable();
-  }, ms);
+  timer = noHold(
+    setTimeout(() => {
+      timer = undefined;
+      if (awake()) syncReachable();
+    }, ms)
+  );
 }
 
 const SETTLE_MS = 1000;
@@ -901,5 +906,5 @@ export function startSync() {
       if (s.revs !== prev.revs && useDevices.getState().devices.length) soon(SETTLE_MS, true);
     });
   });
-  setInterval(() => soon(0), EVERY_MS);
+  noHold(setInterval(() => soon(0), EVERY_MS));
 }

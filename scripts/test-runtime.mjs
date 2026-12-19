@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -120,7 +121,7 @@ function harness() {
       runtime.releaseWorker(worker);
     }
   }
-  return { run, reads, decoded, data, workspace };
+  return { run, reads, decoded, data, workspace, runtime };
 }
 
 test('fresh jobs reuse unchanged inputs, decode only opened files and isolate global state', async () => {
@@ -153,4 +154,70 @@ test('an overlapping job runs independently of the cached input snapshot', async
   assert.equal(reads.length, 4);
   assert.equal(await run(code), 'one');
   assert.equal(reads.length, 4);
+});
+
+test('shell changes, moves and stale job reports cannot grant edit permission', () => {
+  const file = { exists: true, modificationTime: 1, size: 42 };
+  const ws = { normalizePath: p => p, fileAt: () => file };
+  const state = {
+    conversations: { a: { observed: {} }, b: { observed: {} } },
+    observe(id, entries) { Object.assign(this.conversations[id].observed, entries); },
+  };
+  const policy = load('lib/tools/observe.ts', {
+    '@/store/chats': { useChats: { getState: () => state } },
+    '../projects': { workspaceFor: () => ws },
+  });
+  const path = 'package.json';
+  for (const tool of ['run_shell', 'move_path', 'job_output']) {
+    policy.observeWrites('a', tool, [path]);
+    assert.throws(() => policy.requireObserved('a', path, 'edit'), /haven't read/);
+  }
+  policy.markObserved('a', [path]);
+  policy.requireObserved('a', path, 'edit');
+  file.modificationTime++;
+  policy.observeWrites('b', 'edit_file', [path]);
+  policy.requireObserved('b', path, 'edit');
+  policy.observeWrites('a', 'job_output', [path]);
+  assert.throws(() => policy.requireObserved('a', path, 'edit'), /changed since/);
+});
+
+test('snapshot diagnostics distinguish skipped inputs from genuinely missing paths', () => {
+  const source = readFileSync(new URL('../src/lib/tools/index.ts', import.meta.url), 'utf8');
+  const report = source.slice(source.indexOf('function scriptReport('), source.indexOf('const BACKGROUND_PARAM'));
+  const run = vm.runInNewContext(ts.transpile(report) + '\nscriptReport', { clip: text => text.slice(0, 500) });
+  const ws = { normalizePath: p => p, fileAt: p => ({ exists: p === 'builds/app.apk' }) };
+  const input = { written: [], deleted: [], skipped: [], stdout: 'x'.repeat(1000) };
+  const missing = p => `FileNotFoundError: [Errno 2] No such file or directory: '${p}'`;
+  assert.match(run({ ...input, error: missing('builds/app.apk') }, ws), /exists in the workspace/);
+  assert.doesNotMatch(run({ ...input, error: missing('typo') }, ws), /exists in the workspace/);
+  assert.match(run({ ...input, written: ['scripts/.probe'] }, { external: true }), /delete_path/);
+  assert.match(run({ ...input, skipped: ['large.bin'] }, ws), /Snapshot skipped 1.*large.bin/);
+});
+
+test('search accepts leading (?i) with or without ignore_case and keeps literal groups intact', () => {
+  const src = readFileSync(new URL('../src/lib/tools/index.ts', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('function searchRegex('), src.indexOf('const searchFiles:'));
+  const regex = vm.runInNewContext(ts.transpile(code) + '\nsearchRegex');
+  for (const flag of [false, true]) assert.ok(regex('(?i)^todo$', flag).test('ToDo'));
+  assert.ok(!regex('todo', false).test('ToDo'));
+  assert.ok(regex('\\(\\?i\\)', false).test('(?i)'));
+  assert.throws(() => regex('(?i)[', false), /Invalid regular expression/);
+});
+
+test('script deletion is propagated and failed deletions report errors and invalidate cached inputs', async () => {
+  const { runtime, workspace, data, reads } = harness();
+  const execute = code => runtime.runScript({ lang: 'javascript', workspace, code, timeoutMs: 1000 });
+  workspace.fileAt = path => ({
+    exists: path in data,
+    base64() { reads.push(path); return btoa(data[path]); },
+    delete() { if (path === 'frame') throw new Error('locked'); delete data[path]; },
+  });
+  const removed = await execute("fs.remove('game')");
+  assert.equal(removed.deleted.join(), 'game');
+  assert.ok(!('game' in data));
+  const failed = await execute("fs.remove('frame')");
+  assert.match(failed.error, /Could not delete frame: .*locked/);
+  assert.equal(failed.deleted.length, 0);
+  assert.equal((await execute("return fs.readText('frame')")).value, 'raw');
+  assert.equal(reads.filter(path => path === 'frame').length, 2);
 });

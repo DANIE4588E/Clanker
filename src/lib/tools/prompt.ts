@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { desktopConfig } from '@/platform/desktop';
-import { useChats, type Goal } from '@/store/chats';
+import { isWorking, useChats, type Goal } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { compressedKeys, formatTokens, historyTokens, historyUnits } from '../context';
 import { describeJob, jobsOf } from '../jobs';
@@ -437,6 +437,10 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
   // reply runs hundreds of them. job_output still lists them all.
   const jobs = jobsOf(opts.conversationId).filter((j) => j.status === 'running' || !j.collected);
   const agents = workingAgentLines(opts.conversationId);
+  const shared = conversation.projectId && Object.values(useChats.getState().conversations).some(
+    (other) => other.id !== conversation.id && other.projectId === conversation.projectId &&
+      (isWorking(other) || jobsOf(other.id).some((job) => job.status === 'running') || workingAgentLines(other.id).length > 0)
+  );
   // Memory changes since the chat's snapshot, likewise repeated only when they changed.
   const memory = memoryOn(opts.conversationId) ? memoryDiff(conversation) : undefined;
   const memoryShown = earlier
@@ -470,6 +474,7 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
     '<context>',
     `Current time: ${new Date().toString()}`,
     `Context: ~${formatTokens(opts.used ?? historyTokens(opts.conversationId, opts.replyId))} of a ~${formatTokens(opts.budget)} token budget.`,
+    ...(shared ? ['Another chat is active in this project and may change shared files. Recheck files before editing and preserve concurrent changes.'] : []),
     ...(workspace !== shown ? [`Workspace contents:\n${workspace}`] : []),
     ...(jobs.length ? [`Jobs in this chat:\n${jobs.map((j) => `- ${describeJob(j)}`).join('\n')}`] : []),
     ...(agents.length ? [`Subagents working in the background (their reports come when they finish):\n${agents.map((a) => `- ${a}`).join('\n')}`] : []),

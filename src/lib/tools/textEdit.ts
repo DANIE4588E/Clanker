@@ -16,23 +16,39 @@ const withEnding = (s: string, eol: string) => s.replace(/\r?\n/g, eol);
 
 export type EditResult = { text: string; count: number } | { error: 'missing' } | { error: 'ambiguous'; count: number };
 
-/**
- * Replaces `oldString` in `text` with `newString` (every occurrence with `replaceAll`, else it must
- * be unique). Matched as written first in the file's line endings, then as given, then with LF
- * (a mixed file's LF stretch); the new text takes the endings of what it replaces.
- */
+/** Match literal text with LF and CRLF equivalent, even within one match. Keep all
+ * untouched bytes, and use each match's own line endings for its replacement. */
 export function applyEdit(text: string, oldString: string, newString: string, replaceAll = false): EditResult {
+  if (!oldString) return { error: 'missing' };
   const eol = lineEnding(text);
-  const candidates = [...new Set([withEnding(oldString, eol), oldString, withEnding(oldString, '\n')])];
-  for (const old of candidates) {
-    const count = text.split(old).length - 1;
-    if (!count) continue;
-    if (count > 1 && !replaceAll) return { error: 'ambiguous', count };
-    const ending = old.includes('\r\n') ? '\r\n' : old.includes('\n') ? '\n' : eol;
-    const replacement = withEnding(newString, ending);
-    return { text: replaceAll ? text.split(old).join(replacement) : text.replace(old, () => replacement), count };
+  const needle = withEnding(oldString, '\n');
+  const mixed = needle.includes('\n') && text.includes('\r\n');
+  const source = mixed ? withEnding(text, '\n') : text;
+  // Map normalized offsets back to the original file in one forward pass.
+  let extra = 0;
+  let next = mixed ? text.indexOf('\r\n') : -1;
+  function original(offset: number) {
+    while (next >= 0 && next < offset + extra) {
+      extra++;
+      next = text.indexOf('\r\n', next + 2);
+    }
+    return offset + extra;
   }
-  return { error: 'missing' };
+  let count = 0;
+  let cursor = 0;
+  const chunks: string[] = [];
+  for (let at = source.indexOf(needle); at !== -1; at = source.indexOf(needle, at + needle.length)) {
+    if (++count > 1 && !replaceAll) continue;
+    const start = original(at);
+    const end = original(at + needle.length);
+    const matched = text.slice(start, end);
+    const ending = matched.includes('\n') ? lineEnding(matched) : eol;
+    chunks.push(text.slice(cursor, start), withEnding(newString, ending));
+    cursor = end;
+  }
+  if (!count) return { error: 'missing' };
+  if (count > 1 && !replaceAll) return { error: 'ambiguous', count };
+  return { text: chunks.join('') + text.slice(cursor), count };
 }
 
 /**

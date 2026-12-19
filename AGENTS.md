@@ -16,7 +16,7 @@ Use `bunx` instead of `npx` if the project uses bun (`bun.lock` present).
 npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — resolves SDK-compatible versions
 npx expo start              # start the dev server
 npx expo lint               # lint
-npx tsc --noEmit            # typecheck
+npm run typecheck           # refresh typed routes, then run tsc --noEmit
 npx expo-doctor             # diagnose dependency and config issues
 npx expo install --fix      # fix incompatible package versions
 ```
@@ -70,6 +70,14 @@ When a change "doesn't show":
 - Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
 - Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
 - Docs: https://docs.expo.dev/router/introduction.md
+
+## Typed routes
+
+Use `npm run typecheck` rather than bare `tsc` after adding or renaming a screen. It runs
+[Expo's route generator](https://docs.expo.dev/router/reference/typed-routes.md#type-generation)
+(`expo customize tsconfig.json`) first, without starting a server. On Windows the SDK 58 watcher
+can add `/../lib/...` routes when non-route files change. If they reappear, run `npm run typegen`
+to refresh `.expo/types/router.d.ts` from disk. Don't edit that generated file by hand.
 
 ## Building with EAS
 

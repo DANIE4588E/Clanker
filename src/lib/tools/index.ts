@@ -57,13 +57,14 @@ import {
 } from './deferred';
 import { callTool, describeCall, lineChanges } from './describe';
 import { extractZipDocument, ZIP_DOCUMENT_EXT } from './documents';
+import { globToRegex } from './globMatch';
 import { isMcpTool, mcpToolApp, mcpTools } from './mcp';
 import { PLAN_TOOLS } from './plan';
 import { STUDY_TOOLS } from './study';
 import { PLUGIN_TOOLS } from './plugins';
 import { SCHEDULE_TOOLS } from './schedules';
 import { BOARD_TOOLS } from './board';
-import { forgetObserved, isObserved, markObserved, observerFor, requireObserved } from './observe';
+import { forgetObserved, isObserved, markObserved, observeWrites, observerFor, requireObserved, signature } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { COMPUTER_TOOLS } from './computer';
 import { useComputerSession } from '@/store/computer';
@@ -122,36 +123,6 @@ function seconds(value: unknown, fallback: number, max: number) {
   const n = typeof value === 'number' ? value : parseFloat(String(value ?? ''));
   return Math.min(Number.isFinite(n) && n > 0 ? n : fallback, max) * 1000;
 }
-
-/** Glob → RegExp over workspace-relative paths: `*` stays within a folder, `**` crosses them. */
-function globToRegex(glob: string) {
-  let re = '';
-  const g = normalizeGlob(glob);
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === '*') {
-      if (g[i + 1] === '*') {
-        i++;
-        if (g[i + 1] === '/') {
-          i++;
-          re += '(?:.*/)?';
-        } else re += '.*';
-      } else re += '[^/]*';
-    } else if (c === '?') re += '[^/]';
-    else if (c === '{') {
-      const end = g.indexOf('}', i);
-      if (end > i) {
-        re += `(?:${g.slice(i + 1, end).split(',').map(escapeRe).join('|')})`;
-        i = end;
-      } else re += '\\{';
-    } else re += escapeRe(c);
-  }
-  // A pattern without a folder matches the name anywhere, as most glob tools do.
-  return new RegExp(g.includes('/') ? `^${re}$` : `(?:^|/)${re}$`, 'i');
-}
-
-const normalizeGlob = (g: string) => g.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/?workspace\//, '');
-const escapeRe = (s: string) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 
 /** Snapshot of the workspace for spotting what a shell command or script changed. */
 function snapshot(ws: Workspace) {
@@ -309,6 +280,8 @@ const editFile: Tool = {
       throw new ToolError(`old_string occurs ${result.count} times in ${path}. Add surrounding context to make it unique, or set replace_all.`);
     }
     const { text: next, count } = result;
+    // Another chat could have written while file.text() was pending.
+    requireObserved(observer, path, 'edit');
     await file.write(next);
     return { output: `Edited ${path} (${count} replacement${count === 1 ? '' : 's'}).`, files: [path] };
   },
@@ -437,6 +410,12 @@ const listFiles: Tool = {
   },
 };
 
+// Accept the common leading flag from Rust/Python without rewriting literal or scoped groups.
+function searchRegex(pattern: string, ignoreCase: boolean) {
+  const inline = pattern.startsWith('(?i)');
+  return new RegExp(inline ? pattern.slice(4) : pattern, inline || ignoreCase ? 'i' : '');
+}
+
 const searchFiles: Tool = {
   name: 'search_files',
   description:
@@ -444,9 +423,9 @@ const searchFiles: Tool = {
   parameters: {
     type: 'object',
     properties: {
-      pattern: { type: 'string', description: 'JavaScript regular expression.' },
+      pattern: { type: 'string', description: 'JavaScript regular expression. A leading (?i) also enables case-insensitive matching.' },
       path: { type: 'string', description: 'Folder or file to search. Default the whole workspace.' },
-      glob: { type: 'string', description: 'Only search files matching this glob, e.g. "*.ts".' },
+      glob: { type: 'string', description: 'Filter files by case-insensitive glob, e.g. "[ab]*.ts" or "{src/lib/**,src/components/**}/*.ts".' },
       ignore_case: { type: 'boolean' },
     },
     required: ['pattern'],
@@ -454,9 +433,9 @@ const searchFiles: Tool = {
   async run(input, ctx) {
     let re: RegExp;
     try {
-      re = new RegExp(str(input.pattern, 'pattern'), input.ignore_case ? 'i' : '');
+      re = searchRegex(str(input.pattern, 'pattern'), !!input.ignore_case);
     } catch (e) {
-      throw new ToolError(`Invalid regular expression: ${e instanceof Error ? e.message : e}`);
+      throw new ToolError(e instanceof Error ? e.message : `Invalid regular expression: ${e}`);
     }
     const only = input.glob ? globToRegex(String(input.glob)) : null;
     const { ws, path, shown } = readPlace(ctx, typeof input.path === 'string' ? input.path : '');
@@ -478,6 +457,7 @@ const searchFiles: Tool = {
         if (out.length < 300) out.push(`${shown(e.path)}:${i + 1}: ${lines[i].trim().slice(0, 300)}`);
       }
     }
+    if (only && !files.length) return { output: `No searchable files matched the glob ${input.glob}.` };
     if (!total) return { output: `No matches in ${files.length} file${files.length === 1 ? '' : 's'}.` };
     return { output: clip(out.join('\n') + (total > out.length ? `\n\n[${total - out.length} more matches not shown]` : '')) };
   },
@@ -485,15 +465,32 @@ const searchFiles: Tool = {
 
 // ---- execution -----------------------------------------------------------------------------
 
-function scriptReport(r: ScriptResult) {
+function scriptReport(r: ScriptResult, ws: Workspace) {
   const parts: string[] = [];
   if (r.stdout) parts.push(r.stdout);
   if (r.value !== undefined && r.value !== 'None') parts.push(`=> ${r.value}`);
   if (r.stderr) parts.push(`[stderr]\n${r.stderr}`);
-  if (r.error) parts.push(`[error]\n${r.error}`);
+  if (r.error) parts.unshift(`[error]\n${r.error}`);
   if (r.written.length) parts.push(`[files written: ${r.written.join(', ')}]`);
   if (r.deleted.length) parts.push(`[files deleted: ${r.deleted.join(', ')}]`);
-  if (r.skipped.length) parts.push(`[too large to copy into the runtime, so not visible to the script: ${r.skipped.join(', ')}]`);
+  if (ws.external && r.written.some((path) => /(^|\/)\./.test(path))) {
+    parts.unshift('[Hidden files were saved to disk but are excluded from later project snapshots. Use delete_path to remove them.]');
+  }
+  if (r.skipped.length) {
+    const sample = r.skipped.filter((path) => r.error?.includes(path)).concat(r.skipped.slice(0, 5));
+    parts.unshift(`[Snapshot skipped ${r.skipped.length} file(s) due to size limits: ${[...new Set(sample)].slice(0, 5).join(', ')}. Use run_shell if available.]`);
+  }
+  const missing = r.error?.match(/No such file or directory: (['"])(.+?)\1(?:\r?$)/m)?.[2];
+  if (missing && (!missing.startsWith('/') || missing.startsWith('/workspace/'))) {
+    try {
+      const path = ws.normalizePath(missing);
+      if (path && ws.fileAt(path).exists) {
+        parts.unshift(`[${path} exists in the workspace but was not found by the script. The snapshot can omit hidden, gitignored, oversized or over-limit files. Use run_shell if available.]`);
+      }
+    } catch {
+      // An invalid or out-of-workspace path must not mask the original traceback.
+    }
+  }
   return clip(parts.join('\n\n') || '(no output)');
 }
 
@@ -526,6 +523,7 @@ const runPython: Tool = {
   name: 'run_python',
   description:
     'Run a Python 3 script (Pyodide/WebAssembly) with the workspace as the current directory; files it writes are saved to the workspace. ' +
+    'This is a snapshot: hidden and gitignored project files are excluded, with limits of 25 MiB per file and 60 MiB per transfer. Use run_shell when available for excluded files. ' +
     'Packages imported by the script install automatically (numpy, pandas, openpyxl, lxml, Pillow, matplotlib, python-docx, python-pptx, pypdf, fpdf2, beautifulsoup4, ...); ' +
     'list any others in `packages`. Only pure-Python wheels or Pyodide builds work: no subprocess, no native binaries, no threads. ' +
     'Top-level await works; network access is via pyodide.http.pyfetch. Print results you need to see. Each run starts with fresh variables.',
@@ -551,7 +549,7 @@ const runPython: Tool = {
         worker,
         workspace: ctx.workspace,
       });
-      return { output: scriptReport(r), isError: !!r.error, files: r.written };
+      return { output: scriptReport(r, ctx.workspace), isError: !!r.error, files: r.written };
     };
     if (!input.background) return exec(ctx.signal);
     // Its own worker, so foreground runs aren't stuck behind it; freed when it ends.
@@ -598,7 +596,7 @@ const runJavaScript: Tool = {
         worker,
         workspace: ctx.workspace,
       });
-      return { output: scriptReport(r), isError: !!r.error, files: r.written };
+      return { output: scriptReport(r, ctx.workspace), isError: !!r.error, files: r.written };
     };
     if (!input.background) return exec(ctx.signal);
     return background(ctx, 'run_javascript', scriptLabel(code), (signal, jobId) =>
@@ -618,6 +616,7 @@ function desktopShellDescription() {
   const shell = c.shell === 'PowerShell' ? 'Windows PowerShell 5.1 (PowerShell syntax: `;` between commands, `$env:NAME`, Get-ChildItem, ...)' : c.shell;
   return (
     `Run a command on this computer (${c.os}) with ${shell}, in the chat's workspace folder. ` +
+    (c.os === 'windows' ? 'TEMP and TMP point to Clanker’s shell-tmp cache, not the usual Windows temp directory. ' : '') +
     "The computer's installed programs are available (for example git, python, node or a package manager, if installed): prefer them to run_python / run_javascript for real builds, tests and tools. " +
     'Commands run as the user, so be careful with anything that changes files outside the workspace.'
   );
@@ -1390,16 +1389,15 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
   }
   try {
     const input = jobsOn() && !ctx.agent ? call.input : { ...call.input, background: undefined };
-    const outcome = await untilAborted(tool.run(input, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId), observer }), ctx.signal);
-    // Presenting files only points at them; the model hasn't necessarily seen them as they are.
+    const workspace = workspaceFor(ctx.conversationId);
+    const read = call.name === 'read_file' && !ctx.side && typeof input.path === 'string' && !grantedAt(ctx.conversationId, input.path)
+      ? input.path : undefined;
+    const before = read && signature(workspace, read);
+    const outcome = await untilAborted(tool.run(input, { ...ctx, callId: call.id, workspace, observer }), ctx.signal);
     if (!outcome.isError && !ctx.side && call.name !== presentFiles.name) {
-      // What the model has now seen as it is: anything it read, and anything it or its scripts wrote.
-      // Another chat's file it may read isn't the workspace's: there's nothing it could change there.
-      const read =
-        call.name === 'read_file' && typeof call.input.path === 'string' && !grantedAt(ctx.conversationId, call.input.path)
-          ? [call.input.path]
-          : [];
-      markObserved(observer, [...read, ...(outcome.files ?? [])]);
+      // Don't grant edit permission for a newer version than the one returned by an async read.
+      if (read && before === signature(workspace, read)) markObserved(observer, [read]);
+      observeWrites(observer, call.name, outcome.files);
       // Scripts record what they wrote as in sync; anything else that changed files must be resent.
       if (outcome.files?.length && call.name !== runPython.name && call.name !== 'run_javascript') {
         forgetSynced(workspaceFor(ctx.conversationId), outcome.files);

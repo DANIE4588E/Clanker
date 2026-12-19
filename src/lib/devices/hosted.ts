@@ -24,6 +24,7 @@ import { chatActions, runOf, setPassing, useHostModels, type Run } from './runs'
 import { doneSending, outgoingOf, setSending, startsTurn } from './sending';
 import { exportChat, putChat, resolveEndpoint } from './sources';
 import { missingFiles, pullAttachments, pushAttachments, syncWith } from './sync';
+import { noHold } from './timers';
 
 /**
  * Chats that run on another paired device. Two kinds:
@@ -42,7 +43,11 @@ const callTo = (device: PairedDevice): Call => {
   const client = new RemoteDevice(device);
   return (method, body) => client.app(method, body);
 };
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Waits `ms`. `stop` ends the wait early: a timer that lost a race would else go on holding the process open for all of `ms`. */
+function sleep(ms: number): Promise<void> & { stop: () => void } {
+  let timer: ReturnType<typeof setTimeout>;
+  return Object.assign(new Promise<void>((r) => void (timer = setTimeout(r, ms))), { stop: () => clearTimeout(timer) });
+}
 const printOf = (value: unknown) => sha256Hex(canonical(value));
 /** JSON has no undefined, which clears a setting; it comes over as null. */
 const given = (args: unknown[]) => args.map((a) => a ?? undefined);
@@ -203,7 +208,9 @@ async function bring(id: string, device: PairedDevice, call: Call) {
   if (!hosted && !staysHere(c)) {
     const place = c.projectId ? [`p:${c.projectId}`, `w:project:${c.projectId}`] : [`w:chat:${id}`];
     // The files it works on, if they come through soon; the rest of the sync brings them anyway.
-    await Promise.race([syncWith(device.id, place).catch(() => {}), sleep(15_000)]);
+    const soon = sleep(15_000);
+    await Promise.race([syncWith(device.id, place).catch(() => {}), soon]);
+    soon.stop();
   }
   const latest = chatOf(id);
   if (!latest) return;
@@ -266,11 +273,13 @@ export function sendThere(id: string, run: Run, text: string, attachments: Attac
     () => {
       // Its place is taken by the message itself when that arrives.
       taken.add(queued.id);
-      setTimeout(() => {
-        if (taken.delete(queued.id)) useChats.getState().setQueue(id, queueOf().filter((m) => m.id !== queued.id));
-        doneSending(id, queued.id);
-        // One shown in the chat stays there for as long as its arrival is waited for.
-      }, direct ? LOST_MS : 5000);
+      noHold(
+        setTimeout(() => {
+          if (taken.delete(queued.id)) useChats.getState().setQueue(id, queueOf().filter((m) => m.id !== queued.id));
+          doneSending(id, queued.id);
+          // One shown in the chat stays there for as long as its arrival is waited for.
+        }, direct ? LOST_MS : 5000)
+      );
     },
     (e) => {
       doneSending(id, queued.id);
@@ -373,10 +382,12 @@ export function startHosted() {
   onReached(reached);
   // One may have called already while the app was starting.
   for (const d of useDevices.getState().devices) if (isOnline(d.id)) reached(d);
-  setInterval(() => {
-    if (!isDesktop() && AppState.currentState === 'background') return;
-    for (const d of useDevices.getState().devices) if (isOnline(d.id)) refresh(d);
-  }, EVERY_MS);
+  noHold(
+    setInterval(() => {
+      if (!isDesktop() && AppState.currentState === 'background') return;
+      for (const d of useDevices.getState().devices) if (isOnline(d.id)) refresh(d);
+    }, EVERY_MS)
+  );
   useDevices.subscribe((s, prev) => {
     for (const d of prev.devices) if (!s.devices.some((x) => x.id === d.id)) keepWhatWasSeen(d.id);
   });
@@ -436,7 +447,7 @@ function change(id: string, since: Conversation | undefined) {
     const compaction = useCompaction.getState()[id];
     const offChats = useChats.subscribe((s) => s.conversations[id] !== since && done());
     const offCompaction = useCompaction.subscribe((s) => s[id] !== compaction && done());
-    const timer = setTimeout(done, WATCH_MS);
+    const timer = noHold(setTimeout(done, WATCH_MS));
   });
 }
 

@@ -43,6 +43,32 @@ const read = (d, key, path) => {
   return f.exists ? f.textSync() : null;
 };
 
+// ---- Timers the app modules start --------------------------------------------------------------
+
+// The app keeps polls and retries running on their own. A long one that is left running and still
+// holds the event loop makes `node --test` print every test and then wait for it for ever, so the last
+// test here looks at what is still running. Short waits (the app's own, and `wait` below) drain by
+// themselves and are not followed.
+const LONG_MS = 2000;
+const longTimers = new Map();
+for (const [set, clear, kind] of [['setInterval', 'clearInterval', 'interval'], ['setTimeout', 'clearTimeout', 'timeout']]) {
+  const real = globalThis[set];
+  const gone = globalThis[clear];
+  globalThis[set] = (fn, ms = 1, ...rest) => {
+    if (kind === 'timeout' && ms < LONG_MS) return real(fn, ms, ...rest);
+    const timer = real((...args) => {
+      if (kind === 'timeout') longTimers.delete(timer);
+      return typeof fn === 'function' ? fn(...args) : undefined;
+    }, ms, ...rest);
+    longTimers.set(timer, { kind, ms, timer, where: new Error().stack.split('\n').slice(1, 5).join(' <- ') });
+    return timer;
+  };
+  globalThis[clear] = (timer) => {
+    longTimers.delete(timer);
+    return gone(timer);
+  };
+}
+
 test('deferred workspace scans keep ordering, limits and share one file mention lookup', async () => {
   const d = makeDevice('Phone');
   const key = 'project:docs';
@@ -971,4 +997,20 @@ test('a synced project given a folder moves to that computer', async () => {
   await until(() => hostOfProject(p)?.id === idOf(b), 'the project to be the computer’s');
   assert.deepEqual(said(chats(b)[id]), ['hi', 'hello']);
   assert.deepEqual(said(chats(a)[id]), ['hi', 'hello']);
+});
+
+// ---- Closing the run ---------------------------------------------------------------------------
+
+// A timer the app left running and still holding the event loop makes `node --test` print every test
+// and then wait for it for ever, so a run looks finished and never says so. What runs out by itself
+// soon (a debounced save, a send that waits to be taken back) is no business of this: give it a few
+// seconds and ask again. A poll or retry that never runs out needs noHold (src/lib/devices/timers.ts).
+test('nothing left behind keeps the process from closing', async () => {
+  const held = () => [...longTimers.values()].filter((t) => t.timer.hasRef());
+  const end = Date.now() + 8000;
+  while (held().length && Date.now() < end) await wait(200);
+  const still = held();
+  // Let the run close and say so, rather than pass the failing test and then wait for the poll.
+  for (const t of still) t.timer.unref();
+  assert.deepEqual(still.map((t) => `${t.kind} of ${t.ms}ms @ ${t.where}`), [], 'These timers hold the event loop open: give them noHold (src/lib/devices/timers.ts).');
 });
