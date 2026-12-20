@@ -210,14 +210,38 @@ function releaseNotes(version) {
   return lines.slice(start + 1, end).join('\n').trim();
 }
 
-// Publishes the release if it isn't out yet, which also makes the tag Actions then builds.
+function git(args) {
+  const result = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
+  if (result.error) throw new Error(`Couldn't run git: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${(result.stderr || result.stdout || '').trim() || `exit code ${result.status}`}`);
+  return (result.stdout ?? '').trim();
+}
+
+// The tag has to sit on the commit that was built, not on an older default branch: Actions checks
+// out the tag and compares its app.json with the tag name.
+function releaseTarget(tag, version) {
+  const head = git(['rev-parse', 'HEAD']);
+  const headVersion = JSON.parse(git(['show', `${head}:app.json`])).expo.version;
+  if (headVersion !== version) {
+    throw new Error(`app.json on HEAD is ${headVersion}, not ${version}. Commit the version bump, push it, then run build:all again.`);
+  }
+  const onGitHub = spawnSync('gh', ['api', `repos/{owner}/{repo}/commits/${head}`, '--jq', '.sha'], { cwd: ROOT, encoding: 'utf8' });
+  if (onGitHub.status !== 0) {
+    throw new Error(`Commit ${head.slice(0, 7)} isn't on GitHub yet, so ${tag} can't point at it. Commit and push first, then run build:all again.`);
+  }
+  return head;
+}
+
+// Publishes the release if it isn't out yet, on the commit being built, which also makes the tag
+// Actions then builds.
 function ensureRelease(tag, version) {
   if (releaseExists(tag)) return false;
+  const target = releaseTarget(tag, version);
   const notes = releaseNotes(version);
   const notesFile = path.join(os.tmpdir(), `clanker-release-notes-${version}.md`);
   fs.writeFileSync(notesFile, `${notes || `Clanker ${version}`}\n`);
   const prerelease = /-(?:preview|beta|alpha|rc|canary|dev)/i.test(version) ? ['--prerelease'] : [];
-  gh(['release', 'create', tag, '--title', `Clanker ${version}`, '--notes-file', notesFile, ...prerelease]);
+  gh(['release', 'create', tag, '--target', target, '--title', `Clanker ${version}`, '--notes-file', notesFile, ...prerelease]);
   console.log(notes ? `Published ${tag} with the notes from CHANGELOG.md.` : `Published ${tag}.`);
   return true;
 }
@@ -251,13 +275,21 @@ function publish(tag, version, outDir, opts, forCi) {
   return published;
 }
 
+// Starts the workflow for a tag that is already out. A tag pushed before the workflow existed (or
+// before its latest fixes) can't run its own copy, so fall back to the default branch's copy with
+// the tag as its input; either way the jobs check out and build the tag's commit.
 function startRun(tag) {
   try {
     gh(['workflow', 'run', WORKFLOW, '--ref', tag]);
-    return true;
+    return 'tag';
   } catch (err) {
-    console.error(`${err.message}\n${WORKFLOW} has to be on the default branch of the repo before gh can start it by hand.`);
-    return false;
+    try {
+      gh(['workflow', 'run', WORKFLOW, '-f', `tag=${tag}`]);
+      return 'default';
+    } catch (err2) {
+      console.error(`${err.message}\n${err2.message}\n${WORKFLOW} has to be on the default branch of the repo before gh can start it by hand.`);
+      return null;
+    }
   }
 }
 
@@ -275,19 +307,22 @@ function askCi(tag, ci, opts, published) {
     console.log(`Note: ${tag} on GitHub is ${sha.slice(0, 7)}, not the ${head.slice(0, 7)} being built here. Actions builds the tagged commit, so push this one and rerun with --only ${ci.join(' --only ')} if they need to match.`);
   }
   // Publishing the release made the tag, and a tag push starts the workflow on its own.
+  let started = published ? 'tag' : startRun(tag);
   if (published) console.log(`Publishing ${tag} pushed the tag, which starts ${WORKFLOW}.`);
-  else if (!startRun(tag)) return;
+  else if (!started) return;
   else console.log(`Started ${WORKFLOW} for ${tag}.`);
   if (!opts.watch) {
     console.log(`Not waiting for it: gh run list --workflow ${WORKFLOW}`);
     return;
   }
-  let run = waitForRun(tag, sha);
+  let run = waitForRun(tag, sha, started, Date.now());
   if (!run && published) {
     // The tag may have landed on a commit that doesn't carry the workflow.
     console.log(`The tag push started nothing, so starting ${WORKFLOW} by hand.`);
-    if (!startRun(tag)) return;
-    run = waitForRun(tag, sha);
+    const since = Date.now();
+    started = startRun(tag);
+    if (!started) return;
+    run = waitForRun(tag, sha, started, since);
   }
   if (!run) {
     console.error(`No Actions run showed up for ${tag}. ${WORKFLOW} has to be on the default branch before gh can start it; start it with gh workflow run ${WORKFLOW} --ref ${tag}.`);
@@ -299,12 +334,20 @@ function askCi(tag, ci, opts, published) {
   }
 }
 
-// A dispatched run takes a few seconds to show up.
-function waitForRun(tag, sha) {
+// A dispatched run takes a few seconds to show up. One dispatched from the default branch with the
+// tag as input carries the default branch's commit rather than the tag's, so find the one started
+// after the request instead.
+function waitForRun(tag, sha, started, since) {
   for (let i = 0; i < 20; i++) {
     sleep(3000);
-    const found = gh(['run', 'list', '--workflow', WORKFLOW, '--commit', sha || tag, '--json', 'databaseId,htmlUrl', '--jq', '.[0] // empty']);
-    if (found) return JSON.parse(found);
+    if (started === 'default') {
+      const raw = gh(['run', 'list', '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,htmlUrl,headSha,createdAt']);
+      const fresh = JSON.parse(raw || '[]').find((r) => new Date(r.createdAt).getTime() >= since - 5000);
+      if (fresh) return fresh;
+    } else {
+      const found = gh(['run', 'list', '--workflow', WORKFLOW, '--commit', sha || tag, '--json', 'databaseId,htmlUrl', '--jq', '.[0] // empty']);
+      if (found) return JSON.parse(found);
+    }
   }
   return null;
 }

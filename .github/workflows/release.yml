@@ -63,9 +63,16 @@ jobs:
 
       # Before building anything: files must not land on a release of another version.
       - name: Check the version against the tag
-        run: node scripts/check-release-version.mjs "$TAG"
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          case "$TAG" in
+            "v$VERSION") echo "Building $TAG, which matches app.json." ;;
+            "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
+            *) echo "$TAG is not a tag, so it is not tied to a version." ;;
+          esac
 
       # The app, its dmg and the .app.tar.gz the updater installs from (desktop/README.md#macos).
       - run: node scripts/desktop.mjs build
@@ -77,6 +84,13 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           VERSION=$(node -p "require('./app.json').expo.version")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+            # build:all publishes the release before this runs; this makes a bare tag push work too.
+            gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes "Clanker $VERSION" $PRE \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
           gh release upload "$TAG" \
             desktop/target/release/bundle/dmg/Clanker_${VERSION}_*.dmg \
             desktop/target/release/bundle/macos/Clanker_${VERSION}_*.app.tar.gz \
@@ -107,7 +121,8 @@ jobs:
           workspaces: desktop
 
       # cargo-xwin fetches the Windows SDK into ~/.cache/xwin on its first build. llvm-ar and nasm
-      # are what cc-rs reaches for when a crate compiles C or asm for the Windows target, and
+      # are what cc-rs reaches for when a crate compiles C or asm for the Windows target. nsis is
+      # makensis, which the bundler shells out to on a Linux host to compile the installer script.
       # libayatana-appindicator3-dev answers a question the bundler shouldn't be asking: it decides
       # whether the app has a tray from the *host's* OS, and desktop/app/Cargo.toml enables the
       # tray-icon feature for every target, so a Linux host bundling a Windows app looks for an
@@ -116,12 +131,19 @@ jobs:
         run: |
           cargo install cargo-xwin --locked
           sudo apt-get update
-          sudo apt-get install -y zip llvm nasm libayatana-appindicator3-dev
+          sudo apt-get install -y zip llvm nasm nsis libayatana-appindicator3-dev
 
       - name: Check the version against the tag
-        run: node scripts/check-release-version.mjs "$TAG"
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          case "$TAG" in
+            "v$VERSION") echo "Building $TAG, which matches app.json." ;;
+            "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
+            *) echo "$TAG is not a tag, so it is not tied to a version." ;;
+          esac
 
       - run: node scripts/desktop.mjs build --target x86_64-pc-windows-msvc --runner cargo-xwin
 
@@ -132,6 +154,13 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           VERSION=$(node -p "require('./app.json').expo.version")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+            # build:all publishes the release before this runs; this makes a bare tag push work too.
+            gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes "Clanker $VERSION" $PRE \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
           gh release upload "$TAG" \
             desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis/Clanker_${VERSION}_*-setup.exe \
             --clobber
@@ -169,9 +198,16 @@ jobs:
         run: npm run build:p2p
 
       - name: Check the version against the tag
-        run: node scripts/check-release-version.mjs "$TAG"
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          case "$TAG" in
+            "v$VERSION") echo "Building $TAG, which matches app.json." ;;
+            "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
+            *) echo "$TAG is not a tag, so it is not tied to a version." ;;
+          esac
 
       # expo prebuild writes the keystore path and alias into android/app/build.gradle, so those go
       # in the environment before it runs; Gradle reads the passwords when it packages.
@@ -200,4 +236,11 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           VERSION=$(node -p "require('./app.json').expo.version")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+            # build:all publishes the release before this runs; this makes a bare tag push work too.
+            gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes "Clanker $VERSION" $PRE \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
           gh release upload "$TAG" builds/clanker-"${VERSION}"*.apk --clobber
