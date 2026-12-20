@@ -11,7 +11,7 @@ export function overview(run: SwarmRun, colors: Colors) {
   const blocked = active && tasks.some((t) => t.status === 'blocked');
   const failed = tasks.filter((t) => t.status === 'failed').length;
   const status = blocked ? 'Blocked' : labels[run.status];
-  const tone = blocked || run.status === 'error' ? colors.danger : run.status === 'done' ? colors.success : active ? colors.accentText : colors.textSecondary;
+  const tone = blocked || run.status === 'error' ? colors.danger : run.status === 'done' ? colors.textSecondary : active ? colors.accentText : colors.textTertiary;
   const count = tasks.length ? `${done} of ${tasks.length} tasks${failed ? ` · ${failed} failed` : ''}` : '';
   return { active, tasks, count, status, tone };
 }

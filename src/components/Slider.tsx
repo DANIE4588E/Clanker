@@ -8,10 +8,11 @@ import { useTheme } from '@/lib/theme';
 
 // A thin track with an accent fill and a white knob. The knob follows the finger freely and
 // springs onto the nearest step when let go; each step crossed ticks and reports the new value.
-const HEIGHT = 36;
-const KNOB = 28;
-const TRACK = 6;
 const SPRING = { damping: 22, stiffness: 320, mass: 0.8 };
+
+/** `md` is the touch size; `sm` is the compact one used inside desktop sheets and panels. */
+const SIZES = { md: { height: 36, knob: 28, track: 6 }, sm: { height: 28, knob: 18, track: 4 } };
+export type SliderSize = keyof typeof SIZES;
 
 type Props = {
   value: number;
@@ -22,10 +23,12 @@ type Props = {
   accessibilityLabel: string;
   /** How the value is read out, e.g. as a percentage. */
   format?: (value: number) => string;
+  size?: SliderSize;
 };
 
-export function Slider({ value, min, max, step, onChange, accessibilityLabel, format = String }: Props) {
+export function Slider({ value, min, max, step, onChange, accessibilityLabel, format = String, size = 'md' }: Props) {
   const { colors } = useTheme();
+  const { height: HEIGHT, knob: KNOB, track: TRACK } = SIZES[size];
   const span = max - min;
   const frac = (v: number) => (v - min) / span;
 
@@ -96,13 +99,13 @@ export function Slider({ value, min, max, step, onChange, accessibilityLabel, fo
         accessibilityValue={{ text: format(value) }}
         accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
         onAccessibilityAction={(e) => nudge(e.nativeEvent.actionName === 'increment' ? 1 : -1)}
-        style={styles.container}
+        style={[styles.container, { height: HEIGHT }]}
       >
-        <View style={[styles.track, { backgroundColor: colors.toggleTrack }]}>
-          <Animated.View style={[styles.fill, { backgroundColor: colors.accent }, fillStyle]} />
+        <View style={[styles.track, { marginHorizontal: KNOB / 2, height: TRACK, borderRadius: TRACK / 2 }, { backgroundColor: colors.toggleTrack }]}>
+          <Animated.View style={[styles.fill, { borderRadius: TRACK / 2, backgroundColor: colors.accent }, fillStyle]} />
         </View>
-        <Animated.View style={[styles.knobRun, knobStyle]}>
-          <View style={styles.knob} />
+        <Animated.View style={[styles.knobRun, { right: KNOB, top: (HEIGHT - KNOB) / 2, height: KNOB }, knobStyle]}>
+          <View style={[styles.knob, { width: KNOB, height: KNOB, borderRadius: KNOB / 2 }]} />
         </Animated.View>
       </View>
     </GestureDetector>
@@ -110,15 +113,12 @@ export function Slider({ value, min, max, step, onChange, accessibilityLabel, fo
 }
 
 const styles = StyleSheet.create({
-  container: { height: HEIGHT, justifyContent: 'center' },
+  container: { justifyContent: 'center' },
   // Inset by half a knob at each end, so the track's ends line up with the knob's centre.
-  track: { marginHorizontal: KNOB / 2, height: TRACK, borderRadius: TRACK / 2, overflow: 'hidden' },
-  fill: { ...StyleSheet.absoluteFill, borderRadius: TRACK / 2 },
-  knobRun: { position: 'absolute', left: 0, right: KNOB, top: (HEIGHT - KNOB) / 2, height: KNOB },
+  track: { overflow: 'hidden' },
+  fill: { ...StyleSheet.absoluteFill },
+  knobRun: { position: 'absolute', left: 0 },
   knob: {
-    width: KNOB,
-    height: KNOB,
-    borderRadius: KNOB / 2,
     backgroundColor: '#FFFFFF',
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 2 },
