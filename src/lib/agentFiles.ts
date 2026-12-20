@@ -91,6 +91,8 @@ export function collectAgentFiles(read: (path: string) => string | null, roots =
 }
 
 // Read again only when a file changes, as the system prompt is built for every request.
+const CACHE_BYTES = 4 * 1024 * 1024;
+let cachedBytes = 0;
 const cache = new Map<string, { mtime: number; size: number; text: string }>();
 
 /** The agent instruction files in a folder on this device (see collectAgentFiles). */
@@ -111,7 +113,18 @@ export function agentFilesIn(folder: string): AgentFile[] {
       const hit = cache.get(file.uri);
       if (hit && hit.mtime === mtime && hit.size === size) return hit.text;
       const text = file.textSync();
+      // Bound retained sources across projects without re-reading a large file every turn.
+      if (hit) {
+        cachedBytes -= hit.size;
+        cache.delete(file.uri);
+      }
+      while (cache.size >= 128 || cachedBytes + size > CACHE_BYTES) {
+        const oldest = cache.keys().next().value!;
+        cachedBytes -= cache.get(oldest)!.size;
+        cache.delete(oldest);
+      }
       cache.set(file.uri, { mtime, size, text });
+      cachedBytes += size;
       return text;
     } catch {
       return null;

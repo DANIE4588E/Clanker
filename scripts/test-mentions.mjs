@@ -221,12 +221,12 @@ test('a command picked anywhere goes to the front, the cursor staying where the 
 });
 
 test('"/" offers commands; plugins and skills come with "@"', () => {
-  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/plan', '/compact']);
+  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/plan', '/compact', '/btw', '/megaswarm']);
   assert.deepEqual(mentions.slashSections(false), []);
   assert.deepEqual(titles(mentions.filterSections(mentions.slashSections(true), 'G')), ['/goal']);
   assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'gm')), ['Gmail']);
   assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'pdf')), ['pdf-tools']);
-  assert.deepEqual(titles(mentions.browseSections()), ['Gmail', 'pdf-tools', '/goal', '/plan', '/compact']);
+  assert.deepEqual(titles(mentions.browseSections()), ['Gmail', 'pdf-tools', '/goal', '/plan', '/compact', '/btw', '/megaswarm']);
   assert.equal(mentions.atStart('  /plan', 2), true);
   assert.equal(mentions.atStart('do /plan', 3), false);
 });

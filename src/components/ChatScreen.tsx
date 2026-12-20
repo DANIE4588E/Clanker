@@ -103,7 +103,11 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         empty: c.messages.length === 0,
         // On another computer, and not seen here yet: its messages are on their way.
         arriving: c.snapshot === 0,
-        streaming: last?.status === 'streaming' || c.messages.some((m) => m.status === 'streaming'),
+        // The reply being written is always the last message: steering closes it and continues in a
+        // new one after the user's (see lib/chat), and that's what the store's `isWorking` and the
+        // bubble's live read assume too. Searching every message for one ran the whole chat again
+        // on every streamed token, for a state that doesn't happen.
+        streaming: last?.status === 'streaming',
         interrupted: !!last && last.role === 'assistant' && (last.status === 'error' || !!last.interrupted),
       };
     })

@@ -119,6 +119,7 @@ const named = {
   './TurnFiles': { filesOf: () => [], TurnFiles: component('TurnFiles') },
   './Sources': { SiteChips: component('SiteChips') },
 };
+named['@/lib/streamParts'] = load('src/lib/streamParts.ts', { './notes': notes, './sources': named['@/lib/sources'] });
 const bubbleSource = readFileSync(new URL('../src/components/MessageBubble.tsx', import.meta.url), 'utf8');
 // Map imports not used in these fixtures to inert named components/functions.
 for (const match of bubbleSource.matchAll(/import\s+(?:type\s+)?(?:\{([^}]+)\}|([\w]+))\s+from\s+'([^']+)'/g)) {

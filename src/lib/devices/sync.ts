@@ -3,7 +3,6 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { attachmentExists } from '@/lib/attachments';
 import { mirror } from '@/lib/mirror';
-import { sha256Hex } from '@/lib/remote/signing';
 import { workspaceKeyOf } from '@/lib/projects';
 import { endpointHeaderSecrets } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
@@ -19,6 +18,7 @@ import { useProjects } from '@/store/projects';
 import type { SearchProvider } from '@/store/settings';
 import { DeviceError, RemoteDevice } from './client';
 import { ATTACHMENTS, fileHandlers, listing, pullFile, pushFile, signature, syncsPlace, syncWorkspace, type Call } from './files';
+import { sha256HexText } from './hashing';
 import { canonical } from './merge';
 import { newerHere, planSync, type Key, type Manifest, type Match } from './plan';
 import { checkAll, isOnline, onReached } from './reach';
@@ -188,7 +188,8 @@ function refreshWorkspace(place: string, print: string) {
 }
 
 type Finished = { rev: number | null; hash: string };
-const fileHash = (files: Record<string, string>) => sha256Hex(canonical(files));
+/** A workspace's file list hashed for comparison: the same list must read the same on every device. */
+const fileHash = (files: Record<string, string>) => sha256HexText(canonical(files));
 
 async function finishWorkspace(place: string, skipped: string[] = []): Promise<Finished> {
   if (!syncsPlace(place)) throw new Error('Workspace no longer syncs.');
@@ -197,7 +198,7 @@ async function finishWorkspace(place: string, skipped: string[] = []): Promise<F
   if (before !== await signature(place)) throw new Error('Workspace changed during verification.');
   const excluded = new Set(skipped);
   const included = files.filter((f) => !excluded.has(f.path));
-  return { rev: refreshWorkspace(place, before), hash: fileHash(Object.fromEntries(included.map((f) => [f.path, f.hash]))) };
+  return { rev: refreshWorkspace(place, before), hash: await fileHash(Object.fromEntries(included.map((f) => [f.path, f.hash]))) };
 }
 
 /** Looks at what changes unseen: keys in the keychain, and files. */
@@ -571,9 +572,11 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
           const ours = await source.read(idOf(key));
           const newer = newerHere(key, here, there) ? 'here' : 'there';
           const joined = source.merge ? source.merge(ours, theirs, newer) : newer === 'here' ? ours : theirs;
-          const rev = canonical(joined) === canonical(ours) ? (revOf(key) ?? null) : await put(key, joined);
+          // Each side of the join is serialized once: these are the biggest items sync moves.
+          const joinedCan = canonical(joined);
+          const rev = joinedCan === canonical(ours) ? (revOf(key) ?? null) : await put(key, joined);
           if (rev === null) continue;
-          if (canonical(joined) !== canonical(theirs)) outgoing.push({ key, merged: { value: joined, rev }, expect: got.revs[key] });
+          if (joinedCan !== canonical(theirs)) outgoing.push({ key, merged: { value: joined, rev }, expect: got.revs[key] });
           else updates[key] = [rev, got.revs[key]];
         }
       });
@@ -661,7 +664,7 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
         beginFiles(device.id, place, 'verifying');
         const remote = await call<Finished>('files.done', { place, skipped });
         const local = await finishWorkspace(place, skipped);
-        if (local.hash !== fileHash(next) || (remote.hash !== undefined && remote.hash !== local.hash)) {
+        if (local.hash !== (await fileHash(next)) || (remote.hash !== undefined && remote.hash !== local.hash)) {
           throw new Error('Workspace changed during sync.');
         }
         updates[key] = [local.rev, remote.rev];

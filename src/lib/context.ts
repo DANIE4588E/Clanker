@@ -72,8 +72,8 @@ export function historyOf(conversation: Conversation, replyId?: string) {
 // a screen recording or a shared clip. Other binaries are read as documents.
 const bytesPerToken = (mimeType: string) => (mimeType.startsWith('video/') ? 1000 : 50);
 
-function userTokens(m: Message) {
-  let n = tokensOf(messageText(m));
+function userTokens(m: Message, text: string) {
+  let n = tokensOf(text);
   for (const p of m.content) {
     if (p.type === 'text' && p.context) n += tokensOf(p.context);
     else if (p.type === 'image') n += IMAGE_TOKENS;
@@ -102,49 +102,67 @@ function stepTokens(text: string, calls: ToolPart[], reasoning: string) {
   return n;
 }
 
+// Only historyUnits shares immutable units. Other callers of unitsOf can still build fresh units.
+// References depend on preceding steps, so a fork or deletion can invalidate even an unchanged message.
+const messageUnits = new WeakMap<Message, { start: number; end: number; units: Unit[] }>();
+
 export function unitsOf(messages: Message[]): Unit[] {
+  return collectUnits(messages, false);
+}
+
+function collectUnits(messages: Message[], shared: boolean): Unit[] {
   const units: Unit[] = [];
   let ref = 0;
   for (const m of messages) {
-    if (m.role === 'user') {
-      units.push({ key: m.id, ref: ++ref, kind: 'user', message: m, text: messageText(m), calls: [], tokens: userTokens(m) });
+    const cached = shared && messageUnits.get(m);
+    if (cached && cached.start === ref) {
+      for (const unit of cached.units) units.push(unit);
+      ref = cached.end;
       continue;
     }
-    let text = '';
-    let calls: ToolPart[] = [];
-    let thoughts: string[] = [];
-    let texts = 0;
-    const end = () => {
-      if (calls.length) {
-        const key = `${m.id}:${calls[0].step ?? calls[0].id}`;
-        // Only reasoning that came in a message field goes back, and in that field.
-        const field = calls[0].reasoningField;
-        const reasoning = field ? thoughts.join('\n') : '';
-        units.push({
-          key, ref: ++ref, kind: 'step', message: m, text, calls,
-          ...(field && reasoning ? { reasoning: { field, text: reasoning } } : {}),
-          tokens: stepTokens(text, calls, reasoning),
-        });
-      } else if (text) {
-        units.push({ key: `${m.id}:t${texts++}`, ref: null, kind: 'text', message: m, text, calls: [], tokens: tokensOf(text) });
+    const start = ref;
+    const offset = units.length;
+    if (m.role === 'user') {
+      const text = messageText(m);
+      units.push({ key: m.id, ref: ++ref, kind: 'user', message: m, text, calls: [], tokens: userTokens(m, text) });
+    } else {
+      let text = '';
+      let calls: ToolPart[] = [];
+      let thoughts: string[] = [];
+      let texts = 0;
+      const end = () => {
+        if (calls.length) {
+          const key = `${m.id}:${calls[0].step ?? calls[0].id}`;
+          // Only reasoning that came in a message field goes back, and in that field.
+          const field = calls[0].reasoningField;
+          const reasoning = field ? thoughts.join('\n') : '';
+          units.push({
+            key, ref: ++ref, kind: 'step', message: m, text, calls,
+            ...(field && reasoning ? { reasoning: { field, text: reasoning } } : {}),
+            tokens: stepTokens(text, calls, reasoning),
+          });
+        } else if (text) {
+          units.push({ key: `${m.id}:t${texts++}`, ref: null, kind: 'text', message: m, text, calls: [], tokens: tokensOf(text) });
+        }
+        text = '';
+        calls = [];
+        thoughts = [];
+      };
+      for (const part of m.content) {
+        if (part.type === 'thought') {
+          if (calls.length) end();
+          if (part.text.trim()) thoughts.push(part.text);
+        } else if (part.type === 'text') {
+          if (calls.length) end();
+          text += part.text;
+        } else if (part.type === 'tool') {
+          if (calls.length && (calls[0].step ?? calls[0].id) !== (part.step ?? part.id)) end();
+          calls.push(part);
+        }
       }
-      text = '';
-      calls = [];
-      thoughts = [];
-    };
-    for (const part of m.content) {
-      if (part.type === 'thought') {
-        if (calls.length) end();
-        if (part.text.trim()) thoughts.push(part.text);
-      } else if (part.type === 'text') {
-        if (calls.length) end();
-        text += part.text;
-      } else if (part.type === 'tool') {
-        if (calls.length && (calls[0].step ?? calls[0].id) !== (part.step ?? part.id)) end();
-        calls.push(part);
-      }
+      end();
     }
-    end();
+    if (shared && m.status === 'done') messageUnits.set(m, { start, end: ref, units: units.slice(offset) });
   }
   return units;
 }
@@ -163,14 +181,16 @@ export function historyUnits(conversation: Conversation, replyId?: string): Unit
   if (!byReply) unitCache.set(conversation.messages, (byReply = new Map()));
   const key = replyId ?? '';
   let units = byReply.get(key);
-  if (!units) byReply.set(key, (units = unitsOf(historyOf(conversation, replyId))));
+  if (!units) byReply.set(key, (units = collectUnits(historyOf(conversation, replyId), true)));
   return units;
 }
 
 /** Blocks whose ends still exist, as unit index ranges, in order and without overlaps. */
 function applied(units: Unit[], blocks: CompressionBlock[]) {
-  const index = new Map(units.map((u, i) => [u.key, i]));
   const out: { block: CompressionBlock; start: number; end: number }[] = [];
+  if (!blocks.length) return out;
+  const index = new Map<string, number>();
+  for (let i = 0; i < units.length; i++) index.set(units[i].key, i);
   for (const block of blocks) {
     const start = index.get(block.start);
     const end = index.get(block.end);

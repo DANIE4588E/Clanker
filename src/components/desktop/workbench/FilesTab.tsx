@@ -3,8 +3,8 @@ import { openFileExternally } from '@/lib/openFile';
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Directory, File } from 'expo-file-system';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { confirm, notify, prompt } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
@@ -12,7 +12,7 @@ import { mentionInComposer } from '@/lib/composerMention';
 import { usePlaces } from '@/lib/devices/listing';
 import { useTheme } from '@/lib/theme';
 import { workspaceFilesChanged, workspaceFilesVersion, type Workspace } from '@/lib/workspace';
-import { openExternal } from '@/platform/desktop';
+import { localJson, openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
 import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace, useWorkspace } from './shared';
 
@@ -21,26 +21,30 @@ type Entry = { name: string; uri: string; dir: boolean };
 const ROW = Platform.OS === 'web' ? 26 : 44;
 const INDENT = 14;
 
-function list(uri: string): Entry[] {
-  const dir = new Directory(uri);
-  if (!dir.exists) return [];
-  return dir
-    .list()
-    .map((e) => ({ name: e.name, uri: e.uri, dir: e instanceof Directory }))
-    .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) : a.dir ? -1 : 1));
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+type Listings = Record<string, Entry[] | null>;
+
+async function list(uri: string): Promise<Entry[] | null> {
+  try {
+    const dir = new Directory(uri);
+    // Directory.list() uses synchronous XHR on desktop. Keep the shim's URI escaping.
+    const entries = Platform.OS === 'web'
+      ? (await localJson<{ entries: { name: string; dir: boolean }[] }>('/local/fs/list', { path: dir.uri })).entries
+          .map(({ name, dir: folder }) => ({ name, dir: folder, uri: (folder ? new Directory(dir, name) : new File(dir, name)).uri }))
+      : dir.list().map((e) => ({ name: e.name, uri: e.uri, dir: e instanceof Directory }));
+    return entries.sort((a, b) => a.dir === b.dir ? byName.compare(a.name, b.name) : a.dir ? -1 : 1);
+  } catch {
+    return null;
+  }
 }
 
-/** The listings of the root and every open folder in it. */
-function readAll(root: string, open: Set<string>) {
-  const out: Record<string, Entry[]> = {};
-  for (const uri of [root, ...open]) {
-    try {
-      out[uri] = list(uri);
-    } catch {
-      out[uri] = [];
-    }
-  }
-  return out;
+// Avoid serializing two entire trees on every poll.
+function sameListings(prev: Listings, next: Listings) {
+  const keys = Object.keys(next);
+  return keys.length === Object.keys(prev).length && keys.every((uri) => {
+    const a = prev[uri], b = next[uri];
+    return a === b || (!!a && !!b && a.length === b.length && a.every((e, i) => e.uri === b[i].uri && e.dir === b[i].dir));
+  });
 }
 
 const childUri = (dirUri: string, name: string) => `${dirUri.replace(/\/+$/, '')}/${encodeURIComponent(name)}`;
@@ -122,46 +126,43 @@ function mention(workspace: Workspace, root: string, entry: Entry) {
  * chat's name ("@Trip ideas/plans/"), which lets the model read them.
  */
 function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; paneId: string; visible: boolean; owner?: string }) {
-  const mentionHint = (entry: Entry) => `Mention ${entry.dir ? 'this folder' : 'this file'} in the message`;
   const { colors } = useTheme();
   const root = workspace.dir.uri.replace(/\/+$/, '');
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const [listings, setListings] = useState<Record<string, Entry[]>>(() => readAll(root, new Set()));
+  const [expanded, expand] = useState<Set<string>>(() => new Set());
+  const [listings, setListings] = useState<Listings>({});
   const [selected, setSelected] = useState<string | null>(null);
-  const [hoveredRow, setHoveredRow] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; entry: Entry | null } | null>(null);
   useCover(!!menu);
 
-  const show = useCallback((open: Set<string>) => {
-    const next = readAll(root, open);
-    setListings((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-  }, [root]);
-  const refresh = useCallback(() => show(expanded), [show, expanded]);
-  const expand = (next: Set<string>) => {
-    setExpanded(next);
-    show(next);
-  };
-
-  // Follows the agent's changes and the user's own while showing: soon after the app's tools say
-  // files changed, and every few seconds for changes made outside the app.
+  const refresh = () => setRevision((n) => n + 1);
   useEffect(() => {
     if (!visible) return;
-    const first = setTimeout(refresh, 0);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
     let seen = workspaceFilesVersion();
     let ticks = 0;
-    const t = setInterval(() => {
+    // One pass at a time. Slow folders must not queue polls or overwrite a newer tree.
+    async function poll(first = false) {
       const v = workspaceFilesVersion();
-      if (v !== seen || ++ticks >= 5) {
+      if (first || v !== seen || ++ticks >= 5) {
         seen = v;
         ticks = 0;
-        refresh();
+        const next: Listings = {};
+        for (const uri of [root, ...expanded]) {
+          next[uri] = await list(uri);
+          if (cancelled) return;
+        }
+        setListings((prev) => sameListings(prev, next) ? prev : next);
       }
-    }, 600);
+      timer = setTimeout(poll, 600);
+    }
+    timer = setTimeout(() => void poll(true), 0);
     return () => {
-      clearTimeout(first);
-      clearInterval(t);
+      cancelled = true;
+      clearTimeout(timer);
     };
-  }, [visible, refresh]);
+  }, [visible, root, expanded, revision]);
 
   const toggle = (uri: string) => {
     const next = new Set(expanded);
@@ -319,83 +320,102 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
         <IconButton icon="minus-square" label="Collapse folders" onPress={() => expand(new Set())} />
         {Platform.OS === 'web' && <IconButton icon="external-link" label="Open in file explorer" onPress={() => void openExternal(root).catch(report("Couldn't open the folder"))} />}
       </View>
-      <ScrollView
+      <FlatList
         style={styles.flex}
         contentContainerStyle={styles.list}
         {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, null) } as object)}
-      >
-        {rows.length === 0 && (
+        data={rows}
+        keyExtractor={({ entry }) => entry.uri}
+        initialNumToRender={36}
+        windowSize={5}
+        getItemLayout={(_, index) => ({ index, length: ROW, offset: 6 + index * ROW })}
+        ListEmptyComponent={
           <Text style={[styles.none, { color: colors.textTertiary }]}>
-            {workspace.dir.exists ? 'No files yet. Files the agent makes and files you add appear here.' : 'This folder is missing.'}
+            {listings[root] === undefined ? 'Loading...' : listings[root] === null ? 'This folder is missing or unavailable.' : 'No files yet. Files the agent makes and files you add appear here.'}
           </Text>
+        }
+        renderItem={({ item: { entry, depth } }) => (
+          <FileRow
+            entry={entry}
+            depth={depth}
+            open={entry.dir && expanded.has(trim(entry.uri))}
+            isSelected={selected === entry.uri}
+            onOpen={() => {
+              setSelected(entry.uri);
+              if (entry.dir) toggle(trim(entry.uri));
+              else openFile(entry.uri, paneId);
+            }}
+            onMention={() => mention(workspace, root, entry)}
+            showMenu={showMenu}
+          />
         )}
-        {rows.map(({ entry, depth }) => {
-          const open = entry.dir && expanded.has(trim(entry.uri));
-          const kind = fileKind(entry.name);
-          const isSelected = selected === entry.uri;
-          const isHovered = hoveredRow === entry.uri;
-          return (
-            // The hover is the whole row's, Mention button included: the pointer can reach it without
-            // the row letting go (a pointer on the button is still in the row).
-            <View
-              key={entry.uri}
-              onPointerEnter={() => setHoveredRow(entry.uri)}
-              onPointerLeave={() => setHoveredRow((h) => (h === entry.uri ? null : h))}
-            >
-              <Pressable
-                onPress={() => {
-                  setSelected(entry.uri);
-                  if (entry.dir) toggle(trim(entry.uri));
-                  else openFile(entry.uri, paneId);
-                }}
-                onLongPress={(e) => showMenu(e, entry)}
-                {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, entry), title: entry.name } as object)}
-                style={[
-                  styles.row,
-                  { paddingLeft: 8 + depth * INDENT },
-                  isSelected ? { backgroundColor: colors.surfaceHover } : isHovered && { backgroundColor: colors.surface },
-                ]}
-              >
-                {entry.dir ? (
-                  <>
-                    <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={colors.textTertiary} />
-                    <Feather name="folder" size={15} color={colors.textSecondary} />
-                  </>
-                ) : (
-                  <>
-                    <View style={styles.chevronSpace} />
-                    <MaterialCommunityIcons name={kind.icon} size={16} color={kind.color} />
-                  </>
-                )}
-                <Text numberOfLines={1} style={[styles.name, { color: entry.name.startsWith('.') ? colors.textTertiary : colors.text }]}>
-                  {entry.name}
-                </Text>
-              </Pressable>
-              {/* Over the end of the row under the pointer and the selected one, so rows keep their width. */}
-              {(isHovered || isSelected) && (
-                <Pressable
-                  onPress={() => mention(workspace, root, entry)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Mention ${entry.name} in the message`}
-                  {...({ title: mentionHint(entry) } as object)}
-                  style={({ hovered: over, pressed }: { hovered?: boolean; pressed: boolean }) => [
-                    styles.mention,
-                    { backgroundColor: over || pressed ? colors.surfaceHover : colors.background, borderColor: colors.border },
-                  ]}
-                >
-                  {({ hovered: over }: { hovered?: boolean }) => (
-                    <>
-                      <Feather name="at-sign" size={12} color={over ? colors.text : colors.textSecondary} />
-                      <Text style={[styles.mentionText, { color: over ? colors.text : colors.textSecondary }]}>Mention</Text>
-                    </>
-                  )}
-                </Pressable>
-              )}
-            </View>
-          );
-        })}
-      </ScrollView>
+      />
       <ContextMenu anchor={menu?.anchor ?? null} items={menu ? menuItems(menu.entry) : []} onClose={() => setMenu(null)} />
+    </View>
+  );
+}
+
+// Keep pointer movement local to the affected rows, including the Mention overlay.
+function FileRow({ entry, depth, open, isSelected, onOpen, onMention, showMenu }: {
+  entry: Entry;
+  depth: number;
+  open: boolean;
+  isSelected: boolean;
+  onOpen: () => void;
+  onMention: () => void;
+  showMenu: (e: { nativeEvent: unknown }, entry: Entry) => void;
+}) {
+  const { colors } = useTheme();
+  const [isHovered, setHovered] = useState(false);
+  const kind = fileKind(entry.name);
+  const mentionHint = (entry: Entry) => `Mention ${entry.dir ? 'this folder' : 'this file'} in the message`;
+  return (
+    <View onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+      <Pressable
+        onPress={onOpen}
+        onLongPress={(e) => showMenu(e, entry)}
+        {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, entry), title: entry.name } as object)}
+        style={[
+          styles.row,
+          { paddingLeft: 8 + depth * INDENT },
+          isSelected ? { backgroundColor: colors.surfaceHover } : isHovered && { backgroundColor: colors.surface },
+        ]}
+      >
+        {entry.dir ? (
+          <>
+            <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={colors.textTertiary} />
+            <Feather name="folder" size={15} color={colors.textSecondary} />
+          </>
+        ) : (
+          <>
+            <View style={styles.chevronSpace} />
+            <MaterialCommunityIcons name={kind.icon} size={16} color={kind.color} />
+          </>
+        )}
+        <Text numberOfLines={1} style={[styles.name, { color: entry.name.startsWith('.') ? colors.textTertiary : colors.text }]}>
+          {entry.name}
+        </Text>
+      </Pressable>
+      {/* Over the end of the row under the pointer and the selected one, so rows keep their width. */}
+      {(isHovered || isSelected) && (
+        <Pressable
+          onPress={onMention}
+          accessibilityRole="button"
+          accessibilityLabel={`Mention ${entry.name} in the message`}
+          {...({ title: mentionHint(entry) } as object)}
+          style={({ hovered: over, pressed }: { hovered?: boolean; pressed: boolean }) => [
+            styles.mention,
+            { backgroundColor: over || pressed ? colors.surfaceHover : colors.background, borderColor: colors.border },
+          ]}
+        >
+          {({ hovered: over }: { hovered?: boolean }) => (
+            <>
+              <Feather name="at-sign" size={12} color={over ? colors.text : colors.textSecondary} />
+              <Text style={[styles.mentionText, { color: over ? colors.text : colors.textSecondary }]}>Mention</Text>
+            </>
+          )}
+        </Pressable>
+      )}
     </View>
   );
 }

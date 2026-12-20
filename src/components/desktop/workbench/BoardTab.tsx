@@ -370,8 +370,12 @@ const EMPTY_TEXT: Record<Column, string> = {
 function Card({ task, remote, onStart, onView, onMenu, onDragStart, onEdit, wasDragged }: ColumnProps & { task: Task }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
-  const chat = useChats((s) => (task.chatId ? s.conversations[task.chatId] : undefined));
-  const working = !!chat && isWorking(chat);
+  // The card needs only presence and status, not every token of the linked chat.
+  const chat = useChats((s) => {
+    const conversation = task.chatId ? s.conversations[task.chatId] : undefined;
+    return conversation && (isWorking(conversation) ? 'working' : 'idle');
+  });
+  const working = chat === 'working';
   const startable = (task.column === 'ready' || task.column === 'backlog') && !remote;
   return (
     <View

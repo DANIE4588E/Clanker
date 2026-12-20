@@ -170,7 +170,10 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       // Each project's chats, newest first; its activity is its latest chat, or its own last edit.
       const inProject = new Map<string, Conversation[]>();
       for (const c of shown) {
-        if (c.projectId) inProject.set(c.projectId, [...(inProject.get(c.projectId) ?? []), c]);
+        if (!c.projectId) continue;
+        const group = inProject.get(c.projectId);
+        if (group) group.push(c);
+        else inProject.set(c.projectId, [c]);
       }
       const activity = (p: Project) => Math.max(p.updatedAt, inProject.get(p.id)?.[0]?.updatedAt ?? 0);
       const list = Object.values(projects)

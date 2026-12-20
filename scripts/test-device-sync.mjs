@@ -2,6 +2,7 @@
 // real stores on two or three devices in one process.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { makeDevice, pair, until, wait } from './devices.mjs';
 
 const store = (d, name) => {
@@ -999,8 +1000,41 @@ test('a synced project given a folder moves to that computer', async () => {
   assert.deepEqual(said(chats(a)[id]), ['hi', 'hello']);
 });
 
-// ---- Closing the run ---------------------------------------------------------------------------
+test('sync base64 and workspace hashing match the platform ones, edges included', async () => {
+  const d = makeDevice('Phone');
+  const { toBase64 } = d.use('@/lib/devices/files');
+  const { base64EncodeBytes } = d.use('@/lib/subscriptions/pkce');
+  const { sha256HexText } = d.use('@/lib/devices/hashing');
+  const b64 = (bytes) => Buffer.from(bytes).toString('base64');
+  for (const len of [0, 1, 2, 3, 4, 5, 6, 8189, 8190, 8191, 16380, 65535, 512 * 1024 + 1]) {
+    const bytes = new Uint8Array(crypto.randomBytes(len));
+    assert.equal(toBase64(bytes), b64(bytes), `base64 of ${len} bytes`);
+    assert.equal(base64EncodeBytes(bytes), b64(bytes));
+  }
+  const every = new Uint8Array(256).map((_, i) => i);
+  assert.equal(toBase64(every), b64(every), 'all byte values');
+  // The sync hash is the plain SHA-256 in hex, the same whether the pure-JS or the platform path runs.
+  for (const n of [0, 10, 4095, 4096, 100_000]) {
+    const text = 'x'.repeat(n) + 'ünïcødé';
+    assert.equal(await sha256HexText(text), crypto.createHash('sha256').update(text).digest('hex'), `hash of ${n} chars`);
+  }
+});
 
+test('a chat sent to the other device is its store copy without what stays local', async () => {
+  const d = makeDevice('Phone');
+  const chats = store(d, 'chats');
+  const id = chats.create('ep', 'm');
+  chats.rename(id, 'one');
+  chats.addMessage(id, { role: 'user', content: [{ type: 'text', text: 'hi' }], status: 'done' });
+  const c = store(d, 'chats').conversations[id];
+  const sent = d.use('@/lib/devices/sources').exportChat(c);
+  assert.equal(JSON.parse(JSON.stringify(sent)).title, 'one');
+  for (const local of ['observed', 'queue', 'snapshot']) assert.equal(local in sent, false, local);
+  // What it does share is the store's own data, read as the request serializes it.
+  assert.equal(sent.messages[0].content[0].text, 'hi');
+});
+
+// ---- Closing the run ---------------------------------------------------------------------------
 // A timer the app left running and still holding the event loop makes `node --test` print every test
 // and then wait for it for ever, so a run looks finished and never says so. What runs out by itself
 // soon (a debounced save, a send that waits to be taken back) is no business of this: give it a few

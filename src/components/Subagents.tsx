@@ -1,8 +1,8 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, Fragment, memo, useContext, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useShallow } from 'zustand/react/shallow';
+import { buildAgentGroups, createAgentCache, type AgentGroup } from '@/lib/agentGroups';
 import { friendlyModelName } from '@/lib/modelNames';
 import { splitNotes } from '@/lib/notes';
 import type { AgentRun, ContentPart, ToolPart } from '@/lib/providers';
@@ -201,22 +201,21 @@ function AgentMeta({ part }: { part: AgentPart }) {
 
 // ---- A chat's subagents ------------------------------------------------------------------------
 
-type Group = { messageId: string; index: number; nodes: AgentNode[] };
+type Group = AgentGroup<AgentNode>;
 
-/** Every subagent the chat's replies started, by reply, newest reply first. */
+/**
+ * Every subagent the chat's replies started, by reply, newest reply first.
+ *
+ * Built in the selector, where only messages not seen before are walked and the same list comes
+ * back while a token changes nothing about the agents. Each streamed token replaces the chat's
+ * messages array, so rebuilding every reply's tree for it (the obvious way) costs every part of
+ * every reply, several times a second.
+ */
 export function useChatAgents(conversationId: string | null): Group[] {
-  const messages = useChats(useShallow((s) => (conversationId ? (s.conversations[conversationId]?.messages ?? EMPTY) : EMPTY)));
-  return useMemo(() => {
-    const groups: Group[] = [];
-    let index = 0;
-    for (const m of messages as Message[]) {
-      if (m.role !== 'assistant') continue;
-      index++;
-      const nodes = agentTree(m.content, m.id);
-      if (nodes.length) groups.push({ messageId: m.id, index, nodes });
-    }
-    return groups.reverse();
-  }, [messages]);
+  const [cache] = useState(createAgentCache<AgentNode>);
+  return useChats((s) =>
+    buildAgentGroups(conversationId ? (s.conversations[conversationId]?.messages ?? EMPTY) : EMPTY, (m) => agentTree(m.content, m.id), cache)
+  );
 }
 const EMPTY: Message[] = [];
 

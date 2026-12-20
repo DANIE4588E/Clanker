@@ -1,5 +1,5 @@
-import { CryptoDigestAlgorithm, digest } from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
+import { CryptoDigestAlgorithm, digest } from 'expo-crypto';
 import { attachmentUri } from '@/lib/attachments';
 import { sha256Hex, toHex } from '@/lib/remote/signing';
 import { base64EncodeBytes } from '@/lib/subscriptions/pkce';
@@ -7,6 +7,7 @@ import { Workspace, workspaceFilesChanged } from '@/lib/workspace';
 import { desktopConfig, localFetch } from '@/platform/desktop';
 import { useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
+import { sha256HexText } from './hashing';
 import { selfName } from './host';
 import { projectHost, staysHere } from './owner';
 import { keptName, planFiles, type FileEntry, type Listing } from './plan';
@@ -66,7 +67,9 @@ const walk = async (place: string) => (await new Workspace(place).walkAsync()).f
 /** Changes when a workspace's files do. Empty for one with no files. */
 export async function signature(place: string): Promise<string> {
   const all = await walk(place);
-  return all.length ? sha256Hex(all.map((f) => `${f.path}\n${f.size}\n${Math.round(f.modified)}`).sort().join('\n')).slice(0, 16) : '';
+  if (!all.length) return '';
+  const listing = all.map((f) => `${f.path}\n${f.size}\n${Math.round(f.modified)}`).sort().join('\n');
+  return (await sha256HexText(listing)).slice(0, 16);
 }
 
 type Checking = (checked: number, count: number) => void;
@@ -95,6 +98,25 @@ export async function listing(place: string, fresh = false, checking?: Checking)
 }
 
 // ---- Pieces ----------------------------------------------------------------------------------
+
+/**
+ * Base64 for a piece of a file. The engines' own base64 is native code, so a 512 KB chunk costs a
+ * fraction of what the character-at-a-time encoder does — file transfers otherwise stall the app at
+ * every chunk. Its output is the same standard base64 with padding.
+ */
+const B64_SLICE = 3 * 2730; // a multiple of 3, so only the last slice carries the padding
+
+export function toBase64(bytes: Uint8Array): string {
+  if (typeof globalThis.btoa !== 'function') return base64EncodeBytes(bytes);
+  let out = '';
+  for (let at = 0; at < bytes.length; at += B64_SLICE) {
+    const piece = bytes.subarray(at, at + B64_SLICE);
+    let binary = '';
+    for (let i = 0; i < piece.length; i += 512) binary += String.fromCharCode(...piece.subarray(i, i + 512));
+    out += btoa(binary);
+  }
+  return out;
+}
 
 async function readPiece(file: File, offset: number): Promise<Uint8Array> {
   if (desktopConfig()) {
@@ -174,7 +196,7 @@ export async function pushFile(call: Call, place: string, path: string, version 
   let { have } = await call<{ have: number }>('files.have', { place, path: as, version });
   for (;;) {
     const piece = await readPiece(file, have);
-    const r = await call<{ have: number }>('files.put', { place, path: as, version, expected, offset: have, size, base64: base64EncodeBytes(piece) });
+    const r = await call<{ have: number }>('files.put', { place, path: as, version, expected, offset: have, size, base64: toBase64(piece) });
     if (r.have >= size) return;
     if (r.have === have && !piece.length) throw new Error(`${path} changed while it was being sent.`);
     have = r.have;
@@ -255,7 +277,7 @@ export const fileHandlers = {
   'files.get': async ({ place, path, offset }: { place: string; path: string; offset: number }) => {
     const file = fileAt(place, path);
     if (!file.exists) return null;
-    const base64 = base64EncodeBytes(await readPiece(file, offset));
+    const base64 = toBase64(await readPiece(file, offset));
     const hash = place === ATTACHMENTS ? await hashOf(file, `${file.size}:${file.modificationTime}`) : undefined;
     return { base64, size: file.size, hash };
   },

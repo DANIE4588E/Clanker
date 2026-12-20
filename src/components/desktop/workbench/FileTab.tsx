@@ -7,7 +7,7 @@ import { fileKind } from '@/components/FileIcon';
 import { Markdown } from '@/components/Markdown';
 import { useTheme } from '@/lib/theme';
 import { formatSize, workspaceFilesChanged } from '@/lib/workspace';
-import { desktopConfig, displayUrl, folderUrl, openExternal } from '@/platform/desktop';
+import { desktopConfig, displayUrl, folderUrl, localFetch, localJson, openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
 import { IconButton, SmallButton } from './FilesTab';
 import { displayPath, nameOf, TOOLBAR } from './shared';
@@ -37,40 +37,56 @@ function kindOf(name: string): Kind {
   return 'text';
 }
 
-/** Whether a file of no known type reads as text: no NUL bytes in its first 8 KB. */
-function looksLikeText(file: File) {
-  try {
-    const head = file.bytesSync().subarray(0, 8192);
-    return !head.includes(0);
-  } catch {
+// Read only the prefix for format detection. bytesSync().subarray(...) used to transfer
+// the entire file to the UI thread even for binaries larger than the editor's size limit.
+async function looksLikeText(uri: string, size: number) {
+  if (!size) return true;
+  const response = await localFetch(`/local/fs/read?path=${encodeURIComponent(uri)}`, {
+    headers: { Range: 'bytes=0-8191' },
+  });
+  if (response.status !== 206 && size > 8192) {
+    await response.body?.cancel();
     return false;
   }
+  return !new Uint8Array(await response.arrayBuffer()).includes(0);
 }
 
-/** The file's modification time, or null once it's gone. */
-function mtimeOf(uri: string) {
-  try {
-    const f = new File(uri);
-    return f.exists ? (f.modificationTime ?? 0) : null;
-  } catch {
-    return null;
-  }
-}
+type FileInfo = { mtime: number; size: number; isText: boolean };
 
-/** Keeps track of a file's modification time while the tab shows, for views that follow changes. */
-function useMtime(uri: string, visible: boolean) {
-  const [mtime, setMtime] = useState(() => mtimeOf(uri));
+/** Only check visible tabs. Never overlap polls or treat a transient host error as deletion. */
+function useFileInfo(uri: string, visible: boolean, sniff: boolean) {
+  const [info, setInfo] = useState<FileInfo | null>();
   useEffect(() => {
     if (!visible) return;
-    const check = () => setMtime(mtimeOf(uri));
-    const first = setTimeout(check, 0);
-    const t = setInterval(check, 1500);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let isText: boolean | undefined = sniff ? undefined : true;
+    async function check() {
+      try {
+        const { exists, dir, size, mtime } = await localJson<{ exists: boolean; dir: boolean; size: number; mtime: number }>(
+          '/local/fs/stat', { path: uri }
+        );
+        if (cancelled) return;
+        if (!exists || dir) {
+          setInfo(null);
+          if (sniff) isText = undefined;
+        } else {
+          const text = isText ??= await looksLikeText(uri, size).catch(() => false);
+          if (cancelled) return;
+          setInfo((prev) => prev?.mtime === mtime && prev.size === size && prev.isText === text ? prev : { mtime, size, isText: text });
+        }
+      } catch {
+        if (!cancelled) setInfo((prev) => prev === undefined ? null : prev);
+      }
+      if (!cancelled) timer = setTimeout(check, 1500);
+    }
+    void check();
     return () => {
-      clearTimeout(first);
-      clearInterval(t);
+      cancelled = true;
+      clearTimeout(timer);
     };
-  }, [uri, visible]);
-  return mtime;
+  }, [uri, visible, sniff]);
+  return info;
 }
 
 /**
@@ -84,14 +100,13 @@ export function FileTab({ tabId, uri, visible }: { tabId: string; uri: string; v
   const name = nameOf(uri);
   const [forced, setForced] = useState<Kind | null>(null);
   const detected = kindOf(name);
-  const mtime = useMtime(uri, visible);
-  const [isText] = useState(() => (detected === 'text' ? looksLikeText(new File(uri)) : true));
-  const kind = forced ?? (detected === 'text' && !isText ? 'binary' : detected);
+  const info = useFileInfo(uri, visible, detected === 'text');
   // Pages and Markdown show rendered, with their source a click away.
   const [source, setSource] = useState(false);
   const [reloads, setReloads] = useState(0);
 
-  if (mtime === null) {
+  if (info === undefined) return <View style={styles.flex} />;
+  if (info === null) {
     return (
       <Message icon="file-remove-outline" text={`${name} is no longer here. It was moved, renamed or deleted.`}>
         <SmallButton label="Close tab" onPress={() => useWorkbench.getState().removeTab(tabId)} />
@@ -99,6 +114,8 @@ export function FileTab({ tabId, uri, visible }: { tabId: string; uri: string; v
     );
   }
 
+  const { mtime, isText } = info;
+  const kind = forced ?? (detected === 'text' && !isText ? 'binary' : detected);
   const version = `${mtime}-${reloads}`;
   const canSource = kind === 'html' || kind === 'markdown';
   const showSource = canSource && source;
@@ -150,7 +167,7 @@ export function FileTab({ tabId, uri, visible }: { tabId: string; uri: string; v
           })}
         </View>
       ) : (
-        <Message icon={fileKind(name).icon} color={fileKind(name).color} text={`${name} · ${formatSize(new File(uri).size)}\nThe workbench can't show this kind of file.`}>
+        <Message icon={fileKind(name).icon} color={fileKind(name).color} text={`${name} · ${formatSize(info.size)}\nThe workbench can't show this kind of file.`}>
           <SmallButton label="Open with default app" primary onPress={() => void openExternal(uri).catch(() => {})} />
           <SmallButton label="Open as text" onPress={() => setForced('text')} />
         </Message>

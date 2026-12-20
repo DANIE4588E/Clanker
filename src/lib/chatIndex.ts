@@ -155,6 +155,88 @@ function factsOf(m: Message): Facts {
   return f;
 }
 
+const usageKey = (u: UsageTuple) => `${u[0]}\n${u[1] ?? '\u0000'}`;
+
+/** The upload as the chat list keeps it: its inlined text out, its size in. */
+function stripUpload(u: UploadRef): UploadRef {
+  const { text, ...part } = u.part as AttachmentPart & { text?: string };
+  const size = part.type === 'file' ? (part.size ?? text?.length) : undefined;
+  return { ...u, part: part as AttachmentPart, ...(text != null ? { t: 1 as const } : {}), ...(size != null ? { z: size } : {}) };
+}
+
+// ---- folding a message list, re-used while a reply streams ---------------------------------------
+//
+// The chat list, the Usage page and the Library fold facts out of every message of every chat.
+// While a reply streams that folding is asked again on every save, of a list whose only change is
+// its last message: the store replaces the list, never a message in it. So the fold runs one
+// message at a time into a cached aggregate (`settled`, over the list but its last message), and a
+// new list that shares an aggregate's messages by identity starts from it instead of from scratch.
+// Lists that don't (a truncate, a fork switch, a patched older message) simply fold again.
+
+type Agg = {
+  /** The fold covers `arr`'s first `cut` messages, `arr` being the list it was last asked for. */
+  cut: number;
+  /** Usage summed by span and model, in order of first reply. Owned by this fold, never handed out. */
+  usage: Map<string, UsageBucket>;
+  /** Uploads in reply order: whole parts for the Library, listed form for the chat list. */
+  rawUploads: UploadRef[];
+  uploads: UploadRef[];
+  files: FileRef[];
+  /** The index of the last user message folded (-1: none). */
+  lastUser: number;
+};
+
+// A fold must not keep an unloaded or deleted conversation alive.
+const recent = new WeakMap<Message, { arr: Message[]; agg: Agg }>();
+
+const emptyAgg = (): Agg => ({ cut: 0, usage: new Map(), rawUploads: [], uploads: [], files: [], lastUser: -1 });
+
+function fold(agg: Agg, m: Message, i: number) {
+  const f = factsOf(m);
+  for (const u of f.usage) {
+    const key = usageKey(u);
+    const b = agg.usage.get(key);
+    if (!b) agg.usage.set(key, [...u]);
+    else for (let j = 2; j < 7; j++) (b[j] as number) += u[j] as number;
+  }
+  for (const u of f.uploads) {
+    agg.rawUploads.push(u);
+    agg.uploads.push(stripUpload(u));
+  }
+  for (const path of f.files) agg.files.push([path, m.createdAt]);
+  if (m.role === 'user') agg.lastUser = i;
+}
+
+/** The fold of every message of `arr` but the last, which may still be streaming. */
+function settled(arr: Message[]): Agg {
+  const want = Math.max(arr.length - 1, 0);
+  if (!want) return emptyAgg();
+  const e = recent.get(arr[0]) ?? { arr, agg: emptyAgg() };
+  recent.set(arr[0], e);
+  // Re-use the fold only as far as its messages are the same objects in the same places.
+  let ok = 0;
+  while (ok < e.agg.cut && ok < want && e.arr[ok] === arr[ok]) ok++;
+  if (ok < e.agg.cut) e.agg = emptyAgg();
+  for (let i = e.agg.cut; i < want; i++) fold(e.agg, arr[i], i);
+  e.agg.cut = want;
+  e.arr = arr;
+  return e.agg;
+}
+
+/** The fold's usage buckets, with the last message's usage added on (the fold's own are left alone). */
+function withLast(agg: Agg, last: Message | undefined): UsageBucket[] {
+  const merged = new Map<string, UsageBucket>();
+  for (const [key, b] of agg.usage) merged.set(key, [...b]);
+  if (last)
+    for (const u of factsOf(last).usage) {
+      const key = usageKey(u);
+      const b = merged.get(key);
+      if (!b) merged.set(key, [...u]);
+      else for (let j = 2; j < 7; j++) (b[j] as number) += u[j] as number;
+    }
+  return [...merged.values()];
+}
+
 function sumSteps(steps: NonNullable<Message['steps']>, at: number, model: string | null): UsageTuple {
   let input = 0;
   let output = 0;
@@ -182,14 +264,7 @@ const buckets = new WeakMap<Message[], UsageBucket[]>();
 export function usageBuckets(messages: Message[]): UsageBucket[] {
   let out = buckets.get(messages);
   if (out) return out;
-  const byKey = new Map<string, UsageBucket>();
-  for (const m of messages) for (const u of factsOf(m).usage) {
-    const key = `${u[0]}\n${u[1] ?? '\u0000'}`;
-    const b = byKey.get(key);
-    if (!b) byKey.set(key, [...u]);
-    else for (let i = 2; i < 7; i++) (b[i] as number) += u[i] as number;
-  }
-  out = [...byKey.values()];
+  out = withLast(settled(messages), messages[messages.length - 1]);
   buckets.set(messages, out);
   return out;
 }
@@ -205,12 +280,14 @@ const liveRefs = new WeakMap<Message[], LibraryRefs>();
 export function libraryRefs(messages: Message[]): LibraryRefs {
   let out = liveRefs.get(messages);
   if (out) return out;
-  const uploads: UploadRef[] = [];
-  const files: FileRef[] = [];
-  for (const m of messages) {
-    const f = factsOf(m);
+  const agg = settled(messages);
+  const uploads = [...agg.rawUploads];
+  const files = [...agg.files];
+  const last = messages[messages.length - 1];
+  if (last) {
+    const f = factsOf(last);
     uploads.push(...f.uploads);
-    if (m.status !== 'streaming') for (const path of f.files) files.push([path, m.createdAt]);
+    if (last.status !== 'streaming') for (const path of f.files) files.push([path, last.createdAt]);
   }
   out = { uploads: uploads.reverse(), files };
   liveRefs.set(messages, out);
@@ -233,10 +310,22 @@ export function waitingOn(messages: Message[]): Waiting | undefined {
   return plan ? 'plan' : undefined;
 }
 
+/** The first line of a message's text, cached: lists ask for it again on every save. */
+const previewLines = new WeakMap<Message, string>();
+
+function firstLine(m: Message): string {
+  let line = previewLines.get(m);
+  if (line === undefined) {
+    line = textOf(m).trim().split('\n')[0];
+    previewLines.set(m, line);
+  }
+  return line;
+}
+
 /** The first line of the last message the user sent. */
 export function previewOf(messages: Message[]): string {
   const lastUser = messages.findLast((m) => m.role === 'user');
-  return lastUser ? textOf(lastUser).trim().split('\n')[0] : '';
+  return lastUser ? firstLine(lastUser) : '';
 }
 
 // Lists show the preview on one line; nothing past this is ever seen.
@@ -250,18 +339,16 @@ export function summarize(messages: Message[]): ChatSummary {
   if (s) return s;
   const last = messages[messages.length - 1];
   const working = last?.status === 'streaming';
-  const uploads: UploadRef[] = [];
-  const files: FileRef[] = [];
-  for (const m of messages) {
-    const f = factsOf(m);
-    for (const u of f.uploads) {
-      const { text, ...part } = u.part as AttachmentPart & { text?: string };
-      const size = part.type === 'file' ? (part.size ?? text?.length) : undefined;
-      uploads.push({ ...u, part: part as AttachmentPart, ...(text != null ? { t: 1 as const } : {}), ...(size != null ? { z: size } : {}) });
-    }
-    for (const path of f.files) files.push([path, m.createdAt]);
+  const agg = settled(messages);
+  const uploads = [...agg.uploads];
+  const files = [...agg.files];
+  if (last) {
+    const f = factsOf(last);
+    for (const u of f.uploads) uploads.push(stripUpload(u));
+    for (const path of f.files) files.push([path, last.createdAt]);
   }
-  const preview = previewOf(messages).slice(0, PREVIEW_CHARS);
+  const at = last?.role === 'user' ? messages.length - 1 : agg.lastUser;
+  const preview = at < 0 ? '' : firstLine(messages[at]).slice(0, PREVIEW_CHARS);
   const usage = usageBuckets(messages);
   const waiting = waitingOn(messages);
   s = {

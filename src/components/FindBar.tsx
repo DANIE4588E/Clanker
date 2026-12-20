@@ -17,6 +17,17 @@ function lowerText(m: Message) {
   return text;
 }
 
+function matchQuery(needle: string) {
+  const hits = new WeakMap<Message, boolean>();
+  return (m: Message) => {
+    const known = hits.get(m);
+    if (known !== undefined) return known;
+    const hit = lowerText(m).includes(needle);
+    hits.set(m, hit);
+    return hit;
+  };
+}
+
 type Props = {
   conversationId: string;
   onClose: () => void;
@@ -38,14 +49,10 @@ export function FindBar({ conversationId, onClose, onChange }: Props) {
 
   // Only the ids of messages that match, so a streaming reply only re-renders this when they change.
   const needle = query.trim().toLowerCase();
+  // Retain only the active query. A streaming update replaces just the newest message.
+  const matching = useMemo(() => matchQuery(needle), [needle]);
   const matches = useChats(
-    useShallow((s) =>
-      needle
-        ? (s.conversations[conversationId]?.messages ?? [])
-            .filter((m) => lowerText(m).includes(needle))
-            .map((m) => m.id)
-        : []
-    )
+    useShallow((s) => (needle ? (s.conversations[conversationId]?.messages ?? []).filter(matching).map((m) => m.id) : []))
   );
 
   const index = useMemo(() => {

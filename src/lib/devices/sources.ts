@@ -57,11 +57,12 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const chatOf = (id: string) => useChats.getState().conversations[id];
 
-/** A chat as another device gets it: without what only means something here. */
+/** A chat as another device gets it: without what only means something here. The parts are shared
+ * with the store, which never changes an item in place; the request serializes them as they are. */
 export function exportChat(c: Conversation): Conversation {
   loadStub(c);
   const { observed: _o, queue: _q, snapshot: _s, ...rest } = c;
-  return json(rest);
+  return rest;
 }
 
 /** Puts a chat from another device in place, keeping what only means something here. */

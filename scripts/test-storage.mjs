@@ -775,6 +775,126 @@ test('after a cut-off reply is read back, the next reply is not saved on top of 
   assert.deepEqual(messages.map((m) => m.status), ['done', 'done', 'done']);
 });
 
+test('the chat list file is assembled from its parts, serializing only what changed', (t) => {
+  const base = tempBase(t);
+  const app = launch(base);
+  const ids = [];
+  for (let i = 0; i < 150; i++) {
+    const id = app.state().create('endpoint', 'model');
+    say(app, id, 'user', `question ${i}`);
+    say(app, id, 'assistant', `answer ${i}`);
+    ids.push(id);
+  }
+  app.flush();
+
+  const again = launch(base);
+  const target = ids[0];
+  say(again, target, 'user', 'more');
+  again.flush(); // the first save after launching writes the whole chat list once, from new parts
+
+  // Stream a reply, saving between chunks, and watch every string a save serializes.
+  const reply = again.state().addMessage(target, { role: 'assistant', status: 'streaming', content: [] });
+  const sizes = [];
+  const real = JSON.stringify;
+  JSON.stringify = function (v, ...a) {
+    const r = real.call(JSON, v, ...a);
+    if (typeof r === 'string') sizes.push(r.length);
+    return r;
+  };
+  try {
+    again.writes.length = 0;
+    for (let i = 0; i < 5; i++) {
+      again.state().appendText(target, reply, 'word ');
+      again.flush();
+    }
+  } finally {
+    JSON.stringify = real;
+  }
+
+  const metaText = fs.readFileSync(path.join(base, 'data/chats.meta.json'), 'utf8');
+  // Nothing close to the whole chat list (many times any one chat's listing) is serialized per save.
+  assert.ok(Math.max(...sizes) < metaText.length / 4, `a save serialized ${Math.max(...sizes)} chars of a ${metaText.length}-char chat list`);
+  // What is written is still exactly what serializing the whole thing gives, byte for byte.
+  assert.equal(metaText, real(JSON.parse(metaText)));
+  // The streaming chat's listing made it in, and the other chats' did too.
+  const meta = JSON.parse(metaText);
+  assert.equal(meta.index[target].s.n, 4);
+  assert.equal(Object.keys(meta.index).length, 150);
+  assert.deepEqual(
+    again.writes.filter((w) => w.startsWith('data/chats/')),
+    Array(5).fill(`data/chats/${target}.tail`)
+  );
+});
+
+test('the streaming chat list summary matches one built from scratch, through patches and truncates', (t) => {
+  const script = (app, id) => {
+    say(app, id, 'user', 'one\nsecond line');
+    say(app, id, 'assistant', 'a', { steps: [{ tokens: 10, ms: 10, input: 100, cached: 50 }] });
+    say(app, id, 'user', 'two');
+    say(app, id, 'assistant', 'b', { steps: [{ tokens: 20, ms: 10, input: 200 }] });
+  };
+  const norm = (s) => ({ ...s, u: (s.u ?? []).map((b) => b.slice(1)) });
+
+  // One chat gets its reply streamed with saves between chunks, re-using the fold each time;
+  // an identical one is written in a single save, where everything folds from scratch. Clock and
+  // usage spans pinned so the two chats' summaries must match digit for digit.
+  const now = Date.now();
+  const at = now - (now % 60000) + 5000; // minutes away from any 15-minute span edge
+  const realNow = Date.now;
+  Date.now = () => at;
+  try {
+  var streamed = tempBase(t);
+  var app = launch(streamed);
+  var id = app.state().create('endpoint', 'model');
+  script(app, id);
+  var reply = app.state().addMessage(id, { role: 'assistant', status: 'streaming', content: [] });
+  const chunks = ['he', 'llo', ' there'];
+  for (const c of chunks) {
+    app.state().appendText(id, reply, c);
+    app.flush(); // each save takes the incremental path
+  }
+  app.state().updateMessage(id, reply, { status: 'done' });
+  app.flush();
+
+  var whole = tempBase(t);
+  var other = launch(whole);
+  var oid = other.state().create('endpoint', 'model');
+  script(other, oid);
+  const oreply = other.state().addMessage(oid, { role: 'assistant', status: 'streaming', content: [] });
+  other.state().appendText(oid, oreply, chunks.join(''));
+  other.state().updateMessage(oid, oreply, { status: 'done' });
+  other.flush();
+  } finally {
+    Date.now = realNow;
+  }
+
+  const s1 = app.read('chats.meta.json').index[id].s;
+  const s2 = other.read('chats.meta.json').index[oid].s;
+  assert.deepEqual(norm(s1), norm(s2));
+  // Sanity: the summary actually says something.
+  assert.equal(s1.n, 5);
+  assert.equal(s1.p, 'two');
+  assert.deepEqual(norm(s1).u, [[null, 300, 33, 50, 100, 3]]);
+
+  // A background job settling on an older message takes the rebuild path; the files still show.
+  say(app, id, 'assistant', 'done it', {
+    content: [{ type: 'tool', id: 't', name: 'write_file', input: {}, status: 'done', files: ['report.md'] }],
+    steps: [{ tokens: 5, ms: 5, input: 40 }],
+  });
+  app.flush();
+  const s3 = app.read('chats.meta.json').index[id].s;
+  assert.equal(s3.n, 6);
+  assert.deepEqual(s3.f.map(([p]) => p), ['report.md']);
+
+  // Truncating re-derives the preview and counts from what's left.
+  const messages = app.state().conversations[id].messages;
+  app.state().truncateFrom(id, messages[2].id);
+  app.flush();
+  const s4 = app.read('chats.meta.json').index[id].s;
+  assert.equal(s4.n, 2);
+  assert.equal(s4.p, 'one');
+});
+
 test('the Library and usage come out the same from the chat list as from the chats', (t) => {
   const base = tempBase(t);
   const app = launch(base);

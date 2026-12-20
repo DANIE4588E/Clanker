@@ -549,7 +549,19 @@ function writeLazySplit(split: Split, value: StorageValue<unknown>) {
     }
     listed.set(key, before && before.item === item ? before : { item });
   }
-  if (!same) split.meta.writeSync(JSON.stringify({ version: value.version, state: rest, keys, index }));
+  if (!same) {
+    // Assembled from the parts serialized before — rest, and every listing unchanged this save —
+    // so only what changed costs anything. Stringifying the whole listing every save was a long
+    // stall on every save once a library held hundreds of chats, replies growing as it grew.
+    const parts = new Array<string>(keys.length);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const part = listed.get(key)!;
+      parts[i] = `${JSON.stringify(key)}:${part.json ??= JSON.stringify(part.item)}`;
+    }
+    const head = value.version === undefined ? '{"state":' : `{"version":${JSON.stringify(value.version)},"state":`;
+    split.meta.writeSync(`${head}${restJson},"keys":${JSON.stringify(keys)},"index":{${parts.join(',')}}}`);
+  }
   split.lastMeta = { version: value.version, rest: restJson, keys, index: listed };
   split.version = value.version;
   if (split.all) {

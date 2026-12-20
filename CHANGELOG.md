@@ -1,5 +1,12 @@
 # Unreleased
 
+## Performance
+- **Lower memory use in long replies.** The renderer keeps one reusable snapshot per reply for each of its segment and source lists instead of keeping every earlier version. The context meter reuses finished messages and skips indexing when nothing is compressed.
+- **Less work while replies stream.** Chat search and subagent lists reuse results for unchanged messages. Saving a chat reuses earlier summaries and serialized listings without changing the save interval or file format.
+- **Lighter device sync.** Clanker avoids repeated chat copies and comparisons, uses platform hashing for large workspace listings and encodes file chunks in smaller batches.
+- **Smoother desktop file browsing.** The Files panel renders a window of rows, updates hover feedback only on the affected rows and refreshes folders asynchronously. Open file tabs check for changes without blocking input, and format detection reads at most 8 KiB from the current desktop host instead of loading the whole file.
+- **Less background work.** The sidebar groups project chats in one pass, task cards update when their chat status changes rather than on every token, and the project instruction cache has a size limit.
+
 ## Models
 - **Fetched models bring their real details from llama-swap.** Fetching models from a llama-swap server (and other OpenAI-compatible servers that list the same fields, such as OpenRouter) now reads the reasoning levels the server reports (its `reasoning_efforts`, with **off** added when thinking can be turned off) instead of guessing them from the model name, so a model like Muse Glimmer gets low → xhigh rather than a lone "off". Each model's **input types** come from its listed input modalities: a deployment without vision is set to text only, one that takes video gets **Videos** ticked. A `maxTokens` in the model's llama-swap metadata becomes its **Max output tokens**, and levels from a `thinkingLevelMap` carry their template values.
 - **Update models already added.** When a fetch finds new details for models you already have (context window, reasoning levels, input types), the **Select models** dialog offers **Update** to apply them; budgets you set and levels guessed from names are left alone. Before, a fetch only ever filled in models being added for the first time.

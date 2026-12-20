@@ -103,3 +103,28 @@ test('a response that stopped at the end of the window is told apart from one at
   assert.equal(size.cutOff(at(1, 1, 'output'), llamaSwap, 'qwen'), 'output');
   assert.equal(size.cutOff(at(1, 1, 'context'), llamaSwap, 'qwen'), 'context');
 });
+
+test('context reuses settled units but renumbers after edits and preserves compression costs', () => {
+  const ctx = load('context.ts', {
+    '@/store/chats': { messageText: (m) => m.content.map((p) => p.type === 'text' ? p.text : '').join('') },
+    './tools/describe': {},
+  });
+  const text = (text) => ({ type: 'text', text });
+  const user = { id: 'u', role: 'user', status: 'done', content: [text('hello')] };
+  const tool = { id: 'a', role: 'assistant', status: 'done', content: [
+    { type: 'thought', text: 'test' }, { type: 'tool', id: 'call', input: {}, reasoningField: 'reasoning' }, text('end'),
+  ] };
+  const live = { id: 'z', role: 'assistant', status: 'streaming', content: [text('go')] };
+  const first = ctx.historyUnits({ messages: [user, tool, live] }, 'z');
+  const next = ctx.historyUnits({ messages: [user, tool, { ...live, content: [text('going')] }] }, 'z');
+  assert.equal(first[1], next[1]);
+  assert.equal(next.at(-1).text, 'going');
+  assert.deepEqual(next.map((u) => u.ref), [1, 2, null, null]);
+  const notes = { u: { text: 'note' } };
+  assert.equal(ctx.visibleTokens(next, [], notes), next.reduce((n, u) => n + u.tokens, 1));
+  assert.equal(ctx.visibleTokens(next, [{ start: 'u', end: 'a:call', summary: 'four' }], notes), 19);
+  for (const messages of [[tool, live], [user, { ...user, id: 'v' }, tool], [user, tool], [{ ...user, content: [text('longer!')] }, tool]]) {
+    assert.deepEqual(ctx.historyUnits({ messages }), ctx.unitsOf(messages.filter((m) => m.status === 'done')));
+  }
+  assert.equal(first[1].ref, 2);
+});

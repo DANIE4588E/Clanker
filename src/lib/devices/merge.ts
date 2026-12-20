@@ -274,6 +274,13 @@ function better(x: Message, y: Message): Message {
   if (x === y) return x;
   const rank = settled(y) - settled(x);
   if (rank) return rank > 0 ? y : x;
+  // The common case is the very same message from both devices: a plain stringify settles that,
+  // and sorting keys is only worth its cost when the two texts differ. Key order doesn't change a
+  // JSON text's length, so the plain texts decide the size comparison too; the canonical form
+  // breaks the tie only when two different texts happen to be the same length.
+  const [ax, ay] = [JSON.stringify(x), JSON.stringify(y)];
+  if (ax === ay) return x;
+  if (ax.length !== ay.length) return ax.length > ay.length ? x : y;
   const [a, b] = [canonical(x), canonical(y)];
   return b.length > a.length || (b.length === a.length && b > a) ? y : x;
 }

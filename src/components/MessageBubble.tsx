@@ -13,7 +13,8 @@ import type { ContentPart, FilePart, ImagePart, ToolPart } from '@/lib/providers
 import { mentionSpans, sentLabels } from '@/lib/mentions';
 import { onlyNote, splitNotes, withoutNotes } from '@/lib/notes';
 import { splitQuotes } from '@/lib/quotes';
-import { sitesOf, sourcesOf, type Site } from '@/lib/sources';
+import { sourcesOf } from '@/lib/sources';
+import { segmentsOf, streamedSegments, streamedSites, streamedTagged, type Segment } from '@/lib/streamParts';
 import { formatStats } from '@/lib/stats';
 import { liveMessage } from '@/lib/messageList';
 import { useTheme } from '@/lib/theme';
@@ -147,105 +148,6 @@ function Images({ images, align }: { images: ImagePart[]; align: 'flex-end' | 'f
       ))}
     </View>
   );
-}
-
-type Segment =
-  | { kind: 'text'; text: string; at?: number }
-  | { kind: 'tool'; part: ToolPart }
-  | { kind: 'thought'; text: string; ms?: number };
-
-/** Runs of text merged into one markdown block, with thoughts and tool calls between them, in reply order. */
-function segmentsOf(content: ContentPart[], reasoning?: string, thoughtMs?: number): Segment[] {
-  // Replies saved before thoughts were content parts keep theirs in one block at the top.
-  const out: Segment[] = reasoning ? [{ kind: 'thought', text: reasoning, ms: thoughtMs }] : [];
-  for (const part of content) {
-    const last = out[out.length - 1];
-    if (part.type === 'text') {
-      if (last?.kind === 'text') last.text += part.text;
-      else out.push({ kind: 'text', text: part.text, at: part.at });
-    } else if (part.type === 'tool') out.push({ kind: 'tool', part });
-    else if (part.type === 'thought') out.push({ kind: 'thought', text: part.text, ms: part.ms });
-  }
-  return out;
-}
-
-/** A fold of a list's first `count` parts, made from `parts`. */
-type Snapshot<S> = { parts: readonly unknown[]; count: number; state: S };
-
-/**
- * Folds `parts` with `step`, picking up from the fold of a prefix made for an earlier version of
- * the same list. Parts are replaced rather than changed, and a streaming reply only changes its
- * last part or adds more, so all but the newest parts fold once rather than on every token.
- * Snapshots are kept by the last part they cover; `copy` keeps them from being changed.
- */
-function foldParts<T extends object, S>(
-  parts: readonly T[],
-  cache: WeakMap<T, Snapshot<S>>,
-  init: () => S,
-  copy: (state: S) => S,
-  step: (state: S, part: T) => void
-): S {
-  const n = parts.length;
-  let state: S | null = null;
-  let from = 0;
-  // The newest snapshot still in this list: one part back while the last grows, a few after a round of calls lands.
-  for (let j = n - 2; j >= 0 && j >= n - 5 && !state; j--) {
-    const snap = cache.get(parts[j]);
-    if (!snap || snap.count !== j + 1) continue;
-    let same = true;
-    for (let i = 0; i < j && same; i++) same = snap.parts[i] === parts[i];
-    if (same) {
-      state = copy(snap.state);
-      from = j + 1;
-    }
-  }
-  state ??= init();
-  for (let i = from; i < n - 1; i++) step(state, parts[i]);
-  if (n >= 2 && from < n - 1) cache.set(parts[n - 2], { parts, count: n - 1, state: copy(state) });
-  if (n >= 1 && from < n) step(state, parts[n - 1]);
-  return state;
-}
-
-const segmentSnapshots = new WeakMap<ContentPart, Snapshot<Segment[]>>();
-
-/** segmentsOf for a reply without top-level reasoning, folded incrementally as it streams. */
-function streamedSegments(content: ContentPart[]): Segment[] {
-  return foldParts<ContentPart, Segment[]>(
-    content,
-    segmentSnapshots,
-    () => [],
-    (s) => s.slice(),
-    (out, part) => {
-      const last = out[out.length - 1];
-      if (part.type === 'text') {
-        // A new segment rather than a longer one: snapshots share the segments they hold.
-        if (last?.kind === 'text') out[out.length - 1] = { kind: 'text', text: last.text + part.text, at: last.at };
-        else out.push({ kind: 'text', text: part.text, at: part.at });
-      } else if (part.type === 'tool') out.push({ kind: 'tool', part });
-      else if (part.type === 'thought') out.push({ kind: 'thought', text: part.text, ms: part.ms });
-    }
-  );
-}
-
-type SiteFold = { sites: Map<string, Site>; searched: boolean };
-const siteSnapshots = new WeakMap<ContentPart, Snapshot<SiteFold>>();
-
-/** sitesOf, folded incrementally as the reply streams. */
-function streamedSites(content: ContentPart[]): { sites: Site[]; searched: boolean } {
-  const fold = foldParts<ContentPart, SiteFold>(
-    content,
-    siteSnapshots,
-    () => ({ sites: new Map(), searched: false }),
-    (s) => ({ sites: new Map(s.sites), searched: s.searched }),
-    (s, part) => {
-      if (part.type !== 'tool') return;
-      // sitesOf for one part, added to what came before it.
-      const one = sitesOf([part]);
-      s.searched ||= one.searched;
-      for (const site of one.sites) if (!s.sites.has(site.host)) s.sites.set(site.host, site);
-    }
-  );
-  return { sites: [...fold.sites.values()], searched: fold.searched };
 }
 
 // While a reply streams, the text after its last step could be another progress note. Use its
@@ -627,8 +529,10 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
       images: content.filter((p): p is ImagePart => p.type === 'image'),
       files: content.filter((p): p is FilePart => p.type === 'file'),
       segments,
-      // Whether the model marked its working notes (lib/notes.ts); a reply that didn't is folded by guesswork.
-      tagged: segments.some((s) => s.kind === 'text' && splitNotes(s.text).some((p) => p.note)),
+      // Whether the model marked its working notes (lib/notes.ts); a reply that didn't is folded by
+      // guesswork. Read off the parts as they fold: scanning every step's text again to answer one
+      // yes-or-no question is work a long reply pays for each streamed token.
+      tagged: assistant && streamedTagged(segments),
       // Questions waiting on the user show under the work rather than in it, where folding could hide them.
       asking: tools.filter((p) => p.name === 'ask_user' && p.status === 'running'),
       // A plan being written or waiting for approval shows there too; once decided it folds into the work.
