@@ -1,10 +1,11 @@
 import { create } from 'zustand';
-import { clampTeamSize, DEFAULT_TEAM_SIZE } from '@/lib/swarm/core';
+import { clampTeamSize, DEFAULT_TEAM_SIZE, type SwarmRole, type SwarmRoleModel, type SwarmRoles } from '@/lib/swarm/core';
 
 /**
  * The /megaswarm setup sheet's state. Sending "/megaswarm <goal>" opens it here; the sheet reads
  * it and calls startSwarm from lib/chat when launched. Kept outside the component so lib/chat can
- * open it without importing UI.
+ * open it without importing UI. The per-role models arrive with `showSwarmSetup`, resolved from
+ * settings and the chat's own model by lib/chat, so this store stays free of other stores.
  */
 
 type SwarmSetupState = {
@@ -13,12 +14,15 @@ type SwarmSetupState = {
   goal: string;
   teamSize: number;
   verify: boolean;
-  /** Reasoning effort level picked for this run; null follows the model's own setting. */
-  effort: string | null;
+  /** Model and reasoning level per role; null until the command opens the sheet. */
+  roles: SwarmRoles | null;
   setGoal: (goal: string) => void;
   setTeamSize: (n: number) => void;
   setVerify: (on: boolean) => void;
-  setEffort: (level: string | null) => void;
+  /** Change the model a role runs on, keeping its reasoning level. */
+  setRoleModel: (role: SwarmRole, model: { endpointId: string; model: string }) => void;
+  /** Change the reasoning level a role runs at; null keeps the model's own setting. */
+  setRoleEffort: (role: SwarmRole, level: string | null) => void;
   close: () => void;
 };
 
@@ -28,15 +32,23 @@ export const useSwarmSetup = create<SwarmSetupState>()((set) => ({
   goal: '',
   teamSize: DEFAULT_TEAM_SIZE,
   verify: true,
-  effort: null,
+  roles: null,
   setGoal: (goal) => set({ goal }),
   setTeamSize: (n) => set({ teamSize: clampTeamSize(n) }),
   setVerify: (verify) => set({ verify }),
-  setEffort: (effort) => set({ effort }),
+  setRoleModel: (role, model) =>
+    set((s) => ({ roles: s.roles ? { ...s.roles, [role]: { ...s.roles[role], ...model } } : s.roles })),
+  setRoleEffort: (role, level) =>
+    set((s) => ({ roles: s.roles ? { ...s.roles, [role]: { ...s.roles[role], effort: level } } : s.roles })),
   close: () => set({ open: false }),
 }));
 
-/** Opens the setup sheet for `conversationId`, prefilled with `goal`. */
-export function showSwarmSetup(conversationId: string, goal: string) {
-  useSwarmSetup.setState((s) => ({ open: true, conversationId, goal, teamSize: s.teamSize, verify: s.verify, effort: null }));
+/** The picked model for a role, or null before the sheet has been opened. */
+export function setupRole(roles: SwarmRoles | null, role: SwarmRole): SwarmRoleModel | null {
+  return roles?.[role] ?? null;
+}
+
+/** Opens the setup sheet for `conversationId`, prefilled with `goal` and the roles from settings. */
+export function showSwarmSetup(conversationId: string, goal: string, roles: SwarmRoles) {
+  useSwarmSetup.setState((s) => ({ open: true, conversationId, goal, roles, teamSize: s.teamSize, verify: s.verify }));
 }

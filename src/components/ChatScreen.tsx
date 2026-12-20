@@ -34,6 +34,7 @@ import { useProjects } from '@/store/projects';
 import { useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
 import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
+import { SwarmPanelDock, useSwarmBoard } from './SwarmPanel';
 import { useBackends } from '@/store/backends';
 import { refreshRemoteBackend, resumeRemoteChat } from '@/lib/remote/chat';
 import { onAsk } from '@/lib/ask';
@@ -69,6 +70,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const open = useUI((s) => s.open);
   const wide = useWideLayout();
   const covered = useWorkbench((s) => !wide && s.open);
+  // The swarm board takes a strip on the right when the window has room beside the chat column.
+  const swarmDock = useSwarmBoard(currentId);
   const focused = useIsFocused();
   // Committed effort tier reported by the dock; the quiet page glow shows at max only.
   const [pageTier, setPageTier] = useState<EffortTier>(0);
@@ -419,7 +422,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         {/* On a desktop the list spans the window, so its scrollbar sits at the far right, and
             centres its messages itself; the rest keeps to the reading column. */}
         <View
-          style={styles.container}
+          style={[styles.container, swarmDock.docked && { paddingRight: swarmDock.width }]}
           onLayout={
             wide
               ? (e) => {
@@ -510,6 +513,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             noFade={maskList}
           />
           </ColumnOverlay>
+          {swarmDock.docked ? <SwarmPanelDock chatId={currentId} top={headerHeight} /> : null}
         </View>
       </KeyboardAvoidingView>
 

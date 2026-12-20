@@ -59,7 +59,7 @@ import { useBoards } from '@/store/boards';
 import { selfDeviceId } from '@/store/devices';
 import { boardProject, setTaskStarter, shortId, taskReplyEnded } from './board';
 import { projectHost } from './devices/owner';
-import { clampTeamSize, rosterFor, ZERO_STATS, type SwarmRun } from './swarm/core';
+import { clampTeamSize, defaultRoles, rosterForRoles, ZERO_STATS, type SwarmRoleModel, type SwarmRoles, type SwarmRun } from './swarm/core';
 import { runSwarm } from './swarm/engine';
 import { newSwarmId, useSwarms } from '@/store/swarms';
 import { showSwarmSetup } from '@/store/swarmSetup';
@@ -554,7 +554,7 @@ export const submitMessage = engineSync('submitMessage', (conversationId: string
       const elsewhere = chat ? runOf(chat) : null;
       if (elsewhere) throw new Error(`This chat runs on ${elsewhere.name}. Start /megaswarm in a chat that runs on this computer.`);
       const id = conversationId ?? startSwarmChat(swarm.goal);
-      showSwarmSetup(id, swarm.goal);
+      showSwarmSetup(id, swarm.goal, swarmRoleDefaults(id));
       return id;
     }
   }
@@ -600,11 +600,23 @@ function startSwarmChat(goal: string): string {
 }
 
 /**
+ * The models the setup form opens with: each role's saved default (workers follow the subagent
+ * model when one is set), otherwise the chat's own model for all three.
+ */
+export function swarmRoleDefaults(conversationId: string): SwarmRoles {
+  const settings = useSettings.getState();
+  const chat = useChats.getState().conversations[conversationId];
+  const chatModel = { endpointId: chat?.endpointId ?? '', model: chat?.model ?? '' };
+  const worker = resolveTaskModel(settings.endpoints, settings.subagentModel);
+  return defaultRoles(chatModel, { worker: worker ? { endpointId: worker.endpoint.id, model: worker.model } : null }, settings.swarmRoleEfforts);
+}
+
+/**
  * Runs a /megaswarm team in `conversationId`: posts the goal as the user's message, adds a
  * streaming reply for the final answer, registers the chat as busy (so follow-ups queue and Stop
  * works), and drives the scheduler in the background. Returns the run's id.
  */
-export const startSwarm = engineSync('startSwarm', (conversationId: string, goal: string, options: { teamSize: number; effort?: string | null; verify: boolean }): string => {
+export const startSwarm = engineSync('startSwarm', (conversationId: string, goal: string, options: { teamSize: number; roles?: SwarmRoles; verify: boolean }): string => {
   const text = goal.trim();
   if (!text) throw new Error('Describe what the swarm should do.');
   const chats = useChats.getState();
@@ -617,9 +629,15 @@ export const startSwarm = engineSync('startSwarm', (conversationId: string, goal
   const settings = useSettings.getState();
   const endpoint = settings.endpoints.find((e) => e.id === chat.endpointId);
   if (!endpoint || !endpoint.models.includes(chat.model)) throw new Error('The model for this chat is not set up on this device.');
-  const worker = resolveTaskModel(settings.endpoints, settings.subagentModel);
+  const chatModel = { endpointId: endpoint.id, model: chat.model };
+  // A role whose provider or model went away since the form opened goes back to the chat's model.
+  const sane = (spec: SwarmRoleModel): SwarmRoleModel => {
+    const e = settings.endpoints.find((x) => x.id === spec.endpointId);
+    return e && spec.model && e.models.includes(spec.model) ? spec : { ...chatModel, effort: spec.effort };
+  };
+  const picked = options.roles ?? swarmRoleDefaults(conversationId);
+  const roles: SwarmRoles = { planner: sane(picked.planner), worker: sane(picked.worker), verifier: sane(picked.verifier) };
   const teamSize = clampTeamSize(options.teamSize);
-  const effort = options.effort ?? undefined;
   const runId = newSwarmId();
   const run: SwarmRun = {
     id: runId,
@@ -627,13 +645,14 @@ export const startSwarm = engineSync('startSwarm', (conversationId: string, goal
     goal: text,
     status: 'planning',
     phase: 'Waiting to start',
-    options: { teamSize, ...(effort ? { effort } : {}), verify: options.verify !== false },
-    endpointId: endpoint.id,
-    model: chat.model,
-    ...(worker ? { workerEndpointId: worker.endpoint.id, workerModel: worker.model } : {}),
-    ...(effort ? { effort } : {}),
+    options: { teamSize, roles, verify: options.verify !== false },
+    roles,
+    endpointId: roles.planner.endpointId,
+    model: roles.planner.model,
+    workerEndpointId: roles.worker.endpointId,
+    workerModel: roles.worker.model,
     createdAt: Date.now(),
-    agents: rosterFor(teamSize, chat.model, worker?.model ?? chat.model, settings.swarmLeadName),
+    agents: rosterForRoles(teamSize, roles, settings.swarmLeadName),
     tasks: {},
     order: [],
     messages: [],
@@ -642,7 +661,7 @@ export const startSwarm = engineSync('startSwarm', (conversationId: string, goal
     fixes: 0,
   };
   postUserMessage(conversationId, text, [], undefined, 'swarm');
-  const messageId = chats.addMessage(conversationId, { role: 'assistant', content: [], status: 'streaming', model: chat.model });
+  const messageId = chats.addMessage(conversationId, { role: 'assistant', content: [], status: 'streaming', model: roles.planner.model });
   run.messageId = messageId;
   useSwarms.getState().create(run);
   const controller = new AbortController();

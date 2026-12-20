@@ -21,8 +21,10 @@ import {
   buildWorkerSystem,
   clipText,
   pathInScope,
+  roleModelFor,
   writePathsOf,
   ZERO_STATS,
+  type SwarmRole,
   type SwarmRun,
 } from './core';
 import { orchestrateSwarm, type SwarmModelPort, type SwarmStorePort, type SwarmTaskOutcome, type TokenCounts } from './orchestrator';
@@ -120,14 +122,21 @@ function addTokens(total: TokenCounts, part: TokenCounts | undefined) {
 
 type ModelPick = { endpoint: Endpoint; model: string; effort?: string };
 
-function pickModel(run: SwarmRun, role: 'lead' | 'worker'): ModelPick {
+/** The model and reasoning level one role's calls go to. */
+function pickModel(run: SwarmRun, role: SwarmRole): ModelPick {
   const settings = useSettings.getState();
-  const endpointId = role === 'worker' ? run.workerEndpointId ?? run.endpointId : run.endpointId;
-  const model = role === 'worker' ? run.workerModel ?? run.model : run.model;
-  const endpoint = settings.endpoints.find((e) => e.id === endpointId);
-  if (!endpoint) throw new Error(`The model provider for this swarm (${endpointId}) is no longer set up.`);
+  const spec = roleModelFor(run, role);
+  // A provider deleted since the run started falls back to the run's own endpoint.
+  const endpoint =
+    settings.endpoints.find((e) => e.id === spec.endpointId) ?? settings.endpoints.find((e) => e.id === run.endpointId);
+  if (!endpoint) throw new Error(`The model provider for this swarm (${spec.endpointId}) is no longer set up.`);
+  const model =
+    endpoint.id === spec.endpointId || !endpoint.models?.length || endpoint.models.includes(spec.model)
+      ? spec.model
+      : endpoint.models[0];
   const levels = endpoint.efforts?.[model];
-  let effort: string | undefined = run.effort && levels?.includes(run.effort) ? run.effort : undefined;
+  // A level the chosen model never advertised is dropped rather than sent and rejected.
+  let effort: string | undefined = spec.effort && levels?.includes(spec.effort) ? spec.effort : undefined;
   if (!effort) {
     // Fall back to the model's own configured effort, or its lowest level when it has no setting.
     const fromSettings = settings.efforts[`${endpoint.id}/${model}`];
@@ -356,7 +365,7 @@ function workspaceList(conversationId: string): string {
 function modelPort(): SwarmModelPort {
   return {
     async plan(run, signal) {
-      const pick = pickModel(run, 'lead');
+      const pick = pickModel(run, 'planner');
       const system = buildPlannerSystem(run);
       const prompt = buildPlannerPrompt(run, chatDigest(run.conversationId), workspaceList(run.conversationId));
       const out = await runLoop({
@@ -412,7 +421,7 @@ function modelPort(): SwarmModelPort {
     },
 
     async verify(run, round, signal) {
-      const pick = pickModel(run, 'lead');
+      const pick = pickModel(run, 'verifier');
       const settings = useSettings.getState();
       const system = `${buildVerifierSystem(run)}\n\n${subagentSystemPrompt(run.conversationId, Math.max(1, settings.subagentMaxDepth))}`;
       const prompt = buildVerifierPrompt(run, round);

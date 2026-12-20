@@ -41,6 +41,12 @@ interface UIState extends ChatView {
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
   /**
+   * Whether each chat's swarm board is docked beside it: 'on' shows the column, 'off' hides it. A
+   * chat left out follows Settings › Agent › Megaswarm, which is the usual case.
+   */
+  swarmDock: Record<string, 'on' | 'off'>;
+  setSwarmDock: (chatId: string, dock: 'on' | 'off' | null) => void;
+  /**
    * Screens pushed over the main chat screen (a project page, a project's chat) each show their
    * own chat view. Each layer keeps the view beneath it, put back when the layer is popped.
    */
@@ -110,6 +116,14 @@ export const useUI = create<UIState>()((set, get) => ({
   setHScrollTouch: (hScrollTouch) => set({ hScrollTouch }),
   drawerOpen: false,
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
+  swarmDock: {},
+  setSwarmDock: (chatId, dock) =>
+    set((s) => {
+      const swarmDock = { ...s.swarmDock };
+      if (dock === null) delete swarmDock[chatId];
+      else swarmDock[chatId] = dock;
+      return { swarmDock };
+    }),
   newChatMemoryOff: false,
   newChatProjectId: null,
   layers: [],
