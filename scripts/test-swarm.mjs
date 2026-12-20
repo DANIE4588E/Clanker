@@ -127,12 +127,13 @@ test('preferences survive settings reload and apply only to new rosters', () => 
   }).useSettings.getState();
   const defaults = settings();
   assert.equal(defaults.swarmLeadName, 'Atlas');
-  assert.equal(defaults.swarmBoardPlacement, 'popup');
+  // The default docks the board beside the chat; only a window too narrow for it falls back to a popup.
+  assert.equal(defaults.swarmBoardPlacement, 'side');
   defaults.setSwarmLeadName('  Jules  ');
-  defaults.setSwarmBoardPlacement('side');
+  defaults.setSwarmBoardPlacement('popup');
   const saved = settings();
   assert.equal(saved.swarmLeadName, 'Jules');
-  assert.equal(saved.swarmBoardPlacement, 'side');
+  assert.equal(saved.swarmBoardPlacement, 'popup');
   const agents = core.rosterFor(2, 'l', 'w', saved.swarmLeadName);
   saved.setSwarmLeadName('nOvA');
   assert.equal(settings().swarmLeadName, 'Jules');
@@ -643,4 +644,75 @@ test('swarm store keeps runs, posts board messages, records blocks and revives r
   assert.equal(revived.tasks.t1.status, 'skipped');
   assert.ok(revived.agents.every((a) => a.status === 'stopped'));
   assert.match(revived.messages.at(-1).text, /Interrupted/);
+});
+
+// --- role-based orchestration ---
+
+const rolePicks = (planner, worker, verifier = planner) => ({
+  planner: { endpointId: 'e1', model: planner, effort: 'high' },
+  worker: { endpointId: 'e2', model: worker, effort: 'low' },
+  verifier: { endpointId: 'e1', model: verifier, effort: null },
+});
+
+test('defaultRoles starts from the chat model, the subagent model and saved efforts', () => {
+  const chat = { endpointId: 'e1', model: 'chat-model' };
+  const roles = core.defaultRoles(chat, { worker: { endpointId: 'e2', model: 'sub-model' } }, { planner: 'max', worker: 'medium' });
+  assert.deepEqual(roles.planner, { endpointId: 'e1', model: 'chat-model', effort: 'max' });
+  assert.deepEqual(roles.worker, { endpointId: 'e2', model: 'sub-model', effort: 'medium' });
+  assert.deepEqual(roles.verifier, { endpointId: 'e1', model: 'chat-model', effort: null });
+  const plain = core.defaultRoles(chat, { worker: null }, {});
+  assert.deepEqual(plain.worker, { endpointId: 'e1', model: 'chat-model', effort: null });
+});
+
+test('rosterForRoles gives each worker its role model', () => {
+  const agents = core.rosterForRoles(3, rolePicks('plan-model', 'fast-model'), 'Atlas');
+  assert.deepEqual(agents.map((a) => [a.id, a.name, a.model]), [
+    ['lead', 'Atlas', 'plan-model'],
+    ['w1', 'Nova', 'fast-model'],
+    ['w2', 'Kai', 'fast-model'],
+  ]);
+});
+
+test('roleModelFor reads a run record and falls back to the fields old runs saved', () => {
+  const roles = rolePicks('plan-model', 'fast-model');
+  assert.deepEqual(core.roleModelFor({ roles }, 'worker'), roles.worker);
+  const legacy = { endpointId: 'e1', model: 'old-lead', workerEndpointId: 'e9', workerModel: 'old-worker', effort: 'high' };
+  assert.deepEqual(core.roleModelFor(legacy, 'planner'), { endpointId: 'e1', model: 'old-lead', effort: 'high' });
+  assert.deepEqual(core.roleModelFor(legacy, 'worker'), { endpointId: 'e9', model: 'old-worker', effort: 'high' });
+  assert.deepEqual(core.roleModelFor(legacy, 'verifier'), { endpointId: 'e1', model: 'old-lead', effort: 'high' });
+  assert.deepEqual(core.roleModelFor({ endpointId: 'e1', model: 'only' }, 'verifier'), { endpointId: 'e1', model: 'only', effort: null });
+});
+
+test('role defaults persist in settings and follow a deleted endpoint back to null', () => {
+  let persisted = { version: 7, state: { endpoints: [] } };
+  const settings = () => load('src/store/settings.ts', {
+    zustand: nodeRequire('zustand'),
+    'zustand/middleware': nodeRequire('zustand/middleware'),
+    '@/lib/providers': {},
+    '@/lib/speech/models': {},
+    '@/platform/desktop': { isDesktop: () => true },
+    '@/lib/swarm/core': core,
+    '@/lib/mirror': { mirror() {} },
+    '@/lib/secrets': { endpointHeaderSecrets: { attach() {}, remove() {} }, persistedEndpoint: (ep) => ep },
+    '@/lib/storage': { apiKeys: { remove() {} }, jsonFileStorage: {
+      getItem: () => persisted,
+      setItem: (_, data) => { persisted = JSON.parse(JSON.stringify(data)); },
+    } },
+    '@/lib/subscriptions/credentials': { subscriptionAuth: { removeAll: async () => {} } },
+    './subscriptionUsage': { useSubscriptionUsage: { getState: () => ({ removeEndpointUsage() {} }) } },
+    // removeEndpoint also checks the provider type.
+    ...{ '@/lib/providers': { isSubscriptionType: () => false } },
+  }).useSettings.getState();
+  const first = settings();
+  assert.equal(first.swarmRoleModels.worker, null);
+  assert.equal(first.swarmRoleEfforts.planner, null);
+  first.setSwarmRoleModel('verifier', { endpointId: 'e2', model: 'strict-model' });
+  first.setSwarmRoleEffort('worker', 'low');
+  const saved = settings();
+  assert.deepEqual(saved.swarmRoleModels.verifier, { endpointId: 'e2', model: 'strict-model' });
+  assert.equal(saved.swarmRoleEfforts.worker, 'low');
+  assert.equal(saved.swarmRoleModels.planner, null);
+  saved.upsertEndpoint({ id: 'e2', name: 'Gone', type: 'openai', baseUrl: 'http://x', models: ['strict-model'] });
+  settings().removeEndpoint('e2');
+  assert.equal(settings().swarmRoleModels.verifier, null);
 });

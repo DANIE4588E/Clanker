@@ -3,20 +3,22 @@ import { StyleSheet } from 'react-native';
 import Animated, { interpolateColor, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useTheme } from '@/lib/theme';
 
-// An iOS-sized switch drawn the same on both platforms. The knob springs across with a slight
+// An iOS-shaped switch drawn the same on both platforms. The knob springs across with a slight
 // overshoot while the track fades to the accent, and holding it down stretches the knob toward
 // the side it is about to move to. It only draws; the row around it takes the touch.
-const WIDTH = 51;
-const HEIGHT = 31;
 const PAD = 2;
-const KNOB = HEIGHT - PAD * 2;
-const TRAVEL = WIDTH - PAD * 2 - KNOB;
-const STRETCH = 7;
 const SPRING = { damping: 18, stiffness: 280, mass: 0.7 };
 const PRESS = { duration: 140 };
 
-export function Toggle({ value, pressed = false }: { value: boolean; pressed?: boolean }) {
+/** `md` is the touch size used across Settings; `sm` is the desktop sheet's row height. */
+const SIZES = { md: { width: 51, height: 31, stretch: 7 }, sm: { width: 38, height: 22, stretch: 5 } };
+export type ToggleSize = keyof typeof SIZES;
+
+export function Toggle({ value, pressed = false, size = 'md' }: { value: boolean; pressed?: boolean; size?: ToggleSize }) {
   const { colors } = useTheme();
+  const { width, height, stretch } = SIZES[size];
+  const knob = height - PAD * 2;
+  const travel = width - PAD * 2 - knob;
   const on = useSharedValue(value ? 1 : 0);
   const held = useSharedValue(0);
 
@@ -37,34 +39,31 @@ export function Toggle({ value, pressed = false }: { value: boolean; pressed?: b
 
   // When on, the knob grows leftward so its right edge stays put.
   const left = useAnimatedStyle(() => ({
-    transform: [{ translateX: on.value * (TRAVEL - held.value * STRETCH) }],
+    transform: [{ translateX: on.value * (travel - held.value * stretch) }],
   }));
   const right = useAnimatedStyle(() => ({
-    transform: [{ translateX: on.value * (TRAVEL - held.value * STRETCH) + held.value * STRETCH }],
+    transform: [{ translateX: on.value * (travel - held.value * stretch) + held.value * stretch }],
   }));
   const middle = useAnimatedStyle(() => ({
-    transform: [{ translateX: on.value * (TRAVEL - held.value * STRETCH) }, { scaleX: held.value }],
+    transform: [{ translateX: on.value * (travel - held.value * stretch) }, { scaleX: held.value }],
   }));
 
+  const cap = { top: PAD, left: PAD, width: knob, height: knob, borderRadius: knob / 2 };
+
   return (
-    <Animated.View style={[styles.track, track]}>
-      <Animated.View style={[styles.cap, left]} />
-      <Animated.View style={[styles.cap, right]} />
+    <Animated.View style={[styles.track, { width, height, borderRadius: height / 2 }, track]}>
+      <Animated.View style={[styles.cap, cap, left]} />
+      <Animated.View style={[styles.cap, cap, right]} />
       {/* Drawn last and without a shadow so it hides where the caps' shadows overlap. */}
-      <Animated.View style={[styles.middle, middle]} />
+      <Animated.View style={[styles.middle, { top: PAD, left: PAD + knob / 2, width: stretch, height: knob }, middle]} />
     </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
-  track: { width: WIDTH, height: HEIGHT, borderRadius: HEIGHT / 2 },
+  track: {},
   cap: {
     position: 'absolute',
-    top: PAD,
-    left: PAD,
-    width: KNOB,
-    height: KNOB,
-    borderRadius: KNOB / 2,
     backgroundColor: '#FFFFFF',
     // iOS only; Android elevation would lift the caps above the strip between them.
     shadowColor: '#000000',
@@ -74,10 +73,6 @@ const styles = StyleSheet.create({
   },
   middle: {
     position: 'absolute',
-    top: PAD,
-    left: PAD + KNOB / 2,
-    width: STRETCH,
-    height: KNOB,
     backgroundColor: '#FFFFFF',
     transformOrigin: 'left',
   },

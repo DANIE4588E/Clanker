@@ -30,6 +30,19 @@ export const PAGE_DIALOG_HEIGHT = 780;
 export const DIALOG_ROUTES = ['settings/backend', 'settings/endpoint', 'settings/subscription', 'skills/install', 'plugins/connect', 'projects/edit', 'schedules/edit'];
 export const isDialogPath = (path: string) => DIALOG_ROUTES.includes(path.replace(/^\//, ''));
 
+/** The swarm board's column when it is docked beside the chat, and the window it needs for that. */
+export const SWARM_PANEL_WIDTH = 420;
+export const SWARM_DOCK_MIN_WIDTH = 1280;
+
+/**
+ * How wide the docked swarm board may be, or 0 when the window is too narrow to keep the chat
+ * readable beside it — there the board shows as a popup instead.
+ */
+export function useSwarmDockWidth() {
+  const { width } = useWindowDimensions();
+  return Platform.OS === 'web' && width >= SWARM_DOCK_MIN_WIDTH ? Math.min(SWARM_PANEL_WIDTH, Math.round(width * 0.34)) : 0;
+}
+
 /**
  * Whether to lay out for a desktop window: sidebar always shown, chat in a centred column. Only in
  * the desktop app (web); phones and tablets keep the drawer.

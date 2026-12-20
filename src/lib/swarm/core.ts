@@ -12,11 +12,24 @@ export type SwarmRunStatus = 'planning' | 'running' | 'verifying' | 'fixing' | '
 export type SwarmAgentStatus = 'idle' | 'planning' | 'working' | 'verifying' | 'done' | 'error' | 'stopped';
 export type SwarmMessageKind = 'plan' | 'note' | 'finding' | 'blocker' | 'done' | 'system' | 'verdict';
 
+/**
+ * The three roles a swarm is made of. Each gets its own model and reasoning level, so a fast cheap
+ * model can do the work while a stronger one plans it and checks the result.
+ */
+export type SwarmRole = 'planner' | 'worker' | 'verifier';
+
+export const SWARM_ROLES: SwarmRole[] = ['planner', 'worker', 'verifier'];
+
+/** The model and reasoning level one role runs on. A null effort keeps the model's own setting. */
+export type SwarmRoleModel = { endpointId: string; model: string; effort: string | null };
+
+export type SwarmRoles = Record<SwarmRole, SwarmRoleModel>;
+
 export type SwarmOptions = {
   /** Total named agents, including the lead; between TEAM_MIN and TEAM_MAX. */
   teamSize: number;
-  /** Reasoning effort level for the swarm's models; unset follows each model's setting. */
-  effort?: string;
+  /** The model and effort per role. The planner runs alone until the plan exists, then the team appears. */
+  roles?: SwarmRoles;
   /** Run the lead's verification pass and one fix round when it finds concrete issues. */
   verify: boolean;
 };
@@ -122,10 +135,15 @@ export type SwarmRun = {
   status: SwarmRunStatus;
   phase: string;
   options: SwarmOptions;
+  /** Per-role models and reasoning levels. Runs saved before this feature carry none; `roleModelFor` falls back to the fields below. */
+  roles?: SwarmRoles;
   endpointId: string;
   model: string;
+  /** @deprecated The planner's endpoint and model, kept so runs saved before roles exist still play back. */
   workerEndpointId?: string;
+  /** @deprecated The workers' model. See `roles`. */
   workerModel?: string;
+  /** @deprecated One effort for every role. See `roles`. */
   effort?: string;
   createdAt: number;
   startedAt?: number;
@@ -204,6 +222,44 @@ export function rosterFor(teamSize: number, leadModel: string, workerModel: stri
     output: 0,
     cached: 0,
   }));
+}
+
+/** The team for a run's roles: the planner's model leads, every worker runs on the worker role. */
+export function rosterForRoles(teamSize: number, roles: SwarmRoles, leadName: string = DEFAULT_SWARM_LEAD): SwarmAgent[] {
+  return rosterFor(teamSize, roles.planner.model, roles.worker.model, leadName);
+}
+
+/**
+ * The model a role runs on. Runs saved before roles existed carry only the chat's model and, for
+ * workers, the subagent model, so those still play back on the board.
+ */
+export function roleModelFor(run: SwarmRun, role: SwarmRole): SwarmRoleModel {
+  const picked = run.roles?.[role];
+  if (picked?.model) return picked;
+  if (role === 'worker') {
+    return {
+      endpointId: run.workerEndpointId ?? run.endpointId,
+      model: run.workerModel ?? run.model,
+      effort: run.effort ?? null,
+    };
+  }
+  return { endpointId: run.endpointId, model: run.model, effort: run.effort ?? null };
+}
+
+/**
+ * The setup form's starting picks: the model each role should follow (the chat's own model unless a
+ * default says otherwise) and the reasoning level saved for that role.
+ */
+export function defaultRoles(
+  chat: { endpointId: string; model: string },
+  follow: Partial<Record<SwarmRole, { endpointId: string; model: string } | null>> = {},
+  efforts: Partial<Record<SwarmRole, string | null>> = {},
+): SwarmRoles {
+  const one = (role: SwarmRole): SwarmRoleModel => {
+    const base = follow[role] ?? chat;
+    return { endpointId: base.endpointId, model: base.model, effort: efforts[role] ?? null };
+  };
+  return { planner: one('planner'), worker: one('worker'), verifier: one('verifier') };
 }
 
 export function newTask(draft: SwarmTaskDraft, extra: Partial<SwarmTask> = {}): SwarmTask {

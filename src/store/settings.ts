@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import { defaultEffort, isSubscriptionType, type Endpoint } from '@/lib/providers';
 import { DEFAULT_SPEECH_MODEL, isSpeechModelId, type SpeechModelId } from '@/lib/speech/models';
 import { isDesktop } from '@/platform/desktop';
-import { DEFAULT_SWARM_LEAD, swarmLeadNameError } from '@/lib/swarm/core';
+import { DEFAULT_SWARM_LEAD, SWARM_ROLES, swarmLeadNameError, type SwarmRole } from '@/lib/swarm/core';
 import { mirror } from '@/lib/mirror';
 import { endpointHeaderSecrets, persistedEndpoint } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
@@ -181,7 +181,13 @@ interface SettingsState {
   /** The model the side chat answers with, or null for the one picked for the chat (see lib/sideChat). */
   sideModel: ModelRef | null;
   swarmLeadName: string;
+  /** Where a swarm board shows: docked in a column beside the chat, or as a popup. A window too
+   * narrow for the column shows the popup whatever this says (see SwarmPanel). */
   swarmBoardPlacement: 'popup' | 'side';
+  /** Models the three swarm roles use unless the setup form changes them; null follows the chat's model (workers follow the subagent model). */
+  swarmRoleModels: Record<SwarmRole, ModelRef | null>;
+  /** Reasoning levels saved per swarm role; null keeps each model's own setting. */
+  swarmRoleEfforts: Record<SwarmRole, string | null>;
   /** Whether providers and models show as brand marks with tidied names instead of raw ids. */
   friendlyModelNames: boolean;
   /** Starry, glowing backgrounds behind the chat and effort picker while effort is at its highest. */
@@ -227,6 +233,8 @@ interface SettingsState {
   setSideModel: (ref: ModelRef | null) => void;
   setSwarmLeadName: (name: string) => void;
   setSwarmBoardPlacement: (placement: 'popup' | 'side') => void;
+  setSwarmRoleModel: (role: SwarmRole, ref: ModelRef | null) => void;
+  setSwarmRoleEffort: (role: SwarmRole, level: string | null) => void;
   setFriendlyModelNames: (on: boolean) => void;
   setSpecialEffects: (on: boolean) => void;
   setChatDetail: (detail: ChatDetail) => void;
@@ -274,7 +282,9 @@ export const useSettings = create<SettingsState>()(
       subagentModels: [],
       sideModel: null,
       swarmLeadName: DEFAULT_SWARM_LEAD,
-      swarmBoardPlacement: 'popup',
+      swarmBoardPlacement: 'side',
+      swarmRoleModels: { planner: null, worker: null, verifier: null },
+      swarmRoleEfforts: { planner: null, worker: null, verifier: null },
       friendlyModelNames: true,
       specialEffects: true,
       chatDetail: 'normal',
@@ -318,7 +328,11 @@ export const useSettings = create<SettingsState>()(
         const subagentModel = get().subagentModel?.endpointId === id ? null : get().subagentModel;
         const subagentModels = get().subagentModels.filter((r) => r.endpointId !== id);
         const sideModel = get().sideModel?.endpointId === id ? null : get().sideModel;
-        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel });
+        // Swarm roles that used it follow the chat's model again.
+        const swarmRoleModels = Object.fromEntries(
+          SWARM_ROLES.map((role) => [role, get().swarmRoleModels[role]?.endpointId === id ? null : get().swarmRoleModels[role]]),
+        ) as Record<SwarmRole, ModelRef | null>;
+        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel, swarmRoleModels });
       },
       setActive: (active) => set({ active }),
       setTheme: (theme) => set({ theme }),
@@ -363,6 +377,8 @@ export const useSettings = create<SettingsState>()(
         set({ swarmLeadName: name.trim().normalize('NFKC') });
       },
       setSwarmBoardPlacement: (swarmBoardPlacement) => set({ swarmBoardPlacement }),
+      setSwarmRoleModel: (role, ref) => set({ swarmRoleModels: { ...get().swarmRoleModels, [role]: ref } }),
+      setSwarmRoleEffort: (role, level) => set({ swarmRoleEfforts: { ...get().swarmRoleEfforts, [role]: level } }),
       setFriendlyModelNames: (friendlyModelNames) => set({ friendlyModelNames }),
       setSpecialEffects: (specialEffects) => set({ specialEffects }),
       setChatDetail: (chatDetail) => set({ chatDetail }),
