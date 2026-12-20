@@ -1,4 +1,12 @@
-# Unreleased
+# Clanker 1.3.0-beta.33
+
+## Subagents
+- **Two-way messages during work.** Subagents can share occasional progress or pause to ask their parent a question. Parents can answer directly or escalate decisions up to the main chat, which can ask you. Nested agents now work in the background and return reports to their immediate parent. Waiting releases worker slots, even with parallelism set to one. A blocked agent that gets no answer is reminded once and then carries on with an explicit *"no decision received"* rather than assuming approval, and messages from below appear on the agent's card beside the ones from above.
+
+## Megaswarm
+- **Each role its own model and level.** The planner, the workers and the verifier now resolve a model and reasoning effort of their own — set them in the sheet before a run, or under **Settings → Agent → Megaswarm**, and they're kept for the next one. A team can plan and verify on a strong model while its workers run a fast, cheap one.
+- **The board sits beside the chat.** On web and desktop, **Open board** docks the swarm board as a column next to the chat instead of covering it, so tasks, findings and each agent's token use stay visible while you read the run. Drag it wider or narrower and it remembers; a window too narrow for two columns falls back to the popup.
+- **One flatter, denser design.** Setup, settings and the board share a single layout — label on the left, control on the right, hairline rows instead of cards, no uppercase section headings or owner pills — and colour now carries one meaning: accent is live, grey is done or waiting, red needs you. The setup sheet shows the team roster before the run starts, and the settings screen lost its three paragraphs of explanation. Rows stay 44px on desktop and full-size to the touch.
 
 ## Performance
 - **Lower memory use in long replies.** The renderer keeps one reusable snapshot per reply for each of its segment and source lists instead of keeping every earlier version. The context meter reuses finished messages and skips indexing when nothing is compressed.
