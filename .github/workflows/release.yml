@@ -188,7 +188,8 @@ jobs:
             echo "secrets (gh secret set), or run npm run build:all on the machine that has the key." >&2
             exit 1
           fi
-          printf '%s' "$CLANKER_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/clanker-release.jks"
+          printf '%s' "$CLANKER_RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/clanker-release.jks"
+          test -s "$RUNNER_TEMP/clanker-release.jks" || { echo "the keystore secret decoded to nothing" >&2; exit 1; }
           export CLANKER_RELEASE_STORE_FILE="$RUNNER_TEMP/clanker-release.jks"
           node scripts/build-apk.mjs --overwrite
 
