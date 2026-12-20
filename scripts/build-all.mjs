@@ -6,11 +6,12 @@
  *
  * Each desktop app is built by its own system: the Windows installer by Windows, the dmg and the
  * updater's .app.tar.gz by a Mac. Whichever one this machine can't build goes to GitHub Actions
- * (.github/workflows/release.yml, which builds the Mac app on a Mac runner and cross-builds the
- * Windows installer on Linux with cargo-xwin). The command starts that run, unless it published the
- * release a moment ago, in which case pushing its tag already started it, waits for it, and ends by
- * listing what the release has, so one run on this PC covers Android, Windows and macOS.
- * `--only macos` on a Mac builds the dmg there instead.
+ * (.github/workflows/release.yml, which builds the Mac app on a Mac runner, cross-builds the Windows
+ * installer on Linux with cargo-xwin, and builds the APKs there too from the release key in the
+ * repo's secrets). The command starts that run, unless it published the release a moment ago, in
+ * which case pushing its tag already started it, waits for it, and ends by listing what the release
+ * has, so one run on this PC covers Android, Windows and macOS. `--only macos` on a Mac builds the
+ * dmg there instead. Pushing only the tag gets every platform as well, since CI builds the APKs.
  *
  * The APKs come from build-apk.mjs and the desktop files from desktop.mjs; both take the version from
  * app.json. When one leg fails the others are still built and uploaded, and the command exits with an

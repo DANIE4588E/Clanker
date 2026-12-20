@@ -139,7 +139,7 @@ One command builds Clanker for every platform and puts the files on the GitHub r
 npm run build:all
 ```
 
-Each build runs where it can. This computer builds the Android APKs and its own desktop installer into a new folder, `builds/<version>/` (then `builds/<version>-2/`, and so on) and uploads them; the desktop app it can't build is built by [.github/workflows/release.yml](.github/workflows/release.yml) onto the same release, which this command starts, waits for, and then lists what the release has. So Windows gets the Mac dmg and updater archive that way, and a Mac run of the same command gets the Windows installer, cross-built on Linux. Pushing a release tag starts that workflow by itself, so a release published any other way still ends up with every platform. An upload replaces files of the same name, so the newest run wins.
+Each build runs where it can. This computer builds the Android APKs and its own desktop installer into a new folder, `builds/<version>/` (then `builds/<version>-2/`, and so on) and uploads them; what it can't build is built by [.github/workflows/release.yml](.github/workflows/release.yml) onto the same release — the Mac dmg and updater archive on a Mac runner, the Windows installer cross-built on Linux — which this command starts, waits for, and then lists what the release has. CI builds the APKs too, signed with the same release key read from the repository's **secrets** (`gh secret set CLANKER_RELEASE_KEYSTORE_BASE64`, `CLANKER_RELEASE_STORE_PASSWORD` and `CLANKER_RELEASE_KEY_PASSWORD`, the same values as in `.env.local`, the first being the keystore file in base64), so pushing a release tag by itself also puts every platform on that release. An upload replaces files of the same name, so the newest run wins.
 
 Flags, after `--`: `--only android`, `--only windows` or `--only macos` narrow the run (repeatable), `--no-upload` leaves the files in `builds/`, `--no-ci` keeps Actions out, `--no-watch` starts the Actions run without waiting for it, and `--dry-run` shows what would happen. Other flags go to the APK build below. It needs what each build needs: the Android SDK and a [release key](#release-signing), [Rust](desktop/README.md#running-it), and the [GitHub CLI](https://cli.github.com/) signed in with `gh auth login`.
 
@@ -185,6 +185,16 @@ CLANKER_RELEASE_KEY_PASSWORD='...'
 The store file is relative to the project root (or absolute). With a PKCS12 keystore the key password is the store password. Quote the passwords: an unquoted `#` starts a comment.
 
 `expo prebuild` (via `plugins/withAndroidRelease.js`) then points the release build at this key; only the path and alias go into `android/app/build.gradle`, and the passwords are read when Gradle runs (`npm run build:apk` passes them on from `.env.local`; Gradle properties of the same names work too). Without these variables, builds are signed with the debug key as before.
+
+For Actions to build the APKs too ([Build everything](#build-everything)), give the workflow the same key as repository secrets, which it passes back as these same variables:
+
+```sh
+gh secret set CLANKER_RELEASE_STORE_PASSWORD < .store-password   # the two passwords, one each
+gh secret set CLANKER_RELEASE_KEY_PASSWORD < .key-password
+base64 -w0 clanker-release.jks | gh secret set CLANKER_RELEASE_KEYSTORE_BASE64
+```
+
+The alias it signs with is written in `release.yml` (`CLANKER_RELEASE_KEY_ALIAS`), since it isn't a secret.
 
 **Back the keystore and its passwords up somewhere safe.** Android only installs an update signed with the same key as the installed app: lose the key and existing installs can never be updated in place again.
 
