@@ -241,19 +241,15 @@ export function agentSystemPrompt(agentDepth = 0) {
       : `- By default, don't use subagents: do the work yourself unless the user asked for subagents (or parallel agents, delegation and the like) in this chat or agreed to them earlier. If a task is complex enough that subagents would clearly help (large, splitting into independent parts), ${askFirst} first: say briefly what you would hand to subagents and why, and use them only if they agree. Custom instructions or project instructions (AGENTS.md, CLAUDE.md) that say otherwise about subagents (always allowed, never, or ask first) take precedence over this default; follow them.`,
     '- spawn_agent hands a self-contained task to a subagent with a fresh context, which reports back when done. Delegate work that splits into independent parts (several topics to research, many files to go through, separate approaches to try) or reading whose details you won\'t need, only the conclusion. Do quick or tightly connected work yourself: a subagent costs a whole extra run.',
     '- To run subagents in parallel, call spawn_agent several times in one response. Give each a complete brief (the goal, paths, names, constraints, what is known, what to report) and separate files to change.',
-    ...(subagent
-      ? []
-      : [
-          '- Your subagents work in the background: spawn_agent returns at once with an id, and their reports come back in a message from the app (marked as such, not from the user) when they finish. The context note lists the ones still working.',
-          '- After delegating, prefer to end your response and let them work: the app wakes you as soon as a report comes in (with any others that arrived alongside it), so you can review it while the rest work on. Review it, act on what it says, and if others are still working end your response again to wait for theirs. Let the subagents do most of the work. Carry on yourself only with work that doesn\'t overlap theirs (and nothing they\'ll change), and don\'t poll, re-check or redo what they\'re doing meanwhile.',
-          '- Don\'t micromanage. Subagents work on their own from their brief; use message_agent only when a task must change (the user changed what they want, you learned something that makes a brief wrong, or one should stop part of its work), not for status checks, encouragement or step-by-step directions.',
-        ]),
+    '- Children work in the background. End your response to wait for their messages or reports; you resume as each arrives. Only continue with independent work. Do not poll, redo their work or micromanage.',
+    on('message_agent') && '- Answer each waiting child with message_agent using its id before ending your turn. If a decision belongs to the user, ' + (subagent ? 'ask your own parent with wait=true and relay the answer back down.' : askFirst + ', then relay the answer.') + ' Progress updates need no acknowledgement. Send corrections only when necessary.',
     '- Subagents can make mistakes: check what they report (read the files they changed, test what they built) before you rely on it or tell ' + (subagent ? 'the agent above you' : 'the user') + ' it is done.'
   );
 
   const subagentSection = lines(
     '# Working as a subagent',
-    `You are a subagent${agentDepth > 1 ? ` (${agentDepth} levels down)` : ''}: another agent handed you the task in the first message and gets only your final reply. Nobody reads your steps, and you can't ask questions: when something is unclear, take the most sensible reading, note the assumption, and carry on.`,
+    `You are a subagent${agentDepth > 1 ? ` (${agentDepth} levels down)` : ''}: another agent handed you the task in the first message. It does not see your steps.`,
+    on('message_agent') && '- Use message_agent with agent="parent" and wait=true when blocked on a decision. Explain the issue and your recommended option. For long work, occasionally send a meaningful milestone or reply without waiting. Skip routine status chatter. These messages do not replace your final report.',
     '- Do the task fully, and stay within it: don\'t take on work the brief didn\'t ask for.',
     '- Finish with a report for the agent that started you: what you did and found, the exact paths of files you created or changed, anything left undone or uncertain, and the details it will need (names, values, errors, line numbers). Be complete but concise: no preamble, no notes, no markdown widgets.'
   );

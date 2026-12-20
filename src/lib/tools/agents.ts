@@ -44,7 +44,6 @@ export const SUBAGENT_EXCLUDED = [
   'present_files',
   'job_output',
   'job_kill',
-  MESSAGE_AGENT,
 ];
 
 export const isSubagentExcluded = (name: string) =>
@@ -115,18 +114,6 @@ const DESCRIPTION_BACKGROUND = [
   DESCRIPTION_BRIEF,
 ].join(' ');
 
-/** For a subagent: its own subagents run while the call waits, and the call's output is the report. */
-const DESCRIPTION_WAIT = [
-  DESCRIPTION_START,
-  'It works on its own and returns only its final report, as this call’s output.',
-  DESCRIPTION_WHEN,
-  'Call spawn_agent several times in one response to run subagents in parallel; they start together, up to the parallelism limit, and you get every report before your next step. Don’t give parallel subagents the same files to change.',
-  DESCRIPTION_BRIEF,
-].join(' ');
-
-/** Whether an agent at `depth`'s subagents run in the background: only the chat's own model's do. */
-export const startsInBackground = (depth: number) => depth === 0;
-
 /** The tool as offered to an agent at `depth` (0: the chat's own model), or null when it can't start subagents. */
 export function spawnAgentSpec(depth: number): ToolSpec | null {
   const { subagentMaxDepth, subagentParallelism } = useSettings.getState();
@@ -151,7 +138,7 @@ export function spawnAgentSpec(depth: number): ToolSpec | null {
   }
   return {
     name: SPAWN_AGENT,
-    description: (startsInBackground(depth) ? DESCRIPTION_BACKGROUND : DESCRIPTION_WAIT) + nesting,
+    description: DESCRIPTION_BACKGROUND + nesting,
     parameters: { type: 'object', properties, required: ['description', 'prompt'] },
   };
 }
@@ -170,16 +157,11 @@ export const spawnAgent: Tool = {
   },
 };
 
-/**
- * message_agent: the chat's model tells a subagent working in the background something it needs
- * to know; the subagent reads it at its next step. Offered only with spawn_agent, to the chat's model.
- */
 export const messageAgent: Tool = {
   name: MESSAGE_AGENT,
   description: [
-    'Send a message to one of your subagents while it works in the background; it reads it before its next step, as a message from you.',
+    'Reply to a question or send a needed correction to a direct child by id. Messages arrive between steps. If a decision belongs to the user, escalate before replying.',
     'Don’t micromanage: subagents work on their own and report when done, so don’t send status checks, encouragement, reminders of their brief or step-by-step directions.',
-    'Message one only when its task must change: the user changed what they want, you learned something that makes its brief wrong or incomplete, or it should stop part of its work (say so, and it reports early).',
   ].join(' '),
   parameters: {
     type: 'object',
@@ -195,8 +177,19 @@ export const messageAgent: Tool = {
   },
 };
 
-/** message_agent as offered to an agent at `depth`: only the chat's own model, and only while it can start subagents. */
+/** Leaf agents can still contact their parent. */
 export const messageAgentSpec = (depth: number): ToolSpec | null =>
-  startsInBackground(depth) && spawnAgentSpec(depth)
-    ? { name: messageAgent.name, description: messageAgent.description, parameters: messageAgent.parameters }
+  depth > 0 || spawnAgentSpec(depth)
+    ? {
+        name: MESSAGE_AGENT,
+        description: messageAgent.description + (depth ? ' To contact your own parent use agent="parent". Set wait=true for a blocker: you pause after this batch until your parent replies. Otherwise send only occasional useful milestones or replies and keep working.' : ''),
+        parameters: depth ? {
+          ...messageAgent.parameters,
+          properties: {
+            message: { type: 'string', description: 'A self-contained question, update or answer.' },
+            agent: { type: 'string', description: '"parent" or a direct child id from spawn_agent.' },
+            wait: { type: 'boolean', description: 'Only for parent questions needing an answer. Make this the last call of the step.' },
+          },
+        } : messageAgent.parameters,
+      }
     : null;

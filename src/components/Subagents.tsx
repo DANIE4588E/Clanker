@@ -427,7 +427,7 @@ function AgentTranscript({
   onOpen: (key: string) => void;
 }) {
   const { colors } = useTheme();
-  // Messages from the agent above, where they came in.
+  // Messages from the parent or children, where they came in.
   const sentAt = (i: number) =>
     messages
       .filter((m) => m.at === i)
@@ -435,7 +435,7 @@ function AgentTranscript({
         <View key={`m${i}-${k}`} style={[styles.sent, { backgroundColor: colors.surface }]}>
           <View style={styles.sentHead}>
             <Feather name="message-circle" size={12} color={colors.textTertiary} />
-            <Text style={[styles.sectionLabel, { color: colors.textTertiary }]}>Message from the agent above</Text>
+            <Text style={[styles.sectionLabel, { color: colors.textTertiary }]}>{m.fromChild ? `From ${m.fromChild}` : 'Message from the agent above'}</Text>
           </View>
           <Text selectable style={[styles.briefText, { color: colors.text }]}>
             {m.text}
@@ -537,8 +537,9 @@ export function AgentsWaiting({ conversationId }: { conversationId: string }) {
 export function AgentReports({ text }: { text: string }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
-  const titles = [...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
-  const label = titles.length === 1 ? `Report from ${titles[0].replace(/^agent-\w+: /, '')}` : `Reports from ${titles.length} subagents`;
+  const titles = [...text.matchAll(/^## (agent-\w+: .+)$/gm)].map((m) => m[1]);
+  const kind = text.startsWith('[Subagent message') ? 'Message' : 'Report';
+  const label = titles.length === 1 ? `${kind} from ${titles[0].replace(/^agent-\w+: /, '')}` : `${kind}s from subagents (${titles.length})`;
   return (
     <View style={styles.reports}>
       <Pressable
@@ -556,7 +557,7 @@ export function AgentReports({ text }: { text: string }) {
       </Pressable>
       {open && (
         <NestedScroll style={[styles.reportsBody, { backgroundColor: colors.surface }]} contentContainerStyle={styles.briefContent}>
-          <Markdown value={text.replace(/^\[Subagent reports?\. The app sends this, not the user\.\]\s*/, '')} />
+          <Markdown value={text.replace(/^\[Subagent (?:report|message)s?\. The app sends this, not the user\.\]\s*/, '')} />
         </NestedScroll>
       )}
     </View>

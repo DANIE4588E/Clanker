@@ -49,7 +49,7 @@ import { endPhoneRun, onPhoneStop } from './tools/phone';
 import { markObserved } from './tools/observe';
 import { isRemoteChat, remoteEffortForChat, sendRemoteMessage, sendRemoteQueue, stopRemoteChat } from './remote/chat';
 import { systemPrompt, writeContextNote } from './tools/prompt';
-import { hasAgentWork, hasReports, onAgentsChange, reportsMessage, runToolCalls, stopChatAgents, takeReports, workingAgents } from './subagents';
+import { hasAgentWork, hasReports, onAgentsChange, remindWaitingAgents, reportsMessage, runToolCalls, stopChatAgents, takeReports, workingAgents } from './subagents';
 import { currentView, underView } from './view';
 import { chatWorkspace } from './workspace';
 import { describeWhen } from './schedules/cron';
@@ -1347,6 +1347,7 @@ async function runCompletion(
         }
         // Subagents still at work: wait for the next report, and carry on with it.
         if (!wrapUp && hasAgentWork(id)) {
+          remindWaitingAgents(id);
           await waitForAgents();
           if (controller.signal.aborted) throw new Error('Stopped');
           if (wrapUp) continue;

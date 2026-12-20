@@ -39,7 +39,7 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return questions.length > 1 ? `Ask ${questions.length} questions` : first ? `Ask “${short(first)}”` : 'Ask a question';
     }
     case 'message_agent':
-      return `Message subagent: ${short(p('message')) || p('agent')}`;
+      return `${p('agent') === 'parent' ? (input.wait ? 'Ask parent' : 'Update parent') : 'Message subagent'}: ${short(p('message')) || p('agent')}`;
     case 'spawn_agent':
       return `Agent: ${p('description') || short(p('prompt')) || 'subagent'}`;
     case 'read_file':
@@ -270,7 +270,7 @@ const DID: Record<string, [string, string]> = {
   skill_view: ['used a skill', 'used skills'],
   skill_manage: ['changed a skill', 'changed skills'],
   spawn_agent: ['started a subagent', 'started subagents'],
-  message_agent: ['messaged a subagent', 'messaged subagents'],
+  message_agent: ['messaged an agent', 'messaged agents'],
   [TOOL_SEARCH]: ['looked up tools', 'looked up tools'],
   [TOOL_DESCRIBE]: ['looked up tools', 'looked up tools'],
 };

@@ -25,7 +25,7 @@ import { firstLine } from './quotes';
 import { stepStats } from './stats';
 import { apiKeys, uid } from './storage';
 import { availableTools, executeTool, type ToolContext, type ToolOutcome } from './tools';
-import { agentChoices, defaultAgentModel, setAgentRunner, SPAWN_AGENT, startsInBackground } from './tools/agents';
+import { agentChoices, defaultAgentModel, setAgentRunner, SPAWN_AGENT } from './tools/agents';
 import { forgetAgent, observerFor } from './tools/observe';
 import { subagentSystemPrompt } from './tools/prompt';
 import { clip } from './tools/text';
@@ -38,8 +38,7 @@ import { clip } from './tools/text';
  * The chat's own model starts them in the background: the call returns at once, the model may go on
  * working (or message them, see messageAgent), and their reports reach the chat as a message from
  * the app between steps, or, once the model has ended its turn, as soon as one comes in (see
- * lib/chat): it reviews each report while the others work on. A subagent's own subagents run while its call waits, side by side when it makes several
- * calls in one response (see runToolCalls), and the call's output is the report.
+ * lib/chat): it reviews each report while the others work on. Nested agents do the same with their immediate parent.
  *
  * What a subagent does shows on its spawn_agent call (ToolPart.agent), so it is saved and synced
  * with the chat; the nearest agent above keeps its subagents' runs on its own calls, and only the
@@ -150,11 +149,13 @@ type Runtime = {
   stepController: AbortController;
   wrapUp: boolean;
   timer: ReturnType<typeof setTimeout> | null;
-  /** Started in the background by the chat's model (see startsInBackground), and the id it goes by. */
-  background: boolean;
   handle: string;
-  /** Messages from the agent above not yet read; they join its history at its next step. */
-  inbox: string[];
+  active: Map<string, Runtime>;
+  inbox: { text: string; fromChild?: string }[];
+  waiting: boolean;
+  reminded?: boolean;
+  wake?: () => void;
+  files: Set<string>;
   /** Stopped because the chat's reply ended: nobody is left to read its report. */
   orphaned: boolean;
 };
@@ -165,7 +166,7 @@ const byId = new Map<string, Runtime>();
 // ---- A chat's background subagents ----------------------------------------------------------------
 
 /** A background subagent's report, waiting to reach the chat. */
-export type AgentReport = { handle: string; description: string; status: AgentRun['status']; output: string };
+export type AgentReport = { handle: string; description: string; status: AgentRun['status']; output: string; kind?: 'question' | 'progress' };
 
 type Box = { working: Map<string, Runtime>; reports: AgentReport[]; listeners: Set<() => void> };
 const boxes = new Map<string, Box>();
@@ -220,11 +221,12 @@ export function stopChatAgents(conversationId: string) {
 /** The message that brings reports to the chat's model; `still` is how many are still working. */
 export function reportsMessage(reports: AgentReport[], still: number) {
   const STATUS: Record<AgentRun['status'], string> = { queued: 'not started', running: 'working', done: 'finished', error: 'failed', stopped: 'stopped' };
+  const kind = reports.some((r) => r.kind) ? 'message' : 'report';
   return [
-    `[Subagent report${reports.length === 1 ? '' : 's'}. The app sends this, not the user.]`,
-    ...reports.map((r) => `## ${r.handle}: ${r.description} (${STATUS[r.status]})\n\n${r.output}`),
+    `[Subagent ${kind}${reports.length === 1 ? '' : 's'}. The app sends this, not the user.]`,
+    ...reports.map((r) => `## ${r.handle}: ${r.description} (${r.kind === 'question' ? 'waiting for your reply via message_agent' : r.kind ?? STATUS[r.status]})\n\n${r.output}`),
     still
-      ? `${still} other subagent${still === 1 ? ' is' : 's are'} still working; each report comes to you as it finishes, so end your response when you're done with this one to wait for theirs.`
+      ? `${still} subagent${still === 1 ? ' is' : 's are'} still working. Answer waiting agents before ending your turn. Progress needs no reply.`
       : 'All your subagents have finished.',
   ].join('\n\n');
 }
@@ -234,29 +236,99 @@ function listWorking(conversationId: string): string[] {
   if (!box) return [];
   return [...box.working.values()].map((rt) => {
     const secs = Math.round((Date.now() - rt.run.startedAt) / 1000);
-    const state = rt.run.status === 'queued' ? 'waiting for a slot' : `working for ${secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`}`;
+    const state = rt.waiting ? 'waiting for your reply via message_agent' : rt.run.status === 'queued' ? 'waiting for a slot' : `working for ${secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`}`;
     return `${rt.handle} "${rt.run.description}" (${rt.run.model}): ${state}, ${callsSoFar(rt)} tool calls so far`;
   });
 }
 
 const callsSoFar = (rt: Runtime) => rt.content.filter((p) => p.type === 'tool').length;
 
-/** message_agent: a message for a background subagent, read at its next step. */
+/** Route exactly one edge up the tree. Only top-level events enter the chat. */
+function notifyParent(rt: Runtime, output: string, kind?: AgentReport['kind']) {
+  const { parent, handle, run } = rt;
+  if (rt.orphaned) return;
+  if (parent) {
+    if (parent.controller.signal.aborted || parent.wrapUp) return;
+    const label = kind === 'question' ? 'waiting for your reply via message_agent' : kind ?? `report: ${run.status}`;
+    parent.inbox.push({ fromChild: handle, text: `${run.description} (${label})\n${output}` });
+    parent.wake?.();
+  } else {
+    const box = boxOf(rt.conversationId);
+    box.reports.push({ handle, description: run.description, status: run.status, output, kind });
+    changed(box);
+  }
+}
+
+// Never put both ends of a question to sleep. Remind once, then release the
+// child with an explicit non-answer rather than inventing permission or looping.
+function remindParent(children: Iterable<Runtime>) {
+  for (const child of children) {
+    if (!child.waiting || child.controller.signal.aborted || child.wrapUp) continue;
+    if (!child.reminded) {
+      child.reminded = true;
+      notifyParent(child, 'Still waiting. Reply with message_agent before ending your turn, or escalate the decision.', 'question');
+    } else {
+      child.waiting = false;
+      child.inbox.push({ text: 'No decision received. Do not assume approval. Report the blocker and any safe work completed.' });
+      child.wake?.();
+    }
+  }
+}
+
+export function remindWaitingAgents(conversationId: string) {
+  const box = boxes.get(conversationId);
+  if (box && !box.reports.length) remindParent(box.working.values());
+}
+
+/** Give up both slots while idle. A child's update cannot answer our own parent question. */
+async function waitForMail(rt: Runtime, hold: Hold, signal: AbortSignal) {
+  hold.give();
+  try {
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (!signal.aborted && (rt.waiting || (!rt.inbox.length && rt.active.size))) return;
+        signal.removeEventListener('abort', check);
+        rt.wake = undefined;
+        resolve();
+      };
+      rt.wake = check;
+      signal.addEventListener('abort', check);
+      check();
+    });
+  } finally {
+    await hold.take();
+  }
+}
+
 async function messageAgent(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
   const handle = typeof input.agent === 'string' ? input.agent.trim() : '';
   const text = typeof input.message === 'string' ? input.message.trim() : '';
   if (!handle || !text) return { output: 'Pass agent (the id spawn_agent returned) and message.', isError: true };
-  const box = boxes.get(ctx.conversationId);
-  const rt = box?.working.get(handle);
+  const sender = ctx.agent && byId.get(ctx.agent.id);
+  if (ctx.agent && (!sender || sender.conversationId !== ctx.conversationId || sender.controller.signal.aborted || sender.wrapUp)) {
+    return { output: 'This agent is no longer working.', isError: true };
+  }
+  if (handle === 'parent' && sender) {
+    if (sender.waiting) return { output: 'Already waiting for a reply.', isError: true };
+    sender.reminded = false;
+    sender.waiting = input.wait === true;
+    notifyParent(sender, clip(text), sender.waiting ? 'question' : 'progress');
+    return { output: sender.waiting ? 'Question sent. You resume when your parent replies.' : 'Update sent. Continue working.' };
+  }
+  if (input.wait === true) return { output: 'Only questions to your parent can wait.', isError: true };
+  const working = sender ? sender.active : boxes.get(ctx.conversationId)?.working;
+  const rt = working?.get(handle);
   if (!rt) {
-    const ids = box ? [...box.working.keys()] : [];
+    const ids = working ? [...working.keys()] : [];
     return {
       output: `No subagent "${handle}" is working. ${ids.length ? `Working now: ${ids.join(', ')}.` : 'None are working now; any that finished have reported or will report shortly.'}`,
       isError: true,
     };
   }
-  if (rt.wrapUp) return { output: `${handle} is already writing its report; the message would arrive too late.`, isError: true };
-  rt.inbox.push(text);
+  if (rt.wrapUp || rt.controller.signal.aborted) return { output: `${handle} is already writing its report; the message would arrive too late.`, isError: true };
+  rt.inbox.push({ text: clip(text) });
+  rt.waiting = false;
+  rt.wake?.();
   return { output: `Sent to ${handle}. It reads it before its next step.` };
 }
 
@@ -322,6 +394,7 @@ export const answerAgentNow = engineSync('answerAgentNow', whereItRuns('answerAg
   rt.run.answerNow = true;
   publish(rt, true);
   rt.stepController.abort();
+  for (const child of rt.active.values()) child.controller.abort();
 }, 'tell'));
 
 // ---- Calls in a step ---------------------------------------------------------------------------
@@ -416,8 +489,8 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
   const workAt = (real: number) => Math.max(0, estimateFor(rt.id, model, real) - overhead);
   // Its history: the brief, then its work, split where messages from the agent above came in.
   const history = (): Message[] => {
-    const at = (m: { text: string }[]) => m.map((x) => `[Message from the agent that started you]\n${x.text}`).join('\n\n');
-    const groups = new Map<number, { text: string }[]>();
+    const at = (m: Runtime['inbox']) => m.map((x) => `[Message from ${x.fromChild ? `your subagent ${x.fromChild}, not the user` : 'the agent that started you'}]\n${x.text}`).join('\n\n');
+    const groups = new Map<number, Runtime['inbox']>();
     for (const m of rt.run.messages ?? []) groups.set(m.at, [...(groups.get(m.at) ?? []), m]);
     const early = groups.get(0);
     const turns: Message[] = [
@@ -432,11 +505,11 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     turns.push({ id: `${rt.id}-reply`, role: 'assistant', content: rt.content.slice(from), createdAt: rt.run.startedAt, status: 'streaming' });
     return turns;
   };
-  // Messages from the agent above join its history between steps.
+  // Messages from the parent and children join its history between steps.
   const readInbox = () => {
     if (!rt.inbox.length) return false;
     const sentAt = Date.now();
-    rt.run = { ...rt.run, messages: [...(rt.run.messages ?? []), ...rt.inbox.map((text) => ({ at: rt.content.length, text, sentAt }))] };
+    rt.run = { ...rt.run, messages: [...(rt.run.messages ?? []), ...rt.inbox.map((m) => ({ at: rt.content.length, ...m, sentAt }))] };
     rt.inbox = [];
     publish(rt);
     return true;
@@ -447,7 +520,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     return base64Cache.get(file)!;
   };
   const wire = { endpointType: endpoint.type, mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)), withTools: tools.length > 0, tagged: false, readBase64 };
-  const files = new Set<string>();
+  const files = rt.files;
   const drafts = new Map<number, { draft: ToolCallDraft; partId: string }>();
   let thinkingSince = 0;
   const thoughtDone = () => {
@@ -472,7 +545,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
   for (let step = 1; ; step++) {
     if (rt.controller.signal.aborted) throw new Error('Stopped');
     trim(rt, workAt(limits.trigger), workAt(limits.target));
-    readInbox();
+    const received = readInbox();
     const final = rt.wrapUp;
     rt.stepController = new AbortController();
     const signal = final ? rt.controller.signal : rt.stepController.signal;
@@ -508,7 +581,10 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
           onToken: (token) => {
             if (signal.aborted) return;
             thoughtDone();
-            rt.content = withText(rt.content, token);
+            // Do not merge text across an intervening message boundary.
+            rt.content = received && rt.content.length === before
+              ? [...rt.content, { type: 'text', text: token, at: Date.now() }]
+              : withText(rt.content, token);
             chunk(token.length);
           },
           onReasoning: (token) => {
@@ -572,6 +648,11 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
       reportFrom = before;
       interrupted = OUTPUT_CUT_OFF;
       break;
+    }
+    if (!final && !result.toolCalls.length && rt.active.size && !rt.inbox.length) {
+      remindParent(rt.active.values());
+      if (!rt.inbox.length) await waitForMail(rt, hold, signal);
+      continue;
     }
     // A message that came in while it was finishing gets read, and answered, first.
     if (!final && !result.toolCalls.length && rt.inbox.length) continue;
@@ -639,6 +720,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
       { signal, hold }
     );
     if (rt.controller.signal.aborted) throw new Error('Stopped');
+    if (rt.waiting && !signal.aborted) await waitForMail(rt, hold, signal);
     // Calls cut off by "report now" stay as not run.
     rt.content = rt.content.map((p) =>
       p.type === 'tool' && p.status === 'running' ? { ...p, status: 'error', output: 'Not run: asked to report now.' } : p
@@ -657,10 +739,6 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
   return { output: clip(output), files: touched, isError: !report };
 }
 
-/**
- * spawn_agent: starts a subagent on the brief. The chat's model gets its id back at once and the
- * report later (see AgentReport); a subagent waits for the report as the call's output.
- */
 async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
   if (!prompt) return { output: 'Pass prompt: the complete brief for the subagent.', isError: true };
@@ -686,11 +764,13 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
   const chosen: Picked = picked;
 
   const parent = ctx.agent ? byId.get(ctx.agent.id) : undefined;
-  const background = startsInBackground(ctx.agent?.depth ?? 0) && !ctx.side;
-  const box = boxOf(ctx.conversationId);
+  if (ctx.agent && (!parent || parent.conversationId !== ctx.conversationId || parent.wrapUp || parent.controller.signal.aborted)) {
+    return { output: 'Parent is no longer working.', isError: true };
+  }
+  const working = parent ? parent.active : boxOf(ctx.conversationId).working;
   let handle = '';
   do handle = `agent-${Math.random().toString(36).slice(2, 6)}`;
-  while (box.working.has(handle));
+  while (working.has(handle));
   const controller = new AbortController();
   const rt: Runtime = {
     id: uid(),
@@ -706,7 +786,8 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
       description,
       status: 'queued',
       startedAt: Date.now(),
-      ...(background ? { background: true as const, handle } : {}),
+      background: true,
+      handle,
     },
     content: [],
     children: new Map(),
@@ -714,21 +795,20 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
     stepController: new AbortController(),
     wrapUp: false,
     timer: null,
-    background,
+    active: new Map(),
+    waiting: false,
+    files: new Set(),
     handle,
     inbox: [],
     orphaned: false,
   };
   running.set(rt.key, rt);
   byId.set(rt.id, rt);
-  // Stopping, or "answer now" on, the agent above stops this one too. Background ones are stopped
-  // when the chat's reply ends instead (see stopChatAgents): the step that started them is long over.
-  const onAbove = () => controller.abort();
-  if (!background) {
-    ctx.signal.addEventListener('abort', onAbove);
-    if (ctx.signal.aborted) controller.abort();
-  }
-  controller.signal.addEventListener('abort', () => rt.stepController.abort());
+  // A child outlives the step that launched it, but not the parent run.
+  controller.signal.addEventListener('abort', () => {
+    rt.stepController.abort();
+    for (const child of rt.active.values()) child.controller.abort();
+  });
   publish(rt, true);
 
   const life = async (): Promise<ToolOutcome> => {
@@ -747,7 +827,7 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
         rt.run = { ...rt.run, status: 'stopped' };
         const why = rt.orphaned
           ? 'The subagent was stopped when the reply ended.'
-          : !background && ctx.signal.aborted
+          : parent?.controller.signal.aborted || parent?.wrapUp
             ? 'The subagent was stopped along with your step.'
             : 'The user stopped this subagent before it finished.';
         outcome = { output: clip(sofar ? `${why} What it had written so far:\n\n${sofar}` : why), isError: true };
@@ -764,7 +844,7 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
   };
 
   const done = () => {
-    ctx.signal.removeEventListener('abort', onAbove);
+    for (const child of rt.active.values()) child.controller.abort();
     rt.run = { ...rt.run, finishedAt: Date.now(), answerNow: undefined };
     publish(rt, true);
     running.delete(rt.key);
@@ -778,27 +858,17 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
     }
   };
 
-  if (background) {
-    box.working.set(handle, rt);
-    void life()
-      .then((outcome) => {
-        if (!rt.orphaned) box.reports.push({ handle, description, status: rt.run.status, output: outcome.output });
-      })
-      .finally(() => {
-        box.working.delete(handle);
-        done();
-        changed(box);
-      });
-    return {
-      output: `Started subagent ${handle} ("${description}") in the background on ${chosen.model}. Its report comes back to you in a message when it finishes. Message it with message_agent only if its task must change.`,
-    };
-  }
-  try {
-    return await life();
-  } finally {
+  working.set(handle, rt);
+  void life().then((outcome) => {
+    working.delete(handle);
     done();
-  }
-
+    if (parent) for (const file of outcome.files ?? []) parent.files.add(file);
+    notifyParent(rt, outcome.output);
+    if (rt.orphaned && !parent) changed(boxOf(rt.conversationId));
+  });
+  return {
+    output: `Started subagent ${handle} ("${description}") in the background on ${chosen.model}. Its messages and final report arrive automatically. Answer questions with message_agent.`,
+  };
 }
 
 setAgentRunner(spawn, messageAgent, listWorking);
