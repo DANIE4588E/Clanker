@@ -107,12 +107,16 @@ jobs:
           workspaces: desktop
 
       # cargo-xwin fetches the Windows SDK into ~/.cache/xwin on its first build. llvm-ar and nasm
-      # are what cc-rs reaches for when a crate compiles C or asm for the Windows target.
+      # are what cc-rs reaches for when a crate compiles C or asm for the Windows target, and
+      # libayatana-appindicator3-dev answers a question the bundler shouldn't be asking: it decides
+      # whether the app has a tray from the *host's* OS, and desktop/app/Cargo.toml enables the
+      # tray-icon feature for every target, so a Linux host bundling a Windows app looks for an
+      # appindicator library and panics without one (tauri#16250).
       - name: Install the cross-build tools
         run: |
           cargo install cargo-xwin --locked
           sudo apt-get update
-          sudo apt-get install -y zip llvm nasm
+          sudo apt-get install -y zip llvm nasm libayatana-appindicator3-dev
 
       - name: Check the version against the tag
         run: node scripts/check-release-version.mjs "$TAG"
