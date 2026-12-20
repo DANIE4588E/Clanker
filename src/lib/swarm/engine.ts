@@ -167,7 +167,8 @@ async function runLoop(opts: LoopOptions): Promise<LoopResult> {
   const { run, endpoint, model, effort, system, prompt, tools, signal } = opts;
   const settings = useSettings.getState();
   const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
-  const budget = endpoint.budgets?.[model] ?? Math.max(8000, Math.floor((endpoint.contexts?.[model] ?? 96_000) * 0.75));
+  const contextWindow = endpoint.contexts?.[model];
+  const budget = endpoint.budgets?.[model] ?? Math.max(8000, contextWindow ?? 72_000);
   const limits = compressionLimits(endpoint, model, budget, settings.compression);
   const overhead = tokensOf(system) + (tools.length ? tokensOf(JSON.stringify(tools)) : 0) + tokensOf(prompt);
   const base64Cache = new Map<string, string | null>();

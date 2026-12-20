@@ -98,6 +98,20 @@ export function BrandIcon({ brand, size }: { brand: BrandId; size: number }) {
         </>
       );
       break;
+    case 'meta':
+      // The official infinity mark shades from deep to bright Meta blue, left to right.
+      body = (
+        <>
+          <Path {...common} d={paths[0]} fill="url(#brand-meta-0)" />
+          <Defs>
+            <LinearGradient id="brand-meta-0" x1="0%" y1="50%" x2="100%" y2="50%">
+              <Stop offset="0%" stopColor="#0064E0" />
+              <Stop offset="100%" stopColor="#0082FB" />
+            </LinearGradient>
+          </Defs>
+        </>
+      );
+      break;
     case 'tencent':
       // Brand navy disappears on the dark palette; lighten it there.
       body = <Path {...common} d={paths[0]} fill={scheme === 'dark' ? '#4C8DFF' : '#0052D9'} />;

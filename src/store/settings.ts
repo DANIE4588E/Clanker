@@ -485,15 +485,16 @@ export function thinkingEffort(state: Pick<SettingsState, 'endpoints' | 'efforts
 }
 
 /**
- * Tokens of history to aim for: the budget the user set for the model; otherwise three quarters
- * of its reported window (the rest is for the system prompt, tool definitions and the reply);
+ * Tokens of history to aim for: the budget the user set for the model; otherwise its reported
+ * context window (compressionLimits still keeps room in the window for the reply, and counts the
+ * system prompt and tool definitions as part of the request);
  * 96K on large-context hosted APIs that don't report one; otherwise 32K, which suits most local servers.
  */
 export function resolveBudget(endpoint: Pick<Endpoint, 'baseUrl' | 'contexts' | 'budgets'>, model: string) {
   const set = endpoint.budgets?.[model];
   if (set) return set;
   const window = endpoint.contexts?.[model];
-  if (window) return Math.floor(window * 0.75);
+  if (window) return window;
   return LARGE_CONTEXT_HOSTS.test(endpoint.baseUrl) ? 96_000 : DEFAULT_BUDGET;
 }
 

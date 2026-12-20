@@ -17,7 +17,7 @@ import {
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import { WebView } from 'react-native-webview';
 import { BrandIcon } from '@/components/BrandIcon';
-import { FetchModelsDialog, type LoadProviderModels } from '@/components/FetchModelsDialog';
+import { FetchModelsDialog, type FetchedProviderModels, type LoadProviderModels } from '@/components/FetchModelsDialog';
 import { Disclosure, Input, Label } from '@/components/Form';
 import { ModelSettingsList } from '@/components/ModelSettingsList';
 import { SegmentedControl } from '@/components/SegmentedControl';
@@ -34,7 +34,7 @@ import {
   type SubscriptionRouting,
   type SubscriptionType,
 } from '@/lib/providers';
-import { appendFetchedModels } from '@/lib/providers/modelImport';
+import { appendFetchedModels, refreshFetchedModels } from '@/lib/providers/modelImport';
 import { selectModelEntries } from '@/lib/providers/modelOptions';
 import { uid } from '@/lib/storage';
 import {
@@ -496,13 +496,26 @@ export default function SubscriptionScreen() {
 
   const addFetchedModels = (selected: ModelInfo[]) => {
     setLoadModels(null);
-    const next = appendFetchedModels({ models, efforts, contexts }, selected);
+    const next = appendFetchedModels({ models, efforts, contexts, modelOptions }, selected);
     const count = next.models.length - models.length;
     if (!count) return;
     setModels(next.models);
     setEfforts(next.efforts);
     setContexts(next.contexts);
+    if (next.modelOptions) setModelOptions(next.modelOptions);
     setStatus({ ok: true, text: `Added ${count} model${count === 1 ? '' : 's'}.` });
+  };
+
+  const countFetchedUpdates = (fetched: ModelInfo[]) =>
+    refreshFetchedModels({ models, efforts, contexts, modelOptions }, fetched).updated.length;
+
+  const updateFetchedModels = (result: FetchedProviderModels) => {
+    const { next, updated } = refreshFetchedModels({ models, efforts, contexts, modelOptions }, result.models);
+    if (!updated.length) return;
+    setEfforts(next.efforts);
+    setContexts(next.contexts);
+    if (next.modelOptions) setModelOptions(next.modelOptions);
+    setStatus({ ok: true, text: `Updated ${updated.length} model${updated.length === 1 ? '' : 's'}.` });
   };
 
   const testConnection = async () => {
@@ -1051,6 +1064,8 @@ export default function SubscriptionScreen() {
           load={loadModels}
           addedModels={models}
           onAdd={addFetchedModels}
+          countUpdates={countFetchedUpdates}
+          onUpdate={updateFetchedModels}
           onClose={() => setLoadModels(null)}
         />
       )}

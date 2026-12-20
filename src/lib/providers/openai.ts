@@ -2,18 +2,33 @@ import { guessEfforts } from './effort';
 import { isOpenAINative, optionsForModel } from './modelOptions';
 import { getJson, joinUrl, readSSE, request, streamError } from './http';
 import { uid } from '../storage';
-import type { EffortParam, Endpoint, ProviderAdapter, StreamUsage, ToolCall, WireMessage } from './types';
+import type {
+  EffortParam,
+  Endpoint,
+  ModelInfo,
+  ModelMediaInput,
+  ProviderAdapter,
+  StreamUsage,
+  ToolCall,
+  WireMessage,
+} from './types';
 
 function headers(endpoint: Endpoint, apiKey?: string) {
   return { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), ...endpoint.headers };
 }
 
-/** The `metadata` block of a llama-swap model's config. */
+/**
+ * The `metadata` block of a llama-swap model's config, passed on as written, except that
+ * `reasoning` becomes `{ supported, efforts }` when the model's `capabilities` declare reasoning.
+ */
 type LlamaSwapMeta = {
-  reasoning?: boolean;
+  reasoning?: boolean | { supported?: boolean; efforts?: unknown };
   /** Effort levels mapped to the value the template takes; empty where the model has no such level. */
   thinkingLevelMap?: Record<string, string | null>;
   compat?: { chatTemplateKwargs?: Record<string, unknown> };
+  /** Output cap, in the config format pi and similar agents read. */
+  maxTokens?: unknown;
+  deployedInputModalities?: unknown;
 };
 
 type OpenAIModel = {
@@ -21,9 +36,20 @@ type OpenAIModel = {
   owned_by?: string;
   /** OpenRouter lists the request parameters each model accepts; llama-swap lists only the tool ones. */
   supported_parameters?: string[];
-  /** llama-swap's modalities; older versions sent them, and the context window, under `capabilities`. */
+  /** Input and output modalities (OpenRouter, llama-swap); older llama-swap sent them, and the context window, under `capabilities`. */
   architecture?: { input_modalities?: unknown; output_modalities?: unknown };
-  capabilities?: { in?: unknown; out?: unknown; context?: unknown };
+  capabilities?: {
+    in?: unknown;
+    out?: unknown;
+    context?: unknown;
+    /** llama-swap's Anthropic-style reasoning capabilities: which effort levels, and whether thinking can be turned off. */
+    effort?: Record<string, unknown>;
+    thinking?: { supported?: unknown; types?: { disabled?: { supported?: unknown } } };
+  };
+  /** OpenRouter-style reasoning block, which llama-swap also serves. */
+  reasoning?: { mandatory?: unknown; supported_efforts?: unknown };
+  /** Vercel AI Gateway-style reasoning controls, which llama-swap also serves. */
+  reasoning_options?: { type?: unknown; values?: unknown }[];
   /** Context window: OpenRouter's `context_length`, Groq's `context_window`, LM Studio's `max_context_length`. */
   context_length?: number;
   context_window?: number;
@@ -36,15 +62,34 @@ const isOpenRouter = (endpoint: Endpoint) => endpoint.baseUrl.includes('openrout
 
 const LEVEL_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+const positive = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined);
+
+/** The strings in a list, trimmed and lowercased; undefined when it isn't a list. */
+function strings(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = value.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim().toLowerCase());
+  return [...new Set(list)];
+}
+
 function contextOf(m: OpenAIModel) {
-  const legacy = m.capabilities?.context;
   return (
-    m.context_length ??
-    m.context_window ??
-    m.max_context_length ??
-    m.meta?.n_ctx ??
-    (typeof legacy === 'number' ? legacy : undefined)
+    positive(m.context_length) ??
+    positive(m.context_window) ??
+    positive(m.max_context_length) ??
+    positive(m.meta?.n_ctx) ??
+    positive(m.capabilities?.context)
   );
+}
+
+/** Image and video input, where the server lists the model's input modalities. */
+function mediaInputsOf(m: OpenAIModel): ModelMediaInput[] | undefined {
+  const inputs = strings(m.architecture?.input_modalities ?? m.capabilities?.in ?? m.meta?.llamaswap?.deployedInputModalities);
+  if (!inputs) return undefined;
+  return (['image', 'video'] as const).filter((input) => inputs.includes(input));
+}
+
+function maxOutputOf(m: OpenAIModel) {
+  return m.owned_by === 'llama-swap' ? positive(m.meta?.llamaswap?.maxTokens) : undefined;
 }
 
 /** False for speech and other models that don't both take and return text. */
@@ -56,24 +101,67 @@ function isChatModel(m: OpenAIModel) {
   );
 }
 
-function effortsOf(endpoint: Endpoint, m: OpenAIModel, effortParam: EffortParam): string[] | undefined {
-  if (!isChatModel(m)) return undefined;
+type Efforts = Pick<ModelInfo, 'efforts' | 'effortsGuessed' | 'effortValues'>;
+
+/**
+ * The effort levels a server reports for a model: OpenRouter's `reasoning.supported_efforts`, the
+ * AI Gateway's `reasoning_options`, llama-swap's `meta.llamaswap.reasoning` or its Anthropic-style
+ * `capabilities.effort`. Undefined when it reports nothing about reasoning.
+ */
+function reportedEfforts(m: OpenAIModel): string[] | undefined {
+  const meta = m.meta?.llamaswap?.reasoning;
+  const metaInfo = typeof meta === 'object' && meta ? meta : undefined;
+  const caps = m.capabilities;
+  const supported =
+    m.reasoning != null || metaInfo?.supported === true || caps?.thinking?.supported === true || caps?.effort?.supported === true;
+  if (!supported) return undefined;
+  const capLevels = caps?.effort
+    ? Object.entries(caps.effort)
+        .filter(([level, v]) => level !== 'supported' && (v as { supported?: unknown } | null)?.supported === true)
+        .map(([level]) => level.toLowerCase())
+        .sort((a, b) => LEVEL_ORDER.indexOf(a) - LEVEL_ORDER.indexOf(b))
+    : undefined;
+  const levels =
+    strings(m.reasoning?.supported_efforts) ??
+    strings(m.reasoning_options?.find((o) => o?.type === 'effort')?.values) ??
+    strings(metaInfo?.efforts) ??
+    capLevels ??
+    [];
+  // Thinking can be switched off unless the server says it is mandatory.
+  const canDisable = caps?.thinking?.types?.disabled?.supported === true || m.reasoning?.mandatory === false;
+  const leveled = levels.length ? levels : canDisable ? ['on'] : [];
+  // An empty list: the model reasons, with nothing to choose.
+  return canDisable && !leveled.some((l) => l === 'off' || l === 'none') ? ['off', ...leveled] : leveled;
+}
+
+function effortsOf(endpoint: Endpoint, m: OpenAIModel, effortParam: EffortParam): Efforts {
+  if (!isChatModel(m)) return {};
   const meta = m.meta?.llamaswap;
-  if (meta?.reasoning === false) return undefined;
+  if (meta?.reasoning === false) return { effortsGuessed: false };
   const map = meta?.thinkingLevelMap;
-  if (map) {
-    const levels = LEVEL_ORDER.filter((l) => map[l] != null);
+  if (map && typeof map === 'object') {
+    const levels = LEVEL_ORDER.filter((l) => typeof map[l] === 'string' && map[l]);
     // A template that reads enable_thinking can also switch thinking off.
     const toggles = 'enable_thinking' in (meta.compat?.chatTemplateKwargs ?? {});
-    const all = toggles ? ['off', ...levels] : levels;
-    return all.length ? all : undefined;
+    const all = toggles ? ['off', ...(levels.length ? levels : ['on'])] : levels;
+    // The map's values are what the template takes for each level.
+    const values = Object.fromEntries(levels.flatMap((l) => (map[l] !== l ? [[l, map[l] as string]] : [])));
+    return {
+      efforts: all.length ? all : undefined,
+      effortsGuessed: false,
+      ...(Object.keys(values).length ? { effortValues: values } : {}),
+    };
   }
+  const reported = reportedEfforts(m);
+  if (reported) return { efforts: reported.length ? reported : undefined, effortsGuessed: false };
   if (m.supported_parameters && m.owned_by !== 'llama-swap') {
-    return m.supported_parameters.some((p) => p === 'reasoning' || p === 'reasoning_effort')
-      ? ['low', 'medium', 'high']
-      : undefined;
+    return {
+      efforts: m.supported_parameters.some((p) => p === 'reasoning' || p === 'reasoning_effort') ? ['low', 'medium', 'high'] : undefined,
+      effortsGuessed: false,
+    };
   }
-  return guessEfforts('openai', m.id, effortParam);
+  const guessed = guessEfforts('openai', m.id, effortParam);
+  return guessed ? { efforts: guessed, effortsGuessed: true } : {};
 }
 
 function detectEffortParam(endpoint: Endpoint, models: OpenAIModel[]): EffortParam {
@@ -119,7 +207,17 @@ export const openai: ProviderAdapter = {
     const data: OpenAIModel[] = json.data ?? [];
     const effortParam = detectEffortParam(endpoint, data);
     const models = data
-      .map((m) => ({ id: m.id, contextLength: contextOf(m), efforts: effortsOf(endpoint, m, effortParam) }))
+      .map((m): ModelInfo => {
+        const mediaInputs = mediaInputsOf(m);
+        const maxOutputTokens = maxOutputOf(m);
+        return {
+          id: m.id,
+          contextLength: contextOf(m),
+          ...effortsOf(endpoint, m, effortParam),
+          ...(mediaInputs ? { mediaInputs } : {}),
+          ...(maxOutputTokens ? { maxOutputTokens } : {}),
+        };
+      })
       .sort((a, b) => a.id.localeCompare(b.id));
     return { models, effortParam };
   },

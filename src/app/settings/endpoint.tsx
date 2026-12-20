@@ -18,7 +18,7 @@ import {
   type ModelOptions,
   type ProviderType,
 } from '@/lib/providers';
-import { appendFetchedModels } from '@/lib/providers/modelImport';
+import { appendFetchedModels, refreshFetchedModels } from '@/lib/providers/modelImport';
 import { selectModelEntries } from '@/lib/providers/modelOptions';
 import { endpointHeaderSecrets } from '@/lib/secrets';
 import { apiKeys, uid } from '@/lib/storage';
@@ -186,14 +186,27 @@ export default function EndpointScreen() {
 
   const addFetchedModels = (selected: ModelInfo[], result: FetchedProviderModels) => {
     setLoadModels(null);
-    const next = appendFetchedModels({ models, efforts, contexts }, selected);
+    const next = appendFetchedModels({ models, efforts, contexts, modelOptions }, selected);
     const count = next.models.length - models.length;
     if (!count) return;
     setModels(next.models);
     setEfforts(next.efforts);
     setContexts(next.contexts);
+    if (next.modelOptions) setModelOptions(next.modelOptions);
     if (!models.length && result.effortParam) setEffortParam(result.effortParam);
     setStatus({ ok: true, text: `Added ${count} model${count === 1 ? '' : 's'}${result.source ?? ''}.` });
+  };
+
+  const countFetchedUpdates = (fetched: ModelInfo[]) =>
+    refreshFetchedModels({ models, efforts, contexts, modelOptions }, fetched).updated.length;
+
+  const updateFetchedModels = (result: FetchedProviderModels) => {
+    const { next, updated } = refreshFetchedModels({ models, efforts, contexts, modelOptions }, result.models);
+    if (!updated.length) return;
+    setEfforts(next.efforts);
+    setContexts(next.contexts);
+    if (next.modelOptions) setModelOptions(next.modelOptions);
+    setStatus({ ok: true, text: `Updated ${updated.length} model${updated.length === 1 ? '' : 's'}${result.source ?? ''}.` });
   };
 
   const testConnection = async () => {
@@ -469,6 +482,8 @@ export default function EndpointScreen() {
           load={loadModels}
           addedModels={models}
           onAdd={addFetchedModels}
+          countUpdates={countFetchedUpdates}
+          onUpdate={updateFetchedModels}
           onClose={() => setLoadModels(null)}
         />
       )}

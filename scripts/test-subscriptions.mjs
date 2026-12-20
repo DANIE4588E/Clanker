@@ -79,6 +79,78 @@ test('selected catalogue models are appended without changing existing model set
   assert.equal(appendFetchedModels(next, [available[0]]), next);
 });
 
+test('llama-swap model listings bring context windows, input types and reported effort levels', async () => {
+  const listing = JSON.parse(readFileSync(path.join(root, 'scripts/fixtures/llama-swap-models.json'), 'utf8'));
+  const { openai } = loadSrc('lib/providers/openai', {
+    '../storage': { uid: () => 'u1' },
+    './http': { ...loadSrc('lib/providers/http'), getJson: async () => listing },
+  });
+  const endpoint = { id: 'ls', name: 'Llama Swap', type: 'openai', baseUrl: 'http://192.168.1.148:8080/v1', models: [] };
+  const { models, effortParam } = await openai.listModels(endpoint, 'key');
+  const byId = Object.fromEntries(models.map((m) => [m.id, m]));
+  assert.equal(effortParam, 'chat_template_kwargs');
+
+  // Reasoning levels from capabilities.reasoning_efforts, with "off" since thinking isn't mandatory.
+  const muse = byId['muse-glimmer-1.5-30b-radiance'];
+  assert.deepEqual(muse.efforts, ['off', 'low', 'medium', 'high', 'xhigh']);
+  assert.equal(muse.effortsGuessed, false);
+  assert.equal(muse.contextLength, 1_048_576);
+  assert.deepEqual(muse.mediaInputs, ['image', 'video']);
+
+  const qwen = byId['qwen3.8-flash-next-uncensored-radiance'];
+  assert.deepEqual(qwen.efforts, ['off', 'low', 'medium', 'xhigh']);
+  assert.equal(qwen.contextLength, 262_144);
+  assert.deepEqual(qwen.mediaInputs, ['image', 'video']);
+
+  // Gemma: levels from the pi-style thinkingLevelMap, text only as deployed, its maxTokens as the output cap.
+  const gemma = byId['gemma-4-26b-a4b'];
+  assert.deepEqual(gemma.efforts, ['off', 'high']);
+  assert.equal(gemma.contextLength, 262_144);
+  assert.deepEqual(gemma.mediaInputs, []);
+  assert.equal(gemma.maxOutputTokens, 65_536);
+
+  // Speech models aren't chat models and get no reasoning control.
+  assert.equal(byId['breeze-tts-2'].efforts, undefined);
+  assert.equal(byId['nemotron-3.5-asr-streaming'].efforts, undefined);
+
+  // OpenRouter-shaped listings without the llama-swap fields keep their old behaviour.
+  const plain = { data: [{ id: 'openai/gpt-5.5', supported_parameters: ['reasoning'], context_length: 400_000, architecture: { input_modalities: ['text', 'image', 'file'], output_modalities: ['text'] } }] };
+  const { openai: router } = loadSrc('lib/providers/openai', {
+    '../storage': { uid: () => 'u1' },
+    './http': { ...loadSrc('lib/providers/http'), getJson: async () => plain },
+  });
+  const [gpt] = (await router.listModels({ ...endpoint, baseUrl: 'https://openrouter.ai/api/v1' })).models;
+  assert.deepEqual(gpt.efforts, ['low', 'medium', 'high']);
+  assert.deepEqual(gpt.mediaInputs, ['image']);
+});
+
+test('refreshing fetched models updates reported details and leaves user settings alone', () => {
+  const { appendFetchedModels, refreshFetchedModels } = loadSrc('lib/providers/modelImport');
+  const current = {
+    models: ['muse', 'qwen', 'manual'],
+    efforts: { muse: ['off'], qwen: ['off', 'on'], manual: ['custom'] },
+    contexts: { muse: 32_000 },
+    modelOptions: { muse: { reasoningDisabled: false, effortValues: { off: 'none' } }, qwen: { mediaInputs: ['image'] } },
+  };
+  const fetched = [
+    { id: 'muse', efforts: ['off', 'low', 'high'], effortsGuessed: false, contextLength: 1_048_576, mediaInputs: ['image', 'video'] },
+    { id: 'qwen', efforts: ['low', 'high'], effortsGuessed: true, contextLength: 262_144 },
+    { id: 'new', efforts: ['low'], contextLength: 8_000, mediaInputs: [], maxOutputTokens: 1_000 },
+  ];
+  const { next, updated } = refreshFetchedModels(current, fetched);
+  assert.deepEqual(updated, ['muse', 'qwen']);
+  assert.deepEqual(next.models, current.models);
+  assert.deepEqual(next.efforts, { muse: ['off', 'low', 'high'], qwen: ['off', 'on'], manual: ['custom'] });
+  assert.deepEqual(next.contexts, { muse: 1_048_576, qwen: 262_144 });
+  assert.deepEqual(next.modelOptions.muse, { reasoningDisabled: false, effortValues: { off: 'none' }, mediaInputs: ['image', 'video'] });
+  assert.deepEqual(next.modelOptions.qwen, { mediaInputs: ['image'] });
+  assert.equal(refreshFetchedModels(next, fetched).updated.length, 0);
+
+  const added = appendFetchedModels(current, [fetched[2]]);
+  assert.deepEqual(added.modelOptions.new, { mediaInputs: [], maxOutputTokens: 1_000 });
+  assert.equal(added.modelOptions.muse, current.modelOptions.muse);
+});
+
 test('model options preserve legacy defaults and apply media and reasoning overrides per model', () => {
   const { filterModelInputs, modelEffortValue, modelMediaInputs, optionsForModel, selectModelEntries } =
     loadSrc('lib/providers/modelOptions');

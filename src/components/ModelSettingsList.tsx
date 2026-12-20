@@ -45,6 +45,7 @@ export function ModelSettingsList({ models, baseUrl, budgets, contexts, efforts,
           separated={index > 0}
           budget={budgets[model]}
           autoBudget={resolveBudget({ baseUrl, contexts }, model)}
+          reportedWindow={!!contexts[model]}
           levels={efforts[model] ?? EMPTY_LEVELS}
           options={options[model]}
           {...actions}
@@ -64,12 +65,14 @@ type RowProps = Pick<ModelSettingsListProps, 'type' | 'baseUrl' | 'setModels' | 
   separated: boolean;
   budget?: number;
   autoBudget: number;
+  /** The automatic budget is the context window the server reported, not a fallback. */
+  reportedWindow: boolean;
   levels: string[];
   options?: ModelOptions;
 };
 
 const ModelSettingsRow = memo(function ModelSettingsRow({
-  model, separated, type, baseUrl, budget, autoBudget, levels, options, setModels, setBudgets, setEfforts, setOptions,
+  model, separated, type, baseUrl, budget, autoBudget, reportedWindow, levels, options, setModels, setBudgets, setEfforts, setOptions,
 }: RowProps) {
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
@@ -168,7 +171,7 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
       {expanded && (
         <View style={styles.details}>
           <View style={styles.tokenFields}>
-            <TokenField label="Context budget" value={budget} placeholder={`${autoBudget} (auto)`} pendingRef={pendingRef}
+            <TokenField label="Context budget" value={budget} placeholder={`${autoBudget} (${reportedWindow ? 'context window' : 'auto'})`} pendingRef={pendingRef}
               onCommit={(value) => setBudgets((current) => {
                 const { [model]: _, ...rest } = current;
                 return value === undefined ? rest : { ...rest, [model]: value };

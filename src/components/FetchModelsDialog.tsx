@@ -13,11 +13,17 @@ export function FetchModelsDialog({
   addedModels,
   onAdd,
   onClose,
+  countUpdates,
+  onUpdate,
 }: {
   load: LoadProviderModels;
   addedModels: string[];
   onAdd: (selected: ModelInfo[], result: FetchedProviderModels) => void;
   onClose: () => void;
+  /** How many added models the fetched details would change (context window, levels, input types). */
+  countUpdates?: (fetched: ModelInfo[]) => number;
+  /** Applies the fetched details to the models already added. */
+  onUpdate?: (result: FetchedProviderModels) => void;
 }) {
   const { colors } = useTheme();
   const [result, setResult] = useState<FetchedProviderModels | null>(null);
@@ -46,6 +52,7 @@ export function FetchModelsDialog({
   const available = useMemo(() => (result ? newModels(addedModels, result.models) : []), [addedModels, result]);
   const selected = useMemo(() => available.filter(({ id }) => !unchecked.has(id)), [available, unchecked]);
   const allSelected = selected.length === available.length;
+  const updates = useMemo(() => (result && countUpdates ? countUpdates(result.models) : 0), [countUpdates, result]);
   const loading = !result && error === null;
   const emptyMessage = result?.models.length ? 'All fetched models are already added.' : 'No models found.';
   const toggle = (id: string) => {
@@ -123,6 +130,25 @@ export function FetchModelsDialog({
             </View>
           )}
 
+          {result && updates > 0 && onUpdate && (
+            <View style={[styles.update, { borderColor: colors.border }]}>
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, flex: 1 }}>
+                {updates === 1 ? '1 added model has' : `${updates} added models have`} new details from the server
+                (context window, reasoning levels or input types).
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  onUpdate(result);
+                  if (!available.length) onClose();
+                }}
+                style={({ pressed }) => [styles.button, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={[styles.buttonText, { color: colors.link }]}>Update</Text>
+              </Pressable>
+            </View>
+          )}
+
           <View style={styles.footer}>
             <Pressable accessibilityRole="button" onPress={onClose} style={styles.button}>
               <Text style={[styles.buttonText, { color: colors.textSecondary }]}>
@@ -161,6 +187,7 @@ const styles = StyleSheet.create({
   row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4, paddingVertical: 10 },
   model: { flex: 1, fontSize: 15 },
   message: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12 },
+  update: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
   footer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, marginTop: 12 },
   button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
   buttonText: { fontSize: 15, fontWeight: '600' },

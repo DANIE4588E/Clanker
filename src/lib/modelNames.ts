@@ -16,7 +16,8 @@ export type BrandId =
   | 'minimax'
   | 'xiaomi'
   | 'tencent'
-  | 'hermes';
+  | 'hermes'
+  | 'meta';
 
 export const BRAND_IDS: BrandId[] = [
   'openai',
@@ -30,6 +31,7 @@ export const BRAND_IDS: BrandId[] = [
   'xiaomi',
   'tencent',
   'hermes',
+  'meta',
 ];
 
 export function isBrandId(v: unknown): v is BrandId {
@@ -48,6 +50,8 @@ const SEGMENT_BRANDS: [RegExp, BrandId][] = [
   [/hunyuan|tencent/i, 'tencent'],
   [/xiaomi|mi-?mo/i, 'xiaomi'],
   [/hermes/i, 'hermes'],
+  // Meta's Muse and Llama models; `llama-swap` and `llama.cpp` are servers, not Llama.
+  [/\bmuse(\d|\b)|meta-?llama|\bllama-?[1-9]|^meta$/i, 'meta'],
   [/\bchatgpt|\bgpt|text-embedding|davinci|whisper|(^|[^0-9a-z])o[1-9]([.-]|$)/i, 'openai'],
 ];
 
@@ -91,6 +95,7 @@ export function brandOfEndpoint(endpoint: { baseUrl: string; name?: string; type
   if (/minimax[_-]?(i|io|ai)|api\.minimax/i.test(host)) return 'minimax';
   if (/hunyuan|tencentcloud\.com/i.test(host)) return 'tencent';
   if (/xiaomi|mimo/i.test(host)) return 'xiaomi';
+  if (/api\.llama\.com|llama\.developer\.meta\.com/i.test(host)) return 'meta';
   const named = segmentBrand(endpoint.name ?? '') ?? (endpoint.type === 'anthropic' ? 'anthropic' : endpoint.type === 'gemini' ? 'google' : undefined);
   return named;
 }

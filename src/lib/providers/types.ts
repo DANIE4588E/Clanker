@@ -332,7 +332,19 @@ export interface StreamOptions {
  */
 export type EffortParam = 'reasoning_effort' | 'reasoning' | 'chat_template_kwargs';
 
-export type ModelInfo = { id: string; efforts?: string[]; contextLength?: number };
+export type ModelInfo = {
+  id: string;
+  efforts?: string[];
+  /** True when `efforts` was guessed from the model name rather than reported by the server. */
+  effortsGuessed?: boolean;
+  /** Wire values for levels whose name differs from what the server takes (see ModelOptions.effortValues). */
+  effortValues?: Record<string, string>;
+  contextLength?: number;
+  /** Image and video input, where the server lists the model's input modalities; [] for text only. */
+  mediaInputs?: ModelMediaInput[];
+  /** Output cap the server's config sets for the model. */
+  maxOutputTokens?: number;
+};
 
 export type ModelList = { models: ModelInfo[]; effortParam?: EffortParam };
 

@@ -1,3 +1,13 @@
+# Unreleased
+
+## Models
+- **Fetched models bring their real details from llama-swap.** Fetching models from a llama-swap server (and other OpenAI-compatible servers that list the same fields, such as OpenRouter) now reads the reasoning levels the server reports (its `reasoning_efforts`, with **off** added when thinking can be turned off) instead of guessing them from the model name, so a model like Muse Glimmer gets low → xhigh rather than a lone "off". Each model's **input types** come from its listed input modalities: a deployment without vision is set to text only, one that takes video gets **Videos** ticked. A `maxTokens` in the model's llama-swap metadata becomes its **Max output tokens**, and levels from a `thinkingLevelMap` carry their template values.
+- **Update models already added.** When a fetch finds new details for models you already have (context window, reasoning levels, input types), the **Select models** dialog offers **Update** to apply them; budgets you set and levels guessed from names are left alone. Before, a fetch only ever filled in models being added for the first time.
+- **Meta mark for Muse and Llama.** Meta's Muse models (`muse-glimmer-…`, `muse15`) and Llama models (`meta-llama/…`, `llama-4-…`) now show Meta's blue infinity mark beside their name, like Qwen and the other brands. Server names such as `llama-swap` and `llama.cpp` still don't count as Llama.
+- **Context budget defaults to the full context window.** A model whose server reports its context window now gets that whole window as its context budget, shown as e.g. `1048576 (context window)`, instead of three quarters of it. Compression still keeps room in the window for the reply, and counts the system prompt and tools as part of each request, so the old quarter held back was being held back twice. Models with no reported window keep the old fallback, and a budget you type in still wins. Megaswarm workers follow the same rule.
+
+---
+
 # Clanker 1.3.0-beta.32
 
 ## Chat
