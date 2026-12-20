@@ -1,0 +1,246 @@
+# Builds what `npm run build:all`'s own machine cannot, and puts the files on the release, so one
+# computer never has to be a PC, a Mac and an Android build box at the same time.
+#
+# Each build runs where it can: build:all builds what its own machine can (the APKs and the Windows
+# installer on Windows, the dmg and the updater archive on a Mac) and uploads those itself. What is
+# left over is built here: a Mac runner makes the real dmg, a Linux runner cross-builds the NSIS
+# installer with cargo-xwin, and a Linux runner builds the APKs from the release key in the repo's
+# secrets (README, "Release signing"). CI builds everything too, which is how a release published
+# any other way still ends up with every platform.
+#
+# Pushing the release tag starts it. build:all also starts it for a tag that is already out:
+#   gh workflow run release.yml --ref v1.3.0-beta.34
+# Pass upload: false to build without touching the release, which is how to try the builds.
+
+name: Release builds
+
+on:
+  push:
+    tags:
+      - v*
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build, e.g. v1.3.0-beta.34 (blank builds the ref chosen above)
+        required: false
+        type: string
+      upload:
+        description: Put the files on that release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  NODE: 22
+  # A dispatched run can decline the upload to only try the builds; a tag push is a release.
+  UPLOAD: ${{ github.event_name != 'workflow_dispatch' || (inputs.upload != false && inputs.upload != 'false') }}
+
+jobs:
+  macos:
+    name: macOS (dmg and updater archive)
+    # macos-14 is retired; macos-15 is the current arm64 image.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      # Before building anything: files must not land on a release of another version.
+      - name: Check the version against the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          case "$TAG" in
+            "v$VERSION") echo "Building $TAG, which matches app.json." ;;
+            "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
+            *) echo "$TAG is not a tag, so it is not tied to a version." ;;
+          esac
+
+      # The app, its dmg and the .app.tar.gz the updater installs from (desktop/README.md#macos).
+      - run: node scripts/desktop.mjs build
+
+      - name: Upload to the release
+        if: ${{ env.UPLOAD == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+            # build:all publishes the release before this runs; this makes a bare tag push work too.
+            gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes "Clanker $VERSION" $PRE \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
+          gh release upload "$TAG" \
+            desktop/target/release/bundle/dmg/Clanker_${VERSION}_*.dmg \
+            desktop/target/release/bundle/macos/Clanker_${VERSION}_*.app.tar.gz \
+            --clobber
+
+  windows:
+    name: Windows installer (cross-built on Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      # cargo-xwin fetches the Windows SDK into ~/.cache/xwin on its first build. llvm-ar and nasm
+      # are what cc-rs reaches for when a crate compiles C or asm for the Windows target. nsis is
+      # makensis, which the bundler shells out to on a Linux host to compile the installer script.
+      # libayatana-appindicator3-dev answers a question the bundler shouldn't be asking: it decides
+      # whether the app has a tray from the *host's* OS, and desktop/app/Cargo.toml enables the
+      # tray-icon feature for every target, so a Linux host bundling a Windows app looks for an
+      # appindicator library and panics without one (tauri#16250).
+      - name: Install the cross-build tools
+        run: |
+          cargo install cargo-xwin --locked
+          sudo apt-get update
+          sudo apt-get install -y zip llvm nasm nsis libayatana-appindicator3-dev
+
+      - name: Check the version against the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          case "$TAG" in
+            "v$VERSION") echo "Building $TAG, which matches app.json." ;;
+            "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
+            *) echo "$TAG is not a tag, so it is not tied to a version." ;;
+          esac
+
+      - run: node scripts/desktop.mjs build --target x86_64-pc-windows-msvc --runner cargo-xwin
+
+      - name: Upload to the release
+        if: ${{ env.UPLOAD == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+            # build:all publishes the release before this runs; this makes a bare tag push work too.
+            gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes "Clanker $VERSION" $PRE \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
+          gh release upload "$TAG" \
+            desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis/Clanker_${VERSION}_*-setup.exe \
+            --clobber
+
+  android:
+    name: Android APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+
+      - run: npm ci
+
+      # Gradle builds with, and build-apk.mjs's apksigner check runs on, the Android SDK the ubuntu
+      # image already has in $ANDROID_HOME. Its licences are accepted, so Gradle downloads whichever
+      # platform and build-tools this app wants. android-actions/setup-android is not used: it installs
+      # the retired `tools` SDK package and fails doing so.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # libclanker_p2p.so is gitignored, so each machine builds its own; without it the APKs have no
+      # "Connect from any network", and build-apk.mjs refuses to build rather than ship that quietly.
+      - name: Build the P2P library the APKs pack
+        run: npm run build:p2p
+
+      - name: Check the version against the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          case "$TAG" in
+            "v$VERSION") echo "Building $TAG, which matches app.json." ;;
+            "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
+            *) echo "$TAG is not a tag, so it is not tied to a version." ;;
+          esac
+
+      # expo prebuild writes the keystore path and alias into android/app/build.gradle, so those go
+      # in the environment before it runs; Gradle reads the passwords when it packages.
+      - name: Build the signed release APKs
+        env:
+          CLANKER_RELEASE_KEYSTORE_BASE64: ${{ secrets.CLANKER_RELEASE_KEYSTORE_BASE64 }}
+          CLANKER_RELEASE_STORE_PASSWORD: ${{ secrets.CLANKER_RELEASE_STORE_PASSWORD }}
+          CLANKER_RELEASE_KEY_PASSWORD: ${{ secrets.CLANKER_RELEASE_KEY_PASSWORD }}
+          CLANKER_RELEASE_KEY_ALIAS: clanker
+        run: |
+          if [ -z "$CLANKER_RELEASE_KEYSTORE_BASE64" ]; then
+            echo "No release key: set CLANKER_RELEASE_KEYSTORE_BASE64 (base64 of the keystore)," >&2
+            echo "CLANKER_RELEASE_STORE_PASSWORD and CLANKER_RELEASE_KEY_PASSWORD in the repo's" >&2
+            echo "secrets (gh secret set), or run npm run build:all on the machine that has the key." >&2
+            exit 1
+          fi
+          printf '%s' "$CLANKER_RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/clanker-release.jks"
+          test -s "$RUNNER_TEMP/clanker-release.jks" || { echo "the keystore secret decoded to nothing" >&2; exit 1; }
+          export CLANKER_RELEASE_STORE_FILE="$RUNNER_TEMP/clanker-release.jks"
+          node scripts/build-apk.mjs --overwrite
+
+      - name: Upload to the release
+        if: ${{ env.UPLOAD == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+            # build:all publishes the release before this runs; this makes a bare tag push work too.
+            gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes "Clanker $VERSION" $PRE \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
+          gh release upload "$TAG" builds/clanker-"${VERSION}"*.apk --clobber
