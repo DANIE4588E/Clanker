@@ -1,18 +1,23 @@
 # Builds the desktop installers on the systems that make them and puts them on the release, so a
 # computer that isn't both a PC and a Mac can still ship every platform.
 #
-# `npm run build:all` builds what its own machine can (the APKs and the Windows installer on Windows,
-# the dmg and the updater archive on a Mac), uploads those itself, and starts this workflow for the
-# desktop app left over. A Mac runner builds the real dmg; a Linux runner cross-builds the NSIS
-# installer with cargo-xwin, which is how a computer without Windows gets one. The APKs are not built
-# here: the release signing key lives on the machine that runs build:all.
+# Each build runs where it can: `npm run build:all` builds what its own machine can (the APKs and the
+# Windows installer on Windows, the dmg and the updater archive on a Mac) and uploads those itself.
+# The desktop app left over is built here: a Mac runner makes the real dmg, and a Linux runner
+# cross-builds the NSIS installer with cargo-xwin, which is how a computer without Windows gets one.
+# The APKs are not built here: the release signing key lives on the machine that runs build:all.
 #
-# npm run build:all starts it with: gh workflow run release.yml --ref v<version>
+# Pushing the release tag starts it, which is how a release published any other way still gets every
+# platform. npm run build:all also starts it for a tag that is already out:
+#   gh workflow run release.yml --ref v1.3.0-beta.34
 # Pass upload: false to build without touching the release, which is how to try the builds.
 
 name: Release desktop builds
 
 on:
+  push:
+    tags:
+      - v*
   workflow_dispatch:
     inputs:
       tag:
@@ -63,7 +68,8 @@ jobs:
       - run: node scripts/desktop.mjs build
 
       - name: Upload to the release
-        if: ${{ inputs.upload != false && inputs.upload != 'false' }}
+        # A dispatched run can decline the upload to only try the builds; a tag push is a release.
+        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.upload != false && inputs.upload != 'false') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -113,7 +119,8 @@ jobs:
       - run: node scripts/desktop.mjs build --target x86_64-pc-windows-msvc --runner cargo-xwin
 
       - name: Upload to the release
-        if: ${{ inputs.upload != false && inputs.upload != 'false' }}
+        # A dispatched run can decline the upload to only try the builds; a tag push is a release.
+        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.upload != false && inputs.upload != 'false') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}

@@ -7,8 +7,9 @@
  * Each desktop app is built by its own system: the Windows installer by Windows, the dmg and the
  * updater's .app.tar.gz by a Mac. Whichever one this machine can't build goes to GitHub Actions
  * (.github/workflows/release.yml, which builds the Mac app on a Mac runner and cross-builds the
- * Windows installer on Linux with cargo-xwin). The command starts that run, waits for it, and ends
- * by listing what the release has, so one run on this PC covers Android, Windows and macOS.
+ * Windows installer on Linux with cargo-xwin). The command starts that run, unless it published the
+ * release a moment ago, in which case pushing its tag already started it, waits for it, and ends by
+ * listing what the release has, so one run on this PC covers Android, Windows and macOS.
  * `--only macos` on a Mac builds the dmg there instead.
  *
  * The APKs come from build-apk.mjs and the desktop files from desktop.mjs; both take the version from
@@ -220,34 +221,47 @@ function ensureRelease(tag, version) {
   return true;
 }
 
+// Puts what this run built on the release and says whether the release was published just now, which
+// is the case where pushing the tag already started the workflow.
 function publish(tag, version, outDir, opts, forCi) {
   if (!opts.upload) {
     console.log(`\n--no-upload: the files stay in ${outDir}.`);
-    return;
+    return false;
   }
   console.log(`\n=== Release ${tag} ===`);
   const made = fs.existsSync(outDir) ? fs.readdirSync(outDir).filter((f) => fs.statSync(path.join(outDir, f)).isFile()) : [];
   if (opts.dryRun) {
     if (!releaseExists(tag)) console.log(`Would publish ${tag} with the notes from the top of CHANGELOG.md`);
     console.log(made.length ? `Would upload: ${made.join(', ')}` : `Would upload whatever lands in ${outDir}`);
-    return;
+    return false;
   }
   if (!made.length && !forCi) {
     console.log('Nothing was built, so the release is untouched.');
-    return;
+    return false;
   }
-  ensureRelease(tag, version);
+  const published = ensureRelease(tag, version);
   if (!made.length) {
     console.log(`Nothing was built here, so ${tag} is left for GitHub Actions to fill.`);
-    return;
+    return published;
   }
   gh(['release', 'upload', tag, ...made.map((f) => path.join(outDir, f)), '--clobber']);
   console.log(`Uploaded: ${made.join(', ')}`);
   console.log('Reruns replace files of the same name, so the release always holds the newest build.');
+  return published;
+}
+
+function startRun(tag) {
+  try {
+    gh(['workflow', 'run', WORKFLOW, '--ref', tag]);
+    return true;
+  } catch (err) {
+    console.error(`${err.message}\n${WORKFLOW} has to be on the default branch of the repo before gh can start it by hand.`);
+    return false;
+  }
 }
 
 // The desktop app this machine can't build, built by Actions onto the release just published.
-function askCi(tag, ci, opts) {
+function askCi(tag, ci, opts, published) {
   console.log(`\n=== GitHub Actions: ${ci.join(', ')} ===`);
   if (opts.dryRun) {
     console.log(`Would build ${ci.join(' and ')} on a runner and upload the files to ${tag}`);
@@ -259,13 +273,21 @@ function askCi(tag, ci, opts) {
   if (head && sha !== head) {
     console.log(`Note: ${tag} on GitHub is ${sha.slice(0, 7)}, not the ${head.slice(0, 7)} being built here. Actions builds the tagged commit, so push this one and rerun with --only ${ci.join(' --only ')} if they need to match.`);
   }
-  gh(['workflow', 'run', WORKFLOW, '--ref', tag]);
-  console.log(`Started ${WORKFLOW} for ${tag}.`);
+  // Publishing the release made the tag, and a tag push starts the workflow on its own.
+  if (published) console.log(`Publishing ${tag} pushed the tag, which starts ${WORKFLOW}.`);
+  else if (!startRun(tag)) return;
+  else console.log(`Started ${WORKFLOW} for ${tag}.`);
   if (!opts.watch) {
     console.log(`Not waiting for it: gh run list --workflow ${WORKFLOW}`);
     return;
   }
-  const run = waitForRun(tag, sha);
+  let run = waitForRun(tag, sha);
+  if (!run && published) {
+    // The tag may have landed on a commit that doesn't carry the workflow.
+    console.log(`The tag push started nothing, so starting ${WORKFLOW} by hand.`);
+    if (!startRun(tag)) return;
+    run = waitForRun(tag, sha);
+  }
   if (!run) {
     console.error(`No Actions run showed up for ${tag}. ${WORKFLOW} has to be on the default branch before gh can start it; start it with gh workflow run ${WORKFLOW} --ref ${tag}.`);
     return;
@@ -339,8 +361,8 @@ function main() {
     }
   }
 
-  publish(tag, version, outDir, opts, ci.length > 0);
-  if (ci.length) askCi(tag, ci, opts);
+  const published = publish(tag, version, outDir, opts, ci.length > 0);
+  if (ci.length) askCi(tag, ci, opts, published);
   reportRelease(tag, version, opts.targets, opts);
 
   if (!opts.dryRun) {
