@@ -1,0 +1,124 @@
+# Builds the desktop installers on the systems that make them and puts them on the release, so a
+# computer that isn't both a PC and a Mac can still ship every platform.
+#
+# `npm run build:all` builds what its own machine can (the APKs and the Windows installer on Windows,
+# the dmg and the updater archive on a Mac), uploads those itself, and starts this workflow for the
+# desktop app left over. A Mac runner builds the real dmg; a Linux runner cross-builds the NSIS
+# installer with cargo-xwin, which is how a computer without Windows gets one. The APKs are not built
+# here: the release signing key lives on the machine that runs build:all.
+#
+# npm run build:all starts it with: gh workflow run release.yml --ref v<version>
+# Pass upload: false to build without touching the release, which is how to try the builds.
+
+name: Release desktop builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build, e.g. v1.3.0-beta.34 (blank builds the ref chosen above)
+        required: false
+        type: string
+      upload:
+        description: Put the files on that release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  NODE: 22
+
+jobs:
+  macos:
+    name: macOS (dmg and updater archive)
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      # Before building anything: files must not land on a release of another version.
+      - name: Check the version against the tag
+        run: node scripts/check-release-version.mjs "$TAG"
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+
+      # The app, its dmg and the .app.tar.gz the updater installs from (desktop/README.md#macos).
+      - run: node scripts/desktop.mjs build
+
+      - name: Upload to the release
+        if: ${{ inputs.upload != false && inputs.upload != 'false' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          gh release upload "$TAG" \
+            desktop/target/release/bundle/dmg/Clanker_${VERSION}_*.dmg \
+            desktop/target/release/bundle/macos/Clanker_${VERSION}_*.app.tar.gz \
+            --clobber
+
+  windows:
+    name: Windows installer (cross-built on Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      # cargo-xwin fetches the Windows SDK into ~/.cache/xwin on its first build.
+      - name: Install the cross-build tools
+        run: |
+          cargo install cargo-xwin --locked
+          sudo apt-get update
+          sudo apt-get install -y zip
+
+      - name: Check the version against the tag
+        run: node scripts/check-release-version.mjs "$TAG"
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+
+      - run: node scripts/desktop.mjs build --target x86_64-pc-windows-msvc --runner cargo-xwin
+
+      - name: Upload to the release
+        if: ${{ inputs.upload != false && inputs.upload != 'false' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          gh release upload "$TAG" \
+            desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis/Clanker_${VERSION}_*-setup.exe \
+            --clobber

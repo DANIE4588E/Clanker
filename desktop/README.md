@@ -65,7 +65,7 @@ npm run desktop:build    # installer: desktop/target/release/bundle/nsis/Clanker
 npm run desktop:host -- --data C:\clanker-host --name "Home PC" --share D:\Projects --lan --pair
 ```
 
-`npm run build:all` builds the Windows installer (on Windows) and the Android APKs, and puts both in `builds/<version>/`.
+`npm run build:all` builds the Android APKs and the desktop installer of the computer it runs on, puts them in `builds/<version>/`, and uploads them to the release of that version. The desktop app the other computer builds comes from [.github/workflows/release.yml](../.github/workflows/release.yml), which the same command starts: the Mac dmg and updater archive on a `macos-14` runner, and the Windows installer cross-built on Linux with cargo-xwin. `--only macos` builds the dmg here instead of waiting for a runner.
 
 The scripts take the version from `app.json`, so both apps carry the same one. `desktop:dev` keeps its data in a `dev` subfolder and uses the "Clanker Dev" keychain service, so it never touches the installed app's chats. It also has its own app identifier (`com.danie4588e.clanker.dev`) and is called "Clanker Dev", so both can run at the same time. If both share with paired devices, give one of them another port in Settings → Devices, as both start with 8790.
 
@@ -102,7 +102,7 @@ Reply notifications show as banners when a reply finishes while Clanker isn't in
 
 The build isn't signed with a Developer ID or notarized. An app built on this Mac opens normally. One copied from GitHub or downloaded in a browser is quarantined. On macOS 15 (Sequoia) and newer, right-click → Open no longer works: try to open the app, then allow it in System Settings → Privacy & Security → Open Anyway, or run `xattr -dr com.apple.quarantine /Applications/Clanker.app`.
 
-For macOS auto-update to find a release, attach the `.app.tar.gz` to it, under the name the build gives it (and the dmg for new installs). The app installs its updates from the archive, and looks for the Apple Silicon `Clanker_<version>_aarch64.app.tar.gz` or the universal `Clanker_<version>_universal.app.tar.gz`, so a release with only an Intel (`_x64.app.tar.gz`) build isn't offered as an update.
+For macOS auto-update to find a release, attach the `.app.tar.gz` to it, under the name the build gives it (and the dmg for new installs): `npm run build:all -- --only macos` uploads them itself, and starting [.github/workflows/release.yml](../.github/workflows/release.yml) for the tag uploads the ones built on a runner. The app installs its updates from the archive, and looks for the Apple Silicon `Clanker_<version>_aarch64.app.tar.gz` or the universal `Clanker_<version>_universal.app.tar.gz`, so a release with only an Intel (`_x64.app.tar.gz`) build isn't offered as an update.
 
 ## Updates
 

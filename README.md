@@ -133,13 +133,15 @@ For a local Ollama or LM Studio server, use your computer's LAN IP (not `localho
 
 ## Build everything
 
-On Windows, this builds the Android APKs and the Windows installer into a new folder, `builds/<version>/` (then `builds/<version>-2/`, and so on):
+One command builds Clanker for every platform and puts the files on the GitHub release of the version in `app.json`, publishing that release from the top section of `CHANGELOG.md` when it isn't out yet:
 
 ```sh
 npm run build:all
 ```
 
-`--only android` or `--only windows` builds just one, and `--dry-run` shows what would be built. Other flags go to the APK build below. It needs what each build needs: the Android SDK and a [release key](#release-signing), and [Rust](desktop/README.md#running-it).
+Each build runs where it can. This computer builds the Android APKs and its own desktop installer into a new folder, `builds/<version>/` (then `builds/<version>-2/`, and so on) and uploads them; the desktop app it can't build is built by [.github/workflows/release.yml](.github/workflows/release.yml) onto the same release, which this command starts, waits for, and then lists what the release has. So Windows gets the Mac dmg and updater archive that way, and a Mac run of the same command gets the Windows installer, cross-built on Linux. An upload replaces files of the same name, so the newest run wins.
+
+Flags, after `--`: `--only android`, `--only windows` or `--only macos` narrow the run (repeatable), `--no-upload` leaves the files in `builds/`, `--no-ci` keeps Actions out, `--no-watch` starts the Actions run without waiting for it, and `--dry-run` shows what would happen. Other flags go to the APK build below. It needs what each build needs: the Android SDK and a [release key](#release-signing), [Rust](desktop/README.md#running-it), and the [GitHub CLI](https://cli.github.com/) signed in with `gh auth login`.
 
 ## Build Android APK
 

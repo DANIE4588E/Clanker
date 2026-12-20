@@ -1,65 +1,96 @@
 #!/usr/bin/env node
 /**
- * Builds the Android APKs and the desktop app of the computer you run it on (the Windows installer,
- * or the macOS app's dmg and updater archive), and puts them together in a new folder,
- * `builds/<version>/` (`builds/<version>-2/` and so on when that one exists).
+ * Builds the Android APKs and the desktop installers, puts them in a new folder,
+ * `builds/<version>/` (`builds/<version>-2/` and so on when that one exists), and uploads what it
+ * built to the GitHub release of that version, publishing the release when it isn't there yet.
  *
- * The APKs come from build-apk.mjs and the desktop files from desktop.mjs; both take the version
- * from app.json. When one fails the other is still built, and the command exits with an error.
+ * Each desktop app is built by its own system: the Windows installer by Windows, the dmg and the
+ * updater's .app.tar.gz by a Mac. Whichever one this machine can't build goes to GitHub Actions
+ * (.github/workflows/release.yml, which builds the Mac app on a Mac runner and cross-builds the
+ * Windows installer on Linux with cargo-xwin). The command starts that run, waits for it, and ends
+ * by listing what the release has, so one run on this PC covers Android, Windows and macOS.
+ * `--only macos` on a Mac builds the dmg there instead.
+ *
+ * The APKs come from build-apk.mjs and the desktop files from desktop.mjs; both take the version from
+ * app.json. When one leg fails the others are still built and uploaded, and the command exits with an
+ * error.
  *
  * Usage:
  *   npm run build:all
- *   npm run build:all -- --only macos          (or windows, or android)
- *   npm run build:all -- --arch arm64-v8a      (other options go to build-apk.mjs)
+ *   npm run build:all -- --only macos --only android
+ *   npm run build:all -- --no-upload                      (just build into builds/)
+ *   npm run build:all -- --arch arm64-v8a                 (other options go to build-apk.mjs)
  *   npm run build:all -- --dry-run
  */
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const NSIS_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle', 'nsis');
-const MAC_DMG_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle', 'dmg');
-const MAC_APP_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle', 'macos');
-const TARGETS = ['windows', 'android', 'macos'];
-// Each desktop app builds only on its own OS, so the default is android plus the desktop for this
-// computer; ask for the other one with --only and it fails there.
-const DEFAULT_TARGETS = process.platform === 'darwin' ? ['macos', 'android'] : ['windows', 'android'];
+const BUNDLE_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle');
+const NSIS_DIR = path.join(BUNDLE_DIR, 'nsis');
+const MAC_DMG_DIR = path.join(BUNDLE_DIR, 'dmg');
+const MAC_APP_DIR = path.join(BUNDLE_DIR, 'macos');
+const WORKFLOW = 'release.yml';
+const TARGETS = ['android', 'windows', 'macos'];
+// The system that builds each desktop app. Tauri only makes a dmg on macOS, and an NSIS installer
+// needs the Windows toolchain, so the workflow cross-builds that one on Linux.
+const OWN_OS = { windows: 'win32', macos: 'darwin' };
+const BUILDER = { win32: 'Windows', darwin: 'a Mac' };
+// Which file on the release shows a target was built.
+const ASSET = {
+  android: (name, version) => name.startsWith(`clanker-${version}`) && name.endsWith('.apk'),
+  windows: (name, version) => name.includes(`_${version}_`) && name.endsWith('-setup.exe'),
+  macos: (name, version) => name.includes(`_${version}_`) && name.endsWith('.dmg'),
+};
 
-const HELP = `Build the Android APKs and the desktop app for this computer into builds/<version>/.
+const HELP = `Build the Android APKs and the desktop installers into builds/<version>/ and put them on the
+GitHub release of that version. A desktop app another machine builds is started on GitHub Actions.
 
 Usage:
   npm run build:all -- [options]
 
 Options:
-  --only <target>  Build just "android", "windows" or "macos"
-                   (default: android plus the desktop app for this computer)
-  --dry-run        Print what would be built, and where, without building
-  -h, --help       Show this help message
+  --only <target>   Build just this target; repeatable ("android", "windows", "macos")
+                    (default: all three)
+  --no-upload       Leave the files in builds/ and don't touch the release (needs --no-ci,
+                    since Actions uploads what it builds)
+  --no-ci           Build the other machine's desktop app here instead of asking Actions,
+                    which fails: only its own system makes it
+  --no-watch        Start the Actions run without waiting for it
+  --dry-run         Print what would be built, published and triggered, without doing it
+  -h, --help        Show this help message
 
 Other options go to the APK build, e.g. --arch arm64-v8a, --clean or --install
 (see npm run build:apk -- --help). CLANKER_BUILD_DIR replaces builds/.
 `;
 
 function parseArgs(argv) {
-  const opts = { targets: DEFAULT_TARGETS, dryRun: false, help: false, apkArgs: [] };
+  const opts = { targets: TARGETS, upload: true, ci: true, watch: true, dryRun: false, help: false, apkArgs: [] };
+  const picked = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--no-upload') opts.upload = false;
+    else if (arg === '--no-ci') opts.ci = false;
+    else if (arg === '--no-watch') opts.watch = false;
     else if (arg === '--only' || arg.startsWith('--only=')) {
       const value = arg.includes('=') ? arg.slice('--only='.length) : argv[++i];
-      if (!TARGETS.includes(value)) throw new Error('--only takes "android", "windows" or "macos".');
-      opts.targets = [value];
+      if (!TARGETS.includes(value)) throw new Error(`--only takes ${TARGETS.map((t) => `"${t}"`).join(', ')}.`);
+      if (!picked.includes(value)) picked.push(value);
     } else if (arg === '--out' || arg.startsWith('--out=')) {
       throw new Error('--out is set by this command; set CLANKER_BUILD_DIR to build somewhere other than builds/.');
     } else if (arg === '--preview') {
       throw new Error('There is no preview variant of the desktop app; use npm run build:apk -- --preview.');
     } else opts.apkArgs.push(arg);
   }
+  // Keep the order of TARGETS so the run always goes android, windows, macos.
+  if (picked.length) opts.targets = TARGETS.filter((t) => picked.includes(t));
   if (opts.apkArgs.length && !opts.targets.includes('android')) {
-    throw new Error(`Unknown option for the desktop build: ${opts.apkArgs.join(' ')}`);
+    throw new Error(`Unknown option for the desktop build: ${opts.apkArgs.join(' ')} (only the APK build takes options)`);
   }
   return opts;
 }
@@ -104,12 +135,12 @@ function copyArtifacts(files, outDir) {
   for (const f of files) fs.copyFileSync(f, path.join(outDir, path.basename(f)));
 }
 
+// Only called for a desktop target this machine builds, since main() routes the others to Actions.
 function buildWindows(outDir, opts, version) {
   if (opts.dryRun) {
     console.log(`Would run desktop.mjs build and copy the ${version} installer from ${NSIS_DIR}`);
     return;
   }
-  if (process.platform !== 'win32') throw new Error('The Windows installer can only be built on Windows.');
   const started = Date.now();
   runScript('desktop.mjs', ['build']);
   const installers = freshArtifacts([NSIS_DIR], version, started, (f) => f.endsWith('-setup.exe'));
@@ -124,12 +155,152 @@ function buildMacos(outDir, opts, version) {
     console.log(`Would run desktop.mjs build and copy the ${version} dmg from ${MAC_DMG_DIR} and the updater archive from ${MAC_APP_DIR}`);
     return;
   }
-  if (process.platform !== 'darwin') throw new Error('The macOS app can only be built on macOS.');
   const started = Date.now();
   runScript('desktop.mjs', ['build']);
   const artifacts = freshArtifacts([MAC_DMG_DIR, MAC_APP_DIR], version, started, (f) => f.endsWith('.dmg') || f.endsWith('.app.tar.gz'));
   if (!artifacts.length) throw new Error(`No new ${version} dmg or updater archive in ${MAC_DMG_DIR} or ${MAC_APP_DIR}`);
   copyArtifacts(artifacts, outDir);
+}
+
+function gh(args) {
+  const result = spawnSync('gh', args, { cwd: ROOT, encoding: 'utf8' });
+  if (result.error) throw new Error(`Couldn't run the GitHub CLI: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`gh ${args.join(' ')}: ${(result.stderr || result.stdout || '').trim() || `exit code ${result.status}`}`);
+  return (result.stdout ?? '').trim();
+}
+
+function ghOk(args) {
+  return spawnSync('gh', args, { cwd: ROOT, stdio: 'ignore' }).status === 0;
+}
+
+// Uploading and the Actions leg both need a signed-in gh; better to say so before a long build.
+function checkGh(opts) {
+  if (opts.dryRun || !opts.upload) return;
+  const installed = spawnSync('gh', ['--version'], { cwd: ROOT, encoding: 'utf8' });
+  if (installed.error) {
+    throw new Error('Publishing needs the GitHub CLI: install it (winget install GitHub.cli, or brew install gh), run gh auth login, or pass --no-upload --no-ci.');
+  }
+  if (!ghOk(['auth', 'status'])) {
+    throw new Error('The GitHub CLI is not signed in, so nothing can be published: run gh auth login, or pass --no-upload --no-ci.');
+  }
+}
+
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function releaseExists(tag) {
+  return ghOk(['release', 'view', tag]);
+}
+
+// The release notes are the top section of CHANGELOG.md: the one whose heading names this version.
+function releaseNotes(version) {
+  const lines = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8').split(/\r?\n/);
+  const start = lines.findIndex((l) => /^#\s/.test(l) && l.includes(version));
+  if (start === -1) return '';
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^#\s/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start + 1, end).join('\n').trim();
+}
+
+// Publishes the release if it isn't out yet, which also makes the tag Actions then builds.
+function ensureRelease(tag, version) {
+  if (releaseExists(tag)) return false;
+  const notes = releaseNotes(version);
+  const notesFile = path.join(os.tmpdir(), `clanker-release-notes-${version}.md`);
+  fs.writeFileSync(notesFile, `${notes || `Clanker ${version}`}\n`);
+  const prerelease = /-(?:preview|beta|alpha|rc|canary|dev)/i.test(version) ? ['--prerelease'] : [];
+  gh(['release', 'create', tag, '--title', `Clanker ${version}`, '--notes-file', notesFile, ...prerelease]);
+  console.log(notes ? `Published ${tag} with the notes from CHANGELOG.md.` : `Published ${tag}.`);
+  return true;
+}
+
+function publish(tag, version, outDir, opts, forCi) {
+  if (!opts.upload) {
+    console.log(`\n--no-upload: the files stay in ${outDir}.`);
+    return;
+  }
+  console.log(`\n=== Release ${tag} ===`);
+  const made = fs.existsSync(outDir) ? fs.readdirSync(outDir).filter((f) => fs.statSync(path.join(outDir, f)).isFile()) : [];
+  if (opts.dryRun) {
+    if (!releaseExists(tag)) console.log(`Would publish ${tag} with the notes from the top of CHANGELOG.md`);
+    console.log(made.length ? `Would upload: ${made.join(', ')}` : `Would upload whatever lands in ${outDir}`);
+    return;
+  }
+  if (!made.length && !forCi) {
+    console.log('Nothing was built, so the release is untouched.');
+    return;
+  }
+  ensureRelease(tag, version);
+  if (!made.length) {
+    console.log(`Nothing was built here, so ${tag} is left for GitHub Actions to fill.`);
+    return;
+  }
+  gh(['release', 'upload', tag, ...made.map((f) => path.join(outDir, f)), '--clobber']);
+  console.log(`Uploaded: ${made.join(', ')}`);
+  console.log('Reruns replace files of the same name, so the release always holds the newest build.');
+}
+
+// The desktop app this machine can't build, built by Actions onto the release just published.
+function askCi(tag, ci, opts) {
+  console.log(`\n=== GitHub Actions: ${ci.join(', ')} ===`);
+  if (opts.dryRun) {
+    console.log(`Would build ${ci.join(' and ')} on a runner and upload the files to ${tag}`);
+    console.log(`(or build them here: gh workflow run ${WORKFLOW} --ref ${tag})`);
+    return;
+  }
+  const sha = gh(['api', `repos/{owner}/{repo}/commits/${tag}`, '--jq', '.sha']);
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout?.trim() ?? '';
+  if (head && sha !== head) {
+    console.log(`Note: ${tag} on GitHub is ${sha.slice(0, 7)}, not the ${head.slice(0, 7)} being built here. Actions builds the tagged commit, so push this one and rerun with --only ${ci.join(' --only ')} if they need to match.`);
+  }
+  gh(['workflow', 'run', WORKFLOW, '--ref', tag]);
+  console.log(`Started ${WORKFLOW} for ${tag}.`);
+  if (!opts.watch) {
+    console.log(`Not waiting for it: gh run list --workflow ${WORKFLOW}`);
+    return;
+  }
+  const run = waitForRun(tag, sha);
+  if (!run) {
+    console.error(`No Actions run showed up for ${tag}. ${WORKFLOW} has to be on the default branch before gh can start it; start it with gh workflow run ${WORKFLOW} --ref ${tag}.`);
+    return;
+  }
+  console.log(run.htmlUrl);
+  if (spawnSync('gh', ['run', 'watch', String(run.databaseId), '--exit-status'], { cwd: ROOT, stdio: 'inherit' }).status !== 0) {
+    console.error(`The Actions run did not end well, so ${ci.join(' and ')} may be missing from ${tag}.`);
+  }
+}
+
+// A dispatched run takes a few seconds to show up.
+function waitForRun(tag, sha) {
+  for (let i = 0; i < 20; i++) {
+    sleep(3000);
+    const found = gh(['run', 'list', '--workflow', WORKFLOW, '--commit', sha || tag, '--json', 'databaseId,htmlUrl', '--jq', '.[0] // empty']);
+    if (found) return JSON.parse(found);
+  }
+  return null;
+}
+
+function reportRelease(tag, version, want, opts) {
+  if (!opts.upload || opts.dryRun) return;
+  let names;
+  try {
+    names = gh(['release', 'view', tag, '--json', 'assets', '--jq', '.assets[].name']).split('\n').filter(Boolean);
+  } catch (err) {
+    console.error(err.message);
+    return;
+  }
+  console.log(`\n${tag} has ${names.length} file(s):`);
+  for (const name of names) console.log(`  ${name}`);
+  const missing = want.filter((t) => !names.some((name) => ASSET[t](name, version)));
+  if (missing.length) {
+    console.error(`\n${missing.join(', ')} built nothing for ${tag}. Build ${missing.join(' or ')} with npm run build:all -- --only ${missing.join(' --only ')} on ${missing.map((t) => BUILDER[OWN_OS[t]] ?? 'this machine').join(' or ')}, or see gh run list --workflow ${WORKFLOW}.`);
+  }
 }
 
 function main() {
@@ -139,22 +310,38 @@ function main() {
     return;
   }
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8')).expo.version;
+  const tag = `v${version}`;
+  const local = [];
+  const ci = [];
+  for (const target of opts.targets) {
+    if (target === 'android' || process.platform === OWN_OS[target]) local.push(target);
+    else if (!opts.ci) throw new Error(`${BUILDER[OWN_OS[target]]} builds the ${target} app; drop --no-ci to have GitHub Actions build it.`);
+    else ci.push(target);
+  }
+  if (ci.length && !opts.upload) throw new Error('Actions uploads what it builds onto the release, so --no-upload needs --no-ci too.');
+  checkGh(opts);
+
   const outDir = newFolder(version);
-  console.log(`Building Clanker ${version} for ${opts.targets.join(' and ')} into ${outDir}`);
+  console.log(`Building Clanker ${version} for ${opts.targets.join(', ')} into ${outDir}`);
+  if (ci.length) console.log(`GitHub Actions builds the ${ci.join(' and ')} ${ci.length > 1 ? 'apps' : 'app'} onto ${tag}.`);
   if (!opts.dryRun) fs.mkdirSync(outDir, { recursive: true });
 
   const failures = [];
-  for (const target of opts.targets) {
+  for (const target of local) {
     console.log(`\n=== ${target} ===`);
     try {
       if (target === 'android') buildAndroid(outDir, opts);
-      else if (target === 'macos') buildMacos(outDir, opts, version);
-      else buildWindows(outDir, opts, version);
+      else if (target === 'windows') buildWindows(outDir, opts, version);
+      else buildMacos(outDir, opts, version);
     } catch (err) {
       failures.push(`${target}: ${err instanceof Error ? err.message : String(err)}`);
       console.error(`\n${failures.at(-1)}`);
     }
   }
+
+  publish(tag, version, outDir, opts, ci.length > 0);
+  if (ci.length) askCi(tag, ci, opts);
+  reportRelease(tag, version, opts.targets, opts);
 
   if (!opts.dryRun) {
     const files = fs.readdirSync(outDir);
