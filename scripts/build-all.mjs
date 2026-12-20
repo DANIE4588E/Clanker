@@ -328,7 +328,7 @@ function askCi(tag, ci, opts, published) {
     console.error(`No Actions run showed up for ${tag}. ${WORKFLOW} has to be on the default branch before gh can start it; start it with gh workflow run ${WORKFLOW} --ref ${tag}.`);
     return;
   }
-  console.log(run.htmlUrl);
+  console.log(run.url);
   if (spawnSync('gh', ['run', 'watch', String(run.databaseId), '--exit-status'], { cwd: ROOT, stdio: 'inherit' }).status !== 0) {
     console.error(`The Actions run did not end well, so ${ci.join(' and ')} may be missing from ${tag}.`);
   }
@@ -341,11 +341,11 @@ function waitForRun(tag, sha, started, since) {
   for (let i = 0; i < 20; i++) {
     sleep(3000);
     if (started === 'default') {
-      const raw = gh(['run', 'list', '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,htmlUrl,headSha,createdAt']);
+      const raw = gh(['run', 'list', '--workflow', WORKFLOW, '--event', 'workflow_dispatch', '--limit', '10', '--json', 'databaseId,url,headSha,createdAt']);
       const fresh = JSON.parse(raw || '[]').find((r) => new Date(r.createdAt).getTime() >= since - 5000);
       if (fresh) return fresh;
     } else {
-      const found = gh(['run', 'list', '--workflow', WORKFLOW, '--commit', sha || tag, '--json', 'databaseId,htmlUrl', '--jq', '.[0] // empty']);
+      const found = gh(['run', 'list', '--workflow', WORKFLOW, '--commit', sha || tag, '--json', 'databaseId,url', '--jq', '.[0] // empty']);
       if (found) return JSON.parse(found);
     }
   }
