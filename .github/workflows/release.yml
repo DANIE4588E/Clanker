@@ -148,14 +148,14 @@ jobs:
 
       - run: npm ci
 
+      # Gradle builds with, and build-apk.mjs's apksigner check runs on, the Android SDK the ubuntu
+      # image already has in $ANDROID_HOME. Its licences are accepted, so Gradle downloads whichever
+      # platform and build-tools this app wants. android-actions/setup-android is not used: it installs
+      # the retired `tools` SDK package and fails doing so.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      # Gradle needs the SDK; its build-tools carry the apksigner that build-apk.mjs checks each
-      # APK's signer with, which is how a build signed with the public debug key gets caught here.
-      - uses: android-actions/setup-android@v3
 
       - uses: dtolnay/rust-toolchain@stable
 
