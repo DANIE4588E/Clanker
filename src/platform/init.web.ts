@@ -3,9 +3,41 @@
  * layout). It fills in the parts of React Native's API that react-native-web leaves out and that
  * the app calls unconditionally.
  */
-import { Appearance, Keyboard, Linking } from 'react-native';
+import { Alert, Appearance, Keyboard, Linking } from 'react-native';
+import { choose, confirm, notify } from '@/components/Dialogs';
 import { isDesktop, isWebClient, openExternal } from './desktop';
 import { installFetchProxy } from './fetchProxy';
+
+// react-native-web's Alert.alert does nothing, so every confirmation and error notice the app
+// raises through it (deleting an endpoint or subscription, file actions, failed sends) is silently
+// lost on a desktop window. Route them through the themed dialogs phones already use for these.
+/** The buttons an Alert was given, in the plain shape the app actually passes to it. */
+type WebButton = { text: string; style?: 'default' | 'cancel' | 'destructive'; onPress?: () => void };
+type WebAlert = { alert: (title: string, message?: string, buttons?: readonly WebButton[] | undefined) => void };
+(Alert as unknown as WebAlert).alert = (title, message, given) => {
+  const buttons = given as readonly WebButton[] | undefined;
+  const cancel = buttons?.find((b) => b.style === 'cancel');
+  const actions = buttons?.filter((b) => b !== cancel) ?? [];
+  const fire = (b: WebButton) => () => b.onPress?.();
+  if (!actions.length) notify(title, message);
+  else if (actions.length === 1)
+    confirm({
+      title,
+      message,
+      confirmLabel: actions[0].text,
+      destructive: actions[0].style === 'destructive',
+      noCancel: !cancel,
+      onConfirm: fire(actions[0]),
+      onCancel: cancel?.onPress,
+    });
+  else
+    choose({
+      title,
+      message,
+      choices: actions.map((b) => ({ label: b.text, icon: { feather: 'circle' } as const, onPress: fire(b) })),
+      onDismiss: cancel?.onPress,
+    });
+};
 
 // A PC has no on-screen keyboard: never visible, no height.
 const keyboard = Keyboard as unknown as Record<string, unknown>;
