@@ -1,3 +1,32 @@
+# Clanker 1.3.0-beta.35
+
+## Orchestrators
+- **Two models, one chat.** Create named planner and executor pairs in Settings and pick them like regular models in main chats. Choose each model’s thinking level separately. Both providers can receive the conversation and tool results.
+- **Automatic review.** The planner answers simple questions directly or hands a plan to the executor. It checks progress, revisits blockers and reviews the result. Follow role changes in the work view and see usage under each model. `/plan` still waits for approval.
+- **A simpler pair editor.** Search models by name or provider, swap roles, and set thinking levels inline. Select or edit a saved pair from one list.
+- **Pairs follow you between devices.** Saved pairs sync to your other devices, arriving after the providers they name so they are usable straight away, and a chat keeps its pair when a provider is merged into another or removed instead of showing as broken. Which pair a device has picked stays that device’s own, like the model it picked.
+
+## Chat
+- **Return to the same chat.** Switching to Schedules, Library, Settings or another page and back keeps the chat you had open, including project chats. Starting a new chat or selecting a different one still switches normally.
+- **Quieter message footers.** On desktop, hover over a message to reveal its copy/edit or reply controls, model and speed/cache details, and memory/skill update lines. Both user messages and finished replies show a local date and time beside their controls (for example, `Dec 10, 8:15 PM`). Keyboard focus also reveals the footer, touch devices keep it visible, and hovering never shifts the messages.
+
+## Desktop
+- **Working back-to-chat buttons.** Settings, Library and Customize now return to the open chat correctly through Expo’s nested navigator.
+- **A way back from a Settings tab.** A Settings tab opened in the desktop window gets a back button of its own that goes to the Settings list, since the stack’s button would leave Settings for whichever page the panel replaced.
+- **Confirmations you can actually see.** A message the app raises as a system alert on the web and desktop build — deleting a provider or a subscription, a file action, a failed send — now opens the app’s own dialog instead of vanishing silently.
+- **More responsive when switching windows and pasting images.** Pasted screenshots are saved asynchronously. File operations no longer queue behind streaming replies, and switching windows no longer forces an extra save and device sync.
+
+## Desktop workbench
+- **Syntax highlighting in file tabs.** Open or edit code in the right panel with the same light and dark colours as chat code blocks. HTML and Markdown source views get highlighting too.
+
+## Schedules
+- **Send results back to an existing chat.** Schedules created by an agent now default to the chat where you asked, rather than starting a separate thread. Choose **An existing chat** when creating or editing a schedule, or ask the agent to select one by name or chat id. A separate reusable schedule chat and a fresh chat per run remain available. Prompt and workflow schedules both support existing destinations, and an unavailable or moved destination reports a problem instead of silently sending results to a different chat.
+
+## Releases
+- **Release notes from this changelog.** A release published on GitHub Actions now carries the matching section of this changelog as its release notes instead of a bare title, and rerunning a build keeps the notes already on the release.
+
+---
+
 # Clanker 1.3.0-beta.34
 
 ## Workflows
