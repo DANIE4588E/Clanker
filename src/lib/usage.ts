@@ -9,6 +9,7 @@ import { useUI } from '@/store/ui';
 import { useBackends } from '@/store/backends';
 import { useRun } from './devices/runs';
 import { historyUnits, tokensOf, visibleTokens } from './context';
+import { rolePrompt, roleTools } from './orchestration';
 import { realTokens } from './contextSize';
 import { availableTools } from './tools';
 import { systemPrompt } from './tools/prompt';
@@ -58,21 +59,24 @@ function useThrottledConversation(id: string | null) {
  */
 export function useContextUsage(conversationId: string | null, enabled: boolean): ContextUsage | null {
   const { run, endpoints, active } = useRun(conversationId);
-  const endpoint = endpoints.find((e) => e.id === active?.endpointId);
-  const model = active?.model;
+  const conversation = useThrottledConversation(enabled ? conversationId : null);
+  const streaming = conversation?.messages.find((m) => m.status === 'streaming');
+  const role = !run ? streaming?.orchestration?.role : undefined;
+  const pair = useSettings((s) => role && s.orchestrators.find((p) => p.id === conversation?.orchestratorId));
+  const endpoint = endpoints.find((e) => e.id === (pair && role ? pair[role].endpointId : active?.endpointId));
+  const model = role ? streaming?.orchestration?.model : active?.model;
   const withTools = useSettings((s) => s.tools);
   const disabledTools = useSettings((s) => s.disabledTools);
   const memory = useSettings((s) => s.memory);
   const customInstructions = useSettings((s) => s.customInstructions);
   const memories = useMemory((s) => s.memories);
   const newChatMemoryOff = useUI((s) => s.newChatMemoryOff);
-  const conversation = useThrottledConversation(enabled ? conversationId : null);
   const selectedBackend = useBackends((s) => s.selected);
   const backendId = useChats((s) => conversationId ? s.conversations[conversationId]?.backendId ?? 'local' : selectedBackend);
   const remote = !run && backendId !== 'local';
   const budget = endpoint && model ? resolveBudget(endpoint, model) : null;
 
-  const replyId = conversation?.messages.find((m) => m.status === 'streaming')?.id;
+  const replyId = streaming?.id;
   const count = conversation?.messages.length ?? 0;
   // Never stat a linked folder during render. Start with the rest of the prompt and add
   // its instruction section once the desktop host answers. Sending still reads fresh files.
@@ -96,13 +100,15 @@ export function useContextUsage(conversationId: string | null, enabled: boolean)
   // not on every streamed token.
   const overhead = useMemo(() => {
     if (!enabled || remote || !budget) return { system: 0, tools: 0 };
-    const tools = withTools ? availableTools(conversationId) : [];
+    const offered = withTools ? availableTools(conversationId) : [];
+    const tools = role ? roleTools(offered, role) : offered;
+    const allowed = role === 'planner' ? new Set(tools.map((t) => t.name)) : undefined;
     return {
-      system: tokensOf(systemPrompt(conversationId, tools.length > 0, instructions) ?? ''),
+      system: tokensOf(systemPrompt(conversationId, tools.length > 0, instructions, allowed) ?? '') + (role ? tokensOf(rolePrompt[role]) : 0),
       tools: tools.length ? tokensOf(JSON.stringify(tools)) : 0,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, remote, budget, withTools, disabledTools, memory, memories, newChatMemoryOff, customInstructions, conversationId, replyId, count, instructions, projectId]);
+  }, [enabled, remote, budget, withTools, disabledTools, memory, memories, newChatMemoryOff, customInstructions, conversationId, replyId, count, instructions, projectId, role]);
 
   const messages = useMemo(() => {
     if (!enabled || remote || !conversation) return 0;
@@ -116,6 +122,6 @@ export function useContextUsage(conversationId: string | null, enabled: boolean)
   if (!enabled || !budget) return null;
   // Read against what the server counted for this chat's last request, as the agent loop does; the
   // difference shows as history.
-  const real = conversationId && model ? realTokens(conversationId, model, overhead.system + overhead.tools + messages) : 0;
+  const real = conversationId && model ? realTokens(role === 'executor' ? conversationId + ':executor' : conversationId, model, overhead.system + overhead.tools + messages) : 0;
   return { ...overhead, messages: Math.max(messages, real - overhead.system - overhead.tools), budget };
 }

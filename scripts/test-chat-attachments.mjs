@@ -18,6 +18,39 @@ const { prepareAttachment, attachmentDevicePath } = load('attachments', {
   'expo-file-system': { Directory: Entry, File: Entry, Paths: { document: 'file:///C:/App%20Data' } },
   './workspace': { workspaceFilesChanged() {} },
 });
+test('desktop paste uploads the blob asynchronously, scales once, and cleans up on failure', async () => {
+  const blob = new Blob(['picture'], { type: 'image/png' });
+  const removed = [];
+  let fail = false;
+  const { importDropped, importBlobs } = load('attachments', {
+    'expo-file-system': { File: Entry, Directory: Entry, Paths: { document: 'file:///data', cache: 'file:///cache' } },
+    './storage': { uid: () => 'test' },
+    '@/platform/desktop': {
+      async localFetch(url, init) {
+        assert.equal(decodeURIComponent(url), '/local/fs/write?path=file:///cache/paste-test.png');
+        assert.equal(init.body, blob);
+        assert.equal(init.method, 'PUT');
+      },
+      async localJson(url, data) {
+        if (url === '/local/image/info') return { width: 1800, height: 3200 };
+        if (url === '/local/image/convert') {
+          assert.deepEqual([data.width, data.height, data.format, data.quality], [882, 1568, 'jpeg', 80]);
+          return { uri: 'file:///cache/out.jpg', width: data.width, height: data.height };
+        }
+        if (url === '/local/fs/delete') return removed.push(data.path);
+        assert.equal(url, '/local/fs/move');
+        assert.deepEqual(data, { from: 'file:///cache/out.jpg', to: 'file:///data/attachments/test.jpg' });
+        if (fail) throw new Error('move failed');
+      },
+    },
+  });
+  assert.deepEqual(await importDropped([blob]), [{ type: 'image', file: 'test.jpg', mimeType: 'image/jpeg', width: 882, height: 1568 }]);
+  assert.deepEqual(removed.splice(0), ['file:///cache/paste-test.png']);
+  fail = true;
+  await assert.rejects(importBlobs([blob]), /move failed/);
+  assert.deepEqual(removed, ['file:///cache/out.jpg', 'file:///cache/paste-test.png']);
+});
+
 const { buildWire } = load('context');
 const image = { type: 'image', file: 'id.jpg', mimeType: 'image/jpeg' };
 const pdf = { type: 'file', name: 'ü 1.pdf', file: 'id-ü 1.pdf', mimeType: 'application/pdf' };

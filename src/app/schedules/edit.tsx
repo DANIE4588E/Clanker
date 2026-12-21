@@ -9,6 +9,7 @@ import { Chip, Disclosure, Input, Label, Row, Section } from '@/components/Form'
 import {
   confirmDeleteSchedule,
   openWorkflows,
+  pickScheduleChat,
   pickScheduleDevice,
   pickScheduleWorkflow,
   shortTime,
@@ -25,6 +26,7 @@ import { deviceLabel, runsOn } from '@/lib/schedules/where';
 import { normalizeInputs } from '@/lib/workflows/inputs';
 import type { Values } from '@/lib/workflows/types';
 import { fonts, useTheme } from '@/lib/theme';
+import { useChatList } from '@/store/chats';
 import { selfDeviceId, useDevices } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import {
@@ -95,6 +97,7 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
   const insets = useSafeAreaInsets();
   const now = useMinute();
   const projects = useProjects((st) => st.projects);
+  const conversations = useChatList();
   const endpoints = useSettings((st) => st.endpoints);
   const active = useSettings((st) => st.active);
   const friendly = useSettings((st) => st.friendlyModelNames);
@@ -107,8 +110,11 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
   const [opened] = useState(() => ({ timezone, form: s ? formOf(s.when, s.timezone, Date.now()) : newWhen(Date.now(), timezone) }));
   const [form, setForm] = useState<WhenForm>(opened.form);
   const [target, setTarget] = useState<ScheduleTarget>(s?.target ?? SCHEDULE_DEFAULTS.target);
+  const [chatId, setChatId] = useState(s?.chatId);
+  const destination = chatId ? conversations[chatId] : undefined;
   const [missed, setMissed] = useState<ScheduleMissed>(s?.missed ?? SCHEDULE_DEFAULTS.missed);
   const [projectId, setProjectId] = useState(s?.projectId);
+  const destinationProblem = target === 'existing' && (!destination || destination.projectId !== projectId);
   const [limit, setLimit] = useState(s?.maxRuns ? String(s.maxRuns) : '');
   const [picked, setPicked] = useState<ModelRef | null>(s ? { endpointId: s.endpointId, model: s.model } : active);
   // A new one runs on the device it's made on.
@@ -180,7 +186,7 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
     summary = `${describeWhen(when, tz)}${elsewhere}. ${next === null ? 'Won’t run again.' : `Next: ${shortTime(next, now)}.`}`;
   }
 
-  const canSave = !!when && !!picked && !inputProblem && (workflowId ? true : !!prompt.trim());
+  const canSave = !!when && !!picked && !inputProblem && !destinationProblem && (workflowId ? true : !!prompt.trim());
   const save = () => {
     // Read again, as a time may have passed since the last minute's look.
     const { when } = read(clock());
@@ -198,6 +204,7 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
       when,
       timezone: tz,
       target,
+      chatId: target === 'existing' ? chatId : target === 'same' && s?.target === 'same' && s.projectId === projectId ? s.chatId : undefined,
       missed,
       projectId,
       runOn,
@@ -384,12 +391,21 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
           <Text style={[styles.note, note]}>Months without day {form.monthDay} are skipped.</Text>
         )}
 
-        <Label>Each run</Label>
+        <Label>Send results to</Label>
         <Section style={styles.section}>
           <Row
+            icon="message-circle"
+            title="An existing chat"
+            detail={target === 'existing' ? destination?.title ?? 'Choose a chat' : 'Add runs to a chat you already have'}
+            selected={target === 'existing'}
+            onPress={() => pickScheduleChat(chatId, projectId, (c) => { setChatId(c.id); setTarget('existing'); })}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: target === 'existing' }}
+          />
+          <Row
             icon="message-square"
-            title="Adds to the same chat"
-            detail="Each run can build on the ones before"
+            title="A separate schedule chat"
+            detail="Create one on the first run and reuse it"
             selected={target === 'same'}
             onPress={() => setTarget('same')}
             accessibilityRole="radio"
@@ -404,6 +420,13 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
             accessibilityState={{ checked: target === 'new' }}
           />
         </Section>
+
+        {target === 'existing' && (
+          <>
+            <SelectField label="Destination chat" value={destination?.title ?? 'Choose a chat'} onPress={() => pickScheduleChat(chatId, projectId, (c) => setChatId(c.id))} />
+            {!!destinationProblem && <Text style={[styles.note, { color: colors.danger }]}>Choose an existing chat in this project before saving.</Text>}
+          </>
+        )}
 
         <Label>Project</Label>
         <SelectField label="Project" value={(projectId && projects[projectId]?.name) || 'No project'} onPress={pickProject} />
@@ -423,8 +446,8 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
           {!endpoints.length && <Text style={[styles.note, { color: colors.danger }]}>Add a provider in Settings first.</Text>}
           {!!workflowId && (
             <Text style={[styles.note, note]}>
-              {target === 'same'
-                ? 'Its agent steps run in the schedule’s own chat, with that chat’s model once it has one; this one starts the first run.'
+              {target !== 'new'
+                ? 'Its agent steps use the destination chat’s model once it has one; this model starts a new schedule chat.'
                 : 'Its agent steps run with this model.'}
             </Text>
           )}

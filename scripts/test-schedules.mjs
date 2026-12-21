@@ -284,14 +284,18 @@ function loadRunner({ self = 'pc', desktop = true, devices = [], online = {}, en
     '@/store/schedules': store,
     './claims': claims,
   });
+  const destination = load('schedules/destination.ts', { '@/store/chats': { useChats: { getState: () => ({ conversations: chats }) } } });
   // The workflow engine's input checks are real; only its library (folders, ids) and its launcher are not.
   const targets = load('schedules/targets.ts', {
+    './destination': destination,
     '@/lib/workflows/inputs': load('workflows/inputs.ts'),
     '@/lib/workflows/library': { revision: (w, projectId) => `rev:${w.id}:${projectId ?? ''}` },
     '@/store/chats': { useChats: { getState: () => ({ conversations: chats }) } },
     '@/store/workflows': workflowsStub,
   });
   const runner = load('schedules/runner.ts', {
+    '@/store/chats': { useChats: { getState: () => ({ conversations: chats }), ...hydrated } },
+    './destination': destination,
     'react-native': { AppState: { currentState: 'active', addEventListener() {} } },
     '@/lib/chat': {
       startScheduledRun: (s) => {

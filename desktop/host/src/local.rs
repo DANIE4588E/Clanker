@@ -23,14 +23,19 @@ use crate::link::LinkError;
 use crate::state::{Folder, OnClose, Peer, Permission, StartIn};
 use crate::{auth, exec, fsops, now_ms, pairing, restart_lan, rpc, secrets, web, ApiError, ApiResult, AppState, Shared};
 
-pub fn router(shared: AppState) -> Router {
+pub(crate) fn file_router() -> Router<AppState> {
     Router::new()
-        .route("/local/ping", get(ping))
         .route("/local/fs/read", get(read))
         .route("/local/files/scope", post(scope))
-        .route("/local/files/{scope}/{*rest}", get(scoped_file))
         .route("/local/fs/write", put(write))
         .route("/local/fs/{op}", post(fs_json))
+        .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
+}
+
+pub fn router(shared: AppState) -> Router {
+    file_router()
+        .route("/local/ping", get(ping))
+        .route("/local/files/{scope}/{*rest}", get(scoped_file))
         .route("/local/download", post(download))
         .route("/local/proxy", post(proxy))
         .route("/local/image/info", post(image_info))
@@ -154,6 +159,7 @@ async fn about(s: &Shared) -> Value {
     json!({
         "ok": true,
         "readToken": s.read_token,
+        "syncPort": s.sync_port,
         "deviceId": st.device_id,
         "name": st.name,
         "os": std::env::consts::OS,
@@ -172,8 +178,11 @@ async fn read(State(s): State<AppState>, Query(q): Query<PathQuery>, headers: He
 async fn write(State(s): State<AppState>, Query(q): Query<PathQuery>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     let path = self_access().resolve(&q.path)?;
-    fsops::write(&path, &body, q.append.as_deref() == Some("1"))?;
-    Ok(Json(json!({ "bytes": body.len() })))
+    let bytes = body.len();
+    tokio::task::spawn_blocking(move || fsops::write(&path, &body, q.append.as_deref() == Some("1")))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(json!({ "bytes": bytes })))
 }
 
 async fn fs_json(State(s): State<AppState>, UrlPath(op): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {

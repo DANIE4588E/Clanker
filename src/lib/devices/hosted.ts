@@ -497,7 +497,7 @@ export const hostedHandlers = {
     if (!chatOf(id)) throw new Error('That chat isn’t on this device anymore.');
     const settings = useSettings.getState();
     if (effort && resolveEffort(settings, active)?.level !== effort) settings.setEffort(active, effort);
-    const result = underView({ ...currentView(), active, backend: 'local', device: null }, () => action(id, ...given(args)));
+    const result = underView({ ...currentView(), active, activeOrchestratorId: undefined, backend: 'local', device: null }, () => action(id, ...given(args)));
     // It shows what came of it through the chat.
     if (result instanceof Promise) result.catch(() => {});
     return {};

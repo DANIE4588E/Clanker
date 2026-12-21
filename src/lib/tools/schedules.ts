@@ -1,4 +1,5 @@
 import { describeWhen, deviceTimeZone, nextRuns, parseCron, validTimeZone, type When } from '@/lib/schedules/cron';
+import { acceptsSchedule } from '@/lib/schedules/destination';
 import { describeTarget, targetProblem, trustNote, workflowOf } from '@/lib/schedules/targets';
 import { deviceChoices, deviceLabel, runsOn } from '@/lib/schedules/where';
 import { normalizeInputs } from '@/lib/workflows/inputs';
@@ -59,6 +60,40 @@ function project(value: unknown): string | null | undefined {
   const p = projects.find((x) => x.id === v) ?? projects.find((x) => x.name.toLowerCase() === v.toLowerCase());
   if (!p) throw new Error(`No project "${v}". Projects: ${projects.map((x) => x.name).join(', ') || 'none'}.`);
   return p.id;
+}
+
+/** Resolve an existing destination by id or an unambiguous title; "this" means this chat. */
+function chatRef(value: unknown, conversationId: string) {
+  const v = text(value);
+  const chats = Object.values(useChats.getState().conversations);
+  const exact = chats.find((c) => c.id === v);
+  const matches = exact ? [exact] : /^(this|current)$/i.test(v) || !v
+    ? chats.filter((c) => c.id === conversationId)
+    : chats.filter((c) => c.title?.toLowerCase() === v.toLowerCase());
+  if (!matches.length) throw new Error('No existing chat "' + (v || 'this') + '". Use its chat id or exact title.');
+  if (matches.length > 1) throw new Error('Several chats have that title. Pass a chat id instead.');
+  const c = matches[0];
+  if (!acceptsSchedule(c)) throw new Error('Choose a Clanker chat, not a remote-provider chat, for this schedule.');
+  return c;
+}
+
+/** Destination fields shared by create/update. An explicit project must match an existing chat. */
+function destination(input: Record<string, unknown>, conversationId: string, projectId: string | undefined, current?: Schedule): { target: ScheduleTarget; chatId?: string } {
+  const asked = choice<ScheduleTarget>(input.target, ['new', 'same', 'existing'], 'target');
+  const named = !!text(input.chat);
+  if (named && asked && asked !== 'existing') throw new Error('Pass "target": "existing" with "chat", or leave "target" out.');
+  const target = asked ?? (named ? 'existing' : current?.target ?? 'existing');
+  if (target !== 'existing') return { target };
+  // An update that only changes timing/settings retains its destination; selecting existing anew
+  // defaults to this chat, just as creation does.
+  const ref = named ? input.chat : !asked && current?.target === 'existing' ? current.chatId : undefined;
+  const c = chatRef(ref, conversationId);
+  if (c.projectId !== projectId) {
+    // A schedule explicitly put elsewhere cannot deliver back into this chat's workspace.
+    if (!current && !asked && !named) return { target: 'same' };
+    throw new Error('The destination chat belongs to a different project. Choose its project too, or use "same"/"new".');
+  }
+  return { target, chatId: c.id };
 }
 
 /** The model a schedule uses: one named, or the chat's own. */
@@ -207,7 +242,8 @@ function show(s: Schedule, upcoming = 3) {
     `  when: ${'cron' in s.when ? `cron "${s.when.cron}"` : `once at ${new Date(s.when.at).toISOString()}`} (${describeWhen(s.when, s.timezone)}), time zone ${s.timezone}`,
     `  enabled: ${s.enabled}`,
     ...(s.maxRuns ? [`  run limit: ${s.maxRuns} (${s.runCount ?? 0} done${limitReached(s) ? ', so it won\u2019t run again' : ''})`] : []),
-    `  each run: ${s.target === 'new' ? 'starts a new chat' : 'adds to the same chat'}; missed runs: ${s.missed === 'catchUp' ? 'caught up once' : 'skipped'}`,
+    `  each run: ${s.target === 'new' ? 'starts a new chat' : s.target === 'existing' ? 'adds to an existing chat' : 'adds to the schedule’s own chat'}; missed runs: ${s.missed === 'catchUp' ? 'caught up once' : 'skipped'}`,
+    ...(s.target !== 'new' && s.chatId ? ['  destination chat: ' + (useChats.getState().conversations[s.chatId]?.title ?? '(unavailable)') + ' (chat_id: ' + s.chatId + ')'] : []),
     // What it runs: the workflow and the inputs it will use, or the prompt it sends.
     ...(s.workflowId
       ? [`  runs: ${describeTarget(s)}`, ...(problem ? [`  needs review: ${problem.detail}`] : [])]
@@ -228,7 +264,8 @@ const WHEN_PROPS = {
   },
   at: { type: 'string', description: 'Instead of cron, for a one-off run: ISO 8601 date and time with offset, e.g. "2026-12-18T09:00:00+08:00".' },
   timezone: { type: 'string', description: 'IANA time zone the cron is read in. Default: this device\'s.' },
-  target: { type: 'string', enum: ['new', 'same'], description: '"same": every run adds to one chat, so it can build on earlier runs (default for a new schedule). "new": each run starts a fresh chat.' },
+  target: { type: 'string', enum: ['existing', 'new', 'same'], description: '"existing": send runs into an existing chat (default: this chat). "same": create a separate chat on the first run and reuse it. "new": start a fresh chat for every run. Updates keep the destination unless changed.' },
+  chat: { type: 'string', description: 'Existing destination chat id, exact unique title, or "this" for the current chat. Implies target "existing". Default when creating: this chat; when updating: keep its destination. Its project must match; with an explicit chat, the project defaults to that chat’s.' },
   missed: {
     type: 'string',
     enum: ['catchUp', 'skip'],
@@ -275,7 +312,7 @@ export const scheduleCreate: Tool = {
   description:
     'Create a schedule: a prompt that runs on its own at set times (cron) or once (at), on one of the user\'s devices ("device"; this one unless said), whose chats sync to the others. Each run sends the prompt as a new user turn with your tools, while the user is away, so write it as a complete, self-contained instruction. ' +
     'A schedule runs its prompt, or a saved workflow ("workflow" with "inputs"), which runs the workflow\u2019s own steps, scripts included, rather than sending anything to a model. ' +
-    'Use when the user asks for something to happen regularly or later ("every morning summarise…", "remind me at 5pm…"). Returns the next run times: confirm them to the user.',
+    'By default, runs are sent back into this existing chat. Use when the user asks for something to happen regularly or later ("every morning summarise…", "remind me at 5pm…"). Returns the next run times: confirm them to the user.',
   parameters: {
     type: 'object',
     properties: {
@@ -300,7 +337,9 @@ export const scheduleCreate: Tool = {
     if (!w) throw new Error('Pass "cron" for a repeating schedule or "at" for a one-off.');
     const p = project(input.project);
     const chatProject = useChats.getState().conversations[conversationId]?.projectId;
-    const projectId = flowProject(p === undefined ? chatProject : (p ?? undefined), flow);
+    const namedChat = text(input.chat) ? chatRef(input.chat, conversationId) : undefined;
+    const projectId = flowProject(p === undefined ? (namedChat ? namedChat.projectId : chatProject) : (p ?? undefined), flow);
+    const delivery = destination(input, conversationId, projectId);
     const id = useSchedules.getState().add({
       title,
       prompt,
@@ -308,7 +347,8 @@ export const scheduleCreate: Tool = {
       when: w,
       timezone: tz,
       enabled: true,
-      target: choice<ScheduleTarget>(input.target, ['new', 'same'], 'target') ?? SCHEDULE_DEFAULTS.target,
+      ...delivery,
+      target: delivery.target,
       missed: choice<ScheduleMissed>(input.missed, ['catchUp', 'skip'], 'missed') ?? SCHEDULE_DEFAULTS.missed,
       ...(projectId ? { projectId } : {}),
       runOn: device(input.device) ?? selfDeviceId(),
@@ -354,13 +394,14 @@ export const scheduleUpdate: Tool = {
     if (tz !== s.timezone) patch.timezone = tz;
     const w = when(input);
     if (w) patch.when = w;
-    const target = choice<ScheduleTarget>(input.target, ['new', 'same'], 'target');
-    if (target) patch.target = target;
     const missed = choice<ScheduleMissed>(input.missed, ['catchUp', 'skip'], 'missed');
     if (missed) patch.missed = missed;
     const p = project(input.project);
     // A workflow of a project ties the schedule to that project.
-    const projectId = flowProject(p === undefined ? s.projectId : (p ?? undefined), flow);
+    const namedChat = text(input.chat) ? chatRef(input.chat, conversationId) : undefined;
+    const projectId = flowProject(p === undefined ? (namedChat ? namedChat.projectId : s.projectId) : (p ?? undefined), flow);
+    if (text(input.target) || namedChat) Object.assign(patch, destination(input, conversationId, projectId, s));
+    else if (s.target === 'existing' && projectId !== s.projectId) destination(input, conversationId, projectId, s);
     if (projectId !== s.projectId) patch.projectId = projectId;
     if (text(input.model)) Object.assign(patch, model(input.model, conversationId));
     const runOn = device(input.device);

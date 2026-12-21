@@ -204,6 +204,8 @@ export function AppRoot() {
               <Stack.Screen name="settings/tools" options={{ title: 'Files & code' }} />
               <Stack.Screen name="settings/subagents" options={{ title: 'Subagents' }} />
               <Stack.Screen name="settings/subagent-models" options={{ title: '' }} />
+              <Stack.Screen name="settings/orchestrators" options={{ title: 'Orchestrator pairs' }} />
+              <Stack.Screen name="settings/orchestrator-editor" options={{ title: '' }} />
               <Stack.Screen name="settings/context" options={{ title: 'Auto-compression' }} />
               <Stack.Screen name="settings/task-model" options={{ title: '' }} />
               <Stack.Screen name="settings/search" options={{ title: 'Web access' }} />

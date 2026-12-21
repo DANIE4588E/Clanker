@@ -106,6 +106,10 @@ export const gemini: ProviderAdapter = {
   },
 };
 
+/**
+ * A wire message as Gemini sees it. Exported for the history tests, which replay mixed-model
+ * histories through it.
+ */
 export function toGemini(m: WireMessage) {
   if (m.role === 'tool') {
     const results = m.results ?? [];
@@ -125,7 +129,10 @@ export function toGemini(m: WireMessage) {
       ...m.images.map((img) => ({ inline_data: { mime_type: img.mimeType, data: img.base64 } })),
       ...(m.files ?? []).map((file) => ({ inline_data: { mime_type: file.mimeType, data: file.base64 } })),
       ...(m.text ? [{ text: m.text }] : []),
-      // Gemini 3 rejects a replayed function call without the thought signature it came with.
+      // Every replayed function call has to carry the signature this model signed it with: Gemini 3
+      // answers one without it with a 400, whatever the thinking setting. buildWire keeps the
+      // signature only for a step the asking model wrote (ToolPart.signature) and hands another
+      // model's step over as text, so a call it never signed doesn't arrive here as a call.
       ...(m.toolCalls ?? []).map((c) => ({
         functionCall: { name: c.name, args: c.input },
         ...(c.signature ? { thoughtSignature: c.signature } : {}),

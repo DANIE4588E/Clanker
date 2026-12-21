@@ -8,6 +8,8 @@ import { Platform } from 'react-native';
  */
 export type DesktopConfig = {
   port: number;
+  /** Separate connection pool for blocking file calls. Older hosts have only port. */
+  syncPort?: number;
   token: string;
   /** Reads files only: for URLs that end up in the page (<img src>), where the full token mustn't. */
   readToken: string;
@@ -186,7 +188,9 @@ export function localSync(
 ): { status: number; text: string; bytes?: Uint8Array } {
   const c = need();
   const xhr = new XMLHttpRequest();
-  xhr.open(method, `http://127.0.0.1:${c.port}${path}`, false);
+  const files = path.startsWith('/local/fs/') || path === '/local/files/scope';
+  const port = files ? c.syncPort ?? c.port : c.port;
+  xhr.open(method, `http://127.0.0.1:${port}${path}`, false);
   xhr.setRequestHeader('X-Clanker-Local', c.token);
   if (typeof body === 'string') xhr.setRequestHeader('Content-Type', 'application/json');
   // A synchronous XHR can't ask for an ArrayBuffer; this charset hands back each byte as a char.

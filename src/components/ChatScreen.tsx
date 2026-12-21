@@ -20,7 +20,7 @@ import { DesktopHome } from '@/components/desktop/DesktopHome';
 import { EmptyState } from '@/components/EmptyState';
 import { ItemSync } from '@/components/ItemSync';
 import { MessageList } from '@/components/MessageList';
-import { ModelPicker } from '@/components/ModelPicker';
+import { ModelPicker, useChatOrchestrator } from '@/components/ModelPicker';
 import { attachmentsForEdit, branchToNewChat, continueReply, editMessage, regenerate, stopStreaming, submitMessage } from '@/lib/chat';
 import { deleteAttachment } from '@/lib/attachments';
 import { brandOfBackendKind, brandOfModel, friendlyModelName } from '@/lib/modelNames';
@@ -31,7 +31,7 @@ import { pageGlowEdgeColor, type EffortTier } from '@/lib/effortTheme';
 import { useContextUsage } from '@/lib/usage';
 import { messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
-import { useSettings } from '@/store/settings';
+import { useSettings, findOrchestrator, type ModelRef, type OrchestratorPair } from '@/store/settings';
 import { useUI } from '@/store/ui';
 import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
 import { SwarmPanelDock, useSwarmBoard } from './SwarmPanel';
@@ -53,6 +53,35 @@ export function reportSendError(e: unknown) {
     { text: 'Cancel', style: 'cancel' },
     { text: 'Open Settings', onPress: () => router.push('/settings/providers') },
   ]);
+}
+
+/**
+ * What reopening a chat puts back on the page as its pick: the Orchestrator it was started on, even
+ * when that pair or one of its models has gone missing - that pair, not whatever another chat left
+ * picked, is what the chat's turns run on - or its one model when it runs on one, which takes the
+ * page off any pair it isn't on. Returned as the settings to apply: the model first (`setActive`
+ * drops the pair), then the pair (`setActiveOrchestrator` moves the model to its planner). Nothing
+ * when the page already says this. A model that isn't set up here is left for the user to pick.
+ */
+export function restorePick(
+  chat: { endpointId: string; model: string; orchestratorId?: string } | null,
+  page: { active: ModelRef | null; activeOrchestratorId?: string },
+  setup: { endpoints: { id: string; models: string[] }[]; orchestrators: OrchestratorPair[] }
+): { active?: ModelRef; activeOrchestratorId?: string } {
+  if (!chat) return {};
+  const stored = { endpointId: chat.endpointId, model: chat.model };
+  const here = setup.endpoints.some((e) => e.id === stored.endpointId && e.models.includes(stored.model));
+  if (chat.orchestratorId) {
+    const next: { active?: ModelRef; activeOrchestratorId?: string } = {};
+    // A pair that was deleted leaves the chat on its own model, which is still the planner's. A pair
+    // that's here needs only its id: picking it puts its planner in as the model.
+    if (!findOrchestrator(setup.orchestrators, chat.orchestratorId) && here && (page.active?.endpointId !== stored.endpointId || page.active.model !== stored.model)) next.active = stored;
+    if (page.activeOrchestratorId !== chat.orchestratorId) next.activeOrchestratorId = chat.orchestratorId;
+    return next;
+  }
+  if (!here) return {};
+  if (page.active?.endpointId === stored.endpointId && page.active.model === stored.model && !page.activeOrchestratorId) return {};
+  return { active: stored };
 }
 
 /**
@@ -212,15 +241,14 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
     return () => clearInterval(timer);
   }, [currentId, runId, online]);
 
-  // Reopening a chat switches back to the model it was using, as ChatGPT does.
+  // Reopening a chat switches back to what it was using, as ChatGPT does (see restorePick).
   useEffect(() => {
     const conversation = currentId ? useChats.getState().conversations[currentId] : undefined;
     if (!conversation || runOf(conversation) || (conversation.backendId && conversation.backendId !== 'local')) return;
-    const { endpoints, setActive } = useSettings.getState();
-    const endpoint = endpoints.find((e) => e.id === conversation.endpointId);
-    if (endpoint?.models.includes(conversation.model)) {
-      setActive({ endpointId: endpoint.id, model: conversation.model });
-    }
+    const settings = useSettings.getState();
+    const next = restorePick(conversation, settings, settings);
+    if (next.active) settings.setActive(next.active);
+    if (next.activeOrchestratorId !== undefined) settings.setActiveOrchestrator(next.activeOrchestratorId);
   }, [currentId]);
 
   const endEdit = useCallback(
@@ -389,9 +417,12 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
 
   // The header title: raw ids, or with friendly names the brand mark plus a tidied model name.
   // A remote chat carries its backend's mark (Hermes / DeepSeek Harness); local ones carry none.
-  const rawTitle = remote ? (conversation?.model ?? remoteModel ?? backendName) : (active?.model ?? run?.name ?? 'Clanker');
-  const title = friendly && rawTitle !== 'Clanker' && rawTitle !== backendName ? friendlyModelName(rawTitle) || rawTitle : rawTitle;
-  const titleBrand = friendly ? (remote ? (backendKind ? brandOfBackendKind(backendKind) : undefined) : active ? brandOfModel(active.model) : undefined) : undefined;
+  // A chat running on an Orchestrator is named for the pair, which is what its turns run on.
+  const orchestrator = useChatOrchestrator(currentId ?? null);
+  const pair = orchestrator.kind === 'ready' || orchestrator.kind === 'incomplete' ? orchestrator.pair : null;
+  const rawTitle = remote ? (conversation?.model ?? remoteModel ?? backendName) : pair ? pair.name : (active?.model ?? run?.name ?? 'Clanker');
+  const title = friendly && rawTitle !== 'Clanker' && rawTitle !== backendName && !pair ? friendlyModelName(rawTitle) || rawTitle : rawTitle;
+  const titleBrand = friendly && !pair ? (remote ? (backendKind ? brandOfBackendKind(backendKind) : undefined) : active ? brandOfModel(active.model) : undefined) : undefined;
 
   // A new chat in a desktop window: heading, composer and suggestions gathered partway down the
   // column (DesktopHome), rather than the phone's composer at the bottom.

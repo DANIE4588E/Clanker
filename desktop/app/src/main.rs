@@ -275,6 +275,7 @@ fn main() {
             let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
             let config = serde_json::json!({
                 "port": host.local_port(),
+                "syncPort": host.shared.sync_port,
                 "token": host.local_token(),
                 "readToken": host.read_token(),
                 "dataDir": data_dir.to_string_lossy(),

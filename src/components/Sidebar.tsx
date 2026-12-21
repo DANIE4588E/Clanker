@@ -22,7 +22,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePlaces } from '@/lib/devices/listing';
 import { useSyncing } from '@/lib/devices/sync';
-import { openSection } from '@/lib/layout';
+import { useOpenSection } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import {
   chatWaiting,
@@ -107,6 +107,7 @@ type Props = Partial<DrawerContentComponentProps> & {
 };
 
 export function Sidebar({ navigation, desktop = false }: Props) {
+  const openSection = useOpenSection();
   const { colors } = useTheme();
   const safeInsets = useSafeAreaInsets();
   const insets = desktop ? { top: 0, bottom: 0 } : safeInsets;
@@ -124,7 +125,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const expandedProjects = useUI((s) => s.expandedProjects);
   const { show: showProjectMenu, menu: projectMenu } = useProjectMenu({
     // On a desktop a project's new chat opens over the chat, not over whatever page is open.
-    onNewChat: desktop ? () => openSection('/') : closeDrawer,
+    onNewChat: desktop ? () => openSection('/', { resetChat: true }) : closeDrawer,
     onNavigate: closeDrawer,
   });
   const { show: showChatMenu, menu: chatMenu } = useChatMenu();
@@ -235,14 +236,14 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     (id: string | null) => {
       closeDrawer();
       // On a desktop the chat may be under a page opened from the sidebar: back to it first.
-      if (desktop) openSection('/');
+      if (desktop) openSection('/', { resetChat: true });
       // A project's chats open over its page, with a back button to it.
       const projectId = id ? conversations[id]?.projectId : undefined;
       if (id && projectId) openProjectChat(projectId, id);
       // Not `open`: the project screens being dismissed would put back the chat from before them.
       else openMain(id);
     },
-    [closeDrawer, desktop, conversations, openMain]
+    [closeDrawer, desktop, conversations, openMain, openSection]
   );
 
   const goTo = useCallback(
@@ -266,7 +267,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       if (desktop) openSection(href);
       else router.push(href);
     },
-    [closeDrawer, desktop]
+    [closeDrawer, desktop, openSection]
   );
 
   const openProject = useCallback(
@@ -280,10 +281,10 @@ export function Sidebar({ navigation, desktop = false }: Props) {
 
   // A desktop project row's new-chat button: over the chat, not whatever page is open, as from its menu.
   const newProjectChat = useCallback((p: Project) => {
-    openSection('/');
+    openSection('/', { resetChat: true });
     useUI.getState().setProjectExpanded(p.id, true);
     openProjectChat(p.id, null);
-  }, []);
+  }, [openSection]);
 
   const renderItem = useCallback(
     ({ item, section }: { item: Item; section: Section }) => {

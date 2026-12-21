@@ -114,6 +114,68 @@ const DEFAULT_BUDGET = 32_000;
 
 const effortKey = (ref: ModelRef) => `${ref.endpointId}/${ref.model}`;
 
+/**
+ * A named pair that runs one chat with two models: the planner reads the task, decides, reads back
+ * what the executor reports and gives the final answer; the executor runs the tools and reports what
+ * it did. Pairs live in Settings so one can be picked in the model selector from any chat, and so
+ * they travel to paired devices with the rest of the provider setup.
+ */
+export type OrchestratorPair = {
+  id: string;
+  /** What the model selector calls it. */
+  name: string;
+  /** Plans, checks what comes back and answers the user. `effort` is the pair's own, so a chat's
+   * slider never moves this one. */
+  planner: ModelRef & { effort?: string };
+  /** Runs the tools and reports back to the planner. */
+  executor: ModelRef & { effort?: string };
+};
+
+/** Which half of a pair is meant: the one that plans, or the one that does the work. */
+export type OrchestratorSide = 'planner' | 'executor';
+
+/** How long a pair's name gets, as the model selector shows it on one line. */
+export const ORCHESTRATOR_NAME_MAX = 40;
+
+const orchestratorName = (name: unknown) => (typeof name === 'string' ? name.trim().normalize('NFKC') : '').slice(0, ORCHESTRATOR_NAME_MAX);
+
+const sameModelRef = (a: ModelRef, b: ModelRef) => a.endpointId === b.endpointId && a.model === b.model;
+
+/**
+ * The picked model follows the planner of the pair in use when that pair is edited, here or on
+ * another device, to another model (another model on the same provider counts). Nothing else moves
+ * it: a pair that lost its models stays unusable and says so, rather than quietly becoming some
+ * other pair's.
+ */
+function plannerMove(state: Pick<SettingsState, 'active' | 'activeOrchestratorId'>, was: OrchestratorPair, next: OrchestratorPair) {
+  if (state.activeOrchestratorId !== was.id || sameModelRef(was.planner, next.planner)) return {};
+  return { active: { endpointId: next.planner.endpointId, model: next.planner.model } };
+}
+
+/** One side of a pair, as something outside the app wrote it. */
+function orchestratorRef(value: unknown): (ModelRef & { effort?: string }) | null {
+  if (!value || typeof value !== 'object') return null;
+  const { endpointId, model, effort } = value as Record<string, unknown>;
+  if (typeof endpointId !== 'string' || !endpointId || typeof model !== 'string' || !model) return null;
+  return typeof effort === 'string' && effort ? { endpointId, model, effort } : { endpointId, model };
+}
+
+/**
+ * A pair written by something other than the editor — a saved file, another device — or null when it
+ * isn't one. Nothing from outside is trusted: unknown keys are dropped and the name and effort
+ * tidied, so a bad item can't put the app in a state the screens can't show.
+ */
+export function sanitizeOrchestrator(value: unknown): OrchestratorPair | null {
+  if (!value || typeof value !== 'object') return null;
+  const { id, name, planner, executor } = value as Record<string, unknown>;
+  // The sync key is `o:<id>`, so an id of its own never carries the separator.
+  if (typeof id !== 'string' || !id || id.includes(':')) return null;
+  const plans = orchestratorRef(planner);
+  const works = orchestratorRef(executor);
+  if (!plans || !works) return null;
+  return { id, name: orchestratorName(name), planner: plans, executor: works };
+}
+
 interface SettingsState {
   endpoints: Endpoint[];
   active: ModelRef | null;
@@ -180,6 +242,14 @@ interface SettingsState {
   subagentModels: ModelRef[];
   /** The model the side chat answers with, or null for the one picked for the chat (see lib/sideChat). */
   sideModel: ModelRef | null;
+  /** Named planner/executor pairs a chat can run on (see resolveOrchestrator). */
+  orchestrators: OrchestratorPair[];
+  /**
+   * The pair the picked model comes from, or undefined when the model was picked on its own. Kept
+   * even when the pair's models are gone: it then shows as needing a model rather than quietly
+   * becoming some other pair's.
+   */
+  activeOrchestratorId?: string;
   swarmLeadName: string;
   /** Where a swarm board shows: docked in a column beside the chat, or as a popup. A window too
    * narrow for the column shows the popup whatever this says (see SwarmPanel). */
@@ -231,6 +301,14 @@ interface SettingsState {
   setSubagentModel: (ref: ModelRef | null) => void;
   setSubagentModels: (refs: ModelRef[]) => void;
   setSideModel: (ref: ModelRef | null) => void;
+  /** Adds a pair and returns its id. A given `id` is kept while it's free, for a pair from another device. */
+  addOrchestrator: (pair: Omit<OrchestratorPair, 'id'> & { id?: string }) => string;
+  /** Puts a pair from outside the app in place by its id, added or replaced; ignored when it isn't one. */
+  putOrchestrator: (pair: unknown) => void;
+  updateOrchestrator: (id: string, patch: Partial<Omit<OrchestratorPair, 'id'>>) => void;
+  removeOrchestrator: (id: string) => void;
+  /** Runs the app on the pair: the picked model becomes its planner. Undefined goes back to a plain model. */
+  setActiveOrchestrator: (id: string | undefined) => void;
   setSwarmLeadName: (name: string) => void;
   setSwarmBoardPlacement: (placement: 'popup' | 'side') => void;
   setSwarmRoleModel: (role: SwarmRole, ref: ModelRef | null) => void;
@@ -281,6 +359,7 @@ export const useSettings = create<SettingsState>()(
       subagentModel: null,
       subagentModels: [],
       sideModel: null,
+      orchestrators: [],
       swarmLeadName: DEFAULT_SWARM_LEAD,
       swarmBoardPlacement: 'side',
       swarmRoleModels: { planner: null, worker: null, verifier: null },
@@ -332,9 +411,13 @@ export const useSettings = create<SettingsState>()(
         const swarmRoleModels = Object.fromEntries(
           SWARM_ROLES.map((role) => [role, get().swarmRoleModels[role]?.endpointId === id ? null : get().swarmRoleModels[role]]),
         ) as Record<SwarmRole, ModelRef | null>;
+        // Orchestrator pairs keep the models they lost: a pair is something the user named and set up,
+        // so it stays on the list showing which side needs a new model, rather than disappearing or
+        // being moved to another model behind their back.
         set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel, swarmRoleModels });
       },
-      setActive: (active) => set({ active }),
+      // Picking a model of the user's own leaves the pair mode: the id goes with it, not silently kept.
+      setActive: (active) => set({ active, activeOrchestratorId: undefined }),
       setTheme: (theme) => set({ theme }),
       setEffort: (ref, level) => set({ efforts: { ...get().efforts, [effortKey(ref)]: level } }),
       setTools: (tools) => set({ tools }),
@@ -372,6 +455,58 @@ export const useSettings = create<SettingsState>()(
       setSubagentModel: (subagentModel) => set({ subagentModel }),
       setSubagentModels: (subagentModels) => set({ subagentModels }),
       setSideModel: (sideModel) => set({ sideModel }),
+      addOrchestrator: (input) => {
+        const taken = get().orchestrators.map((p) => p.id);
+        const id = input.id && !taken.includes(input.id) ? input.id : newOrchestratorId(taken);
+        // Scrubbed like anything from outside, so an empty level isn't saved as a level.
+        const pair = sanitizeOrchestrator({ ...input, id });
+        // The model picked doesn't move: a pair the user made isn't the one they're using until they pick it.
+        if (pair) set({ orchestrators: [...get().orchestrators, pair] });
+        return id;
+      },
+      putOrchestrator: (raw) => {
+        const pair = sanitizeOrchestrator(raw);
+        if (!pair) return;
+        const here = get().orchestrators;
+        const was = here.find((p) => p.id === pair.id);
+        set({
+          orchestrators: was ? here.map((p) => (p.id === pair.id ? pair : p)) : [...here, pair],
+          // A pair changed on another device moves the model in use the same way an edit here does.
+          ...(was ? plannerMove(get(), was, pair) : {}),
+        });
+      },
+      updateOrchestrator: (id, patch) => {
+        const pair = get().orchestrators.find((p) => p.id === id);
+        if (!pair) return;
+        // Each side is taken as it could be, and a side that isn't one is left as it was.
+        const next: OrchestratorPair = {
+          id: pair.id,
+          name: patch.name === undefined ? pair.name : orchestratorName(patch.name),
+          planner: patch.planner === undefined ? pair.planner : (orchestratorRef(patch.planner) ?? pair.planner),
+          executor: patch.executor === undefined ? pair.executor : (orchestratorRef(patch.executor) ?? pair.executor),
+        };
+        set({
+          orchestrators: get().orchestrators.map((p) => (p.id === id ? next : p)),
+          ...plannerMove(get(), pair, next),
+        });
+      },
+      removeOrchestrator: (id) => {
+        const wasActive = get().activeOrchestratorId === id;
+        // The picked model stays exactly where it is: chats keep running the model they were on
+        // rather than being moved to another pair they didn't choose.
+        set({
+          orchestrators: get().orchestrators.filter((p) => p.id !== id),
+          ...(wasActive ? { activeOrchestratorId: undefined } : {}),
+        });
+      },
+      setActiveOrchestrator: (id) => {
+        if (id === undefined) return set({ activeOrchestratorId: undefined });
+        const pair = get().orchestrators.find((p) => p.id === id);
+        // An id with no pair behind it is kept as it is, so the screen can say which model is missing
+        // instead of switching to a pair the user didn't choose.
+        if (!pair) return set({ activeOrchestratorId: id });
+        set({ activeOrchestratorId: id, active: { endpointId: pair.planner.endpointId, model: pair.planner.model } });
+      },
       setSwarmLeadName: (name) => {
         if (swarmLeadNameError(name)) return;
         set({ swarmLeadName: name.trim().normalize('NFKC') });
@@ -470,8 +605,8 @@ function firstModel(endpoints: Endpoint[]): ModelRef | null {
 
 // The model picked is each page's own, so picking one in a browser doesn't change the window's.
 mirror('settings', useSettings, {
-  own: ['active'],
-  ownActions: ['setActive'],
+  own: ['active', 'activeOrchestratorId'],
+  ownActions: ['setActive', 'setActiveOrchestrator'],
   settle: ({ active, endpoints }: SettingsState) => {
     const valid = active && endpoints.some((e) => e.id === active.endpointId && e.models.includes(active.model));
     return valid ? null : { active: firstModel(endpoints) };
@@ -527,6 +662,109 @@ export function resolveTaskModel(endpoints: Endpoint[], ref: ModelRef | null) {
 /** The model the side chat answers with: its own choice while that model is still here, else the one picked for the chat. */
 export function sideModelRef(state: Pick<SettingsState, 'endpoints' | 'active' | 'sideModel'>): ModelRef | null {
   return resolveTaskModel(state.endpoints, state.sideModel) ? state.sideModel : state.active;
+}
+
+// ---- Orchestrator pairs ------------------------------------------------------------------------
+
+/** One side of a pair as a chat needs it to make a request. */
+export type OrchestratorModel = {
+  endpoint: Endpoint;
+  model: string;
+  /** The level to ask for: the pair's own while the model still takes it, otherwise its default. */
+  effort?: string;
+};
+
+/** A pair whose models are both still here. */
+export type ResolvedOrchestrator = { pair: OrchestratorPair; planner: OrchestratorModel; executor: OrchestratorModel };
+
+/** A pair by id, whether or not its models are still here. */
+export function findOrchestrator(orchestrators: OrchestratorPair[], id: string | null | undefined) {
+  return id ? orchestrators.find((p) => p.id === id) : undefined;
+}
+
+/** The endpoint a pair's side uses, or undefined when that endpoint or model is gone. */
+function orchestratorEndpoint(endpoints: Endpoint[], ref: ModelRef) {
+  const endpoint = endpoints.find((e) => e.id === ref.endpointId);
+  return endpoint?.models.includes(ref.model) ? endpoint : undefined;
+}
+
+/** The sides of a pair that have no model here any more, so a screen can ask for a new one. */
+export function missingOrchestratorSides(endpoints: Endpoint[], pair: OrchestratorPair | undefined): OrchestratorSide[] {
+  if (!pair) return [];
+  return (['planner', 'executor'] as OrchestratorSide[]).filter((side) => !orchestratorEndpoint(endpoints, pair[side]));
+}
+
+/**
+ * The pair to run a chat on: its own models and effort levels, or null when the pair is gone or lost
+ * a model. Nothing is substituted for a missing model — the caller says which one needs choosing.
+ */
+export function resolveOrchestrator(
+  state: Pick<SettingsState, 'endpoints' | 'orchestrators'>,
+  id: string | null | undefined
+): ResolvedOrchestrator | null {
+  const pair = findOrchestrator(state.orchestrators, id);
+  if (!pair) return null;
+  const planner = orchestratorEndpoint(state.endpoints, pair.planner);
+  const executor = orchestratorEndpoint(state.endpoints, pair.executor);
+  if (!planner || !executor) return null;
+  return {
+    pair,
+    planner: { endpoint: planner, model: pair.planner.model, effort: resolveOrchestratorEffort(state.endpoints, pair.planner)?.level },
+    executor: { endpoint: executor, model: pair.executor.model, effort: resolveOrchestratorEffort(state.endpoints, pair.executor)?.level },
+  };
+}
+
+/** The pair the app is running on, when one is picked and both of its models are here. */
+export function activeOrchestrator(state: Pick<SettingsState, 'endpoints' | 'orchestrators' | 'activeOrchestratorId'>) {
+  return resolveOrchestrator(state, state.activeOrchestratorId);
+}
+
+/**
+ * What a chat's pair is doing, so a screen can name the model that needs choosing instead of
+ * quietly running something else: no pair, one ready to run, one that lost a model, or one deleted.
+ */
+export type OrchestratorStatus =
+  | { kind: 'none' }
+  | { kind: 'ready'; pair: OrchestratorPair; planner: OrchestratorModel; executor: OrchestratorModel }
+  | { kind: 'incomplete'; pair: OrchestratorPair; missing: OrchestratorSide[] }
+  | { kind: 'gone'; id: string };
+
+export function orchestratorStatus(
+  state: Pick<SettingsState, 'endpoints' | 'orchestrators'>,
+  id: string | null | undefined
+): OrchestratorStatus {
+  if (!id) return { kind: 'none' };
+  const pair = findOrchestrator(state.orchestrators, id);
+  if (!pair) return { kind: 'gone', id };
+  const missing = missingOrchestratorSides(state.endpoints, pair);
+  if (missing.length) return { kind: 'incomplete', pair, missing };
+  const ready = resolveOrchestrator(state, id)!;
+  return { kind: 'ready', pair, planner: ready.planner, executor: ready.executor };
+}
+
+/**
+ * The effort levels a pair's side accepts and the level to use: its own while the model still takes
+ * it, otherwise that model's default. Null for models with no effort control.
+ */
+export function resolveOrchestratorEffort(endpoints: Endpoint[], ref: ModelRef & { effort?: string }) {
+  const endpoint = endpoints.find((e) => e.id === ref.endpointId);
+  if (!endpoint || endpoint.modelOptions?.[ref.model]?.reasoningDisabled) return null;
+  const levels = endpoint.efforts?.[ref.model];
+  if (!levels?.length) return null;
+  return { levels, level: ref.effort && levels.includes(ref.effort) ? ref.effort : defaultEffort(levels) };
+}
+
+/** Whether a pair's two models are with the same provider. When they aren't, both see the chat. */
+export function orchestratorSharesProvider(pair: OrchestratorPair) {
+  return pair.planner.endpointId === pair.executor.endpointId;
+}
+
+/** An id for a new pair, avoiding the ones in use. */
+function newOrchestratorId(taken: string[]) {
+  let id: string;
+  do id = `o${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  while (taken.includes(id));
+  return id;
 }
 
 export function useEndpoint(id: string | undefined) {

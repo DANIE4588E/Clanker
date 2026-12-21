@@ -4,7 +4,7 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { ClankerPhone } from '../../modules/clanker-phone';
-import { copiedFiles } from '@/platform/desktop';
+import { copiedFiles, localFetch, localJson } from '@/platform/desktop';
 import type { AttachmentPart, FilePart, ImagePart } from './providers';
 import { uid } from './storage';
 import { workspaceFilesChanged, type Workspace } from './workspace';
@@ -211,22 +211,48 @@ function importVideo(video: { uri: string; name?: string; mimeType?: string | nu
 }
 
 /** Brings in an image that has no file of its own, through a cache file the image tools can read. */
-async function importImageData(data: Uint8Array | { base64: string }, mimeType: string): Promise<ImagePart> {
+async function importImageData(data: { base64: string }, mimeType: string): Promise<ImagePart> {
   if (!Paths.cache.exists) Paths.cache.create({ intermediates: true });
-  // The desktop host measures an image by the type its extension says.
   const temp = new File(Paths.cache, `paste-${uid()}.${mimeType.replace(/^image\//, '')}`);
   try {
-    if (data instanceof Uint8Array) temp.writeSync(data);
-    else temp.writeSync(data.base64, { encoding: 'base64' });
+    temp.writeSync(data.base64, { encoding: 'base64' });
     return await importAsset({ uri: temp.uri });
   } finally {
     if (temp.exists) temp.delete();
   }
 }
 
+/** Browser blobs: upload directly, then move the converted JPEG on the host. No synchronous
+ * filesystem calls or round-trip of the converted bytes through the input thread. The host
+ * creates its cache on startup; moving creates the destination directory if needed. */
+async function importDesktopImage(blob: Blob, mimeType: string): Promise<ImagePart> {
+  const ext = mimeType.slice(6).split(/[^a-z0-9]/i)[0] || 'img';
+  const path = new File(Paths.cache, `paste-${uid()}.${ext}`).uri;
+  const file = `${uid()}.jpg`;
+  const discard = (uri: string) => localJson('/local/fs/delete', { path: uri }).catch(() => {});
+  try {
+    await localFetch(`/local/fs/write?path=${encodeURIComponent(path)}`, { method: 'PUT', body: blob });
+    const size = await localJson<{ width: number; height: number }>('/local/image/info', { path });
+    const scale = Math.min(1, MAX_EDGE / Math.max(size.width, size.height));
+    const saved = await localJson<{ uri: string; width: number; height: number }>('/local/image/convert', {
+      path, width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)),
+      format: 'jpeg', quality: 80,
+    });
+    try {
+      await localJson('/local/fs/move', { from: saved.uri, to: attachmentUri(file) });
+    } catch (error) {
+      await discard(saved.uri);
+      throw error;
+    }
+    return { type: 'image', file, mimeType: 'image/jpeg', width: saved.width, height: saved.height };
+  } finally {
+    await discard(path);
+  }
+}
+
 /** Brings in the images of a browser paste event (the desktop app). */
 export function importBlobs(blobs: Blob[]): Promise<ImagePart[]> {
-  return Promise.all(blobs.map(async (blob) => importImageData(new Uint8Array(await blob.arrayBuffer()), blob.type)));
+  return Promise.all(blobs.map((blob) => importDesktopImage(blob, blob.type)));
 }
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
@@ -255,7 +281,7 @@ export function importDropped(blobs: Blob[]): Promise<AttachmentPart[]> {
       const mimeType = mediaTypeOf(name, blob.type);
       // An SVG has no pixels to downscale; it comes in as a file.
       if (mimeType?.startsWith('image/') && mimeType !== 'image/svg+xml') {
-        return importImageData(new Uint8Array(await blob.arrayBuffer()), mimeType);
+        return importDesktopImage(blob, mimeType);
       }
       const limit = sizeLimit(name, mimeType);
       if (blob.size > limit.max) throw limit.error();

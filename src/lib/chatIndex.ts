@@ -76,7 +76,8 @@ export const USAGE_SPAN = 15 * 60 * 1000;
 
 /**
  * The usage of the replies in one span with one model: [span start, model (null: the chat's
- * own), input, output, cached, cacheable, requests]. See lib/activity.
+ * own), input, output, cached, cacheable, requests]. A reply the orchestrator ran on two models
+ * appears in one line per model (see lib/chatIndex's ownUsage). See lib/activity.
  */
 export type UsageBucket = [number, string | null, number, number, number, number, number];
 
@@ -133,9 +134,7 @@ function factsOf(m: Message): Facts {
   if (f) return f;
   const usage: UsageTuple[] = [];
   if (m.role === 'assistant') {
-    const own = sumSteps(m.steps ?? [], m.createdAt, m.model ?? null);
-    if (!m.steps?.length) own[3] = Math.ceil(textOf(m).length / CHARS_PER_TOKEN);
-    if (own[2] || own[3]) usage.push(own);
+    usage.push(...ownUsage(m));
     for (const run of agentRuns(m.content)) {
       const u = sumSteps(run.steps ?? [], run.startedAt, run.model);
       if (u[2] || u[3]) usage.push(u);
@@ -251,6 +250,43 @@ function sumSteps(steps: NonNullable<Message['steps']>, at: number, model: strin
     }
   }
   return [at - (at % USAGE_SPAN), model, input, output, cached, cacheable, Math.max(steps.length, 1)];
+}
+
+/** The model a response ran on: the one recorded with it (see lib/stats), else the reply's own. */
+const stepModel = (step: NonNullable<Message['steps']>[number], replyModel: string | null) =>
+  (step as { model?: string }).model ?? replyModel;
+
+/**
+ * A reply's own usage, one line per model that worked on it, in the order they first came. A reply
+ * the orchestrator runs on two models counts each response once, under the model that served it, so
+ * its parts add up to exactly what the reply used. Replies from before that was recorded have one
+ * line, under the chat's model, as they always did.
+ */
+function ownUsage(m: Message): UsageTuple[] {
+  const steps = m.steps ?? [];
+  if (!steps.length) {
+    // A reply with no per-response numbers (a remote one): its output estimated from its text.
+    const own = sumSteps(steps, m.createdAt, m.model ?? null);
+    own[3] = Math.ceil(textOf(m).length / CHARS_PER_TOKEN);
+    return own[2] || own[3] ? [own] : [];
+  }
+  const order: (string | null)[] = [];
+  const byModel = new Map<string | null, typeof steps>();
+  for (const s of steps) {
+    const key = stepModel(s, m.model ?? null);
+    const list = byModel.get(key);
+    if (list) list.push(s);
+    else {
+      byModel.set(key, [s]);
+      order.push(key);
+    }
+  }
+  const out: UsageTuple[] = [];
+  for (const key of order) {
+    const own = sumSteps(byModel.get(key)!, m.createdAt, key);
+    if (own[2] || own[3]) out.push(own);
+  }
+  return out;
 }
 
 /** The runs of every subagent in a reply, nested ones included (see lib/subagents). */

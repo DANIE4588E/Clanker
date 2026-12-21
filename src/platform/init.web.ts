@@ -7,6 +7,7 @@ import { Alert, Appearance, Keyboard, Linking } from 'react-native';
 import { choose, confirm, notify } from '@/components/Dialogs';
 import { isDesktop, isWebClient, openExternal } from './desktop';
 import { installFetchProxy } from './fetchProxy';
+import { MESSAGE_FOOTER_CSS } from '@/lib/messageFooter';
 
 // react-native-web's Alert.alert does nothing, so every confirmation and error notice the app
 // raises through it (deleting an endpoint or subscription, file actions, failed sends) is silently
@@ -92,6 +93,7 @@ if (typeof document !== 'undefined') {
     '::-webkit-scrollbar-button:single-button:horizontal { width: 14px; height: 12px; }',
     '::-webkit-scrollbar-button:single-button:hover { background-color: rgba(128, 128, 128, 0.12); }',
     ...buttons,
+    MESSAGE_FOOTER_CSS,
   ].join('\n');
   document.head.appendChild(style);
 }

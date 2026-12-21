@@ -1,0 +1,126 @@
+{
+  "_comment": [
+    "One chat answered by three models in a row, then by a model whose calls were written before",
+    "calls carried a source (see scripts/test-mixed-model-history.mjs). `source` is the pair that",
+    "buildWire's orchestratorSource option compares, kept as an array here so the test can",
+    "JSON.stringify it the way chat.ts does; `geminiOther` is a second Gemini account asking the",
+    "same chat, so nobody owns any step in it. Each step carries the private field its provider",
+    "replays: Anthropic thinking blocks (with a redacted one), a Gemini thought signature, and",
+    "reasoning that streamed in DeepSeek's reasoning_content field."
+  ],
+  "sources": {
+    "claude": ["ep-claude", "claude-opus-4-8"],
+    "gemini": ["ep-gemini", "gemini-3.5-flash"],
+    "geminiOther": ["ep-gemini-alt", "gemini-3.5-flash"],
+    "deep": ["ep-deep", "deepseek-v4"]
+  },
+  "messages": [
+    {
+      "id": "u1",
+      "role": "user",
+      "status": "done",
+      "content": [{ "type": "text", "text": "Read the config and fix the port." }]
+    },
+    {
+      "id": "a1",
+      "role": "assistant",
+      "status": "done",
+      "content": [
+        { "type": "thought", "text": "Claude: read the file before editing it." },
+        {
+          "type": "tool",
+          "id": "toolu_01read",
+          "name": "read_file",
+          "input": { "path": "app.json" },
+          "status": "done",
+          "output": "{\"port\": 8081}",
+          "step": "s1",
+          "source": ["ep-claude", "claude-opus-4-8"],
+          "thinking": [
+            { "type": "thinking", "thinking": "Claude: read the file before editing it.", "signature": "sig-claude-aaaaaaaa" },
+            { "type": "redacted_thinking", "data": "Zm9yIGV5ZXMgb25seQ==" }
+          ]
+        },
+        {
+          "type": "tool",
+          "id": "toolu_02edit",
+          "name": "edit_file",
+          "input": { "path": "app.json" },
+          "status": "done",
+          "output": "CLAUDE_LONG_OUTPUT",
+          "step": "s1",
+          "source": ["ep-claude", "claude-opus-4-8"]
+        }
+      ]
+    },
+    {
+      "id": "u2",
+      "role": "user",
+      "status": "done",
+      "content": [{ "type": "text", "text": "Now run the tests." }]
+    },
+    {
+      "id": "a2",
+      "role": "assistant",
+      "status": "done",
+      "content": [
+        { "type": "text", "text": "Running the suite." },
+        { "type": "thought", "text": "Gemini: the failing suite first." },
+        {
+          "type": "tool",
+          "id": "call_gem_run",
+          "name": "run_shell",
+          "input": { "command": "npm test" },
+          "status": "done",
+          "output": "2 failing",
+          "step": "s2",
+          "source": ["ep-gemini", "gemini-3.5-flash"],
+          "signature": "thought-signature-gemini-bbbbbbbb",
+          "images": [{ "type": "image", "file": "shot.png", "mimeType": "image/png" }]
+        }
+      ]
+    },
+    {
+      "id": "a3",
+      "role": "assistant",
+      "status": "done",
+      "content": [
+        { "type": "thought", "text": "DeepSeek: the failure is a stale snapshot." },
+        {
+          "type": "tool",
+          "id": "call_ds_read",
+          "name": "read_file",
+          "input": { "path": "tests/app.test.ts" },
+          "status": "done",
+          "output": "snapshot written last release",
+          "step": "s3",
+          "source": ["ep-deep", "deepseek-v4"],
+          "reasoningField": "reasoning_content"
+        }
+      ]
+    },
+    {
+      "id": "a4",
+      "role": "assistant",
+      "status": "done",
+      "content": [
+        { "type": "thought", "text": "Nobody knows who wrote this step." },
+        {
+          "type": "tool",
+          "id": "call_old_search",
+          "name": "search_files",
+          "input": { "pattern": "port" },
+          "status": "done",
+          "output": "3 matches",
+          "step": "s4"
+        }
+      ]
+    },
+    {
+      "id": "a5",
+      "role": "assistant",
+      "status": "done",
+      "content": [{ "type": "text", "text": "Fixed: the port now comes from the environment." }]
+    }
+  ]
+}

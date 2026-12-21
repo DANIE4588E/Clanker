@@ -12,7 +12,7 @@ import { WorkbenchToggle } from '@/components/desktop/workbench';
 import { FileList } from '@/components/FileList';
 import { ItemSync } from '@/components/ItemSync';
 import { Opening } from '@/components/Opening';
-import { ModelPicker } from '@/components/ModelPicker';
+import { ModelPicker, useChatOrchestrator } from '@/components/ModelPicker';
 import { openProjectChat, useProjectMenu } from '@/components/ProjectMenu';
 import { submitMessage } from '@/lib/chat';
 import { usePlaces } from '@/lib/devices/listing';
@@ -81,8 +81,12 @@ function ProjectContent({ id }: { id: string }) {
   const friendly = useSettings((s) => s.friendlyModelNames);
   const [pickerOpen, setPickerOpen] = useState(false);
   const rawModel = active?.model ?? run?.name ?? 'Clanker';
-  const modelTitle = friendly && active ? friendlyModelName(rawModel) || rawModel : rawModel;
-  const modelBrand = friendly && active ? brandOfModel(active.model) : undefined;
+  // A chat started from here runs on the Orchestrator picked on the page, when there is one: the
+  // composer says the pair's name rather than one model's.
+  const orchestrator = useChatOrchestrator(null);
+  const pair = orchestrator.kind === 'ready' || orchestrator.kind === 'incomplete' ? orchestrator.pair : null;
+  const modelTitle = pair ? pair.name : friendly && active ? friendlyModelName(rawModel) || rawModel : rawModel;
+  const modelBrand = pair ? undefined : friendly && active ? brandOfModel(active.model) : undefined;
 
   // Starts the chat here and shows it streaming, over this page.
   const send = useCallback(

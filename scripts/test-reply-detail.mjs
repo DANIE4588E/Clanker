@@ -99,8 +99,12 @@ const hook = load('src/lib/useDisclosure.ts', {
 });
 const notes = load('src/lib/notes.ts');
 const native = Object.fromEntries(['ActivityIndicator', 'Pressable', 'Text', 'View'].map((n) => [n, component(n)]));
+native.Platform = { OS: 'web' };
 native.StyleSheet = { create: (s) => s, hairlineWidth: 1 };
 const named = {
+  '@/lib/messageFooter': load('src/lib/messageFooter.ts'),
+  '@/lib/quotes': load('src/lib/quotes.ts'),
+  '@/lib/mentions': { mentionSpans: (text) => [{ text }], sentLabels: () => [] },
   'expo-clipboard': {}, '@/lib/haptics': {},
   '@/lib/replyDetail': policy, '@/lib/useDisclosure': hook, '@/lib/notes': notes,
   '@/store/chats': { useChats: (select) => select({ conversations: {} }), messageText: () => 'Final answer' },
@@ -156,6 +160,79 @@ function render(mode, status = 'streaming', content = [
   return flatten(jsx(MessageBubble, { conversationId: 'chat', side: true, message: selectedMessage, isLast: true, onAnswerNow: () => {} }));
 }
 const headers = (nodes) => nodes.filter((n) => n?.type === 'Pressable' && typeof n.props.accessibilityState?.expanded === 'boolean' && n.props.accessibilityLabel?.includes(' steps'));
+
+const footerNodes = (nodes) => nodes.filter((n) => n?.props?.dataSet && 'messageFooter' in n.props.dataSet);
+const blockNodes = (nodes) => nodes.filter((n) => n?.props?.dataSet && 'messageBlock' in n.props.dataSet);
+const footerTime = new Date(2026, 11, 10, 20, 15).getTime();
+const fixtureProps = (role, extra = {}) => ({
+  conversationId: 'chat', side: true, isLast: true,
+  message: { id: 'message', role, status: 'done', createdAt: footerTime, content: [{ type: 'text', text: 'Hello' }] },
+  ...extra,
+});
+
+test('message date/time matches the reference in local time, including midnight and noon', () => {
+  const { formatMessageTime } = named['@/lib/messageFooter'];
+  assert.equal(formatMessageTime(footerTime), 'Dec 10, 8:15 PM');
+  assert.equal(formatMessageTime(new Date(2026, 0, 1, 0, 5).getTime()), 'Jan 1, 12:05 AM');
+  assert.equal(formatMessageTime(new Date(2026, 0, 1, 12, 0).getTime()), 'Jan 1, 12:00 PM');
+  for (const at of [NaN, Infinity, -Infinity, 9e20]) assert.equal(formatMessageTime(at), '');
+});
+
+test('user messages and completed replies each own one dated footer, including side and remote messages', () => {
+  for (const role of ['user', 'assistant']) {
+    for (const side of [true, false]) {
+      const nodes = flatten(jsx(MessageBubble, fixtureProps(role, { side })));
+      assert.equal(blockNodes(nodes).length, 1);
+      assert.equal(footerNodes(nodes).length, 1);
+      const footer = flatten(footerNodes(nodes)[0]);
+      assert.ok(footer.some((n) => n?.type === 'Text' && n.props.children === 'Dec 10, 8:15 PM'));
+      assert.ok(footer.some((n) => n?.props?.accessibilityLabel === (role === 'user' ? 'Copy message' : 'Copy reply')));
+      assert.ok(blockNodes(nodes)[0].props.children.some((child) => child?.props?.dataSet && 'messageFooter' in child.props.dataSet), 'direct child: one hover boundary');
+    }
+  }
+});
+
+test('memory and skill update links follow their own message hover boundary and stay clickable', () => {
+  const props = fixtureProps('assistant');
+  props.message.memorySaved = ['A saved preference'];
+  props.message.skillSaved = [{ name: 'example-skill', created: false }];
+  const nodes = flatten(jsx(MessageBubble, props));
+  const links = nodes.filter((n) => n?.type === 'Pressable' && /^(Memory updated:|Skill improved)/.test(n.props.accessibilityLabel));
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.ok('messageFooter' in link.props.dataSet, 'uses the same hover/focus/touch rule as actions');
+    assert.equal(typeof link.props.onPress, 'function', 'keeps navigation');
+    assert.ok(blockNodes(nodes)[0].props.children.some((child) => child?.props?.accessibilityLabel === link.props.accessibilityLabel), 'direct child of its message');
+  }
+  props.message.skillSaved[0].created = true;
+  const created = flatten(jsx(MessageBubble, props)).find((n) => n?.type === 'Pressable' && n.props.accessibilityLabel === 'Skill learned · example-skill');
+  assert.ok('messageFooter' in created.props.dataSet);
+});
+
+test('editing and regenerating stay in the footer, while streaming work stays visible outside it', () => {
+  const props = fixtureProps('user', { onEdit: () => {} });
+  assert.ok(flatten(footerNodes(flatten(jsx(MessageBubble, props)))[0]).some((n) => n?.props?.accessibilityLabel === 'Edit message'));
+  assert.ok(!flatten(jsx(MessageBubble, { ...props, busy: true })).some((n) => n?.props?.accessibilityLabel === 'Edit message'));
+  const reply = flatten(jsx(MessageBubble, fixtureProps('assistant', { onRegenerate: () => {} })));
+  assert.ok(flatten(footerNodes(reply)[0]).some((n) => n?.props?.accessibilityLabel === 'Regenerate reply'));
+  const live = render('compact', 'streaming');
+  assert.equal(blockNodes(live).length, 1);
+  assert.equal(footerNodes(live).length, 0);
+  assert.ok(live.some((n) => n?.props?.accessibilityLabel?.endsWith('show steps')));
+});
+
+test('native messages never receive web-only hover attributes, and retain dates and controls', () => {
+  const NativeBubble = load('src/components/MessageBubble.tsx', {
+    ...named, 'react-native': { ...native, Platform: { OS: 'android' } },
+  }).MessageBubble;
+  for (const role of ['user', 'assistant']) {
+    const nodes = flatten(jsx(NativeBubble, fixtureProps(role)));
+    assert.equal(footerNodes(nodes).length, 0);
+    assert.equal(blockNodes(nodes).length, 0);
+    assert.ok(nodes.some((n) => n?.type === 'Text' && n.props.children === 'Dec 10, 8:15 PM'));
+    assert.ok(nodes.some((n) => n?.props?.accessibilityLabel === (role === 'user' ? 'Copy message' : 'Copy reply')));
+  }
+});
 
 test('bubble renders nested summaries for singleton and multi-step runs in every mode', () => {
   for (const mode of modes) {

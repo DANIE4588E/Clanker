@@ -21,7 +21,7 @@ import { normalize, useMemory, type Memory } from '@/store/memory';
 import { usePlugins, type InstalledPlugin, type McpConnection, type PluginAccount, type PluginClient } from '@/store/plugins';
 import { useProjects, type Project } from '@/store/projects';
 import { mergeSchedules, useSchedules, type Schedule } from '@/store/schedules';
-import { useSettings, type SearchProvider } from '@/store/settings';
+import { useSettings, sanitizeOrchestrator, type OrchestratorPair, type SearchProvider } from '@/store/settings';
 import { useSkills, type Skill } from '@/store/skills';
 import { useWidgetState, WIDGET_STATE_MAX, type SavedWidget } from '@/store/widgets';
 import { canonical, mergeChats } from './merge';
@@ -283,6 +283,13 @@ export async function joinSameEndpoints() {
   }
 }
 
+/** An orchestrator pair whose provider became another one, told to use the endpoint that took its place. */
+function movePair(pair: OrchestratorPair, from: string, to: string): OrchestratorPair {
+  const planner = pair.planner.endpointId === from ? { ...pair.planner, endpointId: to } : pair.planner;
+  const executor = pair.executor.endpointId === from ? { ...pair.executor, endpointId: to } : pair.executor;
+  return planner === pair.planner && executor === pair.executor ? pair : { ...pair, planner, executor };
+}
+
 /** Moves everything that uses one endpoint to another, and removes it. */
 async function repoint(from: string, to: string) {
   const s = useSettings.getState();
@@ -301,12 +308,15 @@ async function repoint(from: string, to: string) {
     subagentModels: s.subagentModels
       .map(move)
       .filter((r, i, all) => all.findIndex((o) => o.endpointId === r.endpointId && o.model === r.model) === i),
+    // Both sides of every pair that named it, so a pair keeps working instead of showing as broken.
+    orchestrators: s.orchestrators.map((p) => movePair(p, from, to)),
     efforts,
   });
   // The other device does the same to its copies, so these don't count as changes to sync.
   quietly(() => {
     const { conversations, setModel } = useChats.getState();
-    for (const c of Object.values(conversations)) if (c.endpointId === from) setModel(c.id, to, c.model);
+    // A chat's pair rides along with the move: left out, the last argument would clear it.
+    for (const c of Object.values(conversations)) if (c.endpointId === from) setModel(c.id, to, c.model, c.orchestratorId);
     const { schedules: all } = useSchedules.getState();
     if (Object.values(all).some((x) => x.endpointId === from)) {
       useSchedules.setState({
@@ -383,6 +393,37 @@ const settings: Source = {
     const perModel = [top, under].every((v) => v && typeof v === 'object' && !Array.isArray(v)) && Object.keys({ ...top, ...under }).every((k) => k.includes('/'));
     return { value: perModel ? { ...under, ...top } : top };
   },
+};
+
+/** A pair that names a provider this device merged into another one while it was on its way. */
+function resettlePair(pair: OrchestratorPair): OrchestratorPair {
+  const side = (ref: OrchestratorPair['planner']) => {
+    const endpointId = resolveEndpoint(ref.endpointId);
+    return endpointId === ref.endpointId ? ref : { ...ref, endpointId };
+  };
+  const planner = side(pair.planner);
+  const executor = side(pair.executor);
+  return planner === pair.planner && executor === pair.executor ? pair : { ...pair, planner, executor };
+}
+
+/**
+ * The named planner/executor pairs from Settings, one item each so two devices that made different
+ * pairs keep both. They go after the endpoints, since a pair is only usable once the provider it
+ * names is here. Which pair a device is on stays that device's own, like the model it picked.
+ */
+const orchestratorOf = (id: string) => useSettings.getState().orchestrators.find((p) => p.id === id);
+
+const orchestrators: Source = {
+  store: useSettings,
+  items: () => Object.fromEntries(useSettings.getState().orchestrators.map((p) => [p.id, p])),
+  read: (id) => orchestratorOf(id),
+  write: (id, pair: unknown) => {
+    // From outside: only what a pair could be, and only under the key it came in under.
+    const kept = sanitizeOrchestrator(pair);
+    if (!kept || kept.id !== id) return;
+    useSettings.getState().putOrchestrator(resettlePair(kept));
+  },
+  remove: (id) => useSettings.getState().removeOrchestrator(id),
 };
 
 const memories: Source = {
@@ -574,6 +615,8 @@ const boards: Source = {
 /** In the order they're put in place: what others refer to comes first. */
 export const SOURCES: Record<string, Source> = {
   e: endpoints,
+  // The pairs name endpoints, so they come after them (and before the chats that name a pair).
+  o: orchestrators,
   b: bridges,
   k: searchKeys,
   s: settings,

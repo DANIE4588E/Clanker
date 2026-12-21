@@ -18,8 +18,8 @@ export const ANY_DEVICE = 'auto';
 /** When it runs: a 5-field cron expression, or once at a time (ms). */
 export type ScheduleWhen = { cron: string } | { at: number };
 
-/** What each run does: start a new chat, or add to the schedule's own chat. */
-export type ScheduleTarget = 'new' | 'same';
+/** Where runs go: a new chat each time, the schedule’s own chat, or a chosen existing chat. */
+export type ScheduleTarget = 'new' | 'same' | 'existing';
 
 /** What happens to runs that were due while no device could run them: one run catches up, or they're skipped. */
 export type ScheduleMissed = 'catchUp' | 'skip';
@@ -58,7 +58,7 @@ export interface Schedule {
   timezone: string;
   enabled: boolean;
   target: ScheduleTarget;
-  /** With target "same": the chat runs go to, once the first run made it. */
+  /** With "existing": the chosen chat. With "same": the chat created by the first run. */
   chatId?: string;
   missed: ScheduleMissed;
   projectId?: string;
@@ -103,7 +103,7 @@ export const workflowNote = (name: string) =>
 /** `prompt` for a schedule set back to sending its own instruction, from one that ran a workflow. */
 export const isWorkflowNote = (prompt: string) => /^This schedule runs the workflow “/.test(prompt.trim());
 
-export type ScheduleInput = Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'chatId' | 'runCount' | 'runsSince'>;
+export type ScheduleInput = Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'runCount' | 'runsSince'>;
 export type SchedulePatch = Partial<Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'runCount' | 'runsSince'>>;
 
 /** Whether it has made all the runs its limit allows. */
@@ -150,8 +150,9 @@ export const useSchedules = create<SchedulesState>()(
           patch(id, (s) => ({
             ...changes,
             updatedAt: Date.now(),
-            // Its chat stays in the project it's in, so in another project the next run starts a new one.
-            ...('projectId' in changes && changes.projectId !== s.projectId ? { chatId: undefined } : {}),
+            // A destination explicitly chosen with a project change wins. Other modes start afresh.
+            ...(!('chatId' in changes) && (('projectId' in changes && changes.projectId !== s.projectId) ||
+              ('target' in changes && changes.target !== s.target)) ? { chatId: undefined } : {}),
             // Saved inputs belong to the workflow they were made for, so another one starts without them.
             ...('workflowId' in changes && changes.workflowId !== s.workflowId && !('inputs' in changes) ? { inputs: undefined } : {}),
             // A new time starts counting from now, and turning it on is a resumption, as is a higher
@@ -195,7 +196,9 @@ export function mergeSchedules(here: Schedule, there: Schedule, newer: 'here' | 
   const [top, under] = newer === 'here' ? [here, there] : [there, here];
   const runs = [top.lastRun, under.lastRun].filter((r): r is ScheduleRun => !!r);
   const lastRun = runs.sort((a, b) => slotTime(b.slot) - slotTime(a.slot) || Number(b.status !== 'running') - Number(a.status !== 'running') || b.at - a.at)[0];
-  const chatId = top.chatId ?? under.chatId;
+  // Only auto-created chats can be learned from an older settings copy. Never resurrect a
+  // cleared/changed existing destination or a chat from another project.
+  const chatId = top.chatId ?? (top.target === 'same' && under.target === 'same' && top.projectId === under.projectId ? under.chatId : undefined);
   const since = (s: Schedule) => s.runsSince ?? 0;
   const counted = since(top) === since(under) ? (top.runCount ?? 0) >= (under.runCount ?? 0) ? top : under : since(top) > since(under) ? top : under;
   const { runCount: _c, runsSince: _s, ...settings } = top;

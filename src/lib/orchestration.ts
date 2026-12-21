@@ -1,0 +1,114 @@
+import type { ToolSpec } from './providers';
+
+export type Role = 'planner' | 'executor';
+export const HANDOFF = 'orchestrator_handoff';
+const handoff: ToolSpec = {
+  name: HANDOFF,
+  description:
+    'Transfer this same conversation to the other role. Call alone. Planner: send the execution plan. Executor: report completion or a blocker for planner review.',
+  parameters: {
+    type: 'object',
+    properties: {
+      summary: {
+        type: 'string',
+        description: 'Concrete steps, checks and escalation conditions, or progress, evidence and blockers. No private reasoning.',
+      },
+    },
+    required: ['summary'],
+  },
+};
+
+// Deny by default: a newly installed plugin, MCP wrapper or script must not be a way around planning.
+const inspection = new Set([
+  'read_file',
+  'skill_view',
+  'list_files',
+  'search_files',
+  'web_search',
+  'web_fetch',
+  'ask_user',
+  'exit_plan_mode',
+  'context_status',
+  'search_context',
+  'search_chats',
+  'read_chat',
+  'schedule_list',
+  'board_view',
+  'workflow_list',
+  'workflow_inspect',
+  'workflow_status',
+  'weather_forecast',
+  'job_output',
+]);
+export function roleTools(tools: ToolSpec[], role: Role) {
+  const allowed = role === 'planner' ? tools.filter((t) => inspection.has(t.name)) : tools;
+  return [...allowed, handoff];
+}
+
+export const rolePrompt = {
+  planner: `You are the planner in a single shared conversation. Inspect and clarify using read-only tools. Answer questions and reviews directly when no changes are needed. For work requiring action, call orchestrator_handoff alone with a concrete plan, checks and conditions for replanning. Keep settled follow-ups brief. The executor has the normal enabled action tools, not your read-only subset. In /plan use exit_plan_mode first and wait for approval. On return, review actual evidence against the user's request. If incomplete, hand off corrected steps; otherwise give the final answer yourself. Delegate any pending goal_done, todo updates and file presentation to the executor before finishing.`,
+  executor: `You are the executor in the same conversation. Carry out the planner's latest instructions within user permissions. Verify results. Call orchestrator_handoff alone with evidence when finished, or immediately for an unexpected interface, repeated failure, unresolved decision or other blocker. Do not write a final answer to the user: the planner reviews and answers. Report results, not private reasoning.`,
+};
+
+const CHECKPOINT = 8;
+const MAX_TRANSFERS = 16;
+const verification = new Set(['run_shell', 'run_python', 'run_javascript', 'job_output']);
+
+/** Per reply; transfers only take effect between complete model/tool batches. */
+export class Orchestration {
+  role: Role = 'planner';
+  reason = 'Planning';
+  private transfers = 0;
+  private rounds = 0;
+  private failures = 0;
+  private plan = '';
+  private report = '';
+
+  get exhausted() {
+    return this.transfers >= MAX_TRANSFERS;
+  }
+
+  request() {
+    return [
+      `[Orchestrator: ${this.role} · ${this.reason}]`,
+      this.plan && `Current plan: ${this.plan}`,
+      this.report && `Executor report (verify against tool results): ${this.report}`,
+      this.exhausted && 'Handoff limit reached. Give an honest final answer including unfinished work.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  handoff(summary: unknown, planning: boolean, alone: boolean) {
+    if (!alone || typeof summary !== 'string' || !summary.trim())
+      return { isError: true, output: 'Call orchestrator_handoff alone with a nonempty summary.' };
+    if (planning) return { isError: true, output: 'Plan mode requires user approval via exit_plan_mode before execution.' };
+    if (this.exhausted) return { isError: true, output: 'Handoff limit reached. Summarize the result.' };
+    if (this.role === 'planner') {
+      this.plan = summary.trim().slice(0, 8000);
+      this.report = '';
+      this.role = 'executor';
+      this.reason = this.transfers ? 'Revised plan' : 'Executing plan';
+      this.transfers++;
+    } else this.review('Reviewing report', summary);
+    return { output: `Control transferred to ${this.role}.` };
+  }
+
+  review(reason: string, report = '') {
+    if (this.role === 'executor') this.transfers++;
+    this.role = 'planner';
+    this.reason = reason;
+    this.rounds = this.failures = 0;
+    this.report = report.trim().slice(0, 6000);
+  }
+
+  afterBatch(results: { name: string; failed: boolean }[]) {
+    if (this.role !== 'executor') return;
+    for (const result of results) {
+      if (!verification.has(result.name)) continue;
+      this.failures = result.failed ? this.failures + 1 : 0;
+      if (this.failures >= 2) return this.review('Repeated verification failure');
+    }
+    if (++this.rounds >= CHECKPOINT) this.review('Progress checkpoint');
+  }
+}

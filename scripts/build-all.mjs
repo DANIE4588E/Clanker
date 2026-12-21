@@ -29,6 +29,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { releaseNotes } from './release-notes.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BUNDLE_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle');
@@ -193,21 +194,6 @@ function sleep(ms) {
 
 function releaseExists(tag) {
   return ghOk(['release', 'view', tag]);
-}
-
-// The release notes are the top section of CHANGELOG.md: the one whose heading names this version.
-function releaseNotes(version) {
-  const lines = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8').split(/\r?\n/);
-  const start = lines.findIndex((l) => /^#\s/.test(l) && l.includes(version));
-  if (start === -1) return '';
-  let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^#\s/.test(lines[i])) {
-      end = i;
-      break;
-    }
-  }
-  return lines.slice(start + 1, end).join('\n').trim();
 }
 
 function git(args) {

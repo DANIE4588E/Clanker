@@ -2,7 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
 import type { PersistStorage, StorageValue } from 'zustand/middleware';
-import { isWebClient } from '@/platform/desktop';
+import { isDesktop, isWebClient } from '@/platform/desktop';
 
 const dataDir = new Directory(Paths.document, 'data');
 
@@ -582,7 +582,9 @@ export function flushJsonStorage() {
 
 // The app may be killed once it leaves the foreground, so waiting writes go out then.
 AppState.addEventListener('change', (state) => {
-  if (state !== 'active') flush(true);
+  // Desktop timers keep running while hidden. Keep the pending save on its normal
+  // timer rather than serializing every dirty store inside a visibility change.
+  if (state !== 'active' && !isDesktop()) flush(true);
 });
 
 /**

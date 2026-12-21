@@ -14,7 +14,7 @@ import { splitQuotes } from '@/lib/quotes';
 import { useTheme } from '@/lib/theme';
 import type { ContextUsage } from '@/lib/usage';
 import { useChats } from '@/store/chats';
-import { resolveEffort, useSettings } from '@/store/settings';
+import { resolveEffort, useSettings, type ModelRef } from '@/store/settings';
 import { useBackends } from '@/store/backends';
 import { resolveRemoteEffort } from '@/lib/remote/effort';
 import { defaultEffort } from '@/lib/providers/effort';
@@ -28,6 +28,7 @@ import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
 import { SwarmCard } from './SwarmCard';
 import { QueuedMessages } from './QueuedMessages';
+import { useChatOrchestrator, orchestratorLabel } from './ModelPicker';
 import { setChatRun, useRun } from '@/lib/devices/runs';
 import { useOutgoing } from '@/lib/devices/sending';
 import { useWideLayout } from '@/lib/layout';
@@ -166,7 +167,18 @@ export function ComposerDock({
   const followUpSetting = useSettings((s) => s.followUp);
   const followUp = remote ? 'queue' : followUpSetting;
   const insets = useSafeAreaInsets();
-  const localEffort = useSettings(useShallow((s) => remote ? null : resolveEffort({ endpoints, efforts: s.efforts }, active)));
+  // An Orchestrator runs the chat's turns on two models. The composer then names the pair (its title
+  // comes from the screen), and its gauge is the planner's level: the model that takes each turn
+  // first, at the level the pair gives it or, while it gives none, the provider default.
+  const orchestrator = useChatOrchestrator(conversationId ?? null);
+  const pair = orchestrator.kind === 'ready' ? orchestrator.pair : null;
+  const turnModel = orchestrator.kind === 'ready'
+    ? { ...orchestrator.pair.planner, effort: orchestrator.planner.effort }
+    : active;
+  const localEffort = useSettings(useShallow((s) => remote ? null : turnEffort({ endpoints, efforts: s.efforts }, turnModel)));
+  const pairLabel = orchestratorLabel(orchestrator);
+  // The button keeps the pair's name (the screen's title); its card adds both models it runs on.
+  const composerModel = model && pairLabel ? { ...model, orchestrator: pairLabel } : model;
   const backend = useBackends((s) => s.remotes.find((b) => b.id === backendId));
   const remoteChoice = useChats(useShallow((s) => {
     const chat = conversationId ? s.conversations[conversationId] : undefined;
@@ -177,7 +189,13 @@ export function ComposerDock({
   const backendDefault = remote ? backend?.modelOptions?.[remoteChoice.model ?? backend?.model ?? '']?.defaultEffort : undefined;
   const effortDefault = effort ? (backendDefault && effort.levels.includes(backendDefault) ? backendDefault : defaultEffort(effort.levels)) : undefined;
   const changeEffort = (level: string) => {
-    if (!remote) { if (active) useSettings.getState().setEffort(active, level); return; }
+    if (!remote) {
+      const s = useSettings.getState();
+      // The planner slider belongs to this pair, never to another pair or a single-model chat.
+      if (pair) s.updateOrchestrator(pair.id, { planner: { ...pair.planner, effort: level } });
+      else if (active) s.setEffort(active, level);
+      return;
+    }
     if (conversationId) useChats.getState().setRemote(conversationId, { effort: level });
     else if (backend) useBackends.getState().save({ ...backend, efforts: { ...backend.efforts, [backend.model]: level } });
   };
@@ -463,9 +481,15 @@ export function ComposerDock({
             // Its popovers live in the root overlay, so they'd float over a page pushed on top
             // (the desktop's Library, say) unless closed while this screen isn't the one showing.
             hidden={dockHidden || !focused}
-            effort={effort ? (wide ? { ...effort, defaultLevel: effortDefault, onChange: changeEffort } : { ...effort, onPress: () => setEffortOpen(true) }) : undefined}
+            effort={
+              effort
+                ? wide
+                  ? { ...effort, defaultLevel: effortDefault, onChange: changeEffort }
+                  : { ...effort, onPress: () => setEffortOpen(true) }
+                : undefined
+            }
             desktop={wide}
-            model={wide ? model : undefined}
+            model={wide ? composerModel : undefined}
             tray={heroTop != null}
             context={usage}
             quota={quota}
@@ -563,6 +587,18 @@ export function ComposerDock({
       </OverKeyboardView>
     </>
   );
+}
+
+/**
+ * The effort levels the chat's next turn can be asked for, and the level it asks for: the level
+ * saved for the model, or the Orchestrator's own for its planner while that model still takes it -
+ * the same order lib/chat resolves when it sends. Null for models with no effort control.
+ */
+export function turnEffort(state: Parameters<typeof resolveEffort>[0], ref: (ModelRef & { effort?: string }) | null) {
+  const base = resolveEffort(state, ref);
+  if (!base) return null;
+  const pinned = ref?.effort;
+  return pinned && base.levels.includes(pinned) ? { ...base, level: pinned } : base;
 }
 
 const styles = StyleSheet.create({

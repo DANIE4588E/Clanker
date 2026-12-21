@@ -6,7 +6,7 @@ import * as Haptics from '@/lib/haptics';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { attachmentUri } from '@/lib/attachments';
 import { answerNow } from '@/lib/chat';
@@ -17,6 +17,8 @@ import { splitQuotes } from '@/lib/quotes';
 import { sourcesOf } from '@/lib/sources';
 import { segmentsOf, streamedSegments, streamedSites, streamedTagged, type Segment } from '@/lib/streamParts';
 import { formatStats } from '@/lib/stats';
+import { formatMessageTime } from '@/lib/messageFooter';
+import { lastPhase, phaseAfter, phaseChain, phaseText, phasesOf, type Phase, type Role } from '@/lib/orchestrationView';
 import { liveMessage } from '@/lib/messageList';
 import { useTheme } from '@/lib/theme';
 import { useActivityLabel } from '@/lib/local/useActivityLabel';
@@ -46,6 +48,10 @@ import { ThinkingIndicator } from './ThinkingIndicator';
 import { AgentReports, AgentsWaiting } from './Subagents';
 import { ToolCall, toolIcon } from './ToolCall';
 import { filesOf, TurnFiles } from './TurnFiles';
+
+// React Native's types omit RN-web's dataSet prop. Never forward DOM markers to native views.
+const messageBlock = Platform.OS === 'web' ? ({ dataSet: { messageBlock: '' } } as object) : {};
+const messageFooter = Platform.OS === 'web' ? ({ dataSet: { messageFooter: '' } } as object) : {};
 
 type Props = {
   conversationId: string;
@@ -275,6 +281,40 @@ function CurrentStep({ seg, onPress, agents = 0 }: { seg: Segment | null; onPres
 function noteStep(seg: Segment | undefined): Segment | null {
   const note = seg?.kind === 'text' ? onlyNote(seg.text) : null;
   return note ? { kind: 'text', text: note } : null;
+}
+
+// The two roles of an orchestrated run, told apart at a glance in the work view.
+const roleIcon = (role: Role): keyof typeof Feather.glyphMap => (role === 'planner' ? 'compass' : 'zap');
+
+/**
+ * Who is doing the work, on which model, and why it changed hands: one line with the work's header,
+ * so a reply folded to its current step still says who is at it. Once the reply is over the line
+ * shows the whole run — which role did which stretch, on what — only when the work did change hands.
+ */
+function PhaseLine({ phases, streaming, onPress }: { phases: Phase[]; streaming: boolean; onPress: () => void }) {
+  const { colors } = useTheme();
+  const last = lastPhase(phases);
+  const label = !last ? '' : streaming ? phaseText(last) : phases.length > 1 ? phaseChain(phases) : '';
+  if (!last || !label) return null;
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={4}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}, show steps`}
+      accessibilityHint="Shows the steps of the reply"
+      style={({ pressed }) => [styles.step, pressed && { opacity: 0.6 }]}
+    >
+      <Feather
+        name={streaming ? roleIcon(last.role) : 'repeat'}
+        size={14}
+        color={streaming && last.role === 'planner' ? colors.accentText : colors.textTertiary}
+      />
+      <Text numberOfLines={1} style={[styles.stepText, { color: colors.textTertiary }]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
 }
 
 /** The toggle for the tool calls and thoughts shown in the reply. */
@@ -516,6 +556,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   const textSelects = useTextSelection();
   const selectable = textSelects && !areasSelect;
   const stats = formatStats(message.stats, { speed: showSpeed, cache: showCache });
+  const timestamp = useMemo(() => formatMessageTime(message.createdAt), [message.createdAt]);
   // A reply that worked for long has hundreds of parts, and it renders again with every streamed
   // token: what's read off its parts is worked out again only when they change.
   const { content, reasoning, thoughtMs } = message;
@@ -541,6 +582,17 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     };
   }, [content, reasoning, thoughtMs, assistant, streamingReply]);
   const { text, images, files, segments, tagged, asking, planning } = parts;
+  // Model ids shown as names, the way the reply's footer shows its own.
+  const nameOf = useMemo(() => (model: string) => (friendly ? friendlyModelName(model) || model : model), [friendly]);
+  // Which role is doing the work, on what model, and why it came to them: read off the reply's
+  // handoff calls and per-response numbers, so it is worked out when those change, not per token.
+  const phases = useMemo(
+    () =>
+      assistant
+        ? phasesOf({ content, steps: message.steps, model: message.model, orchestration: message.orchestration }, nameOf)
+        : [],
+    [assistant, content, message.steps, message.model, message.orchestration, nameOf]
+  );
   // Gathered at the end of the turn, since the calls that made them fold away with the work.
   const finished = message.status === 'done';
   const sources = useMemo(() => (assistant && finished ? sourcesOf(content) : []), [assistant, finished, content]);
@@ -576,7 +628,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     // The @mentions and /commands it was found to have when sent, shown in color.
     const mentions = message.content.flatMap((p) => (p.type === 'text' ? (p.mentions ?? []) : []));
     return (
-      <View style={styles.userRow}>
+      <View style={styles.userRow} {...messageBlock}>
         {message.auto === 'schedule' && (
           // Sent by a schedule when it came due, not typed by the user.
           <View style={[styles.autoRow, { alignSelf: 'flex-end' }]} accessibilityRole="text">
@@ -629,21 +681,20 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
             </SelectionArea>
           </Pressable>
         )}
-        {(!!onEdit || !!message.fork || side) && (
-          <View style={styles.userActions}>
-            {!!message.fork && <Versions conversationId={conversationId} forkId={message.fork} disabled={busy} />}
-            {!!text && (
-              <Pressable onPress={copy} hitSlop={8} style={styles.action} accessibilityLabel="Copy message">
-                <Feather name={copied ? 'check' : 'copy'} size={16} color={colors.textSecondary} />
-              </Pressable>
-            )}
-            {!!onEdit && !busy && (
-              <Pressable onPress={() => onEdit(message.id)} hitSlop={8} style={styles.action} accessibilityLabel="Edit message">
-                <Feather name="edit-2" size={16} color={colors.textSecondary} />
-              </Pressable>
-            )}
-          </View>
-        )}
+        <View style={styles.userActions} {...messageFooter}>
+          <Text style={[styles.timestamp, { color: colors.textTertiary }]}>{timestamp}</Text>
+          {!!message.fork && <Versions conversationId={conversationId} forkId={message.fork} disabled={busy} />}
+          {!!text && (
+            <Pressable onPress={copy} hitSlop={8} style={styles.action} accessibilityLabel="Copy message">
+              <Feather name={copied ? 'check' : 'copy'} size={16} color={colors.textSecondary} />
+            </Pressable>
+          )}
+          {!!onEdit && !busy && (
+            <Pressable onPress={() => onEdit(message.id)} hitSlop={8} style={styles.action} accessibilityLabel="Edit message">
+              <Feather name="edit-2" size={16} color={colors.textSecondary} />
+            </Pressable>
+          )}
+        </View>
       </View>
     );
   }
@@ -748,7 +799,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     if (!steps && !path) return null;
     return (
       <Fragment key={`tool-${part.id}`}>
-        {steps && <ToolCall part={part} showImages={!readPreviews || !isImageRead(part)} conversationId={side ? undefined : conversationId} agentBase={side ? undefined : message.id} />}
+        {steps && <ToolCall part={part} phase={phaseAfter(phases, part)} showImages={!readPreviews || !isImageRead(part)} conversationId={side ? undefined : conversationId} agentBase={side ? undefined : message.id} />}
         {path && part.images?.map((img) => (
           <ChatImage key={img.file} src={attachmentUri(img.file)} alt={path.split('/').pop()} link={path} fit="contain" />
         ))}
@@ -757,7 +808,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   };
 
   return (
-    <View style={styles.assistantRow}>
+    <View style={styles.assistantRow} {...messageBlock}>
       {split && (
         <WorkHeader
           open={workOpen}
@@ -769,6 +820,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
           foldSites={!workOpen}
         />
       )}
+      {!!phases.length && <PhaseLine phases={phases} streaming={streaming} onPress={() => setWorkOverride(true)} />}
       {blocks.map((b) => {
         if (typeof b === 'number') return render(segments[b], b);
         // Even a single step gets a summary, so all modes obey the same disclosure rules.
@@ -866,7 +918,8 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
       )}
 
       {message.status === 'done' && (
-        <View style={styles.actions}>
+        <View style={styles.actions} {...messageFooter}>
+          <Text style={[styles.timestamp, { color: colors.textTertiary }]}>{timestamp}</Text>
           {!!message.fork && <Versions conversationId={conversationId} forkId={message.fork} disabled={busy} />}
           {!!text && (
             <Pressable onPress={copy} hitSlop={8} style={styles.action} accessibilityLabel="Copy reply">
@@ -912,6 +965,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
           hitSlop={6}
           style={({ pressed }) => [styles.memory, pressed && { opacity: 0.5 }]}
           accessibilityLabel={`Memory updated: ${message.memorySaved.join('; ')}`}
+          {...messageFooter}
         >
           <Feather name="bookmark" size={13} color={colors.textTertiary} />
           <Text numberOfLines={1} style={[styles.memoryText, { color: colors.textTertiary }]}>
@@ -929,6 +983,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
           hitSlop={6}
           style={({ pressed }) => [styles.memory, pressed && { opacity: 0.5 }]}
           accessibilityLabel={skillLabel(message.skillSaved)}
+          {...messageFooter}
         >
           <Feather name="book-open" size={13} color={colors.textTertiary} />
           <Text numberOfLines={1} style={[styles.memoryText, { color: colors.textTertiary }]}>
@@ -1000,8 +1055,9 @@ const styles = StyleSheet.create({
   thoughts: { maxHeight: 260, marginVertical: 4 },
   thoughtsInner: { borderLeftWidth: 3, paddingLeft: 12, paddingRight: 4 },
   thoughtsText: { fontSize: 14, lineHeight: 21 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2, marginLeft: -6 },
-  userActions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: -2, marginRight: -6 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginTop: 2 },
+  userActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 4, marginTop: -2, marginRight: -6 },
+  timestamp: { fontSize: 12, fontVariant: ['tabular-nums'], marginRight: 4, paddingVertical: 6 },
   versions: { flexDirection: 'row', alignItems: 'center' },
   versionStep: { paddingVertical: 6, paddingHorizontal: 2 },
   versionText: { fontSize: 13, fontVariant: ['tabular-nums'], minWidth: 26, textAlign: 'center' },

@@ -23,7 +23,7 @@ import { useBackends } from '@/store/backends';
 import { useChats } from '@/store/chats';
 import { useDevices } from '@/store/devices';
 import { deviceIcon } from './ChatMenu';
-import { resolveTaskModel, useSettings } from '@/store/settings';
+import { missingOrchestratorSides, orchestratorStatus, resolveTaskModel, useSettings, type OrchestratorStatus } from '@/store/settings';
 import { useSubscriptionUsage } from '@/store/subscriptionUsage';
 import { isDesktop } from '@/platform/desktop';
 import { RemoteFiles } from './RemoteReply';
@@ -44,7 +44,7 @@ const EXIT = { duration: 180, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
 /** The share of the screen it opens at, the same whichever backend's models it shows. */
 const SHEET_HEIGHT = 0.6;
 
-type Choice = { key: string; model: string; display: string; brand?: BrandId; selected: boolean; onPress: () => void };
+type Choice = { key: string; model: string; display: string; detail?: string; brand?: BrandId; selected: boolean; onPress: () => void };
 
 /**
  * The models a chat can switch to, in sections by endpoint (or, for a remote chat, by its backend's
@@ -56,6 +56,10 @@ type Choice = { key: string; model: string; display: string; brand?: BrandId; se
 export function useModelSections(conversationId: string | null, query = '', local = false) {
   const own = useSettings((s) => s.endpoints);
   const pickedActive = useSettings((s) => s.active);
+  // Orchestrator pairs, and the one this page runs its turns on. Only chats Clanker runs itself get
+  // them, so the picker lists them for those alone (see useChatOrchestrator for what a chat uses).
+  const orchestrators = useSettings((s) => s.orchestrators);
+  const activeOrchestratorId = useSettings((s) => s.activeOrchestratorId);
   // The side chat's own model while it's still here; following the chat, nothing below is checked.
   const sideModel = useSettings((s) => (resolveTaskModel(s.endpoints, s.sideModel) ? s.sideModel : null));
   const ownActive = local ? sideModel : pickedActive;
@@ -142,6 +146,31 @@ export function useModelSections(conversationId: string | null, query = '', loca
         }))
         .filter((s) => s.data.length > 0);
     }
+    // Orchestrators: a planner and an executor that hand one conversation between them. They're
+    // this device's pairs, so a chat on a bridge, one that runs on a paired device, and the side
+    // chat, which answers with a single model, list none. Picking a pair sets its planner as the
+    // model and runs the turns on both; picking any model below goes back to that one alone.
+    const pairRows: Choice[] =
+      !local && !remote && !runId
+        ? orchestrators
+          .map(
+              (pair): Choice => ({
+                key: pair.id,
+                // Both members' ids, so searching for either model finds the pair that runs on it.
+                model: `${pair.planner.model} ${pair.executor.model}`,
+                detail: [pair.planner.model, pair.executor.model].map(m => (friendly && friendlyModelName(m)) || m).join(' → '),
+                display: missingOrchestratorSides(endpoints, pair).length ? `${pair.name} · needs setup` : pair.name,
+                brand: undefined,
+                selected: activeOrchestratorId === pair.id,
+                onPress: () => useSettings.getState().setActiveOrchestrator(pair.id),
+              })
+            )
+          .filter((r) => !q || `${r.display} ${r.model}`.toLowerCase().includes(q))
+        : [];
+    const pairSections = pairRows.length
+      ? [{ key: 'orchestrators', title: 'Orchestrators', brand: undefined as BrandId | undefined, subscriptionEndpoint: undefined as Endpoint | undefined, data: pairRows }]
+      : [];
+
     const own = endpoints
       .map((e) => ({
         key: e.id,
@@ -157,7 +186,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
               model: m,
               // A route like `openrouter/qwen/...` names its own brand; a plain id takes the endpoint's.
               ...shown(m, brandOfModel(m) ?? brandOfEndpoint(e)),
-              selected: active?.endpointId === e.id && active.model === m,
+              selected: (local || !!runId || !activeOrchestratorId) && active?.endpointId === e.id && active.model === m,
               onPress: () =>
                 local
                   ? useSettings.getState().setSideModel({ endpointId: e.id, model: m })
@@ -166,7 +195,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
           ),
       }))
       .filter((s) => s.data.length > 0);
-    if (!local) return own;
+    if (!local) return [...pairSections, ...own];
     // The side chat can follow the chat's model rather than keep one of its own.
     const chatName = pickedActive ? (friendly && friendlyModelName(pickedActive.model)) || pickedActive.model : '';
     const follow = `Same as the chat${chatName ? ` (${chatName})` : ''}`;
@@ -179,9 +208,11 @@ export function useModelSections(conversationId: string | null, query = '', loca
       data: [{ key: 'side-follow', model: '', display: follow, brand: undefined, selected: !sideModel, onPress: () => useSettings.getState().setSideModel(null) } as Choice],
     };
     return [followSection, ...own];
-  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly, runId, local, sideModel, pickedActive]);
+  }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly, runId, local, sideModel, pickedActive, orchestrators, activeOrchestratorId]);
 
-  const totalModels = remote ? remoteModels.length : endpoints.reduce((n, e) => n + e.models.length, 0);
+  // Count unfiltered options even when a search matches nothing.
+  const pairRows = !local && !remote && !run ? orchestrators.length : 0;
+  const totalModels = (remote ? remoteModels.length : endpoints.reduce((n, e) => n + e.models.length, 0)) + pairRows;
 
   // Why there's nothing to pick from, when that's up to another device.
   const note = !run
@@ -197,6 +228,42 @@ export function useModelSections(conversationId: string | null, query = '', loca
   return { backendId, backend, run, remote, canSwitch, remoteStarted, remoteLocked, sections: online ? sections : NO_SECTIONS, totalModels, note };
 }
 const NO_SECTIONS: never[] = [];
+
+/**
+ * What the Orchestrator a chat's next turns run on is doing, for the composer's label and its
+ * effort gauge: the pair picked on this page (store/settings `activeOrchestratorId`), which is what
+ * sending a message stamps on the chat (lib/chat's `setModel`) and what reopening the chat restores.
+ * `{kind:'none'}` when the turns run on the picked model alone, and always for the chats that never
+ * orchestrate: one on a bridge, one that runs on a paired device, and the side chat (`local`), which
+ * answers by itself. `incomplete` and `gone` say a model or the pair is missing, so the composer
+ * names what needs fixing in Settings instead of showing a gauge for a turn that can't run.
+ */
+export function useChatOrchestrator(conversationId: string | null, local = false): OrchestratorStatus {
+  const endpoints = useSettings((s) => s.endpoints);
+  const orchestrators = useSettings((s) => s.orchestrators);
+  const id = useSettings((s) => s.activeOrchestratorId);
+  const { run } = useRun(conversationId);
+  const backendId = useChats((s) => (conversationId ? s.conversations[conversationId]?.backendId : undefined));
+  const selectedBackend = useBackends((s) => s.selected);
+  // A chat Clanker runs itself, rather than on a bridge or another device.
+  const own = !local && !run && (backendId ?? selectedBackend) === 'local';
+  return useMemo(() => (own ? orchestratorStatus({ endpoints, orchestrators }, id) : { kind: 'none' }), [own, endpoints, orchestrators, id]);
+}
+
+/**
+ * What a composer says about the chat's Orchestrator in its model card: the two models the turns
+ * pass between, and which one needs choosing again (or that the pair was deleted) when they aren't
+ * both here. Nothing for a chat that runs on a single model.
+ */
+export function orchestratorLabel(status: OrchestratorStatus): { planner?: string; executor?: string; note?: string } | undefined {
+  if (status.kind === 'none') return undefined;
+  if (status.kind === 'gone') return { note: 'Its Orchestrator was deleted. Pick a pair or a single model below.' };
+  return {
+    planner: status.pair.planner.model,
+    executor: status.pair.executor.model,
+    note: status.kind === 'incomplete' ? `Needs a new ${status.missing.join(' and ')} model. Pick one in Settings.` : undefined,
+  };
+}
 
 /**
  * The sheet behind the chat title. On a new chat it also picks the backend (this device, a paired
@@ -587,7 +654,13 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
                     }}
                     style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface }]}
                   >
-                    {item.brand ? (
+                    {item.detail && <Feather name="repeat" color={colors.link} size={17} />}
+                    {item.detail ? (
+                      <View style={{ flex: 1 }}>
+                        <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16 }}>{item.display}</Text>
+                        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12 }}>{item.detail}</Text>
+                      </View>
+                    ) : item.brand ? (
                       <View style={styles.modelWithBrand}>
                         <BrandIcon brand={item.brand} size={18} />
                         <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>

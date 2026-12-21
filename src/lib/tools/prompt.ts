@@ -35,7 +35,7 @@ const lines = (...items: (string | false)[]) => items.filter(Boolean).join('\n')
  * `agentDepth`: the prompt of a subagent (see lib/subagents), which works for another agent rather
  * than the user, gets no context notes, and has fewer tools.
  */
-export function agentSystemPrompt(agentDepth = 0) {
+export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>) {
   const subagent = agentDepth > 0;
   const os = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : Platform.OS;
   // The desktop app runs the web build on the user's computer, with its real shell and folders.
@@ -43,7 +43,7 @@ export function agentSystemPrompt(agentDepth = 0) {
   const desktopOs = desktop && ({ windows: 'Windows', macos: 'macOS', linux: 'Linux' }[desktop.os] ?? desktop.os);
   const where = desktop ? `the user's ${desktopOs} computer (the Clanker desktop app)` : Platform.OS === 'web' ? 'a web browser' : `the user's ${os} phone`;
   // The chat-independent tools; the memory ones are covered by the memory section.
-  const on = (name: string) => toolOn(name) && !(subagent && isSubagentExcluded(name));
+  const on = (name: string) => (!allowed || allowed.has(name)) && toolOn(name) && !(subagent && isSubagentExcluded(name));
   const has = (...names: string[]) => names.some(on);
   const python = has('run_python');
   const javascript = has('run_javascript');
@@ -222,7 +222,7 @@ export function agentSystemPrompt(agentDepth = 0) {
           : '') +
         'Inspect before editing; do not run a workflow unless requested. A review is not a successful run. Schedules can target a saved workflow instead of a prompt.',
     scheduleCreate &&
-      '- When the user wants something done regularly or at a later time ("every morning…", "remind me on Friday…"), set it up with schedule_create: a 5-field cron in their time zone (or "at" for once) and a self-contained prompt, since each run happens while they are away. Confirm the next run times it returns.' +
+      '- When the user wants something done regularly or at a later time ("every morning…", "remind me on Friday…"), set it up with schedule_create: a 5-field cron in their time zone (or "at" for once) and a self-contained prompt, since each run happens while they are away. By default its results go back into this existing chat; use target "same" for a separate schedule chat, "new" for a fresh chat per run, or "existing" with "chat" to choose another existing chat. Confirm the destination and next run times it returns.' +
         (has('schedule_update', 'schedule_delete') ? ' Use schedule_list to find one, then schedule_update or schedule_delete to change, pause or remove it.' : ''),
     board &&
       "- The task board is a Kanban board (Backlog, Ready, In progress, Review, Done) that every chat in a project shares; outside a project the chat has its own. The user sees it in the desktop app's side panel and the context note shows how it stands. " +
@@ -347,19 +347,19 @@ export function agentSystemPrompt(agentDepth = 0) {
  * The whole system prompt of a chat, including the user's current custom instructions and any
  * project instructions. With tools, memories come from the chat's snapshot for prompt caching.
  */
-export function systemPrompt(conversationId: string | null, withTools: boolean, instructionSection?: string) {
+export function systemPrompt(conversationId: string | null, withTools: boolean, instructionSection?: string, allowed?: ReadonlySet<string>) {
   // Without tools there are no context notes to carry memory changes, so the prompt shows memory as
   // it is now rather than the chat's snapshot.
   const memory = memoryOn(conversationId)
     ? memorySection(withTools ? memoriesFor(conversationId) : currentMemories(conversationId), {
-        writable: withTools && toolOn('memory_save', conversationId),
+        writable: withTools && (!allowed || allowed.has('memory_save')) && toolOn('memory_save', conversationId),
         chats: withTools && toolOn('search_chats', conversationId),
       })
     : '';
   // Skills need tools to load them, so chats without tools don't hear of them.
   const skills =
     withTools && toolOn('skill_view', conversationId)
-      ? skillsSection(skillsFor(conversationId), { manage: toolOn('skill_manage', conversationId) })
+      ? skillsSection(skillsFor(conversationId), { manage: (!allowed || allowed.has('skill_manage')) && toolOn('skill_manage', conversationId) })
       : '';
   // With tools the agent prompt carries the blocks and the context note study mode's rules. Without
   // tools there is neither, so the blocks ride here while the plugin is added, and the rules too
@@ -374,7 +374,7 @@ export function systemPrompt(conversationId: string | null, withTools: boolean, 
     customInstructions,
   );
   const devices = withTools ? devicesPromptSection() : '';
-  const parts = [withTools ? agentSystemPrompt() : '', devices, widgets, study, skills, custom, projectSection(conversationId, withTools, instructionSection), memory].filter(Boolean);
+  const parts = [withTools ? agentSystemPrompt(0, allowed) : '', devices, widgets, study, skills, custom, projectSection(conversationId, withTools, instructionSection), memory].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }
 

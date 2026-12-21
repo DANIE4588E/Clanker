@@ -1,4 +1,5 @@
-import { router, type Href } from 'expo-router';
+import { router, useNavigationContainerRef, type Href } from 'expo-router';
+import { useCallback } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 
 /** Window width from which the desktop app keeps the sidebar open beside the chat. */
@@ -62,10 +63,37 @@ export function useSheetInset() {
 }
 
 /**
- * Opens a top-level page from the desktop sidebar. Pages opened this way replace
- * whatever was open rather than piling up: back to the chat first, then the page on top of it.
+ * Opens a desktop section above the last chat, keeping that screen (and its project layers)
+ * mounted. Switching sections replaces only the pages above it, so returning shows the same
+ * conversation. Explicitly choosing a chat or starting a new one instead resets to the drawer.
  */
-export function openSection(href: Href) {
-  if (router.canDismiss()) router.dismissAll();
-  if (href !== '/') router.push(href);
+export function useOpenSection() {
+  const navigation = useNavigationContainerRef();
+  return useCallback((href: Href, { resetChat = false }: { resetChat?: boolean } = {}) => {
+    // SDK 58 has a synthetic __root stack above our layout. Find the app stack,
+    // rather than treating that outer stack's single route as the active page.
+    type SectionState = {
+      index?: number;
+      routeNames?: readonly string[];
+      routes: readonly { name: string; state?: SectionState }[];
+    };
+    let state: SectionState | undefined = navigation.getRootState();
+    while (state && !state.routeNames?.includes('(drawer)') && !state.routes.some((r) => r.name === '(drawer)')) {
+      state = state.routes[state.index ?? state.routes.length - 1]?.state;
+    }
+    const routes = state?.routes ?? [];
+    const index = state?.index ?? routes.length - 1;
+    let chatIndex = 0;
+    if (!resetChat) {
+      for (let i = index; i >= 0; i--) {
+        if (routes[i]?.name === 'projects/chat' || routes[i]?.name === '(drawer)') {
+          chatIndex = i;
+          break;
+        }
+      }
+    }
+    const count = index - chatIndex;
+    if (count > 0) router.dismiss(count);
+    if (href !== '/') router.push(href);
+  }, [navigation]);
 }

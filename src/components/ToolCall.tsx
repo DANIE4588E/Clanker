@@ -5,6 +5,7 @@ import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'rea
 import { attachmentUri } from '@/lib/attachments';
 import { openWorkspaceFile, shareWorkspaceFile } from '@/lib/openFile';
 import type { ToolPart } from '@/lib/providers';
+import { HANDOFF, handoffSummary, handoffText, type Phase } from '@/lib/orchestrationView';
 import { fonts, useTheme } from '@/lib/theme';
 import { callTool, describeCall, lineChanges } from '@/lib/tools';
 import { questionsOf } from '@/lib/tools/ask';
@@ -50,6 +51,7 @@ const ICONS: Record<string, keyof typeof Feather.glyphMap> = {
   tool_describe: 'book-open',
   spawn_agent: 'git-branch',
   message_agent: 'message-circle',
+  orchestrator_handoff: 'repeat',
 };
 
 /** A call's icon; a tool_call call takes that of the tool it runs. */
@@ -186,14 +188,66 @@ export function FileChips({ files }: { files: string[] }) {
 }
 
 /**
- * A tool call in a reply. `conversationId` and `agentBase` (the reply's id) let a spawn_agent call
- * be opened in the Subagents view; it shows as a subagent row (see Subagents).
+ * The orchestrator's handoff: which role took the work over, on what model, why, and what it was
+ * told. It stays in the reply once it's done, so the run can be read back afterwards; tapping it
+ * opens what was handed over (the plan, or the executor's report).
  */
-function ToolCallInner(props: { part: ToolPart; showImages?: boolean; conversationId?: string; agentBase?: string }) {
+function HandoffCall({ part, phase }: { part: ToolPart; phase?: Phase }) {
+  const { colors } = useTheme();
+  const selectable = useTextSelection() && !areasSelect;
+  const [open, setOpen] = useState(false);
+  const running = part.status === 'writing' || part.status === 'running';
+  const failed = part.status === 'error';
+  const label = handoffText(phase, part);
+  const summary = handoffSummary(part);
+  const detail = [summary, part.output && part.output !== summary ? part.output : ''].filter(Boolean).join('\n\n');
+  return (
+    <View style={styles.container}>
+      <Pressable
+        onPress={() => detail && setOpen(!open)}
+        hitSlop={4}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}${failed ? ', refused' : ''}, ${open ? 'hide' : 'show'} what was handed over`}
+        accessibilityState={{ expanded: !!detail && open }}
+        disabled={!detail}
+        style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
+      >
+        <Feather name="repeat" size={14} color={failed ? colors.danger : colors.textSecondary} />
+        <Text numberOfLines={1} style={[styles.label, { color: failed ? colors.danger : colors.textSecondary }]}>
+          {label}
+        </Text>
+        {running && <ActivityIndicator size="small" color={colors.textTertiary} style={styles.spinner} />}
+        {!!detail && (
+          <Feather
+            name="chevron-down"
+            size={14}
+            color={colors.textTertiary}
+            style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
+          />
+        )}
+      </Pressable>
+      {open && !!detail && (
+        <SelectionArea style={[styles.details, { borderLeftColor: colors.border }]}>
+          <Text selectable={selectable} style={[styles.summary, { color: colors.textSecondary }]}>
+            {detail}
+          </Text>
+        </SelectionArea>
+      )}
+    </View>
+  );
+}
+
+/**
+ * A tool call in a reply. `conversationId` and `agentBase` (the reply's id) let a spawn_agent call
+ * be opened in the Subagents view; it shows as a subagent row (see Subagents). `phase` says which
+ * role of the reply's run made the call, for the one call that changes hands.
+ */
+function ToolCallInner(props: { part: ToolPart; showImages?: boolean; conversationId?: string; agentBase?: string; phase?: Phase }) {
   if (props.part.name === 'spawn_agent') {
     const { part, conversationId, agentBase } = props;
     return <SubagentCall part={part} conversationId={conversationId} agentKey={agentBase ? `${agentBase}/${part.id}` : undefined} />;
   }
+  if (props.part.name === HANDOFF) return <HandoffCall part={props.part} phase={props.phase} />;
   return <PlainToolCall part={props.part} showImages={props.showImages} />;
 }
 

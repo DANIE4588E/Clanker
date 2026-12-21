@@ -57,6 +57,8 @@ export type Source = {
 
 /** A tool call the model made inside an assistant reply, with its result once it ran. */
 export type ToolPart = {
+  /** Endpoint/model that owns private replay metadata in a mixed-model chat. */
+  orchestratorSource?: string;
   type: 'tool';
   id: string;
   name: string;
@@ -180,6 +182,10 @@ export type ToolCall = {
   id: string;
   name: string;
   input: Record<string, unknown>;
+  /**
+   * Gemini's thought signature for this call, which its API asks for back with it. It comes from the
+   * model that made the call, so buildWire only carries it for a step the asking model wrote.
+   */
   signature?: string;
 };
 
@@ -211,12 +217,17 @@ export type WireMessage = {
   /** Binary non-image attachments; text-like files are merged into `text` before this point. */
   files?: { name: string; mimeType: string; base64: string }[];
   toolCalls?: ToolCall[];
-  /** Anthropic thinking blocks that preceded `toolCalls`. */
+  /**
+   * Anthropic thinking blocks that preceded `toolCalls`, whole and in their original order — Claude
+   * takes the set back complete or not at all. Only a step the asking model wrote carries them:
+   * another model's reasoning is not Claude's to read, and it checks the signature on it.
+   */
   thinking?: unknown[];
   /**
    * The reasoning that preceded `toolCalls`, and the field it streamed in. Reasoning models served
    * over chat completions (DeepSeek, Qwen, GLM, Kimi...) expect it back while they work through a
-   * task's tool calls; without it every step starts its thinking from scratch.
+   * task's tool calls; without it every step starts its thinking from scratch. Only ever the asking
+   * model's own: a server that never served the field answers it with a 400.
    */
   reasoning?: { field: string; text: string };
   results?: WireToolResult[];

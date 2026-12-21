@@ -135,7 +135,8 @@ export function watchDevices() {
   const awake = () => isDesktop() || AppState.currentState !== 'background' || useDevices.getState().stayReachable;
   timer = noHold(setInterval(() => awake() && void checkAll(), EVERY_MS));
   AppState.addEventListener('change', (state) => {
-    if (state !== 'active') return;
+    // The desktop's regular checks continue even when the window is hidden.
+    if (isDesktop() || state !== 'active') return;
     void keepReachable();
     void checkAll();
   });

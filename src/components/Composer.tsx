@@ -139,6 +139,12 @@ export type ComposerModel = {
   brand?: BrandId;
   /** The remote backend it runs on, for a remote chat. */
   backend?: string;
+  /**
+   * The chat runs its turns on an Orchestrator rather than on `title` alone (which is the pair's
+   * name): its two models, raw ids, and a note when a side or the pair itself is missing. The card
+   * says both models, since the turns pass between them.
+   */
+  orchestrator?: { planner?: string; executor?: string; note?: string };
   /** Opens the full model sheet (search, backends, accounts), from the bottom of the card's list. */
   onPress: () => void;
 };
@@ -970,6 +976,7 @@ export function Composer({
           conversationId={conversationId}
           local={side}
           modelTitle={model.title}
+          orchestrator={model.orchestrator}
           effort={effort?.onChange ? { levels: effort.levels, level: effort.level, defaultLevel: effort.defaultLevel, onChange: effort.onChange } : undefined}
           onMore={model.onPress}
           onClose={() => setPopover(null)}

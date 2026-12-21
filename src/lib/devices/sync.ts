@@ -883,7 +883,8 @@ export function startSync() {
   if (started) return;
   started = true;
   AppState.addEventListener('change', (state) => {
-    if (state === 'active' && useDevices.getState().autoSync) soon(0);
+    // Desktop keeps syncing while hidden. Alt-Tab isn't a wake from suspension.
+    if (!isDesktop() && state === 'active' && useDevices.getState().autoSync) soon(0);
   });
   onWorkspaceFilesChanged(() => {
     if (useDevices.getState().devices.length) soon(SETTLE_MS, true);

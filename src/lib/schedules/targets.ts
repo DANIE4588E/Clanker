@@ -1,7 +1,7 @@
 import { normalizeInputs } from '@/lib/workflows/inputs';
 import { revision } from '@/lib/workflows/library';
 import type { FlowInput, LaunchOptions, Values, Workflow } from '@/lib/workflows/types';
-import { useChats } from '@/store/chats';
+import { destinationChat } from './destination';
 import { useFlowHistory, useWorkflows } from '@/store/workflows';
 import { type Schedule } from '@/store/schedules';
 
@@ -67,8 +67,8 @@ export function trustNote(s: Pick<Schedule, 'workflowId' | 'projectId'>, w: Work
 export function launchOptions(s: Schedule): LaunchOptions {
   const w = workflowOf(s);
   if (!w) throw new Error(`The workflow it runs (${s.workflowId}) isn’t on this device.`);
-  const chat = s.target === 'same' && s.chatId ? useChats.getState().conversations[s.chatId] : undefined;
-  const live = chat && !chat.remote ? chat : undefined;
+  const chat = destinationChat(s);
+  const live = chat;
   return {
     workflowId: s.workflowId!,
     inputs: runInputs(s, w),

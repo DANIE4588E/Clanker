@@ -28,6 +28,13 @@ export default function AgentScreen() {
   const subagentDetail =
     parallelism > 0 ? `Up to ${parallelism} at once, ${depth} ${depth === 1 ? 'level' : 'levels'} deep` : 'Off';
   const skillCount = useSkills((s) => Object.values(s.skills).filter((k) => k.enabled).length);
+  const pairs = useSettings((s) => s.orchestrators);
+  const activePair = useSettings((s) => s.orchestrators.find((p) => p.id === s.activeOrchestratorId));
+  const pairDetail = activePair
+    ? activePair.name
+    : pairs.length
+      ? `${pairs.length} pair${pairs.length === 1 ? '' : 's'} saved`
+      : 'Pair a planner with an executor';
 
   const { on, total } = countToolsOn(disabledTools);
 
@@ -62,6 +69,7 @@ export default function AgentScreen() {
           onPress={() => router.push('/settings/subagents')}
         />
         <Row icon="users" title="Megaswarm" detail={`${lead} leads${Platform.OS === 'web' ? (board === 'side' ? ' · Side board' : ' · Popup') : ''}`} onPress={() => setShowSwarm(true)} />
+        <Row icon="git-merge" title="Orchestrator pairs" detail={pairDetail} onPress={() => router.push('/settings/orchestrators')} />
       </Section>
       <SwarmSettingsHost visible={showSwarm} onClose={() => setShowSwarm(false)} />
 

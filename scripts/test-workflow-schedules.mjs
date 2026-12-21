@@ -96,7 +96,7 @@ function world({
     useWorkflows: { getState: () => ({ workflows }), ...hydrated },
     useFlowHistory: { getState: () => ({ runs: {}, trusted }), ...hydrated },
   };
-  const chatsStub = { useChats: { getState: () => ({ conversations }) } };
+  const chatsStub = { useChats: { getState: () => ({ conversations }), ...hydrated } };
   const claims = load('schedules/claims.ts', {
     'react-native': { Platform: { OS: 'windows' } },
     '@/platform/desktop': { isDesktop: () => desktop },
@@ -109,7 +109,9 @@ function world({
     '@/store/schedules': store,
     './claims': claims,
   });
+  const destination = load('schedules/destination.ts', { '@/store/chats': chatsStub });
   const targets = load('schedules/targets.ts', {
+    './destination': destination,
     '@/lib/workflows/inputs': inputs,
     // Trust belongs to one device and one folder, which the real library reads off this machine.
     '@/lib/workflows/library': {
@@ -122,6 +124,8 @@ function world({
     '@/store/workflows': workflowsStub,
   });
   const runner = load('schedules/runner.ts', {
+    '@/store/chats': chatsStub,
+    './destination': destination,
     'react-native': { AppState: { currentState: 'active', addEventListener() {} } },
     '@/lib/chat': {
       startScheduledRun: (s) => {
@@ -163,6 +167,7 @@ function world({
     './where': where,
   });
   const tools = load('tools/schedules.ts', {
+    '@/lib/schedules/destination': destination,
     '@/lib/schedules/cron': cron,
     '@/lib/schedules/targets': targets,
     '@/lib/schedules/where': where,
@@ -174,7 +179,7 @@ function world({
     '@/store/settings': { useSettings: { getState: () => ({ endpoints, active: { endpointId: 'e1', model: 'gpt-4o' } }), ...hydrated } },
     '@/store/workflows': workflowsStub,
   });
-  return { store, claims, where, targets, runner, tools, launched, started, calls };
+  return { store, claims, where, targets, destination, runner, tools, launched, started, calls };
 }
 
 const T0 = Date.UTC(2026, 11, 19, 0, 0);
@@ -502,4 +507,144 @@ test('schedule_list says what a schedule runs, and what needs reviewing', async 
   assert.match((await w3.tools.scheduleList.run({}, ctx)).output, /needs review: .*Missing Branch/);
   // A schedule that runs here and hasn't trusted its workflow says so too.
   assert.match((await w.tools.scheduleList.run({}, ctx)).output, /note: “Digest” isn’t reviewed and trusted on this device/);
+});
+
+
+// ---- Existing-chat destinations -----------------------------------------------------------------
+
+test('agent-created prompt and workflow schedules default to the requesting chat', async () => {
+  const w = world({ conversations: { c1: { id: 'c1', title: 'My chat', endpointId: 'e1', model: 'gpt-4o' } } });
+  for (const task of [{ prompt: 'Summarise the news' }, { workflow: 'Loose' }]) {
+    const out = await w.tools.scheduleCreate.run({ title: 'Morning', cron: '0 8 * * *', ...task }, ctx);
+    const s = created(w, out);
+    assert.deepEqual([s.target, s.chatId], ['existing', 'c1']);
+    assert.match(out.output, /destination chat: My chat \(chat_id: c1\)/);
+  }
+  for (const target of ['same', 'new']) {
+    const s = created(w, await w.tools.scheduleCreate.run({ title: 'Separate', prompt: 'p', cron: '@daily', target }, ctx));
+    assert.deepEqual([s.target, s.chatId], [target, undefined]);
+  }
+});
+
+test('tools select a chat by id or unique title and infer its project; ambiguous/invalid destinations are rejected', async () => {
+  const conversations = {
+    c1: { id: 'c1', title: 'Origin', endpointId: 'e1', model: 'gpt-4o' },
+    c2: { id: 'c2', title: 'Reports', projectId: 'p1' },
+    c3: { id: 'c3', title: 'Duplicate' }, c4: { id: 'c4', title: 'Duplicate' },
+    remote: { id: 'remote', title: 'Remote', remote: {} },
+  };
+  const w = world({ conversations });
+  const base = { title: 'Daily', prompt: 'p', cron: '@daily' };
+  for (const chat of ['c2', 'Reports']) {
+    const s = created(w, await w.tools.scheduleCreate.run({ ...base, chat }, ctx));
+    assert.deepEqual([s.target, s.chatId, s.projectId], ['existing', 'c2', 'p1']);
+  }
+  await assert.rejects(() => w.tools.scheduleCreate.run({ ...base, chat: 'Duplicate' }, ctx), /Several chats/);
+  await assert.rejects(() => w.tools.scheduleCreate.run({ ...base, chat: 'gone' }, ctx), /No existing chat/);
+  await assert.rejects(() => w.tools.scheduleCreate.run({ ...base, chat: 'remote' }, ctx), /Clanker chat/);
+  await assert.rejects(() => w.tools.scheduleCreate.run({ ...base, chat: 'c2', project: 'none' }, ctx), /different project/);
+  await assert.rejects(() => w.tools.scheduleCreate.run({ ...base, chat: 'c2', target: 'new' }, ctx), /target/);
+});
+
+test('updates preserve a destination, can retarget across projects, and can return to separate chats', async () => {
+  const w = world({ conversations: { c1: { id: 'c1' }, c2: { id: 'c2', title: 'Reports', projectId: 'p1' } } });
+  const out = await w.tools.scheduleCreate.run({ title: 'Daily', prompt: 'p', cron: '@daily' }, ctx);
+  const id = idOf(out);
+  const s = () => w.store.useSchedules.getState().schedules[id];
+  await w.tools.scheduleUpdate.run({ id, title: 'Renamed' }, { conversationId: 'other' });
+  assert.deepEqual([s().target, s().chatId], ['existing', 'c1']);
+  await w.tools.scheduleUpdate.run({ id, chat: 'Reports' }, ctx);
+  assert.deepEqual([s().target, s().chatId, s().projectId], ['existing', 'c2', 'p1']);
+  await assert.rejects(() => w.tools.scheduleUpdate.run({ id, project: 'none' }, ctx), /different project/);
+  await w.tools.scheduleUpdate.run({ id, target: 'same' }, ctx);
+  assert.deepEqual([s().target, s().chatId], ['same', undefined]);
+  await w.tools.scheduleUpdate.run({ id, target: 'existing', chat: 'this', project: 'none' }, ctx);
+  assert.deepEqual([s().target, s().chatId, s().projectId], ['existing', 'c1', undefined]);
+});
+
+test('existing-chat workflow runs use the selected chat; missing, moved, and remote chats never create a substitute', async () => {
+  const w = world({ conversations: { c1: { id: 'c1' }, moved: { id: 'moved', projectId: 'p1' }, remote: { id: 'remote', remote: {} } } });
+  const id = flowAt(w.store, T0 + MIN, { target: 'existing', chatId: 'c1' });
+  const s = w.store.useSchedules.getState().schedules[id];
+  assert.equal(w.targets.launchOptions(s).chatId, 'c1');
+  assert.throws(() => w.targets.launchOptions({ ...s, chatId: 'gone' }), /destination chat isn’t on this device/);
+  assert.throws(() => w.targets.launchOptions({ ...s, chatId: 'moved' }), /different project/);
+  assert.throws(() => w.targets.launchOptions({ ...s, chatId: 'remote' }), /Clanker chat/);
+  assert.match(w.runner.cantRunHere({ ...s, chatId: 'gone' }), /destination chat/);
+  await at(T0, async (clock) => {
+    const missing = world({ conversations: {} });
+    const id = flowAt(missing.store, T0 + MIN, { target: 'existing', chatId: 'gone', runOn: 'pc' });
+    clock.t += 70_000;
+    missing.runner.tick();
+    await settle();
+    assert.equal(missing.launched.length, 0);
+    assert.equal(missing.store.useSchedules.getState().schedules[id].lastRun.status, 'error');
+  });
+});
+
+test('existing-chat selection survives a run and sync without resurrecting a cleared destination', () => {
+  const w = world();
+  const state = () => w.store.useSchedules.getState();
+  const id = flowAt(w.store, T0 + MIN, { target: 'existing', chatId: 'c1' });
+  const before = state().schedules[id];
+  state().recordRun(id, { slot: '100', at: 1, deviceId: 'pc', status: 'done', chatId: 'old-inflight-chat' });
+  assert.equal(state().schedules[id].chatId, 'c1');
+  const changed = { ...before, updatedAt: before.updatedAt + 1, chatId: 'c2' };
+  assert.equal(w.store.mergeSchedules(changed, before, 'here').chatId, 'c2');
+  const cleared = { ...changed, chatId: undefined };
+  assert.equal(w.store.mergeSchedules(cleared, before, 'here').chatId, undefined);
+  state().update(id, { projectId: 'p1', chatId: 'c2' });
+  assert.equal(state().schedules[id].chatId, 'c2');
+});
+
+/** Exercise the real chat entry point, with its imports and completion stubbed (no network). */
+function promptEntry({ chats = {}, busy = false, elsewhere = false } = {}) {
+  const source = readFileSync(path.join(root, 'src/lib/chat.ts'), 'utf8');
+  const ast = ts.createSourceFile('chat.ts', source, ts.ScriptTarget.Latest, true);
+  const node = ast.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === 'startScheduledRun');
+  assert.ok(node);
+  const code = ts.transpileModule(node.getText(ast), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const events = [];
+  const state = {
+    conversations: chats,
+    create: (...args) => { events.push(['create', ...args]); const id = 'fresh'; chats[id] = { id, messages: [] }; return id; },
+    rename: (...args) => events.push(['rename', ...args]),
+    setModel: (...args) => events.push(['model', ...args]),
+  };
+  const destination = load('schedules/destination.ts', { '@/store/chats': { useChats: { getState: () => state } } });
+  const sandbox = {
+    exports: {}, Date, Promise,
+    useSettings: { getState: () => ({ endpoints: [{ id: 'e1' }] }) },
+    useChats: { getState: () => state }, useProjects: { getState: () => ({ projects: {} }) },
+    controllers: new Map(busy ? [['c1', {}]] : []),
+    isWorking: () => false, runOf: () => elsewhere ? {} : undefined,
+    destinationChat: destination.destinationChat, describeWhen: () => 'Daily',
+    dismissCompactionError() {},
+    postUserMessage: (...args) => events.push(['post', ...args]),
+    runCompletion: async (id) => { events.push(['complete', id]); },
+  };
+  vm.runInNewContext(code, sandbox);
+  return { start: sandbox.exports.startScheduledRun, events };
+}
+
+test('prompt schedules append to the actual existing chat without renaming it or marking it schedule-owned', async () => {
+  const chat = { id: 'c1', title: 'Keep me', messages: [] };
+  const w = promptEntry({ chats: { c1: chat } });
+  const s = { id: 's1', title: 'Digest', prompt: 'Read the news', target: 'existing', chatId: 'c1', endpointId: 'e1', model: 'm', when: { cron: '@daily' } };
+  const run = w.start(s);
+  assert.equal(run.chatId, 'c1');
+  await run.done;
+  assert.deepEqual(w.events.map((e) => e[0]), ['model', 'post', 'complete']);
+  assert.deepEqual(w.events.find((e) => e[0] === 'post').slice(1, 3), ['c1', 'Read the news']);
+  assert.equal(chat.title, 'Keep me');
+  assert.equal(chat.scheduleId, undefined);
+  for (const options of [{ busy: true }, { elsewhere: true }]) {
+    const blocked = promptEntry({ chats: { c1: chat }, ...options });
+    assert.throws(() => blocked.start(s), /busy|another device/);
+    assert.equal(blocked.events.length, 0);
+  }
+  assert.throws(() => promptEntry().start(s), /destination chat/);
+  const separate = promptEntry();
+  await separate.start({ ...s, target: 'same', chatId: undefined }).done;
+  assert.deepEqual(separate.events.slice(0, 2).map((e) => e[0]), ['create', 'rename']);
 });

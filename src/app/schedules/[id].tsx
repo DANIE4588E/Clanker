@@ -10,6 +10,7 @@ import {
   openScheduleChat,
   openWorkflowRun,
   openWorkflows,
+  pickScheduleChat,
   pickScheduleDevice,
   runNow,
   shortTime,
@@ -47,9 +48,9 @@ export default function ScheduleScreen() {
   const runs = useMemo(
     () =>
       Object.values(conversations)
-        .filter((c) => c.scheduleId === id)
+        .filter((c) => c.scheduleId === id || (s?.target === 'existing' && c.id === s.chatId))
         .sort((a, b) => b.updatedAt - a.updatedAt),
-    [conversations, id]
+    [conversations, id, s]
   );
 
   if (!s) {
@@ -139,11 +140,19 @@ export default function ScheduleScreen() {
         )}
       </Section>
 
-      <Section title="Each run">
+      <Section title="Send results to">
+        <Row
+          icon="message-circle"
+          title="An existing chat"
+          detail={s.target === 'existing' ? conversations[s.chatId ?? '']?.title ?? 'Chat unavailable — choose another' : 'Add runs to a chat you already have'}
+          selected={s.target === 'existing'}
+          onPress={() => pickScheduleChat(s.chatId, s.projectId, (c) => update(s.id, { target: 'existing', chatId: c.id }))}
+          accessibilityRole="radio"
+        />
         <Row
           icon="message-square"
-          title="Adds to the same chat"
-          detail="Each run can build on the ones before"
+          title="A separate schedule chat"
+          detail="Create one on the first run and reuse it"
           selected={s.target === 'same'}
           onPress={() => update(s.id, { target: 'same' })}
           accessibilityRole="radio"
@@ -218,7 +227,7 @@ export default function ScheduleScreen() {
       )}
 
       {runs.length > 0 && (
-        <Section title={s.target === 'same' ? 'Its chat' : 'Chats from its runs'}>
+        <Section title={s.target === 'existing' ? 'Destination and past run chats' : s.target === 'same' ? 'Its chat' : 'Chats from its runs'}>
           {runs.slice(0, RUN_CHATS_SHOWN).map((c) => (
             <Row key={c.id} icon="message-circle" title={c.title} detail={shortTime(c.createdAt)} onPress={() => openScheduleChat(c.id)} />
           ))}

@@ -7,7 +7,7 @@ import { PluginTile } from '@/components/PluginIcon';
 import { Sidebar } from '@/components/Sidebar';
 import { Workbench, WorkbenchFloats } from '@/components/desktop/workbench';
 import { PLUGINS } from '@/lib/plugins/catalog';
-import { isDialogPath, MAIN_MIN, openSection, PANEL_MAX, PANEL_MIN, PANEL_WIDTH, useWideLayout } from '@/lib/layout';
+import { isDialogPath, MAIN_MIN, useOpenSection, PANEL_MAX, PANEL_MIN, PANEL_WIDTH, useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { updatesSupported } from '@/lib/updates';
 import { usePlugins } from '@/store/plugins';
@@ -248,6 +248,7 @@ function SidebarButton({ icon, label, onPress }: { icon: Icon; label: string; on
 
 /** The title row at the top of a section panel. */
 function PanelTitle({ title }: { title: string }) {
+  const openSection = useOpenSection();
   const { colors } = useTheme();
   return (
     <View style={styles.panelTop}>
@@ -284,6 +285,7 @@ function PanelHeading({ title }: { title: string }) {
 }
 
 function LibraryPanel({ path }: { path: string }) {
+  const openSection = useOpenSection();
   return (
     <ScrollView contentContainerStyle={styles.panelContent}>
       <PanelTitle title="Library" />
@@ -295,6 +297,7 @@ function LibraryPanel({ path }: { path: string }) {
 }
 
 function CustomizePanel({ path }: { path: string }) {
+  const openSection = useOpenSection();
   const installed = usePlugins((s) => s.installed);
   const mine = useMemo(
     () => PLUGINS.filter((p) => installed[p.id]).sort((a, b) => a.title.localeCompare(b.title)),
@@ -333,6 +336,7 @@ const SETTINGS: { icon: Icon; label: string; href: Href; path: string }[] = [
 ];
 
 function SettingsPanel({ path }: { path: string }) {
+  const openSection = useOpenSection();
   // "Desktop" needs the app's host, which a plain browser on the dev server doesn't have.
   const base = isDesktop() ? SETTINGS : SETTINGS.filter((r) => r.path !== '/settings/desktop');
   const rows = updatesSupported

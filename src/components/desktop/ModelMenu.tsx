@@ -8,6 +8,8 @@ import { EffortAmbient } from '@/components/EffortAmbient';
 import { EffortSlider } from '@/components/EffortSlider';
 import { useModelSections } from '@/components/ModelPicker';
 import type { EffortTier } from '@/lib/effortTheme';
+import { friendlyModelName } from '@/lib/modelNames';
+import { useSettings } from '@/store/settings';
 import { popupRadius, useTheme } from '@/lib/theme';
 
 const WIDTH = 280;
@@ -41,6 +43,13 @@ type Props = {
   local?: boolean;
   /** The model's name, as the button shows it. */
   modelTitle: string;
+  /**
+   * Set when the chat's turns run on an Orchestrator rather than on `modelTitle` alone (which is the
+   * pair's name): its two models, so the card says which models the turns pass between and what's
+   * missing when one of them is gone. The slider is then the level the planner runs at - the pair's
+   * own, or the provider default while the pair sets none.
+   */
+  orchestrator?: { planner?: string; executor?: string; note?: string };
   effort?: MenuEffort;
   /** Opens the full model sheet: search, backends, subscription accounts. */
   onMore: () => void;
@@ -52,9 +61,12 @@ type Props = {
  * its slider, and under the level the model, which leads on to the list of models. A model without
  * effort levels opens straight on the list.
  */
-export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationId, local, modelTitle, effort, onMore, onClose }: Props) {
+export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationId, local, modelTitle, orchestrator, effort, onMore, onClose }: Props) {
   const { colors } = useTheme();
   const { sections, remoteLocked, note } = useModelSections(conversationId, '', local);
+  // Model ids show tidied, as everywhere else that names a model to the user.
+  const friendly = useSettings((s) => s.friendlyModelNames);
+  const shown = (model: string) => (friendly ? friendlyModelName(model) || model : model);
   const [view, setView] = useState<'effort' | 'models'>('effort');
   // Each opening starts on the effort card.
   const [wasVisible, setWasVisible] = useState(visible);
@@ -121,6 +133,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
           </Text>
         )}
         {note && <Text style={[styles.note, { color: colors.textTertiary }]}>{note}</Text>}
+        {orchestrator?.note && <Text style={[styles.note, { color: colors.danger }]}>{orchestrator.note}</Text>}
         {sections.map((section) => (
           <View key={section.key}>
             {sections.length > 1 && (
@@ -140,12 +153,14 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
                 }}
                 accessibilityRole="menuitem"
                 accessibilityState={{ selected: item.selected }}
-                style={({ pressed, hovered }: HoverState) => [styles.row, (pressed || hovered) && { backgroundColor: colors.popoverHover }]}
+                style={({ pressed, hovered }: HoverState) => [styles.row, item.detail && { minHeight: 50 }, (pressed || hovered) && { backgroundColor: colors.popoverHover }]}
               >
+                {item.detail && <Feather name="repeat" color={colors.link} size={16} />}
                 {item.brand && <BrandIcon brand={item.brand} size={16} />}
-                <Text numberOfLines={1} style={[styles.rowText, { color: colors.text }]}>
-                  {item.display}
-                </Text>
+                <View style={{ flex: 1 }}>
+                  <Text numberOfLines={1} style={[styles.rowText, { color: colors.text }]}>{item.display}</Text>
+                  {item.detail && <Text numberOfLines={1} style={{ fontSize: 12, marginTop: 2, color: colors.textSecondary }}>{item.detail}</Text>}
+                </View>
                 {item.selected && <Feather name="check" size={17} color={colors.text} />}
               </Pressable>
             ))}
@@ -219,6 +234,23 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
                         </Text>
                         <Feather name="chevron-right" size={13} color={colors.textSecondary} />
                       </Pressable>
+                      {/* An orchestrated chat runs its turns on two models, so the card names both:
+                          the planner takes each turn first, and the level above is its own. */}
+                      {(orchestrator?.planner || orchestrator?.executor) && (
+                        <View style={styles.pair}>
+                          {!!orchestrator.planner && (
+                            <Text numberOfLines={1} style={[styles.pairRow, { color: colors.textTertiary }]}>
+                              Planner · {shown(orchestrator.planner)}
+                            </Text>
+                          )}
+                          {!!orchestrator.executor && (
+                            <Text numberOfLines={1} style={[styles.pairRow, { color: colors.textTertiary }]}>
+                              Executor · {shown(orchestrator.executor)}
+                            </Text>
+                          )}
+                        </View>
+                      )}
+                      {orchestrator?.note && <Text style={[styles.pairRow, { color: colors.danger }]}>{orchestrator.note}</Text>}
                     </View>
                     <Pressable
                       onPress={() => effort.defaultLevel && effort.onChange(effort.defaultLevel)}
@@ -267,6 +299,9 @@ const styles = StyleSheet.create({
   level: { fontSize: 16, fontWeight: '600' },
   modelLink: { flexDirection: 'row', alignItems: 'center', gap: 2, maxWidth: '100%', borderRadius: 8, paddingLeft: 8, paddingRight: 4, paddingVertical: 2 },
   modelLinkText: { fontSize: 12.5, fontWeight: '500', flexShrink: 1 },
+  // The two models of an Orchestrator, named under it in the effort card.
+  pair: { alignItems: 'center', gap: 1, paddingTop: 3 },
+  pairRow: { fontSize: 11.5, textAlign: 'center' },
   iconButton: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   hidden: { opacity: 0 },
   listHead: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingTop: 10, paddingBottom: 4, minHeight: 44 },
@@ -275,7 +310,7 @@ const styles = StyleSheet.create({
   sectionRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 4 },
   section: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 34, paddingHorizontal: 10, borderRadius: popupRadius.row },
-  rowText: { flex: 1, fontSize: 14 },
+  rowText: { fontSize: 14 },
   note: { fontSize: 13, lineHeight: 18, paddingHorizontal: 12, paddingVertical: 8 },
   // The footer row, set in from the card's edge and bottom corners like the rows above it.
   footer: { padding: popupRadius.menuPad, borderTopWidth: StyleSheet.hairlineWidth },

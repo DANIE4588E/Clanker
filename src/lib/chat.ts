@@ -1,8 +1,9 @@
+import { HANDOFF, Orchestration, rolePrompt, roleTools } from './orchestration';
 import { useWorkflows } from '@/store/workflows';
 import { parseArgs, reserved } from './workflows/inputs';
 import { launchWorkflow, stopChatFlows } from './workflows/launch';
 import { interruptContent, isWorking, messageCount, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage, type StepStats } from '@/store/chats';
-import { resolveBudget, resolveEffort, resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
+import { resolveBudget, resolveEffort, resolveOrchestrator, resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
 import { localToolsOn } from '@/store/localModels';
 import { useUI } from '@/store/ui';
@@ -45,7 +46,7 @@ import {
 import { useSubscriptionUsage } from '@/store/subscriptionUsage';
 import { recordStep, stepStats } from './stats';
 import { apiKeys, flushJsonStorage, uid } from './storage';
-import { availableTools, executeTool, toolOn } from './tools';
+import { availableTools, executeTool, toolOn, type ToolOutcome } from './tools';
 import { answerInWords } from './tools/ask';
 import { answerPlanInWords, cancelWaitingPlan } from './tools/plan';
 import { endPhoneRun, onPhoneStop } from './tools/phone';
@@ -56,6 +57,7 @@ import { hasAgentWork, hasReports, onAgentsChange, remindWaitingAgents, reportsM
 import { currentView, underView } from './view';
 import { chatWorkspace } from './workspace';
 import { describeWhen } from './schedules/cron';
+import { destinationChat } from './schedules/destination';
 import { useProjects } from '@/store/projects';
 import type { Schedule } from '@/store/schedules';
 import { useBoards } from '@/store/boards';
@@ -271,7 +273,7 @@ export const sendMessage = engineSync('sendMessage', (conversationId: string | n
       ...(view.projectId ? { projectId: view.projectId } : {}),
     });
 
-  chats.setModel(id, active.endpointId, active.model);
+  chats.setModel(id, active.endpointId, active.model, view.activeOrchestratorId);
   dismissCompactionError(id);
   postUserMessage(id, text, attachments, undefined, auto);
   if (!conversationId) chats.rename(id, fallbackTitle(text), false);
@@ -282,7 +284,7 @@ export const sendMessage = engineSync('sendMessage', (conversationId: string | n
 
 /**
  * Sends a schedule's prompt now, on this device (see lib/schedules/runner): in a new chat, or in the
- * schedule's own one. Returns the chat at once, with `done` for when the reply is over: undefined, or
+ * schedule's own or a chosen existing one. Returns the chat at once, with `done` for when the reply is over: undefined, or
  * what went wrong.
  */
 export function startScheduledRun(s: Schedule): { chatId: string; done: Promise<string | undefined> } {
@@ -290,19 +292,23 @@ export function startScheduledRun(s: Schedule): { chatId: string; done: Promise<
   if (!endpoint) throw new Error('Its model’s provider isn’t set up on this device.');
   const chats = useChats.getState();
   const project = s.projectId ? useProjects.getState().projects[s.projectId] : undefined;
-  const reuse = s.target === 'same' && s.chatId && chats.conversations[s.chatId] ? s.chatId : null;
-  if (reuse && controllers.has(reuse)) throw new Error('Its chat is still busy with the run before.');
+  const destination = destinationChat(s);
+  const reuse = destination?.id;
+  if (destination && runOf(destination)) throw new Error('The destination chat runs on another device. Set the schedule to run there.');
+  if (destination?.plan) throw new Error('Exit plan mode in the destination chat before running this schedule.');
+  if (reuse && (controllers.has(reuse) || isWorking(destination!))) throw new Error('Its destination chat is busy. Wait for its reply to finish.');
   const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   const id = reuse ?? chats.create(s.endpointId, s.model, { ...(project ? { projectId: project.id } : {}), scheduleId: s.id });
   if (!reuse) chats.rename(id, s.target === 'same' ? s.title : `${s.title} – ${day}`, true);
-  chats.setModel(id, s.endpointId, s.model);
+  // A scheduled prompt has its own single model, not the destination chat's pair.
+  if (!destination?.orchestratorId) chats.setModel(id, s.endpointId, s.model);
   dismissCompactionError(id);
   const note =
     `This message is the prompt of the schedule "${s.title}" (${describeWhen(s.when, s.timezone)}), sent on its own when it came due, not typed by the user just now. ` +
     'The user isn’t watching: don’t wait on them (ask_user answers at once that they’re away). Do the task with sensible defaults, ' +
     'and end with a short report of what you did and found, noting anything you had to assume or that needs them.';
   postUserMessage(id, s.prompt, [], undefined, 'schedule', note);
-  const done = runCompletion(id).then(
+  const done = runCompletion(id, { scheduled: { endpointId: s.endpointId, model: s.model } }).then(
     () => {
       const messages = useChats.getState().conversations[id]?.messages ?? [];
       const last = messages[messages.length - 1];
@@ -368,7 +374,7 @@ export const regenerate = engineSync('regenerate', whereItRuns('regenerate', (co
   const chats = useChats.getState();
   const message = chats.conversations[conversationId]?.messages.find((m) => m.id === messageId);
   if (!message || message.role !== 'assistant') return;
-  if (active) chats.setModel(conversationId, active.endpointId, active.model);
+  if (active) chats.setModel(conversationId, active.endpointId, active.model, currentView().activeOrchestratorId);
   void runCompletion(conversationId, { branchFrom: { messageId, replace: message.status === 'error' } });
 }, 'tell'));
 
@@ -384,7 +390,7 @@ export const editMessage = engineSync('editMessage', whereItRuns('editMessage', 
   const chats = useChats.getState();
   const message = chats.conversations[conversationId]?.messages.find((m) => m.id === messageId);
   if (!message || message.role !== 'user') throw new Error('That message is no longer in the chat.');
-  chats.setModel(conversationId, active.endpointId, active.model);
+  chats.setModel(conversationId, active.endpointId, active.model, currentView().activeOrchestratorId);
   postUserMessage(conversationId, text, attachments, messageId);
   void runCompletion(conversationId);
 }));
@@ -469,6 +475,7 @@ export const branchToNewChat = engineSync('branchToNewChat', (conversationId: st
     backendId: 'local',
     endpointId: c.endpointId,
     model: c.model,
+    orchestratorId: c.orchestratorId,
     messages,
     ...(compressions.length ? { compressions } : {}),
     ...(Object.keys(notes).length ? { notes } : {}),
@@ -494,7 +501,7 @@ export const continueReply = engineSync('continueReply', whereItRuns('continueRe
   if (!last || last.role !== 'assistant') return;
   if (last.status !== 'error' && !last.interrupted) return;
   const { active } = currentView();
-  if (active) chats.setModel(conversationId, active.endpointId, active.model);
+  if (active) chats.setModel(conversationId, active.endpointId, active.model, currentView().activeOrchestratorId);
   void runCompletion(conversationId, { resumeMessageId: last.id });
 }));
 
@@ -511,7 +518,7 @@ export function resumeInterruptedReplies() {
     const messages = useChats.getState().conversations[id]?.messages;
     const last = messages?.[messages.length - 1];
     if (last?.role !== 'assistant' || last.status !== 'done' || !last.interrupted) continue;
-    void runCompletion(id, { resumeMessageId: last.id, auto: true });
+    void runCompletion(id, { resumeMessageId: last.id, auto: true, scheduled: last.scheduledModel });
   }
 }
 
@@ -729,7 +736,7 @@ function submitHere(conversationId: string | null, text: string, attachments: At
     if (planCmd && planControl(text)) {
       const { active } = currentView();
       // Plan mode on a chat yet to start needs the chat, so an empty one is made for it.
-      const id = conversationId ?? (active && 'start' in planCmd ? useChats.getState().create(active.endpointId, active.model) : null);
+      const id = conversationId ?? (active && 'start' in planCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined }) : null);
       if (id) {
         if ('start' in planCmd) enterPlanMode(id);
         else leavePlanMode(id);
@@ -740,7 +747,7 @@ function submitHere(conversationId: string | null, text: string, attachments: At
     const computerCmd = computerUseCommand(text);
     if (computerCmd && !('task' in computerCmd)) {
       const { active } = currentView();
-      const id = conversationId ?? (active && 'on' in computerCmd ? useChats.getState().create(active.endpointId, active.model) : null);
+      const id = conversationId ?? (active && 'on' in computerCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined }) : null);
       if (id) {
         if ('on' in computerCmd) enableComputerUse();
         else disableComputerUse();
@@ -751,7 +758,7 @@ function submitHere(conversationId: string | null, text: string, attachments: At
     const studyCmd = studyCommand(text);
     if (studyCmd && studyControl(text)) {
       const { active } = currentView();
-      const id = conversationId ?? (active && 'start' in studyCmd ? useChats.getState().create(active.endpointId, active.model) : null);
+      const id = conversationId ?? (active && 'start' in studyCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined }) : null);
       if (id) {
         if ('start' in studyCmd) enterStudyMode(id);
         else leaveStudyMode(id);
@@ -876,11 +883,14 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
   const chats = useChats.getState();
   if (!chats.conversations[id]) return;
   const { active } = currentView();
-  if (active) chats.setModel(id, active.endpointId, active.model);
+  if (active) chats.setModel(id, active.endpointId, active.model, currentView().activeOrchestratorId);
   const conversation = useChats.getState().conversations[id]!;
   const settings = useSettings.getState();
-  const endpoint = settings.endpoints.find((e) => e.id === conversation.endpointId);
   const fail = (error: string) => setCompaction(id, { status: 'error', error });
+  const selected = resolveOrchestrator(settings, conversation.orchestratorId);
+  if (conversation.orchestratorId && !selected) return fail('Repair this Orchestrator in Settings or pick another model.');
+  const endpoint = selected?.planner.endpoint ?? settings.endpoints.find((e) => e.id === conversation.endpointId);
+  const model = selected?.planner.model ?? conversation.model;
   if (!endpoint) return fail('This chat’s endpoint no longer exists. Pick another model.');
   // Where the summary will end, fixed now; anything after it (there should be nothing) stays as it is.
   const end = compactEnd(id);
@@ -894,13 +904,13 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
     const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
     // The system prompt, tools and history a reply would send now, so the request reads from the
     // prompt cache rather than paying for the whole chat again.
-    const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(conversation.model));
+    const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(model));
     const offered = toolsOn ? availableTools(id) : [];
     const tools = offered.length ? offered : undefined;
     ensureMemoryBase(id);
     if (tools) ensureSkillBase(id);
     const system = systemPrompt(id, !!tools);
-    const effort = resolveEffort(settings, { endpointId: endpoint.id, model: conversation.model });
+    const effort = resolveEffort(settings, { endpointId: endpoint.id, model });
     const base64Cache = new Map<string, string | null>();
     const readBase64 = async (file: string) => {
       if (!base64Cache.has(file)) base64Cache.set(file, await readAttachmentBase64(file).catch(() => null));
@@ -915,8 +925,9 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
           const current = useChats.getState().conversations[id];
           if (!current) throw new Error('This chat no longer exists.');
           const messages = await buildWire(historyUnits(current), current.compressions ?? [], {
+            orchestratorSource: selected ? JSON.stringify([endpoint.id, model]) : undefined,
             endpointType: endpoint.type,
-            mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, conversation.model)),
+            mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)),
             withTools,
             tagged: withTools,
             notes: withTools ? current.notes : undefined,
@@ -925,8 +936,8 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
           await untilAborted(getAdapter(endpoint.type).stream({
             endpoint,
             apiKey,
-            model: conversation.model,
-            effort: effort?.level,
+            model,
+            effort: selected ? selected.planner.effort : effort?.level,
             system,
             tools: withTools ? tools : undefined,
             cacheKey: id,
@@ -984,19 +995,26 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
 
 async function runCompletion(
   id: string,
-  opts?: { resumeMessageId?: string; auto?: boolean; branchFrom?: { messageId: string; replace?: boolean } }
+  opts?: { scheduled?: ModelRef; resumeMessageId?: string; auto?: boolean; branchFrom?: { messageId: string; replace?: boolean } }
 ) {
   const chats = useChats.getState();
   const conversation = chats.conversations[id];
   if (!conversation) return;
   const settings = useSettings.getState();
-  const endpoint = settings.endpoints.find((e) => e.id === conversation.endpointId);
-  const effort = resolveEffort(settings, { endpointId: conversation.endpointId, model: conversation.model });
+  // Snapshot both roles before streaming. A picker change cannot redirect a running step.
+  const pairId = opts?.scheduled ? undefined : conversation.orchestratorId;
+  const resolved = pairId ? resolveOrchestrator(settings, pairId) : null;
+  const pair = resolved?.pair;
+  const primary = pair?.planner ?? opts?.scheduled ?? { endpointId: conversation.endpointId, model: conversation.model };
+  const endpoint = settings.endpoints.find(e => e.id === primary.endpointId);
 
   // Only the first reply starts the new version; a steered reply follows it in that version.
   let branchFrom = opts?.branchFrom;
   const startReply = () => {
-    const message = { role: 'assistant' as const, content: [], status: 'streaming' as const, model: conversation.model };
+    const message = {
+      role: 'assistant' as const, content: [], status: 'streaming' as const, model: primary.model,
+      ...(opts?.scheduled ? { scheduledModel: opts.scheduled } : {}),
+    };
     const from = branchFrom;
     branchFrom = undefined;
     return from
@@ -1014,17 +1032,32 @@ async function runCompletion(
       interrupted: undefined,
       // Continued by the user, a reply may be picked up on its own again if the app closes on it.
       autoResumed: opts.auto ? true : undefined,
-      model: conversation.model,
+      orchestration: undefined,
+      scheduledModel: opts?.scheduled,
+      model: primary.model,
     });
   } else {
     replyId = startReply();
   }
 
+  if (pairId && !resolved) {
+    chats.updateMessage(id, replyId, { status: 'error', error: 'This Orchestrator or one of its models is missing. Repair it in Settings or pick another model.' });
+    return;
+  }
   if (!endpoint) {
     chats.updateMessage(id, replyId, { status: 'error', error: 'This endpoint no longer exists. Pick another model.' });
     return;
   }
 
+  const roleConfig = (target: Endpoint, model: string, level?: string) => ({
+    endpoint: target, model, level, budget: resolveBudget(target, model),
+  });
+  const planner = roleConfig(endpoint, primary.model, resolved ? resolved.planner.effort : resolveEffort(settings, primary)?.level);
+  const worker = resolved?.executor;
+  const executor = worker ? roleConfig(worker.endpoint, worker.model, worker.effort) : planner;
+  const orchestration = pair && (endpoint.id !== executor.endpoint.id || planner.model !== executor.model || planner.level !== executor.level)
+    ? new Orchestration() : undefined;
+  if (orchestration && opts?.resumeMessageId) orchestration.review('Reviewing interrupted work');
   const controller = new AbortController();
   controllers.set(id, controller);
   // "Answer now" cuts the step under way short with its own signal (Stop aborts it too). One last
@@ -1100,24 +1133,33 @@ async function runCompletion(
 
   // With every tool turned off one by one, the chat runs as if tools were off altogether. On-device
   // models only get them when turned on for the model: the prompt they add is slow to read on a phone.
-  const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(conversation.model));
+  const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(planner.model));
   const offered = toolsOn ? availableTools(id) : [];
-  const tools = offered.length ? offered : undefined;
-  // The memories this chat's system prompt shows are fixed on its first request.
+  const enabled = offered.length ? offered : undefined;
+  if ((orchestration && (!enabled || (executor.endpoint.type === 'local' && !localToolsOn(executor.model)))) ||
+      (pair && conversation.plan && !(enabled && toolOn('exit_plan_mode', id)))) {
+    chats.updateMessage(id, replyId, { status: 'error', error: 'Orchestration needs tools enabled for both models, including plan approval in /plan. Check Settings or pick a single model.' });
+    controllers.delete(id);
+    wrapUps.delete(id);
+    return;
+  }
   ensureMemoryBase(id);
-  // So are the skills it lists, once it has the tools to load them.
-  if (tools) ensureSkillBase(id);
-  const system = systemPrompt(id, !!tools);
-  const budget = resolveBudget(endpoint, conversation.model);
-  const { compression } = useSettings.getState();
-  const model = conversation.model;
-  // In real tokens of the whole request (see lib/contextSize).
-  const limits = compressionLimits(endpoint, model, budget, compression);
-  // The system prompt and tools go with every request; the history's estimate leaves them out.
-  const overhead = tokensOf(system ?? '') + (tools ? tokensOf(JSON.stringify(tools)) : 0);
-  const requestEstimate = () => overhead + historyTokens(id, replyId);
-  // The history estimate at which the request would really be `real` tokens.
-  const historyAt = (real: number) => Math.max(0, estimateFor(id, model, real) - overhead);
+  if (enabled) ensureSkillBase(id);
+  const baseSystem = systemPrompt(id, !!enabled);
+  const configs = (orchestration ? [planner, executor] : [planner]).map((config, index) => {
+    const role = index === 0 ? 'planner' : 'executor';
+    const { endpoint, model, budget } = config;
+    const tools = orchestration ? roleTools(offered, role) : enabled;
+    const prompt = orchestration && role === 'planner' && tools
+      ? systemPrompt(id, true, undefined, new Set(tools.map(t => t.name)))
+      : baseSystem;
+    const system = orchestration ? [prompt, rolePrompt[role]].filter(Boolean).join('\n\n') : prompt;
+    const limits = compressionLimits(endpoint, model, budget, settings.compression);
+    const overhead = tokensOf(system ?? '') + (tools ? tokensOf(JSON.stringify(tools)) : 0);
+    const source = orchestration ? JSON.stringify([endpoint.id, model]) : undefined;
+    const measureKey = role === 'executor' ? id + ':executor' : id;
+    return { ...config, tools, system, limits, overhead, source, measureKey };
+  });
   const reply = () => useChats.getState().conversations[id]?.messages.find((m) => m.id === replyId);
   // Ids of the reply's finished tool calls. Some servers reuse ids like "call_0" across responses;
   // ids must be unique within the reply.
@@ -1133,6 +1175,7 @@ async function runCompletion(
     const queue = queueOf(id);
     const steers = queue.filter((m) => m.steer);
     if (!steers.length) return false;
+    orchestration?.review('User correction');
     const chats = useChats.getState();
     chats.setQueue(id, queue.filter((m) => !m.steer));
     chats.updateMessage(id, replyId, { status: 'done', answerNow: undefined, steered: true });
@@ -1148,6 +1191,7 @@ async function runCompletion(
   const deliverReports = () => {
     const reports = takeReports(id);
     if (!reports.length) return false;
+    orchestration?.review('Reviewing agent progress');
     useChats.getState().updateMessage(id, replyId, { status: 'done', answerNow: undefined, steered: true });
     postUserMessage(id, reportsMessage(reports, workingAgents(id)), [], undefined, 'agents');
     replyId = startReply();
@@ -1184,15 +1228,16 @@ async function runCompletion(
     if (!base64Cache.has(file)) base64Cache.set(file, await readAttachmentBase64(file).catch(() => null));
     return base64Cache.get(file)!;
   };
-  const handle = tools && workspaceOf(conversation).external ? selfHandle() : null;
+  const handle = enabled && workspaceOf(conversation).external ? selfHandle() : null;
   const attachmentPath = handle ? (file: string) => attachmentDevicePath(handle, file) : undefined;
   // Rebuilt every step: tool results grow the history and compression reshapes it.
-  const buildMessages = () => {
+  const buildMessages = ({ endpoint, model, tools, source }: typeof configs[number]) => {
     const current = useChats.getState().conversations[id];
     if (!current) return Promise.resolve([]);
     return buildWire(historyUnits(current, replyId), current.compressions ?? [], {
+      orchestratorSource: source,
       endpointType: endpoint.type,
-      mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, conversation.model)),
+      mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)),
       withTools: !!tools,
       tagged: !!tools,
       notes: tools ? current.notes : undefined,
@@ -1203,21 +1248,49 @@ async function runCompletion(
 
   // In plan mode a reply may only look into the task, and tools that change things are refused (see
   // executeTool). Without tools there is no way to submit a plan, so the chat leaves plan mode.
-  if (conversation.plan && !(tools && toolOn('exit_plan_mode', id))) leavePlanMode(id);
+  if (conversation.plan && !(enabled && toolOn('exit_plan_mode', id))) leavePlanMode(id);
 
   // Without a measure from this session (after a restart), the last one an earlier reply recorded.
-  {
-    const last = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'assistant' && m.id !== replyId && m.model === model && m.steps?.some((s) => s.estimate));
-    const step = last?.steps?.findLast((s) => s.estimate);
-    if (step?.estimate) seedMeasure(id, model, step.estimate, step.input);
+  for (const { model, measureKey } of configs) {
+    const last = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'assistant' && m.id !== replyId && m.steps?.some((s) => (s.model ?? m.model) === model && s.estimate));
+    const step = last?.steps?.findLast((s) => (s.model ?? last.model) === model && s.estimate);
+    if (step?.estimate) seedMeasure(measureKey, model, step.estimate, step.input);
   }
-  const writeNote = () => writeContextNote({ conversationId: id, replyId, budget, used: realTokens(id, model, requestEstimate()) });
-
-  let apiKey: string | undefined;
+  const keys = new Map<string, string | undefined>();
+  const usedEndpoints = new Set<Endpoint>();
   let interrupted: string | undefined;
   try {
-    apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
     for (let step = 1; ; step++) {
+      if (controller.signal.aborted) throw new Error('Stopped');
+      if (wrapUp && orchestration?.role === 'executor') orchestration.review('Answer now');
+      const role = orchestration?.role;
+      const config = configs[role === 'executor' ? 1 : 0];
+      const { endpoint, model, budget, source, limits, level, tools, system, overhead, measureKey } = config;
+      const reason = orchestration?.reason;
+      if (pair && role && reason) {
+        const last = reply()?.orchestration;
+        if (last?.role !== role || last.reason !== reason || last.model !== model) {
+          useChats.getState().updateMessage(id, replyId, { orchestration: { role, reason, model, name: pair.name } });
+        }
+      }
+      if (orchestration && step === 1) {
+        const input = useChats.getState().conversations[id]?.messages.findLast(m => m.role === 'user');
+        for (const target of configs) {
+          const media = modelMediaInputs(target.endpoint, optionsForModel(target.endpoint, target.model));
+          if (input?.content.some(p => (p.type === 'image' && !media.image) || (p.type === 'file' && p.mimeType.startsWith('video/') && !media.video))) {
+            throw new Error(target.model + ' does not support this attachment. Choose two compatible models.');
+          }
+        }
+      }
+      if (!keys.has(endpoint.id)) keys.set(endpoint.id, (await untilAborted(apiKeys.get(endpoint.id), controller.signal)) ?? undefined);
+      if (wrapUp && role === 'executor') continue;
+      const apiKey = keys.get(endpoint.id);
+      usedEndpoints.add(endpoint);
+      const request = orchestration?.request();
+      const extra = overhead + (request ? tokensOf(request) : 0);
+      const requestEstimate = () => extra + historyTokens(id, replyId);
+      const historyAt = (real: number) => Math.max(0, estimateFor(measureKey, model, real) - extra);
+      const writeNote = () => writeContextNote({ conversationId: id, replyId, budget, used: realTokens(measureKey, model, requestEstimate()) });
       // Past the trigger share of the budget, old history is compressed mechanically down to the
       // target. The model is asked to compress well before that, with summaries that keep more.
       autoCompress(id, replyId, historyAt(limits.trigger), historyAt(limits.target));
@@ -1225,7 +1298,7 @@ async function runCompletion(
       // stays there, so the system prompt and earlier history are a stable, cacheable prefix.
       if (tools) writeNote();
       // The response that answers now, once asked for; a step started before that gets cut short.
-      const final = wrapUp;
+      const final = wrapUp || !!orchestration?.exhausted;
       stepController = new AbortController();
       const stepSignal = final ? controller.signal : stepController.signal;
       // Where this step's parts begin, so a step cut short can take back its half-written text.
@@ -1245,25 +1318,29 @@ async function runCompletion(
       let windowFull = false;
       // Kept with the step's numbers, next to the server's count.
       let estimate = 0;
-      const measured = (stats: StepStats | null) => (stats?.input ? { ...stats, estimate } : stats);
+      const measured = (stats: StepStats | null) => stats && ({
+        ...stats, ...(stats.input ? { estimate } : {}), ...(role ? { role, reason, model, endpointId: endpoint.id } : {}),
+      });
       for (let attempt = 0; ; attempt++) {
         try {
-          const messages = await buildMessages();
+          const history = await untilAborted(buildMessages(config), stepSignal);
+          if (stepSignal.aborted) throw new Error('Stopped');
+          const messages = request ? withRequest(history, request) : history;
           estimate = requestEstimate();
           // Raced against the step's signal, so Stop and Answer now don't wait on a provider (or a
           // model still loading on the phone) that's slow to notice; anything it sends after is dropped.
           result = await untilAborted(getAdapter(endpoint.type).stream({
             endpoint,
             apiKey,
-            model: conversation.model,
+            model,
             // Answering now shouldn't mean a long think first, and nor should a step on the computer
             // (unless Settings → Computer → Think before each step).
-            effort: (final || computerStep(id)) && effort ? endpoint.efforts?.[conversation.model]?.[0] ?? effort.level : effort?.level,
+            effort: (final || computerStep(id)) && level ? endpoint.efforts?.[model]?.[0] ?? level : level,
             system,
             // Still offered when answering now: some APIs refuse tool calls in the history without them.
             tools,
-            cacheKey: id,
-            messages: final ? withAnswerNow(messages) : messages,
+            cacheKey: role ? `${id}:${role}` : id,
+            messages: wrapUp ? withAnswerNow(messages) : messages,
             signal: stepSignal,
             onToken: (token) => {
               if (stepSignal.aborted) return;
@@ -1291,7 +1368,7 @@ async function runCompletion(
               timer ??= setTimeout(flush, FLUSH_MS);
             },
           }), stepSignal);
-          recordMeasure(id, model, estimate, result.usage?.input);
+          recordMeasure(measureKey, model, estimate, result.usage?.input);
           if (cutOff(result, endpoint, model) !== 'context') break;
           // Cut off by the end of the window: what it wrote goes, and it's asked again with less history.
           flush(true);
@@ -1361,6 +1438,15 @@ async function runCompletion(
           step = 0;
           continue;
         }
+        if (orchestration?.role === 'executor' && !wrapUp) {
+          // Some providers finish with prose instead of calling the handoff tool. Keep the
+          // report as context, not a second visible final answer.
+          const content = reply()?.content ?? [];
+          const report = content.slice(partsBefore).map(p => p.type === 'text' ? p.text : '').join('');
+          orchestration.review('Reviewing completion', report);
+          useChats.getState().updateMessage(id, replyId, { content: content.slice(0, partsBefore) });
+          continue;
+        }
         // Subagents still at work: wait for the next report, and carry on with it.
         if (!wrapUp && hasAgentWork(id)) {
           remindWaitingAgents(id);
@@ -1393,6 +1479,7 @@ async function runCompletion(
         input: c.input,
         status: 'running',
         step: stepId,
+        ...(source ? { orchestratorSource: source } : {}),
         ...(c.signature ? { signature: c.signature } : {}),
         ...(i === 0 && result.thinking ? { thinking: result.thinking } : {}),
         ...(i === 0 && result.reasoningField ? { reasoningField: result.reasoningField } : {}),
@@ -1400,6 +1487,7 @@ async function runCompletion(
       settleDrafts(calls);
       // One at a time, as calls in a batch often depend on each other's files; spawn_agent calls
       // next to each other run together (see lib/subagents).
+      const outcomes: { name: string; failed: boolean }[] = [];
       await runToolCalls(calls, async (call) => {
         if (stepSignal.aborted) return;
         if (cut === 'output' && '_raw' in call.input) {
@@ -1411,14 +1499,20 @@ async function runCompletion(
         }
         const started = Date.now();
         const request = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'user');
-        const outcome = await executeTool(call, {
-          computerTask: request?.content.some((p) => p.type === 'text' && !!computerUseCommand(p.text)),
-          signal: stepSignal,
-          conversationId: id,
-          messageId: replyId,
-          step: stepId,
-          budget,
-        });
+        const outcome: ToolOutcome = orchestration && call.name === HANDOFF
+          ? orchestration.handoff(call.input.summary, !!isPlanning(id), calls.length === 1)
+          : role === 'planner' && !tools.some(t => t.name === call.name)
+            ? { isError: true, output: 'Planner is read-only. Send the plan to the executor with orchestrator_handoff.' }
+            : await executeTool(call, {
+                planner: role === 'planner',
+                computerTask: request?.content.some((p) => p.type === 'text' && !!computerUseCommand(p.text)),
+                signal: stepSignal,
+                conversationId: id,
+                messageId: replyId,
+                step: stepId,
+                budget,
+              });
+        outcomes.push({ name: call.name, failed: !!outcome.isError });
         useChats.getState().patchTool(id, replyId, call.id, {
           status: outcome.isError ? 'error' : 'done',
           output: outcome.output,
@@ -1438,6 +1532,7 @@ async function runCompletion(
         }
         continue;
       }
+      if (role === 'executor') orchestration?.afterBatch(outcomes);
       if (steer() || deliverReports()) step = 0;
     }
     const chats = useChats.getState();
@@ -1482,21 +1577,23 @@ async function runCompletion(
 
   const stopped = controller.signal.aborted || !!interrupted;
   const latest = useChats.getState().conversations[id];
-  if (isSubscriptionType(endpoint.type)) {
+  const apiKey = keys.get(endpoint.id);
+  for (const endpoint of usedEndpoints) {
+    if (!isSubscriptionType(endpoint.type)) continue;
     const usageStore = useSubscriptionUsage.getState();
     const accountId = usageStore.lastUsedAccount[endpoint.id];
     void usageStore.refresh(endpoint, { force: true, ...(accountId ? { accountId } : {}) });
   }
-  if (latest && !latest.titled && useSettings.getState().titleGeneration) void generateTitle(id, endpoint, apiKey, conversation.model);
+  if (latest && !latest.titled && useSettings.getState().titleGeneration) void generateTitle(id, endpoint, apiKey, planner.model);
   // A reply where the model managed memory itself needs no second pass, nor does a stopped one.
   const managed = reply()?.content.some((p) => p.type === 'tool' && p.name.startsWith('memory_'));
   if (latest && !stopped && !managed && memoryOn(id) && useSettings.getState().memoryAuto) {
-    void extractMemories(id, replyId, endpoint, apiKey, conversation.model);
+    void extractMemories(id, replyId, endpoint, apiKey, planner.model);
   }
   // A reply that did real work is reviewed for skills worth saving or fixing (see lib/skills/review).
   const calls = reply()?.content.filter((p): p is ToolPart => p.type === 'tool' && p.status !== 'writing') ?? [];
   if (latest && !stopped && shouldReviewSkills(calls)) {
-    void reviewSkills(id, replyId, endpoint, apiKey, conversation.model);
+    void reviewSkills(id, replyId, endpoint, apiKey, planner.model);
   }
   // The next queued message goes out as the following turn. A stopped reply holds the queue until
   // the user sends from it.
@@ -1512,7 +1609,7 @@ async function runCompletion(
   // With nothing queued, a goal not yet marked done keeps the work going; not after "Answer now",
   // which asks for the work to stop. goal_done is looked up now rather than among the reply's
   // tools, since a goal set by steering arrives after those were picked.
-  if (!stopped && !wrapUp && !controllers.has(id) && toolsOn && toolOn('goal_done', id)) keepGoalGoing(id, calls.length > 0);
+  if (!stopped && !wrapUp && !controllers.has(id) && toolsOn && toolOn('goal_done', id)) keepGoalGoing(id, calls.some(c => c.name !== HANDOFF));
   // A chat working on a task board card that has stopped for good hands its card over for review.
   if (!controller.signal.aborted && !controllers.has(id) && latest?.task) taskReplyEnded(id);
   // Unless a queued message went out as the next turn (or the user stopped it manually), notify.
@@ -1526,8 +1623,9 @@ async function runCompletion(
 function carryOn(id: string, send: () => void) {
   const c = useChats.getState().conversations[id];
   const own = c && useSettings.getState().endpoints.some((e) => e.id === c.endpointId && e.models.includes(c.model));
-  if (!own || useUI.getState().currentId === id) return send();
-  underView({ ...currentView(), active: { endpointId: c.endpointId, model: c.model } }, send);
+  if (!c || useUI.getState().currentId === id) return send();
+  if (!own && !c.orchestratorId) return send();
+  underView({ ...currentView(), active: { endpointId: c.endpointId, model: c.model }, activeOrchestratorId: c.orchestratorId }, send);
 }
 
 /**

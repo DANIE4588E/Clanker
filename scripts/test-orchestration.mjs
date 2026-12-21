@@ -1,0 +1,354 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+
+// Exercise the actual completion loop without native storage, networking or paid provider calls.
+const source = (file) => readFileSync(new URL('../src/lib/' + file + '.ts', import.meta.url), 'utf8');
+const compile = (code) =>
+  ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+function load(file) {
+  const exports = {};
+  Function('exports', compile(source(file)))(exports);
+  return exports;
+}
+const core = load('orchestration');
+const chat = ts.createSourceFile('chat.ts', source('chat'), ts.ScriptTarget.Latest, true);
+const loop = compile(
+  chat.statements
+    .filter((n) => ts.isFunctionDeclaration(n) && ['runCompletion', 'withRequest'].includes(n.name?.text))
+    .map((n) => n.getText(chat))
+    .join('\n'),
+);
+const transfer = { name: core.HANDOFF, input: { summary: 'Implement and test' } };
+const shell = { name: 'run_shell', input: {} };
+function simulate(script, options = {}) {
+  const pair = {
+    id: 'p',
+    name: 'Mix',
+    planner: { endpointId: 'a', model: 'strong', effort: 'high' },
+    executor: { endpointId: 'b', model: 'cheap', effort: 'low' },
+  };
+  if (options.effortOnly) pair.executor = { ...pair.planner, effort: 'low' };
+  if (options.identical) pair.executor = pair.planner;
+  const settings = {
+    endpoints: [
+      { id: 'a', baseUrl: 'https://example.com', type: 'openai', models: ['strong'] },
+      { id: 'b', type: 'gemini', models: ['cheap'] },
+    ],
+    tools: true,
+    orchestrators: [pair],
+    ...options.settings,
+  };
+  const c = {
+    id: 'c',
+    model: 'strong',
+    endpointId: 'a',
+    orchestratorId: 'p',
+    titled: true,
+    messages: [{ role: 'user', content: [] }],
+    ...options.chat,
+  };
+  let serial = 0;
+  const requests = [],
+    ran = [],
+    steps = [],
+    controllers = new Map(),
+    wrapUps = new Map();
+  const find = (id) => c.messages.find((m) => m.id === id);
+  const store = {
+    conversations: { c },
+    addMessage(_, m) {
+      const id = 'm' + ++serial;
+      c.messages.push({ ...m, id });
+      return id;
+    },
+    updateMessage(_, id, patch) {
+      Object.assign(find(id), patch);
+    },
+    settleDrafts(_, id, calls) {
+      find(id).content.push(...calls);
+    },
+    patchTool(_, id, part, patch) {
+      Object.assign(
+        find(id).content.find((p) => p.id === part),
+        patch,
+      );
+    },
+    appendStream(_, id, { text }) {
+      if (text) find(id).content.push({ type: 'text', text });
+    },
+    setQueue(_, q) {
+      c.queue = q;
+    },
+    markReplyUnread() {},
+  };
+  const noop = () => undefined;
+  const env = {
+    ...core,
+    ...load('abort'),
+    ...load('providers/modelOptions'),
+    controllers,
+    wrapUps,
+    useChats: { getState: () => store },
+    useSettings: { getState: () => settings },
+    resolveOrchestrator: (state, id) => {
+      const pair = state.orchestrators.find(p => p.id === id);
+      if (!pair) return null;
+      const resolve = ref => ({ ...ref, endpoint: state.endpoints.find(e => e.id === ref.endpointId && e.models.includes(ref.model)) });
+      const planner = resolve(pair.planner), executor = resolve(pair.executor);
+      return planner.endpoint && executor.endpoint ? {pair, planner, executor} : null;
+    },
+    resolveEffort: () => ({ levels: ['low', 'high'], level: 'low' }),
+    resolveBudget: () => 10000,
+    askToNotify: noop,
+    availableTools: () => ['read_file', 'run_shell', 'exit_plan_mode', 'tool_call'].map((name) => ({ name })),
+    toolOn: () => true,
+    ensureMemoryBase: noop,
+    ensureSkillBase: noop,
+    systemPrompt: () => '',
+    compressionLimits: () => ({ trigger: 8000, target: 5000 }),
+    tokensOf: () => 2,
+    workspaceOf: () => ({}),
+    apiKeys: { get: async (id) => 'key-' + id },
+    historyTokens: () => 1,
+    estimateFor: () => 1,
+    realTokens: () => 1,
+    isOverflow: (e) => e.message === 'overflow',
+    autoCompress: () => true,
+    writeContextNote: noop,
+    historyUnits: () => [],
+    buildWire: async () => [{ role: 'user', text: 'Task', images: [] }],
+    computerStep: noop,
+    recordMeasure: noop,
+    cutOff: noop,
+    stepStats: () => ({ input: 1, tokens: 2, ms: 3 }),
+    recordStep: (_c, _m, step) => steps.push(step),
+    uid: () => String(++serial),
+    queueOf: () => c.queue ?? [],
+    takeReports: () => [],
+    postUserMessage: (_, text) => c.messages.push({ role: 'user', content: [{ type: 'text', text }] }),
+    runToolCalls: async (calls, run) => {
+      for (const call of calls) await run(call);
+    },
+    isPlanning: () => !!c.plan,
+    executeTool: async (call) => {
+      ran.push(call.name);
+      if (call.name === 'exit_plan_mode') c.plan = undefined;
+      return { output: 'ok', isError: options.fail };
+    },
+    getAdapter: () => ({
+      stream: async (request) => {
+        requests.push(request);
+        if (requests.length > script.length) throw Error('unexpected extra request');
+        let next = script[requests.length - 1];
+        if (typeof next === 'function') next = await next({ c, controllers, wrapUps, pair });
+        if (typeof next === 'string') request.onToken(next);
+        return { toolCalls: typeof next === 'string' ? [] : [{ ...next, id: 'call0' }] };
+      },
+    }),
+    interruptContent: (v) => v,
+    hasAgentWork: noop,
+    stopChatFlows: noop,
+    stopChatAgents: noop,
+    killChatJobs: noop,
+    endPhoneRun: noop,
+    flushJsonStorage: noop,
+    isSubscriptionType: noop,
+    memoryOn: noop,
+    shouldReviewSkills: noop,
+    carryOn: noop,
+    keepGoalGoing: noop,
+    notifyReplyFinished: noop,
+    pauseGoal: noop,
+    withAnswerNow: (msgs) => msgs,
+    FLUSH_MS: 40,
+  };
+  const run = Function('exports', ...Object.keys(env), loop + '\nreturn runCompletion;')({}, ...Object.values(env));
+  return run('c', options.resume).then(() => ({
+    c,
+    steps,
+    ran,
+    requests,
+    last: c.messages.at(-1),
+    models: requests.map((r) => r.model),
+  }));
+}
+
+test('planner answers directly; normal and identical model paths do not orchestrate', async () => {
+  const simple = await simulate(['Answer']);
+  assert.deepEqual(simple.models, ['strong']);
+  assert.equal(simple.last.status, 'done', simple.last.error);
+  for (const opts of [{ identical: true }, { chat: { orchestratorId: undefined } }]) {
+    const direct = await simulate([shell, 'Done'], opts);
+    assert.deepEqual(direct.ran, ['run_shell']);
+    assert.equal(direct.last.status, 'done', direct.last.error);
+    assert.ok(!direct.requests[0].tools.some((t) => t.name === core.HANDOFF));
+  }
+});
+test('planner cannot execute hidden tools; execution and final review share one reply', async () => {
+  const out = await simulate([shell, { name: 'tool_call', input: {} }, transfer, shell, transfer, 'Verified']);
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.deepEqual(out.ran, ['run_shell']);
+  assert.equal(out.c.messages.length, 2);
+  assert.deepEqual(out.models, ['strong', 'strong', 'strong', 'cheap', 'cheap', 'strong']);
+  assert.deepEqual(
+    out.steps.map((s) => s.model),
+    out.models,
+  );
+  assert.deepEqual(
+    out.requests.map((r) => r.apiKey),
+    ['key-a', 'key-a', 'key-a', 'key-b', 'key-b', 'key-a'],
+  );
+  assert.deepEqual(
+    out.requests.map((r) => r.effort),
+    ['high', 'high', 'high', 'low', 'low', 'high'],
+  );
+  assert.equal(out.last.content.at(-1).text, 'Verified');
+});
+test('executor prose becomes a report, not a second answer', async () => {
+  const out = await simulate([transfer, 'Tests passed', 'Checked']);
+  assert.match(out.requests.at(-1).messages.at(-1).text, /Tests passed/);
+  assert.deepEqual(
+    out.last.content.filter((p) => p.type === 'text').map((p) => p.text),
+    ['Checked'],
+  );
+});
+test('approval gates execution; repeated verification failure escalates for replanning', async () => {
+  const out = await simulate([transfer, { name: 'exit_plan_mode', input: {} }, transfer, shell, shell, transfer, transfer, 'Done'], {
+    chat: { plan: {} },
+    fail: true,
+  });
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.deepEqual(out.models, ['strong', 'strong', 'strong', 'cheap', 'cheap', 'strong', 'cheap', 'strong']);
+  assert.match(out.steps[5].reason, /failure/);
+  assert.equal(out.last.content[0].status, 'error');
+});
+test('missing pair, disabled tools and incompatible media fail before provider requests', async () => {
+  for (const opts of [
+    { settings: { orchestrators: [] } },
+    { settings: { tools: false } },
+    {
+      chat: { messages: [{ role: 'user', content: [{ type: 'file', mimeType: 'video/mp4' }] }] },
+      settings: {
+        endpoints: [
+          { id: 'a', baseUrl: 'https://api.openai.com', type: 'openai', models: ['strong'] },
+          { id: 'b', type: 'gemini', models: ['cheap'] },
+        ],
+      },
+    },
+  ]) {
+    const out = await simulate([], opts);
+    assert.equal(out.last.status, 'error');
+    assert.equal(out.models.length, 0);
+  }
+});
+test('steering, Stop and Answer now interrupt the executor without another action', async () => {
+  const steer = await simulate([
+    transfer,
+    ({ c }) => {
+      c.queue = [{ steer: true, text: 'Change course', attachments: [] }];
+      return shell;
+    },
+    'OK',
+  ]);
+  assert.equal(steer.last.orchestration.reason, 'User correction');
+  assert.equal(steer.last.status, 'done', steer.last.error);
+  const stop = await simulate([
+    transfer,
+    ({ controllers }) => {
+      controllers.get('c').abort();
+      return shell;
+    },
+  ]);
+  assert.equal(stop.last.interrupted, 'Stopped by user');
+  assert.deepEqual(stop.ran, []);
+  const now = await simulate([
+    transfer,
+    ({ wrapUps }) => {
+      wrapUps.get('c')();
+      return shell;
+    },
+    'Partial',
+  ]);
+  assert.deepEqual(now.models, ['strong', 'cheap', 'strong']);
+  assert.deepEqual(now.ran, []);
+});
+test('long tasks checkpoint, transfer loops and step limits are bounded', async () => {
+  const long = await simulate([transfer, ...Array(8).fill(shell), 'Reviewed']);
+  assert.match(long.steps.at(-1).reason, /checkpoint/);
+  const looped = await simulate([...Array(16).fill(transfer), 'Enough']);
+  assert.equal(looped.last.status, 'done', looped.last.error);
+  assert.equal(looped.models.length, 17);
+  const limit = await simulate([transfer, shell], { settings: { maxSteps: 2 } });
+  assert.match(limit.last.interrupted, /2 rounds/);
+  assert.deepEqual(limit.ran, []);
+});
+
+test('same model with distinct efforts still hands off, freezing both role choices', async () => {
+  const out = await simulate(
+    [
+      ({ pair }) => {
+        pair.executor.effort = 'high';
+        return transfer;
+      },
+      transfer,
+      'Done',
+    ],
+    { effortOnly: true },
+  );
+  assert.deepEqual(
+    out.requests.map((r) => r.effort),
+    ['high', 'low', 'high'],
+  );
+  assert.deepEqual(
+    out.steps.map((s) => s.role),
+    ['planner', 'executor', 'planner'],
+  );
+});
+
+test('overflow retry keeps the executor and does not replay a successful tool', async () => {
+  const out = await simulate([
+    transfer,
+    shell,
+    () => {
+      throw Error('overflow');
+    },
+    transfer,
+    'Done',
+  ]);
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.deepEqual(out.ran, ['run_shell']);
+  assert.deepEqual(out.models, ['strong', 'cheap', 'cheap', 'cheap', 'strong']);
+});
+
+test('continue resumes an interrupted reply in place under planner review', async () => {
+  const out = await simulate(['Checked'], {
+    resume: { resumeMessageId: 'old' },
+    chat: {
+      messages: [
+        { role: 'user', content: [] },
+        { id: 'old', role: 'assistant', status: 'error', content: [{ type: 'text', text: 'Earlier' }] },
+      ],
+    },
+  });
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.equal(out.c.messages.length, 2);
+  assert.equal(out.last.content[0].text, 'Earlier');
+  assert.match(out.steps[0].reason, /interrupted/);
+});
+
+test('a handoff cannot grant an executor permission within a planner batch', () => {
+  const controller = new core.Orchestration();
+  assert.equal(controller.handoff('write', false, false).isError, true);
+  assert.equal(controller.handoff('', false, true).isError, true);
+  assert.equal(controller.role, 'planner');
+});
+
+test('scheduled prompts use the scheduled model without replacing the destination pair', async () => {
+  const out = await simulate([shell, 'Done'], { resume: { scheduled: { endpointId: 'b', model: 'cheap' } } });
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.deepEqual(out.models, ['cheap', 'cheap']);
+  assert.equal(out.c.orchestratorId, 'p');
+  assert.equal(out.last.orchestration, undefined);
+});

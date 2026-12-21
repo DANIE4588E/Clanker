@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { File } from 'expo-file-system';
-import { createElement, useEffect, useRef, useState } from 'react';
+import { createElement, useEffect, useState, type KeyboardEvent } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { notify } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
@@ -9,6 +9,7 @@ import { useTheme } from '@/lib/theme';
 import { formatSize, workspaceFilesChanged } from '@/lib/workspace';
 import { desktopConfig, displayUrl, folderUrl, localFetch, localJson, openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
+import { CodeInput } from './CodeInput';
 import { IconButton, SmallButton } from './FilesTab';
 import { displayPath, nameOf, TOOLBAR } from './shared';
 
@@ -281,7 +282,7 @@ function read(uri: string): { text: string; loadedAt: number } | { error: string
 const drafts = new Map<string, { text: string; base: number }>();
 
 /**
- * Text and code: a plain editor. Ctrl+S saves. When the file changes on disk (the agent edited it)
+ * Text and code: a syntax-highlighted editor. Ctrl+S saves. When the file changes on disk (the agent edited it)
  * and there are no unsaved changes here, it reloads; with unsaved changes, it asks.
  */
 function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
@@ -293,7 +294,6 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
     const kept = drafts.get(uri);
     return !!kept && 'text' in state && kept.base !== state.loadedAt;
   });
-  const area = useRef<HTMLTextAreaElement | null>(null);
 
   const setDraft = (text: string | null) => {
     if (text === null) drafts.delete(uri);
@@ -349,7 +349,7 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
   const value = draft ?? state.text;
   const indent = /^\t/m.test(state.text) ? '\t' : '  ';
 
-  const onKeyDown = (e: KeyboardEvent) => {
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       e.stopPropagation();
@@ -384,35 +384,12 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
           />
         </View>
       )}
-      {createElement('textarea', {
-        ref: area,
-        value,
-        spellCheck: false,
-        wrap: 'off',
-        autoCapitalize: 'off',
-        autoComplete: 'off',
-        'aria-label': nameOf(uri),
-        onChange: (e: { target: HTMLTextAreaElement }) => setDraft(e.target.value === state.text ? null : e.target.value),
-        onKeyDown,
-        style: {
-          flex: 1,
-          width: '100%',
-          resize: 'none',
-          border: 'none',
-          outline: 'none',
-          padding: '10px 12px',
-          margin: 0,
-          boxSizing: 'border-box',
-          fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace',
-          fontSize: 13,
-          lineHeight: '19px',
-          tabSize: 4,
-          whiteSpace: 'pre',
-          overflow: 'auto',
-          color: colors.text,
-          backgroundColor: colors.background,
-        },
-      })}
+      <CodeInput
+        name={nameOf(uri)}
+        value={value}
+        onChange={(text) => setDraft(text === state.text ? null : text)}
+        onKeyDown={onKeyDown}
+      />
     </View>
   );
 }

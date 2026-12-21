@@ -41,6 +41,21 @@ export interface Message {
   /** The reply continued in a new message after a mid-task steer. */
   steered?: true;
   model?: string;
+  /**
+   * Set on a reply of an orchestrated chat (see lib/orchestration): which role holds the turn, the
+   * model it is running on, why that role has it, and the pair's name. It changes as control passes
+   * between the two roles, so a reply says what answered each part of it. Absent on a chat that
+   * runs on one model, which is every remote, side, automation and swarm chat.
+   */
+  orchestration?: {
+    role: 'planner' | 'executor';
+    /** The model that wrote this stretch, which isn't always the chat's own. */
+    model: string;
+    /** Why this role has the turn, e.g. 'Executing plan' or 'Repeated verification failure'. */
+    reason: string;
+    /** The Orchestrator's name, as the user named it in Settings. */
+    name: string;
+  };
   /** Thinking from replies saved before thoughts became `thought` content parts. */
   reasoning?: string;
   /** How long the legacy `reasoning` took, in ms. */
@@ -61,6 +76,13 @@ export interface Message {
    * when it came due (see lib/schedules), 'task' starts a chat on a task board card (see lib/board).
    */
   auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm';
+  /**
+   * On a schedule's prompt, the model its run started on. A run cut off by the app closing is picked
+   * up where it left off (see resumeInterruptedReplies in lib/chat), and an orchestrated chat runs
+   * its steps on two models, so the message carries the one this reply was writing rather than
+   * following whatever the page has picked for another chat since.
+   */
+  scheduledModel?: { endpointId: string; model: string };
   /** Set while a reply waits for its subagents to finish working in the background. */
   awaitingAgents?: true;
 }
@@ -87,6 +109,15 @@ export type StepStats = {
   cached?: number;
   /** Clanker's own estimate of the prompt the server counted as `input` (see lib/contextSize). */
   estimate?: number;
+  /**
+   * An orchestrated response ran on its role's model rather than the chat's own, so these numbers
+   * are for that model at that endpoint. Absent on a step of a chat that runs on one model.
+   */
+  model?: string;
+  endpointId?: string;
+  /** The role that made this response, and why it had the turn (see lib/orchestration). */
+  role?: 'planner' | 'executor';
+  reason?: string;
 };
 
 export type ReplyStats = { tokensPerSec?: number; cacheHit?: number };
@@ -157,6 +188,14 @@ export interface Conversation {
   updatedAt: number;
   endpointId: string;
   model: string;
+  /**
+   * The Orchestrator this chat runs on, by its id in Settings (store/settings `orchestrators`): a
+   * planner and an executor take turns in one conversation. Unset, the chat runs on `model` alone.
+   * `model` and `endpointId` stay the planner's, so a chat whose pair went away answers with the
+   * planner instead of losing its model. Only chats Clanker runs itself carry one: remote bridge,
+   * side, automation and swarm chats never do.
+   */
+  orchestratorId?: string;
   messages: Message[];
   /** Top-level compression blocks, in history order. */
   compressions?: CompressionBlock[];
@@ -258,13 +297,20 @@ export interface Todo {
 
 interface ChatsState {
   conversations: Record<string, Conversation>;
-  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession; scheduleId?: string; task?: Conversation['task'] }) => string;
+  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession; scheduleId?: string; task?: Conversation['task']; orchestratorId?: string }) => string;
   setRemote: (id: string, patch: Partial<RemoteSession>) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string, titled?: boolean) => void;
   markReplyUnread: (id: string) => void;
   markRead: (id: string) => void;
-  setModel: (id: string, endpointId: string, model: string) => void;
+  /**
+   * Switches a chat to another model, from the next turn on. Only chats Clanker runs itself change;
+   * a remote bridge's chat keeps its endpoint. `orchestratorId` is the Orchestrator the turns run on
+   * (store/settings `orchestrators`): a pair's id switches the chat to it, and anything else - above
+   * all undefined, what the pickers give when a single model was picked - takes the chat off
+   * orchestration. So every caller that switches models says what the chat runs on.
+   */
+  setModel: (id: string, endpointId: string, model: string, orchestratorId?: string | null) => void;
   /** Takes effect from the next turn; the bridge checks the model is one it offers. */
   setRemoteModel: (id: string, model: string) => void;
   setPinned: (id: string, pinned: boolean) => void;
@@ -512,6 +558,7 @@ export const useChats = create<ChatsState>()(
                 ...(opts?.projectId ? { projectId: opts.projectId } : {}),
                 ...(opts?.scheduleId ? { scheduleId: opts.scheduleId } : {}),
                 ...(opts?.task ? { task: opts.task } : {}),
+                ...(opts?.orchestratorId ? { orchestratorId: opts.orchestratorId } : {}),
               },
             },
           }));
@@ -543,8 +590,8 @@ export const useChats = create<ChatsState>()(
         markRead: (id) => {
           if (get().conversations[id]?.unread) patchConversation(id, () => ({ unread: undefined }));
         },
-        setModel: (id, endpointId, model) => patchConversation(id, (c) =>
-          c.backendId && c.backendId !== 'local' ? {} : { endpointId, model }),
+        setModel: (id, endpointId, model, orchestratorId) => patchConversation(id, (c) =>
+          c.backendId && c.backendId !== 'local' ? {} : { endpointId, model, orchestratorId: orchestratorId ?? undefined }),
         setRemoteModel: (id, model) => patchConversation(id, (c) =>
           c.backendId && c.backendId !== 'local' ? { model } : {}),
         setRemote: (id, patch) => patchConversation(id, (c) => ({ remote: { ...c.remote!, ...patch } })),

@@ -87,6 +87,8 @@ export type ToolOutcome = {
 };
 
 export type ToolContext = {
+  /** Orchestrator inspection cannot download files to the workspace. */
+  planner?: boolean;
   signal: AbortSignal;
   conversationId: string;
   /** The assistant reply making the call. */
@@ -816,9 +818,10 @@ const webFetch: Tool = {
     },
     required: ['url'],
   },
-  async run(input, { conversationId, observer, signal, workspace: ws, side }) {
+  async run(input, { conversationId, observer, signal, workspace: ws, side, planner }) {
     const url = str(input.url, 'url').trim();
     if (!/^https?:\/\//i.test(url)) throw new ToolError('Only http and https URLs can be fetched.');
+    if (planner && input.save_as) throw new ToolError('Only the executor can save downloads.');
     if (side && input.save_as) throw new ToolError('A side chat can’t save files. Leave out save_as to read the page.');
     const saveAs = input.save_as ? ws.normalizePath(str(input.save_as, 'save_as')) : '';
     if (saveAs) {
@@ -831,6 +834,7 @@ const webFetch: Tool = {
 
     if (!textual) {
       if (!res.ok) throw new ToolError(`HTTP ${res.status} from ${res.url}.`);
+      if (planner) throw new ToolError('Only the executor can download binary files.');
       if (side) throw new ToolError(`${res.url} is a file${res.type ? ` (${res.type})` : ''}, not a page, and a side chat can’t save files to open them.`);
       const path = saveAs || ws.freePath(res.filename, 'downloads');
       ws.ensureParent(path);
@@ -1070,7 +1074,7 @@ const skillView: Tool = {
     },
     required: ['name'],
   },
-  async run(input, { workspace }) {
+  async run(input, { workspace, planner }) {
     const skill = visibleSkill(str(input.name, 'name'));
     const path = str(input.file, 'file', false);
     if (path && path.toLowerCase() !== SKILL_FILE.toLowerCase()) {
@@ -1089,6 +1093,7 @@ const skillView: Tool = {
     const text = readSkillMd(skill.name);
     const files = listSkillFiles(skill.name);
     if (!files.length) return { output: clip(text) };
+    if (planner) return { output: clip(text) + '\n\n[Read-only preview. Executor must load the skill before using its files: ' + skill.files.join(', ') + ']' };
     const dir = skillCopyDir(skill.name);
     for (const f of files) {
       const dest = `${dir}/${f.path}`;

@@ -9,12 +9,14 @@ import { launchWorkflow } from '@/lib/workflows/launch';
 import { isDesktop, isWebClient } from '@/platform/desktop';
 import { engineAsync } from '@/platform/link';
 import { selfDeviceId, useDevices, type PairedDevice } from '@/store/devices';
+import { useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { ANY_DEVICE, limitReached, slotTime, useSchedules, type Schedule, type ScheduleRun } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
 import { useFlowHistory, useWorkflows } from '@/store/workflows';
 import { canDo, claimKey, claiming, compareRank, markTaken, ranFor, runningHere, selfRanked, setRunHere, takenElsewhere, WORKFLOW_FEATURE, type ClaimAnswer } from './claims';
 import { dueSlot } from './cron';
+import { destinationChat } from './destination';
 import { launchOptions, targetProblem } from './targets';
 import { runsOn, scheduleDevices } from './where';
 
@@ -61,6 +63,11 @@ const awake = () => isDesktop() || AppState.currentState === 'active' || useDevi
 
 /** Why the schedule can't run on this device, or null when it can. */
 export function cantRunHere(s: Schedule): string | null {
+  try {
+    destinationChat(s);
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
   const project = s.projectId ? useProjects.getState().projects[s.projectId] : undefined;
   const host = projectHost(project);
   if (host && host !== selfDeviceId()) return 'Its project’s folder is on another computer.';
@@ -115,7 +122,7 @@ export function dueNow(s: Schedule, now = Date.now()): string | null {
 }
 
 /** Everything a schedule's run goes by has been read back from storage. */
-const loaded = () => [useSchedules, useDevices, useSettings, useProjects, useWorkflows, useFlowHistory].every((s) => s.persist.hasHydrated());
+const loaded = () => [useSchedules, useChats, useDevices, useSettings, useProjects, useWorkflows, useFlowHistory].every((s) => s.persist.hasHydrated());
 
 let lastTick = 0;
 

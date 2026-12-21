@@ -1,4 +1,5 @@
 import { pluginOfTool, pluginTools } from '../plugins/catalog';
+import { HANDOFF } from '../orchestration';
 import { callTarget, namesOf, queriesOf, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH } from './deferred';
 import { todosOf } from './plan';
 import { PLUGIN_LABELS } from './plugins';
@@ -42,6 +43,12 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return `${p('agent') === 'parent' ? (input.wait ? 'Ask parent' : 'Update parent') : 'Message subagent'}: ${short(p('message')) || p('agent')}`;
     case 'spawn_agent':
       return `Agent: ${p('description') || short(p('prompt')) || 'subagent'}`;
+    case HANDOFF: {
+      // Which role took it, on what model, comes from the reply's run (see lib/orchestrationView);
+      // the call alone says what was handed over.
+      const summary = p('summary');
+      return summary ? `Hand off: ${short(summary)}` : 'Hand off the work';
+    }
     case 'read_file':
       return `Read ${p('path')}`;
     case 'write_file':
@@ -277,6 +284,7 @@ const DID: Record<string, [string, string]> = {
   skill_manage: ['changed a skill', 'changed skills'],
   spawn_agent: ['started a subagent', 'started subagents'],
   message_agent: ['messaged an agent', 'messaged agents'],
+  [HANDOFF]: ['handed the work over', 'handed the work over'],
   [TOOL_SEARCH]: ['looked up tools', 'looked up tools'],
   [TOOL_DESCRIBE]: ['looked up tools', 'looked up tools'],
 };

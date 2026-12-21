@@ -325,7 +325,11 @@ function usageOf(json: any): StreamUsage {
 const imageParts = (images: WireMessage['images']) =>
   images.map((img) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}` } }));
 
-function toOpenAI(m: WireMessage): object[] {
+/**
+ * A wire message as chat completions see it. Exported for the history tests, which replay
+ * mixed-model histories through it.
+ */
+export function toOpenAI(m: WireMessage): object[] {
   if (m.role === 'tool') {
     const results = m.results ?? [];
     const images = results.flatMap((r) => r.images ?? []);
@@ -343,7 +347,9 @@ function toOpenAI(m: WireMessage): object[] {
         role: 'assistant',
         content: m.text || null,
         // A step's reasoning goes back in the field it came in, as reasoning models expect
-        // while they work through tool calls. Ollama's field belongs to its own API.
+        // while they work through tool calls. Ollama's field belongs to its own API. Servers
+        // that never served the field answer it with a 400 ("Unrecognized key"), so buildWire
+        // hands it only for a step this very model wrote.
         ...(m.reasoning && m.reasoning.field !== 'thinking' ? { [m.reasoning.field]: m.reasoning.text } : {}),
         tool_calls: m.toolCalls.map((c) => ({
           id: c.id,

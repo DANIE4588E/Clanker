@@ -41,6 +41,49 @@ function unsendable(img: { width?: number; height?: number }) {
 
 // Providers that take binary non-image attachments inline (PDFs and the like).
 const BINARY_FILE_PROVIDERS: ProviderType[] = ['anthropic', 'gemini', 'claude', 'antigravity'];
+
+/**
+ * Providers that answer a replayed tool call only when it carries a token only their own model
+ * signs — Gemini 3 rejects a `functionCall` without the `thoughtSignature` it was sent with, with a
+ * 400, whatever the thinking setting. A call another model made has no such token to give back, so
+ * those steps go over as plain text instead of as calls and results.
+ */
+const REPLAY_SIGNED_CALLS: ProviderType[] = ['gemini', 'antigravity'];
+
+/**
+ * Providers that read a tool id as `[a-zA-Z0-9_-]` only and answer anything else with a 400. Ids
+ * handed out by other APIs happily carry `:` and `#` (`functions.read_file:0` and the like), so a
+ * call replayed from one of them has to arrive rewritten.
+ */
+const PLAIN_ID_PROVIDERS: ProviderType[] = ['anthropic', 'claude'];
+const PLAIN_ID = /^[a-zA-Z0-9_-]{1,256}$/;
+
+/**
+ * The ids of a step's calls as the API being asked can carry them. Anthropic reads a tool id as
+ * `[a-zA-Z0-9_-]` only and answers a `:`, a `#` or a `.` in one with a 400, and ids handed out by
+ * other APIs carry plenty of all three. An id that already fits goes out untouched, so a model's own
+ * history keeps the bytes it was given. The mapping lasts for the whole request: one stored id keeps
+ * one replacement wherever it is repeated (a call and its result alike), two ids that differ only in
+ * punctuation stay apart, and no rewrite lands on an id the request still has to send.
+ */
+function idsFor(provider: ProviderType, everyId: string[]) {
+  const plain = PLAIN_ID_PROVIDERS.includes(provider);
+  const sent = new Map<string, string>();
+  const taken = new Set(plain ? everyId.filter((id) => PLAIN_ID.test(id)) : []);
+  return (id: string) => {
+    const known = sent.get(id);
+    if (known) return known;
+    let safe = id;
+    if (plain && !PLAIN_ID.test(id)) {
+      const base = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 256);
+      safe = base;
+      for (let n = 1; taken.has(safe); n++) safe = `${base.slice(0, 250)}_${n}`;
+    }
+    sent.set(id, safe);
+    if (plain) taken.add(safe);
+    return safe;
+  };
+}
 const VIDEO_MIME_BY_EXTENSION = new Map([
   ['mp4', 'video/mp4'], ['mov', 'video/quicktime'], ['webm', 'video/webm'], ['mpeg', 'video/mpeg'], ['mpg', 'video/mpeg'],
 ]);
@@ -233,9 +276,33 @@ type WireOptions = {
   notes?: Record<string, ContextNote>;
   /** True for the newest step: computer screenshots from older steps are left out to save tokens. */
   latest?: boolean;
+  /**
+   * Who is asking, as `JSON.stringify([endpoint.id, model])` — the same string chat.ts tags on every
+   * call the model makes (`ToolPart.orchestratorSource`). A step that didn't come from this exact
+   * endpoint and model keeps none of what only its own API can read (Anthropic thinking blocks,
+   * Gemini thought signatures, reasoning text): see fromAnotherModel. History and caller both
+   * untagged — a chat from before calls were tagged — goes over as it stands.
+   */
+  orchestratorSource?: string;
   readBase64: (file: string) => Promise<string | null>;
   attachmentPath?: (file: string) => string | undefined;
 };
+
+/**
+ * Whether a step's calls came from a model other than the one being asked now, judged by the source
+ * string on the calls against `WireOptions.orchestratorSource`:
+ * - both tagged: another model's when the strings differ;
+ * - only one side tagged: also another model's. A chat that switched back to a single model, or a
+ *   side chat reading a mixed history, must not be handed private reasoning it never wrote just
+ *   because one half of the history predates tagging;
+ * - neither tagged: history written before calls were tagged, treated as the asker's own.
+ */
+function fromAnotherModel(unit: Unit, opts: WireOptions) {
+  const sources = new Set(unit.calls.map((c) => c.orchestratorSource).filter(Boolean));
+  if (!opts.orchestratorSource) return sources.size > 0;
+  if (!sources.size) return true;
+  return !(sources.size === 1 && sources.has(opts.orchestratorSource));
+}
 
 async function userToWire(unit: Unit, opts: WireOptions): Promise<WireMessage> {
   const message = unit.message;
@@ -294,16 +361,20 @@ ${part.context}`;
   return { role: 'user', text, images, ...(files.length ? { files } : {}) };
 }
 
-async function stepToWire(unit: Unit, opts: WireOptions): Promise<WireMessage[]> {
+async function stepToWire(unit: Unit, opts: WireOptions, idOf: (id: string) => string): Promise<WireMessage[]> {
   const { text, calls } = unit;
   if (!opts.withTools) {
     const summary = calls.map((c) => `[${c.name} ${JSON.stringify(c.input).slice(0, 300)} → ${(c.output ?? '').slice(0, 1500)}]`);
     return [{ role: 'assistant', text: [text, ...summary].filter(Boolean).join('\n\n'), images: [] }];
   }
+  // The step's ref tag leads its results and its context note closes them, as the model saw them.
   const tag = opts.tagged && unit.ref ? `[${refName(unit.ref)} · ~${formatTokens(unit.tokens)} tokens]\n` : '';
   const note = opts.notes?.[unit.key];
+  // Whether this step is the asking model's own work. Another model's thinking blocks, thought
+  // signatures and reasoning are private to the API that made them, and stay out of the request.
+  const own = !fromAnotherModel(unit, opts);
   const results = await Promise.all(
-    calls.map(async (c, i) => {
+    calls.map(async (c) => {
       const images: WireImage[] = [];
       const skipped: string[] = [];
       // Computer-use screenshots are views of a screen that kept changing: only the newest step
@@ -324,31 +395,57 @@ async function stepToWire(unit: Unit, opts: WireOptions): Promise<WireMessage[]>
         if (base64) images.push({ base64, mimeType: img.mimeType });
       }
       const output = [c.output ?? '', ...skipped].filter(Boolean).join('\n\n');
-      return {
-        callId: c.id,
-        name: c.name,
-        output: (i === 0 ? tag : '') + output + (note && i === calls.length - 1 ? `\n\n${note.text}` : ''),
-        isError: c.status === 'error',
-        images,
-      };
+      return { callId: idOf(c.id), name: c.name, output, isError: c.status === 'error', images };
     })
   );
+  // Another model's step replayed where every replayed call needs the signing token only the model
+  // that made it can give: the calls and their outputs still go over, as text. Nothing is dropped —
+  // the turn just isn't offered back as a call the new model has no signature for. The tag and the
+  // note keep their places around the results, as below.
+  if (!own && REPLAY_SIGNED_CALLS.includes(opts.endpointType)) {
+    const answers = results.map((r) => `[Result of ${r.name}${r.isError ? ' (failed)' : ''}]\n${r.output}`).join('\n\n');
+    return [
+      {
+        role: 'assistant',
+        text: [text, ...calls.map((c) => `[Called ${c.name}: ${JSON.stringify(c.input)}]`)].filter(Boolean).join('\n\n'),
+        images: [],
+      },
+      {
+        role: 'user',
+        text: [`${tag}${answers}`, note?.text ?? ''].filter(Boolean).join('\n\n'),
+        images: results.flatMap((r) => r.images ?? []),
+      },
+    ];
+  }
+  const shown = results.map((r, i) => ({
+    ...r,
+    output: (i === 0 ? tag : '') + r.output + (note && i === results.length - 1 ? `\n\n${note.text}` : ''),
+  }));
   return [
     {
       role: 'assistant',
       text,
       images: [],
-      toolCalls: calls.map((c) => ({ id: c.id, name: c.name, input: c.input, signature: c.signature })),
-      thinking: calls[0].thinking,
-      reasoning: unit.reasoning,
+      // The ids carry over: every result below answers one of these calls, whoever made it.
+      toolCalls: calls.map((c) => ({ id: idOf(c.id), name: c.name, input: c.input, ...(own ? { signature: c.signature } : {}) })),
+      ...(own ? { thinking: calls[0].thinking, reasoning: unit.reasoning } : {}),
     },
-    { role: 'tool', text: '', images: [], results },
+    { role: 'tool', text: '', images: [], results: shown },
   ];
 }
 
-/** The request history: every unit, with compressed ranges swapped for their summaries. */
+/**
+ * The request history: every unit, with compressed ranges swapped for their summaries, and with
+ * `orchestratorSource` set the steps another model wrote lose what only their own API can read.
+ */
 export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts: WireOptions): Promise<WireMessage[]> {
   const ranges = applied(units, blocks);
+  // Tool ids are handed out by whoever made the call, so they get checked once per request against
+  // what this API reads, calls and their results together.
+  const idOf = idsFor(
+    opts.endpointType,
+    units.flatMap((u) => (u.kind === 'step' ? u.calls.map((c) => c.id) : []))
+  );
   const out: WireMessage[] = [];
   let r = 0;
   let lastStep = -1;
@@ -368,7 +465,7 @@ export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts:
     }
     const unit = units[i];
     if (unit.kind === 'user') out.push(await userToWire(unit, opts));
-    else if (unit.kind === 'step') out.push(...(await stepToWire(unit, { ...opts, latest: i === lastStep })));
+    else if (unit.kind === 'step') out.push(...(await stepToWire(unit, { ...opts, latest: i === lastStep }, idOf)));
     else out.push({ role: 'assistant', text: unit.text, images: [] });
   }
   return out;

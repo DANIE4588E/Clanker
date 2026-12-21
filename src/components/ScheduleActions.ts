@@ -1,11 +1,12 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
+import { acceptsSchedule } from '@/lib/schedules/destination';
 import { nextRun } from '@/lib/schedules/cron';
 import { runScheduleNow } from '@/lib/schedules/runner';
 import { targetProblem } from '@/lib/schedules/targets';
 import { deviceChoices, deviceLabel } from '@/lib/schedules/where';
 import type { Workflow } from '@/lib/workflows/types';
-import { useChats } from '@/store/chats';
+import { useChats, type Conversation } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { ANY_DEVICE, limitReached, useSchedules, type Schedule } from '@/store/schedules';
 import { useWorkflows } from '@/store/workflows';
@@ -157,6 +158,25 @@ export function pickScheduleDevice(current: string, onPick: (id: string) => void
         onPress: () => onPick(ANY_DEVICE),
       },
     ],
+  });
+}
+
+/** Choose an existing Clanker chat in this project without changing its title or ownership. */
+export function pickScheduleChat(current: string | undefined, projectId: string | undefined, onPick: (chat: Conversation) => void) {
+  const chats = Object.values(useChats.getState().conversations)
+    .filter((c) => c.projectId === projectId && acceptsSchedule(c))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  if (!chats.length) return notify('No chats in this project', 'Choose another project, or let the schedule create its own chat.');
+  choose({
+    title: 'Send results to',
+    message: 'Runs add their instruction and result to this chat. Choose the same device the chat runs on.',
+    choices: chats.map((c) => ({
+      label: c.title,
+      detail: shortTime(c.updatedAt) + (c.archivedAt ? ' · Archived' : ''),
+      icon: { feather: 'message-circle' } as const,
+      selected: c.id === current,
+      onPress: () => onPick(c),
+    })),
   });
 }
 

@@ -101,7 +101,12 @@ function safeParse(json: string): Record<string, unknown> {
   }
 }
 
-function toOllama(m: WireMessage): object[] {
+/**
+ * A wire message as Ollama's /api/chat sees it. Exported for the history tests. Its `thinking`
+ * field belongs to this API alone, so it only ever carries reasoning this model wrote (buildWire
+ * drops another model's).
+ */
+export function toOllama(m: WireMessage): object[] {
   if (m.role === 'tool') {
     const results = m.results ?? [];
     return results.map((r, i) => ({

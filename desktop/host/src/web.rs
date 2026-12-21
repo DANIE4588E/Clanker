@@ -204,6 +204,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_files_have_a_separate_authenticated_origin() {
+        let (host, dir) = host("sync").await;
+        assert_ne!(host.shared.sync_port, host.local_port());
+        let base = format!("http://127.0.0.1:{}/local", host.shared.sync_port);
+        let client = reqwest::Client::new();
+        let path = crate::paths::to_uri(&dir.join("secret.txt"), false);
+        let read = || client.get(format!("{base}/fs/read")).query(&[("path", &path)]);
+        assert_eq!(read().send().await.unwrap().status(), 401);
+        let res = read().header("x-clanker-local", host.local_token()).send().await.unwrap();
+        assert_eq!(res.text().await.unwrap(), "secret");
+        assert_eq!(client.post(format!("{base}/proxy")).send().await.unwrap().status(), 404);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn serves_the_app_and_nothing_else() {
         let (host, dir) = host("serve").await;
         let base = host.shared.web.status.lock().unwrap().url.clone().unwrap();
@@ -242,6 +257,7 @@ mod tests {
         assert_eq!(first.status(), 200);
         let first: serde_json::Value = serde_json::from_str(&first.text().await.unwrap()).unwrap();
         assert_eq!(first["token"], host.local_token());
+        assert_eq!(first["syncPort"], host.shared.sync_port);
         assert_eq!(session("x-clanker-web-code", code).await.status(), 401);
         assert_eq!(session("x-clanker-web-key", first["webKey"].as_str().unwrap().into()).await.status(), 200);
         let _ = std::fs::remove_dir_all(dir);

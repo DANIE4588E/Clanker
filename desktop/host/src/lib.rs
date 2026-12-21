@@ -72,6 +72,7 @@ pub struct Shared {
     /// Folders pages may load from (`/local/files/<scope>/...`), each under its own random id.
     pub scopes: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
     pub local_port: std::sync::atomic::AtomicU16,
+    pub sync_port: u16,
     pub state: RwLock<HostState>,
     pub replay: Mutex<auth::ReplayCache>,
     pub exec: exec::Processes,
@@ -137,7 +138,12 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
     std::fs::create_dir_all(&opts.cache_dir)?;
     let state = HostState::load_or_create(&opts.data_dir, &opts.default_name)?;
     let local_token = opts.local_token.clone().unwrap_or_else(|| auth::random_hex(32));
+    // WebView2 limits HTTP/1 connections per origin. A synchronous file request queued
+    // behind six streams blocks the entire UI until one finishes. Reserve a loopback
+    // origin for these calls; keep the original routes for async and older clients.
+    let sync = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
     let shared = Arc::new(Shared {
+        sync_port: sync.local_addr()?.port(),
         local_token,
         read_token: auth::random_hex(24),
         scopes: Default::default(),
@@ -174,6 +180,12 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         }
     });
 
+    let files = local::file_router().with_state(shared.clone()).layer(cors());
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(sync, files).await {
+            eprintln!("clanker-host: synchronous file API stopped: {e}");
+        }
+    });
     restart_lan(&shared).await;
     Ok(Host { shared })
 }
