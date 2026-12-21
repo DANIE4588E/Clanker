@@ -9,6 +9,8 @@ import { PLAN_RULES, todoText } from '../planning';
 import { boardNote } from '../board';
 import { projectSection, workspaceFor } from '../projects';
 import { skillsDiff, skillsFor, skillsSection } from '../skills';
+import { WORKFLOW_SKILL } from '../skills/workflowCreation';
+import { useSkills } from '@/store/skills';
 import { WIDGET_GUIDE } from '../widget';
 import { formatSize } from '../workspace';
 import { PLUGINS, pluginTools } from '../plugins/catalog';
@@ -213,6 +215,12 @@ export function agentSystemPrompt(agentDepth = 0) {
       '- Start a goal yourself with goal_start only for substantial work that needs many steps and sustained effort, typically when the user asks you to keep going until something is done. Do not start goals for questions, small tasks or ordinary conversation.',
     (goalEdit || goalDelete) &&
       `- ${[goalEdit && 'goal_edit rewords the current goal when the work changes shape', goalDelete && 'goal_delete drops it when the user no longer wants it'].filter(Boolean).join('; ')}.`,
+    has('workflow_create', 'workflow_update') &&
+      '- For reusable workflows, keep related work together and use scripts for predictable checks. ' +
+        (has('skill_view') && useSkills.getState().skills[WORKFLOW_SKILL]?.enabled
+          ? `Before creating or editing one, load ${WORKFLOW_SKILL} with skill_view. `
+          : '') +
+        'Inspect before editing; do not run a workflow unless requested. A review is not a successful run. Schedules can target a saved workflow instead of a prompt.',
     scheduleCreate &&
       '- When the user wants something done regularly or at a later time ("every morning…", "remind me on Friday…"), set it up with schedule_create: a 5-field cron in their time zone (or "at" for once) and a self-contained prompt, since each run happens while they are away. Confirm the next run times it returns.' +
         (has('schedule_update', 'schedule_delete') ? ' Use schedule_list to find one, then schedule_update or schedule_delete to change, pause or remove it.' : ''),
@@ -339,7 +347,7 @@ export function agentSystemPrompt(agentDepth = 0) {
  * The whole system prompt of a chat, including the user's current custom instructions and any
  * project instructions. With tools, memories come from the chat's snapshot for prompt caching.
  */
-export function systemPrompt(conversationId: string | null, withTools: boolean) {
+export function systemPrompt(conversationId: string | null, withTools: boolean, instructionSection?: string) {
   // Without tools there are no context notes to carry memory changes, so the prompt shows memory as
   // it is now rather than the chat's snapshot.
   const memory = memoryOn(conversationId)
@@ -366,7 +374,7 @@ export function systemPrompt(conversationId: string | null, withTools: boolean) 
     customInstructions,
   );
   const devices = withTools ? devicesPromptSection() : '';
-  const parts = [withTools ? agentSystemPrompt() : '', devices, widgets, study, skills, custom, projectSection(conversationId, withTools), memory].filter(Boolean);
+  const parts = [withTools ? agentSystemPrompt() : '', devices, widgets, study, skills, custom, projectSection(conversationId, withTools, instructionSection), memory].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }
 

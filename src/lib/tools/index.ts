@@ -1,3 +1,4 @@
+import { WORKFLOW_TOOLS } from './workflows';
 import { Directory, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { desktopConfig, isDesktop } from '@/platform/desktop';
@@ -1226,6 +1227,7 @@ const TOOLS: Tool[] = [
   ...PHONE_TOOLS,
   ...COMPUTER_TOOLS,
   ...PLUGIN_TOOLS,
+  ...WORKFLOW_TOOLS,
   ...SCHEDULE_TOOLS,
   ...BOARD_TOOLS,
   ...SWARM_TOOLS,

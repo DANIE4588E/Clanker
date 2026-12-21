@@ -1,5 +1,5 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useLayoutEffect, type RefObject, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { BackHandler, Platform, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -23,6 +23,7 @@ const WEB = Platform.OS === 'web';
 const KEY_HOVER_GRACE = 250;
 
 type Props = {
+  input: RefObject<unknown>;
   visible: boolean;
   sections: MentionSection[];
   /** What has been typed after the "@" or "/", bolded where a name starts with it. */
@@ -46,7 +47,7 @@ type Props = {
  * lives in the root in-window overlay host like the composer's other popovers, so the keyboard
  * stays up. Typed, it takes no touches outside itself, so the text can still be tapped into.
  */
-export function MentionMenu({ visible, sections, query, left, width, bottom, maxHeight, modal = false, onPick, onEnter, onClose }: Props) {
+export function MentionMenu({ input, visible, sections, query, left, width, bottom, maxHeight, modal = false, onPick, onEnter, onClose }: Props) {
   const { colors } = useTheme();
   const wide = useWideLayout();
   const reduceMotion = useReducedMotion();
@@ -79,10 +80,22 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
   // Set for a moment after a key moves the mark.
   const keyHold = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  const list = useRef<SectionList<MentionOption, MentionSection>>(null);
+  useLayoutEffect(() => {
+    if (!visible || !options.length) return;
+    // Results shrink underneath the pointer while filtering. Start at the first
+    // match, not the previous scroll offset or whatever moved under the mouse.
+    if (WEB) {
+      const node = list.current?.getScrollableNode() as unknown as HTMLElement | undefined;
+      if (node) node.scrollTop = 0;
+    } else list.current?.scrollToLocation({ sectionIndex: 0, itemIndex: 0, animated: false });
+  }, [options, visible]);
+
+  useLayoutEffect(() => {
     if (!WEB || !visible || options.length === 0) return;
     // Caught on the way down, before the composer's own Enter (send) and the browser's Tab (next field).
     const onKey = (e: KeyboardEvent) => {
+      if (!modal && e.target !== input.current) return;
       if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
       const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
       if (step) {
@@ -101,7 +114,7 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [visible, options, marked, onPick, onEnter, onClose]);
+  }, [visible, options, marked, onPick, onEnter, onClose, modal, input]);
 
   const hover = (index: number) => {
     if (keyHold.current) return;
@@ -158,7 +171,8 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
             { backgroundColor: wide ? colors.popover : colors.surface, borderColor: wide ? colors.popoverBorder : colors.border },
           ]}
         >
-          <SectionList
+          <SectionList<MentionOption, MentionSection>
+            ref={list}
             sections={shown.sections}
             keyExtractor={(o) => o.key}
             // Rows redraw as the mark moves.
@@ -166,7 +180,9 @@ export function MentionMenu({ visible, sections, query, left, width, bottom, max
             // Taps pick at once, with the keyboard left up.
             keyboardShouldPersistTaps="always"
             stickySectionHeadersEnabled={false}
-            initialNumToRender={14}
+            initialNumToRender={12}
+            windowSize={5}
+            maxToRenderPerBatch={8}
             style={{ maxHeight: Math.max(120, maxHeight - CARD_PAD * 2) }}
             contentContainerStyle={styles.content}
             renderSectionHeader={({ section }) => (
@@ -228,7 +244,7 @@ function Row({ option, query, colors, active, reveal, onHover, onPress, onEnter 
         onPress={onPress}
         onPressIn={() => setPressed(true)}
         onPressOut={() => setPressed(false)}
-        onHoverIn={onHover}
+        onPointerMove={onHover}
         style={styles.pick}
         accessibilityRole="button"
         accessibilityLabel={`${option.title}${option.subtitle ? `, ${option.subtitle}` : ''}`}
@@ -250,7 +266,7 @@ function Row({ option, query, colors, active, reveal, onHover, onPress, onEnter 
       {onEnter && (
         <Pressable
           onPress={onEnter}
-          onHoverIn={onHover}
+          onPointerMove={onHover}
           hitSlop={6}
           style={({ pressed: down, hovered }: { pressed: boolean; hovered?: boolean }) => [
             styles.enter,

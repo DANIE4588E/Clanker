@@ -1,3 +1,6 @@
+import { useWorkflows } from '@/store/workflows';
+import { parseArgs, reserved } from './workflows/inputs';
+import { launchWorkflow, stopChatFlows } from './workflows/launch';
 import { interruptContent, isWorking, messageCount, messageText, takeCutOffReplies, useChats, type CompressionBlock, type Conversation, type Message, type QueuedMessage, type StepStats } from '@/store/chats';
 import { resolveBudget, resolveEffort, resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
@@ -696,6 +699,18 @@ export const startSwarm = engineSync('startSwarm', (conversationId: string, goal
 });
 
 function submitHere(conversationId: string | null, text: string, attachments: AttachmentPart[]): string {
+  const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (command && !reserved.has(command[1]) && !(conversationId && isRemoteChat(conversationId))) {
+    const chat = conversationId ? useChats.getState().conversations[conversationId] : undefined;
+    const projectId = chat ? chat.projectId : currentView().projectId ?? undefined;
+    const matches = Object.values(useWorkflows.getState().workflows).filter(w => w.slug === command[1] && (!w.projectId || w.projectId === projectId));
+    if (matches.length > 1) throw Error('Duplicate workflow commands. Rename one in Workflows.');
+    if (matches.length) {
+      if (attachments.length) throw Error('Workflow commands take text inputs, not attachments.');
+      const w = matches[0];
+      return launchWorkflow({ workflowId: w.id, projectId, chatId: conversationId ?? undefined, inputs: parseArgs(w, command[2] ?? '') }, undefined, undefined, text).chatId;
+    }
+  }
   if (conversationId && isRemoteChat(conversationId)) {
     const chat = useChats.getState().conversations[conversationId];
     if (!chat?.remote?.submissionId) return sendRemoteMessage(conversationId, text, attachments);
@@ -1021,6 +1036,7 @@ async function runCompletion(
   // and scripts it started as background jobs. (Foreground calls stop through the step's signal.)
   // Only this chat's: other chats, and ones it started, carry on.
   controller.signal.addEventListener('abort', () => {
+    stopChatFlows(id);
     stopChatAgents(id);
     killChatJobs(id);
   });

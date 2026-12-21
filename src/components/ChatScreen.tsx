@@ -130,7 +130,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const friendly = useSettings((s) => s.friendlyModelNames);
   const effects = useSettings((s) => s.specialEffects);
   const showUsage = useSettings((s) => s.contextUsage);
-  const usage = useContextUsage(currentId, showUsage);
+  const usage = useContextUsage(currentId, showUsage && focused);
   const memorySetting = useSettings((s) => s.memory);
   const backendKind = useBackends((s) => s.remotes.find((b) => b.id === backendId)?.kind);
   const newChatMemoryOff = useUI((s) => s.newChatMemoryOff);

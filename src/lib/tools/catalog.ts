@@ -44,8 +44,17 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    title: 'Workflows',
+    footer: 'Create reusable graphs of agents, scripts and conditions. Only you can trust a version on this device.',
+    tools: [
+      { names: ['workflow_list', 'workflow_inspect', 'workflow_status'], title: 'Read workflows', detail: 'Inspect definitions and progress' },
+      { names: ['workflow_create', 'workflow_update'], title: 'Design workflows', detail: 'Create and edit workflow graphs' },
+      { names: ['workflow_run'], title: 'Run workflows', detail: 'Start a saved workflow in this chat' },
+    ],
+  },
+  {
     title: 'Schedules',
-    footer: 'Schedules run a prompt on their own at set times, on the device picked for each. You find them in the sidebar.',
+    footer: 'Schedules run a prompt or workflow on their own at set times, on the device picked for each. You find them in the sidebar.',
     tools: [
       { names: ['schedule_list'], title: 'List schedules', detail: 'See your schedules and when they run next' },
       { names: ['schedule_create'], title: 'Create schedules', detail: 'Set up a task to run regularly or later' },

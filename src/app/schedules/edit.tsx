@@ -6,28 +6,42 @@ import { Calendar } from '@/components/Calendar';
 import type { MenuIcon } from '@/components/ContextMenu';
 import { choose } from '@/components/Dialogs';
 import { Chip, Disclosure, Input, Label, Row, Section } from '@/components/Form';
-import { confirmDeleteSchedule, pickScheduleDevice, shortTime, useMinute } from '@/components/ScheduleActions';
+import {
+  confirmDeleteSchedule,
+  openWorkflows,
+  pickScheduleDevice,
+  pickScheduleWorkflow,
+  shortTime,
+  useMinute,
+} from '@/components/ScheduleActions';
 import { Select, SelectField } from '@/components/Select';
 import { projectHost } from '@/lib/devices/owner';
 import { friendlyModelName } from '@/lib/modelNames';
+import { WORKFLOW_FEATURE } from '@/lib/schedules/claims';
 import { describeWhen, deviceTimeZone, nextRun, type When } from '@/lib/schedules/cron';
 import { dateIn, formOf, nameFrom, newWhen, parseTime, timeText, whenOf, type Repeat, type WhenForm } from '@/lib/schedules/form';
+import { inputFields, trustNote } from '@/lib/schedules/targets';
 import { deviceLabel, runsOn } from '@/lib/schedules/where';
+import { normalizeInputs } from '@/lib/workflows/inputs';
+import type { Values } from '@/lib/workflows/types';
 import { fonts, useTheme } from '@/lib/theme';
 import { selfDeviceId, useDevices } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import {
   ANY_DEVICE,
+  isWorkflowNote,
   MAX_SCHEDULE_PROMPT,
   MAX_SCHEDULE_TITLE,
   runLimit,
   SCHEDULE_DEFAULTS,
   useSchedules,
+  workflowNote,
   type Schedule,
   type ScheduleMissed,
   type ScheduleTarget,
 } from '@/store/schedules';
 import { useSettings, type ModelRef } from '@/store/settings';
+import { useFlowHistory, useWorkflows } from '@/store/workflows';
 
 /** The time now, for what's done on a press rather than while drawing. */
 const clock = () => Date.now();
@@ -86,7 +100,8 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
   const friendly = useSettings((st) => st.friendlyModelNames);
 
   const [title, setTitle] = useState(s?.title ?? '');
-  const [prompt, setPrompt] = useState(s?.prompt ?? '');
+  // A schedule that runs a workflow keeps a note where its instruction would be, so the box starts blank.
+  const [prompt, setPrompt] = useState(() => (s?.workflowId && isWorkflowNote(s.prompt) ? '' : (s?.prompt ?? '')));
   const [timezone, setTimezone] = useState(() => s?.timezone ?? deviceTimeZone());
   // What the form opened with: a time that isn't touched is saved as it was, whatever way it was written.
   const [opened] = useState(() => ({ timezone, form: s ? formOf(s.when, s.timezone, Date.now()) : newWhen(Date.now(), timezone) }));
@@ -101,6 +116,44 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
   const devices = useDevices((st) => st.devices);
   const host = projectHost(projectId ? projects[projectId] : undefined);
   const hostName = host && (host === selfDeviceId() ? 'this device' : (devices.find((d) => d.id === host)?.name ?? 'another computer'));
+
+  // ---- What each run runs: its own instruction, or one of the saved workflows --------------------
+  const workflows = useWorkflows((st) => st.workflows);
+  useFlowHistory((st) => st.trusted);
+  const [workflowId, setWorkflowId] = useState(s?.workflowId);
+  const [values, setValues] = useState<Values>(() => (s?.workflowId === undefined ? {} : (s?.inputs ?? {})));
+  const workflow = workflowId ? workflows[workflowId] : undefined;
+  // Its workflow isn't on this device: its settings stay as they are until another is picked.
+  const gone = !!workflowId && !workflow;
+  const wrongProject = !!workflow?.projectId && workflow.projectId !== projectId;
+  const wfFields = workflow ? inputFields(workflow) : [];
+  let inputs: Values | undefined;
+  let inputProblem = wrongProject
+    ? `“${workflow?.name}” belongs to another project, so a schedule of “${projectId ? projects[projectId]?.name : 'no project'}” can’t run it.`
+    : null;
+  if (workflow && !wrongProject) {
+    try {
+      inputs = normalizeInputs(workflow, values);
+    } catch (e) {
+      inputProblem = e instanceof Error ? e.message : String(e);
+    }
+  }
+  // Only the device that runs it knows whether it has read and trusted the workflow.
+  const review = workflow && (runOn === selfDeviceId() || runOn === ANY_DEVICE) ? trustNote({ workflowId, projectId }, workflow) : null;
+  // Why the device it's set to can't run it, if it can't: its project's folder, or too old for workflows.
+  const peer = runOn !== ANY_DEVICE && runOn !== selfDeviceId() ? devices.find((d) => d.id === runOn) : undefined;
+  const runWarning =
+    host && runOn !== host && runOn !== ANY_DEVICE
+      ? `Its project’s folder is on ${hostName}, so it can only run there.`
+      : workflowId && peer && !peer.features?.includes(WORKFLOW_FEATURE)
+        ? `${peer.name} runs a Clanker that can’t run workflows. Update it there, or pick another device.`
+        : null;
+
+  const pickWorkflow = (id: string | undefined) => {
+    setWorkflowId(id);
+    // Another workflow's inputs are its own, except the ones this schedule was saved with.
+    setValues(id === s?.workflowId ? (s?.inputs ?? {}) : {});
+  };
 
   const change = (patch: Partial<WhenForm>) => setForm((f) => ({ ...f, ...patch }));
   const tz = timezone.trim();
@@ -127,14 +180,21 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
     summary = `${describeWhen(when, tz)}${elsewhere}. ${next === null ? 'Won’t run again.' : `Next: ${shortTime(next, now)}.`}`;
   }
 
-  const canSave = !!prompt.trim() && !!when && !!picked;
+  const canSave = !!when && !!picked && !inputProblem && (workflowId ? true : !!prompt.trim());
   const save = () => {
     // Read again, as a time may have passed since the last minute's look.
     const { when } = read(clock());
     if (!canSave || !when || !picked) return;
+    // What it runs: the workflow with its inputs, or its own instruction. A workflow's `prompt` keeps a
+    // note rather than an instruction, so a device too old to run workflows can't run the task itself.
+    const what = workflow
+      ? { workflowId: workflow.id, inputs: inputs ?? values, prompt: workflowNote(workflow.name) }
+      : gone
+        ? { workflowId, inputs: s?.inputs, prompt: s?.prompt ?? '' }
+        : { workflowId: undefined, inputs: undefined, prompt: prompt.trim() };
     const fields = {
-      title: title.trim() || nameFrom(prompt),
-      prompt: prompt.trim(),
+      title: title.trim() || workflow?.name || nameFrom(prompt),
+      ...what,
       when,
       timezone: tz,
       target,
@@ -197,18 +257,62 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
           accessibilityLabel="Name"
         />
 
-        <Label>Instruction</Label>
-        <Input
-          value={prompt}
-          onChangeText={setPrompt}
-          placeholder="What to do each time, written so it makes sense on its own"
-          autoCapitalize="sentences"
-          autoCorrect
-          multiline
-          maxLength={MAX_SCHEDULE_PROMPT}
-          accessibilityLabel="Instruction"
-          style={styles.prompt}
+        <Label>What it runs</Label>
+        <SelectField
+          label="What it runs"
+          value={workflow ? `${workflow.name} (/${workflow.slug})` : gone ? 'A workflow that isn’t here' : 'Its own instruction'}
+          onPress={() => pickScheduleWorkflow(workflowId, projectId, pickWorkflow)}
         />
+        <Text style={[styles.note, note]}>
+          {gone
+            ? 'Its workflow isn’t on this device: it was deleted, or hasn’t synced yet. Choose another one, or set it back to its own instruction.'
+            : workflow
+              ? 'Each run launches the workflow itself, with the inputs below, on the device it’s set to. Nothing is sent as a prompt.'
+              : 'Each run sends the instruction below to the model, as if you had typed it yourself.'}
+        </Text>
+
+        {!workflowId && (
+          <>
+            <Label>Instruction</Label>
+            <Input
+              value={prompt}
+              onChangeText={setPrompt}
+              placeholder="What to do each time, written so it makes sense on its own"
+              autoCapitalize="sentences"
+              autoCorrect
+              multiline
+              maxLength={MAX_SCHEDULE_PROMPT}
+              accessibilityLabel="Instruction"
+              style={styles.prompt}
+            />
+          </>
+        )}
+
+        {workflow &&
+          wfFields.map((f) => (
+            <View key={f.name}>
+              <Label>{`${f.label || f.name}${f.required ? ' (required)' : ''}`}</Label>
+              <Input
+                value={values[f.name] ?? ''}
+                onChangeText={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))}
+                placeholder={f.default || (f.name === 'prompt' ? 'What to do this time' : '')}
+                autoCapitalize={f.name === 'prompt' ? 'sentences' : 'none'}
+                autoCorrect={f.name === 'prompt'}
+                multiline={f.name === 'prompt'}
+                maxLength={f.name === 'prompt' ? MAX_SCHEDULE_PROMPT : 300}
+                accessibilityLabel={f.label || f.name}
+                style={f.name === 'prompt' ? (styles.prompt as object) : undefined}
+              />
+            </View>
+          ))}
+        {!!inputProblem && (
+          <Text style={[styles.note, { color: colors.danger }]}>{inputProblem}</Text>
+        )}
+        {!!review && (
+          <Section footer={review}>
+            <Row icon="alert-circle" title="Review and trust it" detail={workflow?.name} tint="link" onPress={openWorkflows} />
+          </Section>
+        )}
 
         <Label>Frequency</Label>
         <View style={styles.line}>
@@ -305,19 +409,25 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
         <SelectField label="Project" value={(projectId && projects[projectId]?.name) || 'No project'} onPress={pickProject} />
 
         <Label>Runs on</Label>
-        <SelectField label="Runs on" value={deviceLabel(runOn)} onPress={() => pickScheduleDevice(runOn, setRunOn)} />
-        <Text style={[styles.note, { color: host && runOn !== host && runOn !== ANY_DEVICE ? colors.danger : colors.textTertiary }]}>
-          {host && runOn !== host && runOn !== ANY_DEVICE
-            ? `Its project’s folder is on ${hostName}, so it can only run there.`
-            : runOn === ANY_DEVICE
+        <SelectField label="Runs on" value={deviceLabel(runOn)} onPress={() => pickScheduleDevice(runOn, setRunOn, !!workflowId)} />
+        <Text style={[styles.note, { color: runWarning ? colors.danger : colors.textTertiary }]}>
+          {runWarning ??
+            (runOn === ANY_DEVICE
               ? 'Experimental: whichever of your devices has Clanker open when it’s due, computers first.'
-              : 'Only that device runs it, while Clanker is open there. Its chats sync to your other devices.'}
+              : 'Only that device runs it, while Clanker is open there. Its chats sync to your other devices.')}
         </Text>
 
         <Disclosure title="Advanced" initiallyOpen={!picked}>
           <Label>Model</Label>
           <SelectField label="Model" value={picked ? modelName(picked.model) : 'Choose a model'} onPress={pickModel} />
           {!endpoints.length && <Text style={[styles.note, { color: colors.danger }]}>Add a provider in Settings first.</Text>}
+          {!!workflowId && (
+            <Text style={[styles.note, note]}>
+              {target === 'same'
+                ? 'Its agent steps run in the schedule’s own chat, with that chat’s model once it has one; this one starts the first run.'
+                : 'Its agent steps run with this model.'}
+            </Text>
+          )}
 
           <Label>Missed runs</Label>
           <Select label="Missed runs" options={MISSED} value={missed} onChange={setMissed} />

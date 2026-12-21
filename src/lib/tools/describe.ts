@@ -118,6 +118,12 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       if (!todos.length) return 'Clear todo list';
       return `Todo list · ${todos.filter((t) => t.status === 'completed').length}/${todos.length} done`;
     }
+    case 'workflow_list': return 'List workflows';
+    case 'workflow_inspect': return 'Inspect workflow';
+    case 'workflow_create': return 'Create workflow';
+    case 'workflow_update': return 'Edit workflow';
+    case 'workflow_run': return 'Run workflow';
+    case 'workflow_status': return 'Check workflow progress';
     case 'board_view':
       return 'Look at the task board';
     case 'board_add': {

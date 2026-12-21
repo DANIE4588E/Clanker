@@ -481,12 +481,16 @@ export function browseSections(): MentionSection[] {
  */
 export function filterSections(sections: MentionSection[], query: string): MentionSection[] {
   const q = query.toLowerCase();
-  return sections
-    .map((s) => ({
-      ...s,
-      data: (q ? s.data.filter((o) => o.match.some((m) => m.startsWith(q))) : s.data.filter((o) => !o.nested)).slice(0, MAX_ROWS),
-    }))
-    .filter((s) => s.data.length > 0);
+  const out: MentionSection[] = [];
+  for (const section of sections) {
+    const data: MentionOption[] = [];
+    for (const option of section.data) {
+      if (q ? option.match.some((m) => m.startsWith(q)) : !option.nested) data.push(option);
+      if (data.length === MAX_ROWS) break;
+    }
+    if (data.length) out.push({ ...section, data });
+  }
+  return out;
 }
 
 /**
@@ -684,7 +688,7 @@ export type MentionLabels = {
 export type MentionSpan = { text: string; mention: boolean };
 
 /** The text cut into plain runs and the mentions in it ("@name", "/name"), for showing them apart. */
-export function mentionSpans(text: string, labels: MentionLabels): MentionSpan[] {
+export function mentionSpans(text: string, labels: MentionLabels, checkPaths = true): MentionSpan[] {
   const spans: MentionSpan[] = [];
   let last = 0;
   for (const { char, at } of marksIn(text)) {
@@ -692,7 +696,7 @@ export function mentionSpans(text: string, labels: MentionLabels): MentionSpan[]
     const rest = text.slice(at + 1);
     const names = char === '@' ? labels.at : atStart(text, at) ? [...labels.slash, ...labels.commands] : labels.slash;
     const listed = longestAt(rest, names, (l) => l);
-    const onDisk = char === '@' ? labels.path?.(rest) : null;
+    const onDisk = checkPaths && char === '@' ? labels.path?.(rest) : null;
     const label = onDisk && onDisk.length > (listed?.length ?? 0) ? onDisk : listed;
     if (!label) continue;
     if (at > last) spans.push({ text: text.slice(last, at), mention: false });
@@ -704,13 +708,15 @@ export function mentionSpans(text: string, labels: MentionLabels): MentionSpan[]
 }
 
 /** Every name a mention can have in this chat right now, for picking mentions out as they're typed. */
-export function mentionLabels(conversationId: string | null, remote: boolean): MentionLabels {
+export function mentionLabels(
+  conversationId: string | null, remote: boolean, sections = atSections(conversationId, remote), includePaths = true
+): MentionLabels {
   // Folders can be written with or without their slash.
-  const at = atSections(conversationId, remote).flatMap((s) =>
+  const at = sections.flatMap((s) =>
     s.data.flatMap((o) => (o.kind === 'folder' ? [o.label, o.label.slice(0, -1)] : [o.label]))
   );
   // Looked up as the text changes; each path is checked on disk once per gathering.
-  const find = remote ? null : placeFinder(conversationId);
+  const find = remote || !includePaths ? null : placeFinder(conversationId);
   return {
     at,
     slash: [],

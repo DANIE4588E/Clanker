@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 
-function harness(turn, parallelism = 1) {
+function harness(turn, parallelism = 1, shell) {
   let id = 0;
   const same = (x) => x;
   const noop = () => {};
@@ -26,7 +26,7 @@ function harness(turn, parallelism = 1) {
       if (typeof result === 'string') onToken(result);
       return { toolCalls: typeof result === 'string' ? [] : [{ ...result, id: String(++id) }] };
     } }),
-    executeTool: (call, context) => tools[call.name === 'spawn_agent' ? 'spawnAgent' : 'messageAgent'].run(call.input, { ...context, callId: call.id }),
+    executeTool: (call, context) => call.name === 'run_shell' ? shell(context.signal) : tools[call.name === 'spawn_agent' ? 'spawnAgent' : 'messageAgent'].run(call.input, { ...context, callId: call.id }),
   };
   function load(file) {
     const source = readFileSync(new URL(`../src/lib/${file}.ts`, import.meta.url), 'utf8');
@@ -110,4 +110,35 @@ test('stop releases a paused agent without a late report', async () => {
   h.stopChatAgents('chat');
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(h.hasAgentWork('chat'), false);
+});
+
+const workflowStep = (h, signal = new AbortController().signal) => h.runWorkflowAgent({
+  conversationId: 'chat', runId: 'run1', stepId: 's1', title: 'Bump', prompt: 'Bump', signal,
+});
+
+test('workflow agents return to the runner without posting to the chat', async () => {
+  const h = harness(brief => `done: ${brief}`);
+  const result = await workflowStep(h);
+  assert.equal(result.status, 'done', result.output);
+  assert.match(result.output, /done: Bump/);
+  assert.equal(h.hasReports('chat'), false);
+});
+
+test('workflow questions do not wait on an absent parent', async () => {
+  let turns = 0;
+  const h = harness((_, history) => ++turns === 1 ? msg('parent','which branch?',true) : history.includes('no agent above you') ? 'FAILED: ambiguous branch' : 'wrong');
+  const result = await workflowStep(h, AbortSignal.timeout(2000));
+  assert.match(result.output, /FAILED: ambiguous branch/);
+});
+
+test('stopping a workflow aborts its running agent tool', async () => {
+  const c = new AbortController();
+  let aborted = false;
+  const h = harness(() => ({name:'run_shell',input:{command:'sleep'}}), 1, signal => new Promise(resolve => {
+    signal.addEventListener('abort', () => {aborted = true; resolve({output:'Stopped',isError:true});});
+    c.abort();
+  }));
+  const result = await workflowStep(h,c.signal);
+  assert.equal(result.status, 'stopped');
+  assert.equal(aborted,true);
 });

@@ -12,7 +12,7 @@ const MAX_DEPTH = 5;
 /** The most text all of a folder's files may add to the system prompt together. */
 const MAX_CHARS = 40_000;
 /** Larger files are not instructions anyone meant to load whole. */
-const MAX_FILE_BYTES = 1024 * 1024;
+export const MAX_FILE_BYTES = 1024 * 1024;
 
 export type AgentFile = { path: string; text: string; truncated?: boolean };
 
@@ -61,15 +61,30 @@ export function resolveImport(from: string, target: string): string | null {
  * and the text is cut at MAX_CHARS in all.
  */
 export function collectAgentFiles(read: (path: string) => string | null, roots = AGENT_FILES): AgentFile[] {
+  const walk = instructionPaths(roots);
+  let step = walk.next();
+  while (!step.done) step = walk.next(read(step.value));
+  return step.value;
+}
+
+/** Same import ordering, cycle checks and size budget for the meter and the actual prompt. */
+export async function collectAgentFilesAsync(read: (path: string) => Promise<string | null>): Promise<AgentFile[]> {
+  const walk = instructionPaths(AGENT_FILES);
+  let step = walk.next();
+  while (!step.done) step = walk.next(await read(step.value));
+  return step.value;
+}
+
+function* instructionPaths(roots: string[]): Generator<string, AgentFile[], string | null> {
   const out: AgentFile[] = [];
   const seen = new Set<string>();
   let left = MAX_CHARS;
-  const visit = (path: string, depth: number) => {
+  function* visit(path: string, depth: number): Generator<string, void, string | null> {
     // Windows and macOS folders don't tell AGENTS.md from agents.md.
     const key = path.toLowerCase();
     if (left <= 0 || seen.has(key)) return;
     seen.add(key);
-    const raw = read(path);
+    const raw = yield path;
     if (raw == null) return;
     const text = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
     if (!text) return;
@@ -83,10 +98,10 @@ export function collectAgentFiles(read: (path: string) => string | null, roots =
     if (depth >= MAX_DEPTH) return;
     for (const target of importsOf(text)) {
       const next = resolveImport(path, target);
-      if (next) visit(next, depth + 1);
+      if (next) yield* visit(next, depth + 1);
     }
-  };
-  for (const root of roots) visit(root, 0);
+  }
+  for (const root of roots) yield* visit(root, 0);
   return out;
 }
 

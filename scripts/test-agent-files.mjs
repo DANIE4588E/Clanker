@@ -91,3 +91,45 @@ test('no files, no section; imports stop at five hops; text is capped', () => {
   assert.match(section, /\(AGENTS\.md, CLAUDE\.md\)/);
   assert.match(section, /<agent-file path="CLAUDE\.md">\nb+\n\[… cut here: the rest is too long to include; read CLAUDE\.md for it\]\n<\/agent-file>/);
 });
+
+test('desktop context estimates traverse imports asynchronously, preserving order and cancellation', async () => {
+  class File { constructor(root, ...parts) { this.uri = parts.join('/'); } get exists() { throw Error('sync stat'); } }
+  const fs = { File, Directory: class {} };
+  const agentFiles = load('agentFiles.ts', { 'expo-file-system': fs });
+  const docs = { 'AGENTS.md': 'Start @rules.md', 'rules.md': '@AGENTS.md', 'CLAUDE.md': '@rules.md' };
+  const reads = [];
+  const localFetch = async (url, init) => {
+    if (init.body) {
+      const { path } = JSON.parse(init.body);
+      return { json: async () => ({ exists: path in docs, size: 15 }) };
+    }
+    const path = decodeURIComponent(url.split('=')[1]);
+    reads.push(path);
+    return { text: async () => docs[path] };
+  };
+  const { estimateInstructions } = load('instructionEstimate.ts', {
+    'expo-file-system': fs, './agentFiles': agentFiles, '@/platform/desktop': { localFetch },
+  });
+  const ctrl = new AbortController();
+  const pending = estimateInstructions('fixture', ctrl.signal);
+  assert.equal(reads.length, 0);
+  assert.equal(await pending, agentFilesSection(collectAgentFiles(folder(docs))));
+  assert.deepEqual(reads, ['AGENTS.md', 'rules.md', 'CLAUDE.md']);
+  const cancelled = estimateInstructions('fixture', ctrl.signal);
+  ctrl.abort();
+  assert.equal(await cancelled, '');
+  assert.equal(reads.length, 3);
+});
+
+test('project suggestions leave cold histories unloaded and respect project boundaries', () => {
+  const { recentSuggestionContext } = load('suggestions.ts', {
+    react: {}, 'react-native': { Platform: { OS: 'web' } },
+    '@/store/chats': { unloadedSummary: c => c.summary, messageCount: c => c.summary.n },
+    '@/store/projects': {}, '@/store/settings': {}, '@/store/suggestions': {}, '@/store/ui': {},
+    '@/store/backends': {}, './providers': {}, './storage': {}, '@/platform/link': { engineAsync: () => {} },
+  });
+  const cold = (id, projectId) => ({ id, title: id, projectId, summary: { n: 8, p: 'preview' }, get messages() { throw Error('hydrated'); } });
+  const chats = { a: cold('a', 'p'), b: cold('b', 'other') };
+  assert.deepEqual(JSON.parse(recentSuggestionContext(chats, {}, null, 'p', true)), [{ title: 'a', messages: [{ role: 'user', text: 'preview' }] }]);
+  assert.equal(recentSuggestionContext(chats, {}, null, 'p', false), '');
+});

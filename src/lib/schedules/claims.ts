@@ -11,10 +11,18 @@ import { ANY_DEVICE, slotTime, useSchedules } from '@/store/schedules';
  *
  * Schedules set to one device run only there (see ./where), and a claim from any other device for
  * one of them is refused, so a device on an older version that still claims every schedule can't
- * run it as well.
+ * run it as well. Nor is one for a workflow given to a device whose Clanker can't run workflows: it
+ * would only send the note kept in the schedule's prompt.
  */
 
 export const claimKey = (id: string, slot: string) => `${id}@${slot}`;
+
+/** What a device has to announce in `features` to run schedules at all, and to run one of a workflow. */
+export const SCHEDULE_FEATURE = 'schedules';
+export const WORKFLOW_FEATURE = 'workflows';
+
+/** Whether a paired device says it can do `feature`. */
+export const canDo = (d: Pick<PairedDevice, 'features'>, feature: string) => !!d.features?.includes(feature);
 
 /** How long a slot another device claimed stays its own, unless its run shows up sooner. */
 export const CLAIM_MS = 10 * 60_000;
@@ -68,8 +76,11 @@ export const scheduleHandlers = {
     if (!id || !slot) return { ok: false, reason: 'Nothing to claim.' };
     const key = claimKey(id, slot);
     if (ranFor(id, slot) || runningHere.has(key)) return { ok: false, reason: 'It already ran for that time here.' };
-    const runOn = useSchedules.getState().schedules[id]?.runOn;
+    const s = useSchedules.getState().schedules[id];
+    const runOn = s?.runOn;
     if (runOn && runOn !== ANY_DEVICE && runOn !== from.id) return { ok: false, reason: 'It runs on another device.' };
+    // A device that can only send prompts mustn't take a run of a workflow: it would send the note kept in its prompt.
+    if (s?.workflowId && !canDo(from, WORKFLOW_FEATURE)) return { ok: false, reason: 'It runs a workflow, which that device can’t run.' };
     const mine = claiming.get(key);
     if (mine && !mine.lost) {
       if (compareRank(selfRanked(), from) < 0) return { ok: false, reason: 'This device is running it.' };

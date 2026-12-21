@@ -1,3 +1,7 @@
+import { useWorkflows } from '@/store/workflows';
+import type { Workflow } from '@/lib/workflows/types';
+import { validateGraph } from '@/lib/workflows/graph';
+import { checkNames } from '@/lib/workflows/inputs';
 import { Directory, File } from 'expo-file-system';
 import { deleteProject } from '@/lib/projects';
 import { slot as pluginSlot } from '@/lib/plugins/auth';
@@ -99,6 +103,25 @@ const projects: Source = {
   write: (id, p: Project) => useProjects.setState((s) => ({ projects: { ...s.projects, [id]: p } })),
   // Its chats went on their own; this clears its files and its own memories.
   remove: (id) => deleteProject(id),
+};
+
+const flowOf = (id: string) => useWorkflows.getState().workflows[id];
+const workflows: Source = {
+  store: useWorkflows,
+  items: () => useWorkflows.getState().workflows,
+  held: id => {
+    const pid = flowOf(id)?.projectId;
+    return !!pid && !!projectHost(useProjects.getState().projects[pid]);
+  },
+  changedAt: id => flowOf(id)?.updatedAt,
+  read: flowOf,
+  write: (id, w: Workflow) => {
+    const incoming = { ...w, id };
+    checkNames(incoming);
+    validateGraph(incoming);
+    useWorkflows.getState().put(incoming);
+  },
+  remove: id => useWorkflows.getState().remove(id),
 };
 
 // ---- Schedules -------------------------------------------------------------------------------
@@ -560,6 +583,7 @@ export const SOURCES: Record<string, Source> = {
   m: memories,
   c: chats,
   // After the projects and chats they point at.
+  f: workflows,
   j: schedules,
   // Not "w": that's workspaces' files (see ./sync).
   g: widgets,

@@ -12,9 +12,10 @@ import { uid } from '@/lib/storage';
 /**
  * new: an empty tab offering what to open, which becomes what's chosen. side: the side chat, for
  * asking about the chat on screen without adding to it (one per chat). agents: the subagents the
- * chat on screen started, and what each is doing (one per chat).
+ * chat on screen started, and what each is doing (one per chat). workflows: the workflow runs of the
+ * chat or project on screen (see lib/workflows), one per chat like the boards.
  */
-export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agents' | 'board' | 'swarm' | 'new';
+export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agents' | 'board' | 'swarm' | 'workflows' | 'new';
 
 export type WorkbenchTab = {
   id: string;
@@ -30,6 +31,14 @@ export type WorkbenchTab = {
   url?: string;
   /** agents: the subagent shown, by its key (see agentKey in lib/subagents). */
   agent?: string;
+  /**
+   * workflows: the run shown, by its id (see lib/workflows). Without one the tab shows what it was
+   * showing, or the runs of the chat on screen when it's new; a reply's run link sets it.
+   */
+  runId?: string;
+  /** workflows: a workflow to show rather than the runs, by its id. */
+  workflowId?: string;
+  workflowRequest?: number;
   /** terminal: the shell ("powershell", "cmd", "bash", ...), the folder it started in, and its session in the desktop host. */
   shell?: string;
   cwd?: string;
@@ -553,14 +562,27 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
             (tab.kind === 'agents' && t.kind === 'agents') ||
             (tab.kind === 'board' && t.kind === 'board') ||
             (tab.kind === 'swarm' && t.kind === 'swarm') ||
+            (tab.kind === 'workflows' && t.kind === 'workflows') ||
             (tab.kind === 'file' && t.kind === 'file' && t.uri === tab.uri)
         );
       // The sidebar opens for what's in it; a floating window shows anyway.
       const opens = (paneId: string) => get().open || !floatOf(floats, paneId);
       if (existing) {
-        // The Subagents tab shows the agent it was opened for.
-        const tabs = (p: PaneNode) => (tab.kind === 'agents' && tab.agent ? p.tabs.map((t) => (t.id === existing.t.id ? { ...t, agent: tab.agent } : t)) : p.tabs);
-        commit({ open: opens(existing.p.id), ...mapEvery({ root, floats }, (p) => (p.id === existing.p.id ? { ...p, tabs: tabs(p), active: existing.t.id } : p)) });
+        // The Subagents and Workflows tabs show the agent or run they were opened for. Opening
+        // Workflows with neither leaves the tab on whatever it was showing.
+        const show =
+          tab.kind === 'agents' && tab.agent
+            ? { agent: tab.agent }
+            : tab.kind === 'workflows' && (tab.runId || tab.workflowId)
+              ? { runId: tab.runId, workflowId: tab.workflowId, workflowRequest: (existing.t.workflowRequest ?? 0) + 1 }
+              : null;
+        const tabs = (p: PaneNode) => (show ? p.tabs.map((t) => (t.id === existing.t.id ? { ...t, ...show } : t)) : p.tabs);
+        commit({
+          open: opens(existing.p.id),
+          // Shown in every chat, a pinned tab keeps the run it was last opened for.
+          ...(show ? { pinned: pinnedWith(existing.t.id, (t) => ({ ...t, ...show })) } : null),
+          ...mapEvery({ root, floats }, (p) => (p.id === existing.p.id ? { ...p, tabs: tabs(p), active: existing.t.id } : p)),
+        });
         get().focus(existing.p.id);
         return existing.t.id;
       }

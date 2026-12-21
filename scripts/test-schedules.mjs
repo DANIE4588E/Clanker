@@ -257,15 +257,21 @@ test('runsOn: the device picked, else where it last ran, else the same device fo
 
 /**
  * The runner on one device, with a real schedules store and stubbed devices: `online` says which
- * paired devices can be reached, `answer(device, method, body)` what they say when asked.
+ * paired devices can be reached, `answer(device, method, body)` what they say when asked, `workflows`
+ * the workflows it has and `launch` what launching one does.
  */
-function loadRunner({ self = 'pc', desktop = true, devices = [], online = {}, endpoints = ['e'], answer = () => ({ ok: true }) } = {}) {
+function loadRunner({ self = 'pc', desktop = true, devices = [], online = {}, endpoints = ['e'], answer = () => ({ ok: true }), workflows = {}, chats = {}, launch } = {}) {
   const store = loadStore();
   const hydrated = { persist: { hasHydrated: () => true } };
   const started = [];
   const calls = [];
+  const launched = [];
   const deviceStore = { getState: () => ({ devices, stayReachable: false }), ...hydrated };
   const devicesStub = { selfDeviceId: () => self, useDevices: deviceStore };
+  const workflowsStub = {
+    useWorkflows: { getState: () => ({ workflows }), ...hydrated },
+    useFlowHistory: { getState: () => ({ runs: {}, trusted: {} }), ...hydrated },
+  };
   const claims = load('schedules/claims.ts', {
     'react-native': { Platform: { OS: 'android' } },
     '@/platform/desktop': { isDesktop: () => desktop },
@@ -277,6 +283,13 @@ function loadRunner({ self = 'pc', desktop = true, devices = [], online = {}, en
     '@/store/devices': devicesStub,
     '@/store/schedules': store,
     './claims': claims,
+  });
+  // The workflow engine's input checks are real; only its library (folders, ids) and its launcher are not.
+  const targets = load('schedules/targets.ts', {
+    '@/lib/workflows/inputs': load('workflows/inputs.ts'),
+    '@/lib/workflows/library': { revision: (w, projectId) => `rev:${w.id}:${projectId ?? ''}` },
+    '@/store/chats': { useChats: { getState: () => ({ conversations: chats }) } },
+    '@/store/workflows': workflowsStub,
   });
   const runner = load('schedules/runner.ts', {
     'react-native': { AppState: { currentState: 'active', addEventListener() {} } },
@@ -301,17 +314,27 @@ function loadRunner({ self = 'pc', desktop = true, devices = [], online = {}, en
     '@/lib/devices/owner': { projectHost: () => undefined },
     '@/lib/devices/reach': { isOnline: (id) => !!online[id], onReached() {} },
     '@/lib/devices/runs': { useHostModels: { getState: () => ({ offers: {} }) } },
+    '@/lib/workflows/launch': {
+      launchWorkflow:
+        launch ??
+        ((opts) => {
+          launched.push(opts);
+          return { chatId: `flow-${launched.length}`, runId: `run-${launched.length}`, done: Promise.resolve(undefined) };
+        }),
+    },
     '@/platform/desktop': { isDesktop: () => desktop, isWebClient: () => false },
     '@/platform/link': { engineAsync: (_, fn) => fn },
     '@/store/devices': devicesStub,
     '@/store/projects': { useProjects: { getState: () => ({ projects: {} }), ...hydrated } },
     '@/store/schedules': store,
     '@/store/settings': { useSettings: { getState: () => ({ endpoints: endpoints.map((id) => ({ id })) }), ...hydrated } },
+    '@/store/workflows': workflowsStub,
     './claims': claims,
     './cron': cron,
+    './targets': targets,
     './where': where,
   });
-  return { store, runner, claims, started, calls, online };
+  return { store, runner, claims, where, targets, started, launched, calls, online };
 }
 
 /** Runs `fn` with Date.now at `t` (moved on with `clock.t`). */

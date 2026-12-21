@@ -40,7 +40,8 @@ export default function SchedulesScreen() {
           list.length ? (
             <Text style={[styles.footer, { color: colors.textTertiary }]}>
               Each schedule runs on the device picked for it (the one it was made on, unless you change it), while Clanker is open
-              there. A phone counts while it’s open or has “Stay reachable” on. You can also ask in any chat to add, change or delete one.
+              there. A phone counts while it’s open or has “Stay reachable” on. One can run a saved workflow instead of its own
+              instruction. You can also ask in any chat to add, change or delete one.
             </Text>
           ) : undefined
         }
@@ -77,7 +78,7 @@ function ScheduleRow({ schedule: s }: { schedule: Schedule }) {
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
     >
       <View style={[styles.icon, { backgroundColor: colors.surface }, !s.enabled && styles.off]}>
-        <Feather name={running ? 'loader' : 'clock'} size={22} color={colors.text} />
+        <Feather name={running ? 'loader' : s.workflowId ? 'git-branch' : 'clock'} size={22} color={colors.text} />
       </View>
       <View style={[styles.text, !s.enabled && styles.off]}>
         <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>

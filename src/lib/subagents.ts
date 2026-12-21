@@ -158,6 +158,8 @@ type Runtime = {
   files: Set<string>;
   /** Stopped because the chat's reply ended: nobody is left to read its report. */
   orphaned: boolean;
+  /** A workflow step's agent: the runner awaits its report, so it never goes to a chat or an agent above. */
+  isolated?: boolean;
 };
 
 const running = new Map<string, Runtime>();
@@ -246,7 +248,9 @@ const callsSoFar = (rt: Runtime) => rt.content.filter((p) => p.type === 'tool').
 /** Route exactly one edge up the tree. Only top-level events enter the chat. */
 function notifyParent(rt: Runtime, output: string, kind?: AgentReport['kind']) {
   const { parent, handle, run } = rt;
-  if (rt.orphaned) return;
+  // A workflow step's agent is awaited by the runner, so its report goes there and nowhere else:
+  // nothing of it is left in the chat's report box for its model to wake on.
+  if (rt.orphaned || rt.isolated) return;
   if (parent) {
     if (parent.controller.signal.aborted || parent.wrapUp) return;
     const label = kind === 'question' ? 'waiting for your reply via message_agent' : kind ?? `report: ${run.status}`;
@@ -309,6 +313,13 @@ async function messageAgent(input: Record<string, unknown>, ctx: ToolContext): P
     return { output: 'This agent is no longer working.', isError: true };
   }
   if (handle === 'parent' && sender) {
+    // A workflow step's agent has nobody above it: answer it in the same step instead of putting it
+    // to sleep on a reply that would never come and stop the run.
+    if (sender.isolated) {
+      sender.inbox.push({ text: NO_AGENT_ABOVE });
+      sender.wake?.();
+      return { output: NO_AGENT_ABOVE };
+    }
     if (sender.waiting) return { output: 'Already waiting for a reply.', isError: true };
     sender.reminded = false;
     sender.waiting = input.wait === true;
@@ -739,55 +750,115 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
   return { output: clip(output), files: touched, isError: !report };
 }
 
-async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
-  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt) return { output: 'Pass prompt: the complete brief for the subagent.', isError: true };
-  const description = (typeof input.description === 'string' && input.description.trim()) || firstLine(prompt).slice(0, 60) || 'Subagent';
-  const depth = (ctx.agent?.depth ?? 0) + 1;
+/** What a workflow step's agent gets in place of an answer from an agent above it. */
+const NO_AGENT_ABOVE =
+  'There is no agent above you in this run: it is a step of a workflow, and nothing you send is waited on. Decide what the brief leaves open yourself and say in your report what you chose; if what it leaves open matters and is hard to undo, stop short of it and start your report with "FAILED:" and the question you would have asked.';
 
-  let picked: Picked | null;
-  const asked = typeof input.model === 'string' ? input.model.trim() : '';
+/** The work itself: the slot, the loop, and the outcome of whatever ended it. */
+async function agentLife(rt: Runtime, chosen: Picked, prompt: string, depth: number): Promise<ToolOutcome> {
+  const hold = new Hold(chosen.endpoint.type === 'local', rt.controller.signal);
+  const parent = rt.parent;
+  let outcome: ToolOutcome;
+  try {
+    await hold.take();
+    rt.run = { ...rt.run, status: 'running', startedAt: Date.now() };
+    publish(rt, true);
+    outcome = await work(rt, chosen, prompt, depth, hold);
+    rt.run = { ...rt.run, status: outcome.isError ? 'error' : 'done', ...(outcome.isError ? { error: 'No report' } : {}) };
+  } catch (e) {
+    rt.content = interruptContent(rt.content);
+    const sofar = reportOf(rt.content);
+    if (rt.controller.signal.aborted) {
+      rt.run = { ...rt.run, status: 'stopped' };
+      const why = rt.orphaned
+        ? 'The subagent was stopped when the reply ended.'
+        : parent?.controller.signal.aborted || parent?.wrapUp
+          ? 'The subagent was stopped along with your step.'
+          : 'The user stopped this subagent before it finished.';
+      outcome = { output: clip(sofar ? `${why} What it had written so far:\n\n${sofar}` : why), isError: true };
+    } else {
+      const error = e instanceof Error ? e.message : String(e);
+      rt.run = { ...rt.run, status: 'error', error };
+      outcome = { output: clip(`The subagent failed: ${error}${sofar ? `\n\nWhat it had written so far:\n\n${sofar}` : ''}`), isError: true };
+    }
+  } finally {
+    hold.give();
+  }
+  rt.run = { ...rt.run, report: outcome.output };
+  return outcome;
+}
+
+/** Frees what a finished run held: its own subagents, its place in the tables, its observer. */
+function agentDone(rt: Runtime, chosen: Picked) {
+  for (const child of rt.active.values()) child.controller.abort();
+  rt.run = { ...rt.run, finishedAt: Date.now(), answerNow: undefined };
+  publish(rt, true);
+  running.delete(rt.key);
+  byId.delete(rt.id);
+  forgetMeasure(rt.id);
+  forgetAgent(observerFor(rt.conversationId, rt.id));
+  if (isSubscriptionType(chosen.endpoint.type)) {
+    const usage = useSubscriptionUsage.getState();
+    const accountId = usage.lastUsedAccount[chosen.endpoint.id];
+    void usage.refresh(chosen.endpoint, { force: true, ...(accountId ? { accountId } : {}) });
+  }
+}
+
+/** The model to run a subagent on, as it was asked for, or as the settings set it. */
+function chooseModel(conversationId: string, asked: string): { chosen: Picked } | { refused: string } {
   if (asked) {
     const choices = agentChoices();
     const choice = choices.find((c) => c.key === asked) ?? choices.find((c) => c.ref.model === asked);
     if (!choice) {
       return {
-        output: choices.length
+        refused: choices.length
           ? `There's no model "${asked}" to pick. Pick one of ${choices.map((c) => c.key).join(', ')}, or leave model out for the default.`
           : 'Models can’t be picked for subagents here: leave model out.',
-        isError: true,
       };
     }
-    picked = { endpoint: choice.endpoint, model: choice.ref.model };
-  } else picked = defaultAgentModel(ctx.conversationId);
-  if (!picked) return { output: 'There’s no model for subagents: the chat’s model and the default subagent model are gone.', isError: true };
-  const chosen: Picked = picked;
-
-  const parent = ctx.agent ? byId.get(ctx.agent.id) : undefined;
-  if (ctx.agent && (!parent || parent.conversationId !== ctx.conversationId || parent.wrapUp || parent.controller.signal.aborted)) {
-    return { output: 'Parent is no longer working.', isError: true };
+    return { chosen: { endpoint: choice.endpoint, model: choice.ref.model } };
   }
-  const working = parent ? parent.active : boxOf(ctx.conversationId).working;
-  let handle = '';
-  do handle = `agent-${Math.random().toString(36).slice(2, 6)}`;
-  while (working.has(handle));
+  const own = defaultAgentModel(conversationId);
+  return own ? { chosen: own } : { refused: 'There’s no model for subagents: the chat’s model and the default subagent model are gone.' };
+}
+
+/** One subagent's runtime and its run, before anything is started: see `spawn` and `runWorkflowAgent`. */
+type AgentStart = {
+  conversationId: string;
+  /** The reply, or the workflow run, its progress is reported against. */
+  messageId: string;
+  /** The spawn_agent call, or the graph step, it belongs to. */
+  callId: string;
+  prompt: string;
+  description: string;
+  chosen: Picked;
+  depth: number;
+  handle: string;
+  parent?: Runtime;
+  /** A workflow step's agent: the runner awaits its report, so it never reaches a chat. */
+  isolated?: boolean;
+};
+
+/** Builds the runtime, puts it in the tables, and hands back its run and its cleanup. */
+function makeAgent(o: AgentStart) {
+  const { chosen, parent } = o;
   const controller = new AbortController();
   const rt: Runtime = {
     id: uid(),
-    key: parent ? `${parent.key}/${ctx.callId}` : agentKey(ctx.messageId, [ctx.callId]),
-    conversationId: ctx.conversationId,
-    messageId: ctx.messageId,
-    callId: ctx.callId,
+    key: parent ? `${parent.key}/${o.callId}` : agentKey(o.messageId, [o.callId]),
+    conversationId: o.conversationId,
+    messageId: o.messageId,
+    callId: o.callId,
     parent,
     run: {
       endpointId: chosen.endpoint.id,
       model: chosen.model,
-      depth,
-      description,
+      depth: o.depth,
+      description: o.description,
       status: 'queued',
       startedAt: Date.now(),
       background: true,
-      handle,
+      handle: o.handle,
     },
     content: [],
     children: new Map(),
@@ -798,9 +869,10 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
     active: new Map(),
     waiting: false,
     files: new Set(),
-    handle,
+    handle: o.handle,
     inbox: [],
     orphaned: false,
+    isolated: o.isolated,
   };
   running.set(rt.key, rt);
   byId.set(rt.id, rt);
@@ -810,58 +882,38 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
     for (const child of rt.active.values()) child.controller.abort();
   });
   publish(rt, true);
-
-  const life = async (): Promise<ToolOutcome> => {
-    const hold = new Hold(chosen.endpoint.type === 'local', controller.signal);
-    let outcome: ToolOutcome;
-    try {
-      await hold.take();
-      rt.run = { ...rt.run, status: 'running', startedAt: Date.now() };
-      publish(rt, true);
-      outcome = await work(rt, chosen, prompt, depth, hold);
-      rt.run = { ...rt.run, status: outcome.isError ? 'error' : 'done', ...(outcome.isError ? { error: 'No report' } : {}) };
-    } catch (e) {
-      rt.content = interruptContent(rt.content);
-      const sofar = reportOf(rt.content);
-      if (controller.signal.aborted) {
-        rt.run = { ...rt.run, status: 'stopped' };
-        const why = rt.orphaned
-          ? 'The subagent was stopped when the reply ended.'
-          : parent?.controller.signal.aborted || parent?.wrapUp
-            ? 'The subagent was stopped along with your step.'
-            : 'The user stopped this subagent before it finished.';
-        outcome = { output: clip(sofar ? `${why} What it had written so far:\n\n${sofar}` : why), isError: true };
-      } else {
-        const error = e instanceof Error ? e.message : String(e);
-        rt.run = { ...rt.run, status: 'error', error };
-        outcome = { output: clip(`The subagent failed: ${error}${sofar ? `\n\nWhat it had written so far:\n\n${sofar}` : ''}`), isError: true };
-      }
-    } finally {
-      hold.give();
-    }
-    rt.run = { ...rt.run, report: outcome.output };
-    return outcome;
+  return {
+    rt,
+    /** The work itself, started here and waited on by the caller; it settles with a report either way. */
+    life: () => agentLife(rt, chosen, o.prompt, o.depth),
+    finish: () => agentDone(rt, chosen),
   };
+}
 
-  const done = () => {
-    for (const child of rt.active.values()) child.controller.abort();
-    rt.run = { ...rt.run, finishedAt: Date.now(), answerNow: undefined };
-    publish(rt, true);
-    running.delete(rt.key);
-    byId.delete(rt.id);
-    forgetMeasure(rt.id);
-    forgetAgent(observerFor(rt.conversationId, rt.id));
-    if (isSubscriptionType(chosen.endpoint.type)) {
-      const usage = useSubscriptionUsage.getState();
-      const accountId = usage.lastUsedAccount[chosen.endpoint.id];
-      void usage.refresh(chosen.endpoint, { force: true, ...(accountId ? { accountId } : {}) });
-    }
-  };
+async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
+  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+  if (!prompt) return { output: 'Pass prompt: the complete brief for the subagent.', isError: true };
+  const description = (typeof input.description === 'string' && input.description.trim()) || firstLine(prompt).slice(0, 60) || 'Subagent';
+  const depth = (ctx.agent?.depth ?? 0) + 1;
+
+  const pick = chooseModel(ctx.conversationId, typeof input.model === 'string' ? input.model.trim() : '');
+  if ('refused' in pick) return { output: pick.refused, isError: true };
+  const chosen = pick.chosen;
+
+  const parent = ctx.agent ? byId.get(ctx.agent.id) : undefined;
+  if (ctx.agent && (!parent || parent.conversationId !== ctx.conversationId || parent.wrapUp || parent.controller.signal.aborted)) {
+    return { output: 'Parent is no longer working.', isError: true };
+  }
+  const working = parent ? parent.active : boxOf(ctx.conversationId).working;
+  let handle = '';
+  do handle = `agent-${Math.random().toString(36).slice(2, 6)}`;
+  while (working.has(handle));
+  const { rt, life, finish } = makeAgent({ conversationId: ctx.conversationId, messageId: ctx.messageId, callId: ctx.callId, prompt, description, chosen, depth, handle, parent });
 
   working.set(handle, rt);
   void life().then((outcome) => {
     working.delete(handle);
-    done();
+    finish();
     if (parent) for (const file of outcome.files ?? []) parent.files.add(file);
     notifyParent(rt, outcome.output);
     if (rt.orphaned && !parent) changed(boxOf(rt.conversationId));
@@ -869,6 +921,61 @@ async function spawn(input: Record<string, unknown>, ctx: ToolContext): Promise<
   return {
     output: `Started subagent ${handle} ("${description}") in the background on ${chosen.model}. Its messages and final report arrive automatically. Answer questions with message_agent.`,
   };
+}
+
+/** What one agent step of a workflow ends with. */
+export type AgentStepRun = { status: 'done' | 'error' | 'stopped'; output: string; files: string[] };
+
+/**
+ * One agent step of a workflow: the same subagent `spawn_agent` gives — a fresh context with only the
+ * brief, its own tool loop and model, the chat's workspace and the app's slots and limits — run so it
+ * can be waited for instead of reported. Nothing of it is left in the chat's report box; there is no
+ * agent above it to ask, so a question comes back answered as "decide it yourself"; and the run's
+ * signal stopping it stops it and every subagent it started, at once, with their commands.
+ */
+export async function runWorkflowAgent(o: {
+  conversationId: string;
+  /** The workflow run its progress is reported against. */
+  runId: string;
+  /** The step of the graph it is: a retry of the run gets a fresh one. */
+  stepId: string;
+  title: string;
+  prompt: string;
+  model?: string;
+  signal: AbortSignal;
+}): Promise<AgentStepRun> {
+  const pick = chooseModel(o.conversationId, typeof o.model === 'string' ? o.model.trim() : '');
+  if ('refused' in pick) throw new Error(pick.refused);
+  const { rt, life, finish } = makeAgent({
+    conversationId: o.conversationId,
+    messageId: o.runId,
+    callId: `${o.stepId}_${uid()}`,
+    prompt: o.prompt,
+    description: o.title.trim() || 'Workflow step',
+    chosen: pick.chosen,
+    // A step's agent counts as a subagent of the chat, so it gets the subagent tools — which is what
+    // keeps a workflow from starting another workflow inside itself.
+    depth: 1,
+    handle: `step-${o.stepId}`,
+    isolated: true,
+  });
+  const stop = () => rt.controller.abort();
+  if (o.signal.aborted) stop();
+  else o.signal.addEventListener('abort', stop, { once: true });
+  const settled = life();
+  // Frees it whenever it winds down, including after the runner stopped waiting on it.
+  void settled.finally(() => {
+    o.signal.removeEventListener('abort', stop);
+    finish();
+  });
+  let outcome: ToolOutcome;
+  try {
+    outcome = await untilAborted(settled, o.signal);
+  } catch (e) {
+    return { status: 'stopped', output: e instanceof Error ? e.message : String(e), files: [] };
+  }
+  const status: AgentStepRun['status'] = rt.run.status === 'stopped' ? 'stopped' : outcome.isError ? 'error' : 'done';
+  return { status, output: outcome.output, files: outcome.files ?? [] };
 }
 
 setAgentRunner(spawn, messageAgent, listWorking);

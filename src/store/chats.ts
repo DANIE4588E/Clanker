@@ -19,6 +19,9 @@ import { removeRemoteCache } from '@/lib/remote/cache';
 export type MessageStatus = 'streaming' | 'done' | 'error';
 
 export interface Message {
+  workflowRunId?: string;
+  /** Runs launched by tools in this reply; no device-local logs or input values. */
+  workflowLinks?: Record<string, string>;
   remote?: RemoteReply;
   id: string;
   role: Role;

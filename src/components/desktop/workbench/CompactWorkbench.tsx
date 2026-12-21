@@ -20,6 +20,7 @@ import { PlatformTab, terminalDetail } from './PlatformTab';
 import { SideChatTab } from './SideChatTab';
 import { SwarmBoardTab } from './SwarmBoardTab';
 import { SubagentsTab } from './SubagentsTab';
+import { WorkflowsTab } from './WorkflowsTab';
 import { isWorkbenchPath, useBoardForScreen } from './screen';
 import { closeTab, nameOf, useScreenWorkspace } from './shared';
 
@@ -29,6 +30,7 @@ const tools = [
   ['agents', 'git-branch', 'Subagents', 'Follow delegated work'],
   ['board', 'trello', 'Kanban', 'Plan tasks and track progress'],
   ['swarm', 'users', 'Swarm board', 'Teams, tasks and shared board of /megaswarm'],
+  ['workflows', 'activity', 'Workflows', 'Saved multi-step tasks and their runs'],
   ['browser', 'globe', 'Browser', 'Open a website'],
   ['terminal', 'terminal', 'Terminal', terminalDetail],
 ] as const;
@@ -197,6 +199,7 @@ function Panel({ open, drawer }: { open: boolean; drawer?: boolean }) {
             {tab.kind === 'files' ? <FilesTab paneId={paneId} visible={visible} workspace={tab.workspace} />
               : tab.kind === 'board' ? <BoardTab />
               : tab.kind === 'swarm' ? <SwarmBoardTab />
+              : tab.kind === 'workflows' ? <WorkflowsTab tab={tab} />
               : tab.kind === 'agents' ? <SubagentsTab tab={tab} />
               : tab.kind === 'side' ? <SideChatTab visible={visible} />
               : tab.kind !== 'new' && <PlatformTab tab={tab} visible={visible} />}

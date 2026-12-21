@@ -2,7 +2,7 @@ import type Feather from '@expo/vector-icons/Feather';
 import type { ComponentProps } from 'react';
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
-import { messageCount, messageText, useChatList, useChats, type Conversation } from '@/store/chats';
+import { messageCount, messageText, unloadedSummary, useChatList, useChats, type Conversation } from '@/store/chats';
 import { useProjects, type Project } from '@/store/projects';
 import { resolveTaskModel, useSettings } from '@/store/settings';
 import { SUGGESTION_INTERVAL, suggestionsDue, useSuggestionCache } from '@/store/suggestions';
@@ -57,6 +57,13 @@ export function recentSuggestionContext(
   const recent = recentSuggestionChats(conversations, projects, currentId, newChatProjectId, enabled);
   return JSON.stringify(recent.map((chat) => {
     const messages: { role: 'user' | 'assistant'; text: string }[] = [];
+    // A suggestion refresh must not synchronously hydrate up to five entire histories.
+    // For a cold chat use the user excerpt already available in its chat-list index.
+    const summary = unloadedSummary(chat);
+    if (summary) {
+      if (summary.p) messages.push({ role: 'user', text: summary.p.slice(0, 400) });
+      return { title: chat.title.slice(0, 120), messages };
+    }
     for (let i = chat.messages.length - 1; i >= 0 && messages.length < 3; i--) {
       const message = chat.messages[i];
       if (message.status !== 'done') continue;

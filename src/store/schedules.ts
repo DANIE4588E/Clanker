@@ -2,12 +2,14 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { mirror } from '@/lib/mirror';
 import { jsonFileStorage, uid } from '@/lib/storage';
+import type { Values } from '@/lib/workflows/types';
 
 /**
- * Schedules: a prompt the agent runs on its own at set times, made and changed on the Schedules page
- * or from chat (the schedule_* tools). They sync to every paired device, and each runs on the one
- * device picked for it (`runOn`), or, set to Automatic, on whichever device is online when it's due
- * (see lib/schedules/runner). The chats its runs make sync like any other.
+ * Schedules: a task the agent runs on its own at set times, made and changed on the Schedules page
+ * or from chat (the schedule_* tools). Each run does one of two things: sends a prompt (see
+ * lib/chat) or runs a saved workflow (see lib/schedules/targets). They sync to every paired device,
+ * and each runs on the one device picked for it (`runOn`), or, set to Automatic, on whichever device
+ * is online when it's due (see lib/schedules/runner). The chats its runs make sync like any other.
  */
 
 /** `runOn` for a schedule that runs on whichever device can (experimental). */
@@ -32,6 +34,8 @@ export interface ScheduleRun {
   deviceId: string;
   deviceName?: string;
   chatId?: string;
+  /** A run of a workflow: its id, for the run's page (route /workflows?runId=). Only means something on the device that ran it. */
+  runId?: string;
   status: ScheduleRunStatus;
   error?: string;
 }
@@ -40,6 +44,15 @@ export interface Schedule {
   id: string;
   title: string;
   prompt: string;
+  /**
+   * Set when each run launches a saved workflow instead of sending `prompt`: its id, with the values
+   * for its inputs in `inputs` (see lib/schedules/targets). Such a schedule keeps a note in `prompt`
+   * rather than its own instruction, so a device on an older Clanker, which only knows how to send
+   * prompts, can't run the real task by mistake.
+   */
+  workflowId?: string;
+  /** With `workflowId`: the values for the workflow's inputs, as saved (filled in with its defaults when it runs). */
+  inputs?: Values;
   when: ScheduleWhen;
   /** IANA time zone the cron is read in: the one of the device it was made on. */
   timezone: string;
@@ -74,6 +87,21 @@ export interface Schedule {
 export const SCHEDULE_DEFAULTS = { target: 'same', missed: 'catchUp' } as const;
 export const MAX_SCHEDULE_PROMPT = 8000;
 export const MAX_SCHEDULE_TITLE = 80;
+
+/** Whether each run launches a saved workflow rather than sending `prompt`. */
+export const runsWorkflow = (s: Pick<Schedule, 'workflowId'>) => !!s.workflowId;
+
+/**
+ * What a schedule that runs a workflow keeps in `prompt`, which is not its instruction. Only a device
+ * on a Clanker too old to run workflows ever sends it: a schedule for a workflow whose id it doesn't
+ * know would otherwise run whatever the user last typed there, so this is written to explain itself
+ * instead of asking for the task to be done.
+ */
+export const workflowNote = (name: string) =>
+  `This schedule runs the workflow “${name}”, which this version of Clanker can’t run. Say so to the user and stop: don’t try to do the task itself.`;
+
+/** `prompt` for a schedule set back to sending its own instruction, from one that ran a workflow. */
+export const isWorkflowNote = (prompt: string) => /^This schedule runs the workflow “/.test(prompt.trim());
 
 export type ScheduleInput = Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'chatId' | 'runCount' | 'runsSince'>;
 export type SchedulePatch = Partial<Omit<Schedule, 'id' | 'createdAt' | 'updatedAt' | 'lastRun' | 'runCount' | 'runsSince'>>;
@@ -124,6 +152,8 @@ export const useSchedules = create<SchedulesState>()(
             updatedAt: Date.now(),
             // Its chat stays in the project it's in, so in another project the next run starts a new one.
             ...('projectId' in changes && changes.projectId !== s.projectId ? { chatId: undefined } : {}),
+            // Saved inputs belong to the workflow they were made for, so another one starts without them.
+            ...('workflowId' in changes && changes.workflowId !== s.workflowId && !('inputs' in changes) ? { inputs: undefined } : {}),
             // A new time starts counting from now, and turning it on is a resumption, as is a higher
             // limit for one that had reached its limit: runs due meanwhile aren't caught up.
             ...(('when' in changes && JSON.stringify(changes.when) !== JSON.stringify(s.when)) ||

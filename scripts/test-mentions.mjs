@@ -461,3 +461,30 @@ test('plan mode tells looking from changing', () => {
     assert.equal(commands.changesThings(name), false, name);
   }
 });
+
+test('typing filters the same snapshot without rescanning the workspace or probing partial paths', () => {
+  const { entries, kindAt } = workspace;
+  const snapshot = mentions.atSections('current', false);
+  workspace.entries = workspace.kindAt = () => assert.fail('unexpected filesystem access');
+  try {
+    const slash = mentions.mentionLabels('current', false, [], false);
+    assert.equal(mentions.mentionSpans('/goal', slash)[0].mention, true);
+    const labels = mentions.mentionLabels('current', false, snapshot);
+    for (const q of ['n', 'no', 'not', 'notes.m', 'notes.md', 'notes.mdz', 'notes.md']) {
+      const hits = titles(mentions.filterSections(snapshot, q));
+      assert.deepEqual(hits, q.endsWith('z') ? [] : ['notes.md']);
+      assert.equal(mentions.mentionSpans('@' + q, labels, false)[0].mention, q === 'notes.md');
+    }
+  } finally {
+    Object.assign(workspace, { entries, kindAt });
+  }
+});
+
+test('filter stops at the section limit but narrowing can find later results', () => {
+  let reads = 0;
+  const data = Array.from({ length: 2500 }, (_, i) => ({ title: `file${i}`, get match() { reads++; return [this.title]; } }));
+  const pool = [{ title: 'Workspace', data }];
+  assert.equal(titles(mentions.filterSections(pool, 'f')).length, 200);
+  assert.equal(reads, 200);
+  assert.deepEqual(titles(mentions.filterSections(pool, 'File2499')), ['file2499']);
+});

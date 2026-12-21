@@ -29,7 +29,7 @@ export type Contact = {
 };
 
 /** What this version can do, as `Contact.features` says it. */
-export const FEATURES = ['schedules'];
+export const FEATURES = ['schedules', 'workflows'];
 
 /** What the desktop host has saved, as Settings → Devices shows it. */
 export type HostView = {

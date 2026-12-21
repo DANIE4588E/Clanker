@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useChats, type Conversation } from '@/store/chats';
+import { useProjects } from '@/store/projects';
+import { desktopConfig } from '@/platform/desktop';
+import { estimateInstructions } from './instructionEstimate';
 import { useMemory } from '@/store/memory';
 import { resolveBudget, useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
@@ -71,17 +74,35 @@ export function useContextUsage(conversationId: string | null, enabled: boolean)
 
   const replyId = conversation?.messages.find((m) => m.status === 'streaming')?.id;
   const count = conversation?.messages.length ?? 0;
+  // Never stat a linked folder during render. Start with the rest of the prompt and add
+  // its instruction section once the desktop host answers. Sending still reads fresh files.
+  const newProject = useUI((s) => s.newChatProjectId);
+  const projectId = conversationId ? conversation?.projectId : newProject;
+  const device = desktopConfig()?.deviceId;
+  const folder = useProjects((s) => projectId && device ? s.projects[projectId]?.folders?.[device] : undefined);
+  const [estimate, setEstimate] = useState<{ folder: string; section: string }>();
+  const instructions = estimate?.folder === folder ? estimate?.section ?? '' : '';
+  const shouldRead = enabled && !remote && !!budget && withTools;
+  useEffect(() => {
+    if (!shouldRead || !folder) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void estimateInstructions(folder, signal).then((section) => {
+      if (!signal.aborted) setEstimate({ folder, section });
+    });
+    return () => controller.abort();
+  }, [folder, shouldRead, conversationId, replyId, count]);
   // Refreshed when a message starts or a reply ends (the web and shell tools can come and go),
   // not on every streamed token.
   const overhead = useMemo(() => {
     if (!enabled || remote || !budget) return { system: 0, tools: 0 };
     const tools = withTools ? availableTools(conversationId) : [];
     return {
-      system: tokensOf(systemPrompt(conversationId, tools.length > 0) ?? ''),
+      system: tokensOf(systemPrompt(conversationId, tools.length > 0, instructions) ?? ''),
       tools: tools.length ? tokensOf(JSON.stringify(tools)) : 0,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, remote, budget, withTools, disabledTools, memory, memories, newChatMemoryOff, customInstructions, conversationId, replyId, count]);
+  }, [enabled, remote, budget, withTools, disabledTools, memory, memories, newChatMemoryOff, customInstructions, conversationId, replyId, count, instructions, projectId]);
 
   const messages = useMemo(() => {
     if (!enabled || remote || !conversation) return 0;

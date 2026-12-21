@@ -5,14 +5,17 @@ import { selfName } from '@/lib/devices/host';
 import { projectHost } from '@/lib/devices/owner';
 import { isOnline, onReached } from '@/lib/devices/reach';
 import { useHostModels } from '@/lib/devices/runs';
+import { launchWorkflow } from '@/lib/workflows/launch';
 import { isDesktop, isWebClient } from '@/platform/desktop';
 import { engineAsync } from '@/platform/link';
 import { selfDeviceId, useDevices, type PairedDevice } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import { ANY_DEVICE, limitReached, slotTime, useSchedules, type Schedule, type ScheduleRun } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
-import { claimKey, claiming, compareRank, markTaken, ranFor, runningHere, selfRanked, setRunHere, takenElsewhere, type ClaimAnswer } from './claims';
+import { useFlowHistory, useWorkflows } from '@/store/workflows';
+import { canDo, claimKey, claiming, compareRank, markTaken, ranFor, runningHere, selfRanked, setRunHere, takenElsewhere, WORKFLOW_FEATURE, type ClaimAnswer } from './claims';
 import { dueSlot } from './cron';
+import { launchOptions, targetProblem } from './targets';
 import { runsOn, scheduleDevices } from './where';
 
 /**
@@ -30,6 +33,10 @@ import { runsOn, scheduleDevices } from './where';
  * - A device that couldn't be asked counted as agreeing, although it may have run it (it was asleep,
  *   or on another network). Now a run goes ahead only when every device online agreed, and a
  *   missed run is caught up only when every device that could have run it agreed.
+ *
+ * A schedule that runs a workflow (see ./targets) launches the workflow instead of sending a prompt,
+ * unattended, and only on a device that has it and can run workflows: a device on an older Clanker
+ * would only send the note kept in the schedule's `prompt`.
  */
 
 const TICK_MS = 15_000;
@@ -58,6 +65,8 @@ export function cantRunHere(s: Schedule): string | null {
   const host = projectHost(project);
   if (host && host !== selfDeviceId()) return 'Its project’s folder is on another computer.';
   if (!useSettings.getState().endpoints.some((e) => e.id === s.endpointId)) return 'Its model isn’t set up on this device.';
+  const problem = targetProblem(s);
+  if (problem) return problem.detail;
   return null;
 }
 
@@ -69,12 +78,15 @@ export function cantRunNow(s: Schedule): string | null {
   if (!d) return 'The device it runs on is no longer paired. Pick another one.';
   if (!isOnline(d.id)) return `${d.name} can’t be reached right now.`;
   if (d.permission !== 'full') return `${d.name} only syncs with this device, so it can’t be asked to run it.`;
+  if (s.workflowId && !canDo(d, WORKFLOW_FEATURE)) return `${d.name} runs a Clanker that can’t run workflows. Update it there, or run it on a device that can.`;
   return null;
 }
 
 /** Whether a paired device could run the schedule, as far as this one can tell; `online` too, when asked. */
 function peerCanRun(d: PairedDevice, s: Schedule, online = true) {
-  if ((online && !isOnline(d.id)) || d.platform === 'server' || !d.features?.includes('schedules')) return false;
+  if ((online && !isOnline(d.id)) || d.platform === 'server' || !canDo(d, 'schedules')) return false;
+  // One that can only send prompts mustn't take a run of a workflow: it would send the note in its prompt.
+  if (s.workflowId && !canDo(d, WORKFLOW_FEATURE)) return false;
   const host = projectHost(s.projectId ? useProjects.getState().projects[s.projectId] : undefined);
   if (host && host !== d.id) return false;
   // What models it offers is known for devices that let this one run chats there.
@@ -103,7 +115,7 @@ export function dueNow(s: Schedule, now = Date.now()): string | null {
 }
 
 /** Everything a schedule's run goes by has been read back from storage. */
-const loaded = () => [useSchedules, useDevices, useSettings, useProjects].every((s) => s.persist.hasHydrated());
+const loaded = () => [useSchedules, useDevices, useSettings, useProjects, useWorkflows, useFlowHistory].every((s) => s.persist.hasHydrated());
 
 let lastTick = 0;
 
@@ -150,7 +162,7 @@ async function claimAndRun(s: Schedule, slot: string) {
   const key = claimKey(id, slot);
   claiming.set(key, { lost: false });
   try {
-    const peers = scheduleDevices();
+    const peers = scheduleDevices(undefined, !!s.workflowId);
     // A missed run may have been made by any device that could have, while this one wasn't looking.
     const late = Date.now() - slotTime(slot) > ON_TIME_MS;
     if (late && peers.some((d) => !isOnline(d.id) && peerCanRun(d, s, false))) {
@@ -195,10 +207,18 @@ async function runSchedule(id: string, slot: string) {
   runningHere.add(key);
   record({});
   try {
-    const { chatId, done } = startScheduledRun(s);
-    record({ chatId });
-    const error = await done;
-    record({ chatId, status: error ? 'error' : 'done', ...(error ? { error } : {}) });
+    // Its workflow runs itself, with nobody there to review it; the others send the prompt to the agent.
+    const run: { chatId: string; runId?: string; done: Promise<string | undefined> } = s.workflowId
+      ? launchWorkflow(launchOptions(s))
+      : startScheduledRun(s);
+    record({ chatId: run.chatId, ...(run.runId ? { runId: run.runId } : {}) });
+    const error = await run.done;
+    record({
+      chatId: run.chatId,
+      ...(run.runId ? { runId: run.runId } : {}),
+      status: error ? 'error' : 'done',
+      ...(error ? { error } : {}),
+    });
   } catch (e) {
     record({ status: 'error', error: e instanceof Error ? e.message : String(e) });
   } finally {

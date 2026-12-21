@@ -93,6 +93,21 @@ test('deferred workspace scans keep ordering, limits and share one file mention 
   assert.equal(new FileMentions(ws).resolve('report.pdf'), 'notes/report.pdf');
 });
 
+test('workflow definitions sync without run logs or approval', async () => {
+  const [a,b] = await two();
+  const w = a.use('@/lib/workflows/template').releaseTemplate('release');
+  store(a,'workflows').put({...w,updatedAt:Date.now()});
+  a.use('@/store/workflows').useFlowHistory.setState({trusted:{local:true},runs:{example:{id:'example'}}});
+  await sync(a,b);
+  assert.deepEqual(store(b,'workflows').workflows.release.steps,w.steps);
+  const {trusted,runs} = b.use('@/store/workflows').useFlowHistory.getState();
+  assert.deepEqual(trusted,{});
+  assert.deepEqual(runs,{});
+  store(b,'workflows').remove('release');
+  await sync(b,a);
+  assert.equal(store(a,'workflows').workflows.release,undefined);
+});
+
 test('a chat, its changes and its deletion go over, either way', async () => {
   const [a, b] = await two();
   const id = chat(a);

@@ -255,6 +255,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         | '/usage'
         | '/schedules'
         | '/schedules/edit'
+        | '/workflows'
         | { pathname: '/schedules/[id]'; params: { id: string } }
         | { pathname: '/projects/[id]'; params: { id: string } }
         | '/projects/edit'
@@ -470,6 +471,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
               )}
               {([
                 ['clock', 'Schedules', '/schedules'],
+                ['activity', 'Workflows', '/workflows'],
                 ['layers', 'Library', '/library'],
                 ['book-open', 'Skills', '/skills'],
                 ['grid', 'Plugins', '/plugins'],
@@ -477,7 +479,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
               ] as const).map(([icon, label, href]) => (
                 <Pressable key={href} accessibilityRole="button" onPress={() => goTo(href)}
                   style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-                    styles.item, styles.row, desktop && { paddingVertical: 8 },
+                    styles.item, styles.row, desktop && styles.itemDesktop,
                     (pressed || hovered) && { backgroundColor: colors.surfaceHover },
                   ]}>
                   <Feather name={icon} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
@@ -1093,9 +1095,11 @@ const styles = StyleSheet.create({
   titleBox: { overflow: 'hidden' },
   // Its own width, the whole title's, rather than the box's.
   titleRun: { alignSelf: 'flex-start' },
-  itemDesktop: { paddingVertical: 8 },
+  // 1px less padding than before, given back as margin: rows sit just as far apart, but two
+  // highlighted ones (the open chat and a hovered one) keep a 2px gap instead of merging.
+  itemDesktop: { paddingVertical: 7 },
   itemTextDesktop: { fontSize: 15 },
-  item: { marginHorizontal: 8, paddingHorizontal: 12, paddingVertical: 11, borderRadius: 10 },
+  item: { marginHorizontal: 8, marginVertical: 1, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10 },
   itemText: { fontSize: 16 },
   itemProject: { fontSize: 13, marginTop: 2 },
   scheduleStatus: { fontSize: 12, flexShrink: 0, maxWidth: 120 },

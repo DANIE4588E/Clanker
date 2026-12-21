@@ -1,3 +1,4 @@
+import { useWorkflows } from '@/store/workflows';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
 import { File } from 'expo-file-system';
@@ -533,29 +534,44 @@ export function Composer({
   );
   // Where a mention's list was closed (with back, or by picking from it): it stays shut until the
   // cursor leaves that mention.
-  const [dismissed, setDismissed] = useState<number | null>(null);
+  const [dismissed, setDismissed] = useState<{ start: number; token: string } | null>(null);
   // Only while typing; remote chats have nothing for "/".
-  const typed = keyboardVisible ? mentionTrigger(text, cursor) : null;
-  const trigger = typed && typed.start !== dismissed && (typed.char === '@' || !(remote || side)) ? typed : null;
-  if (!typed && dismissed !== null) setDismissed(null);
+  const screenFocused = useIsFocused();
+  const typed = keyboardVisible && !hidden && screenFocused && selection.start === selection.end ? mentionTrigger(text, cursor) : null;
+  const closed = dismissed && typed && typed.start === dismissed.start && text.startsWith(dismissed.token, typed.start);
+  if (dismissed && !closed) setDismissed(null);
+  const trigger = typed && !closed && (typed.char === '@' || !(remote || side)) ? typed : null;
 
   // What a trigger can offer is gathered once, when it's typed; typing after it only filters.
   const triggerChar = trigger?.char;
   const triggerStart = trigger?.start;
-  // Commands are offered wherever "/" is typed; picked, one goes to the front (placeCommand).
-  const pool = useMemo(() => {
-    if (triggerChar === '@') {
-      const all = atSections(conversationId, remote);
-      return side ? all.filter((s) => !s.data.some((o) => o.kind === 'plugin' || o.kind === 'skill')) : all;
-    }
-    if (triggerChar === '/') return slashSections(true);
-    return null;
-    // Keyed by the trigger's position too, so a new "@" gathers afresh (files may have changed).
+  // Share one snapshot between the menu and inline coloring. A slash command alone
+  // must never enumerate a workspace or the Library. Refresh for each new @ token.
+  const chosenProjectId = useUI((s) => s.newChatProjectId);
+  const atCount = text.match(/(?:^|\s)@/g)?.length ?? 0;
+  const atPool = useMemo(() => {
+    if (!atCount) return [];
+    const all = atSections(conversationId, remote);
+    return side ? all.filter((s) => !s.data.some((o) => o.kind === 'plugin' || o.kind === 'skill')) : all;
+    // A new draft can switch project without changing conversationId.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerChar, triggerStart, conversationId, remote, side]);
+  }, [atCount, conversationId, chosenProjectId, remote, side]);
+  const slashOpen = triggerChar === '/';
+  const workflows = useWorkflows(s => s.workflows);
+  const workflowProject = useChats(s => conversationId ? s.conversations[conversationId]?.projectId : chosenProjectId);
+  const workflowSections = useMemo(() => {
+    if (remote || side) return [];
+    const data = Object.values(workflows).filter(w => !w.projectId || w.projectId === workflowProject).map(w => ({
+      key: 'flow:' + w.id, kind: 'command' as const, label: w.slug, title: '/' + w.slug,
+      subtitle: [w.name, ...w.inputs.map(i => i.name)].join(' · '), match: [w.slug, w.name.toLowerCase()], icon: 'git-branch' as const,
+    }));
+    return data.length ? [{ title: 'Workflows', data }] : [];
+  }, [workflows, workflowProject, remote, side]);
+  const commands = useMemo(() => slashOpen ? [...slashSections(true), ...workflowSections] : null, [slashOpen, workflowSections]);
+  const pool = triggerChar === '@' ? atPool : commands;
   // Opened from the plus menu: plugins, skills and commands, gathered as it opens.
   const browsing = popover === 'browse';
-  const browsed = useMemo(() => (browsing ? browseSections() : []), [browsing]);
+  const browsed = useMemo(() => (browsing ? [...browseSections(), ...workflowSections] : []), [browsing, workflowSections]);
   const query = trigger?.query;
   // Typed up to a slash, an "@" looks inside the folder, chat or Library named so far (gathered
   // once for each), and what follows filters what's there.
@@ -564,7 +580,7 @@ export function Composer({
     () => (triggerChar === '@' && scope ? atScope(conversationId, remote, scope) : null),
     // Keyed by the trigger's position too, as the pool is.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [triggerChar, triggerStart, scope, conversationId, remote]
+    [triggerChar, triggerStart, scope, conversationId, remote, chosenProjectId]
   );
   const sections = useMemo(
     () =>
@@ -599,14 +615,26 @@ export function Composer({
   const labels = useMemo(
     () => {
       if (!hasMarks) return null;
-      const base = mentionLabels(conversationId, remote);
+      const base = mentionLabels(conversationId, remote, atPool, atCount > 0);
       return attachedNames ? { ...base, at: [...base.at, ...attachedNames.split('\n')] } : base;
     },
     // `picks` only asks for a fresh gathering.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [hasMarks, conversationId, remote, picks, attachedNames]
+    [hasMarks, conversationId, remote, picks, attachedNames, atPool, atCount]
   );
-  const spans = useMemo(() => (labels ? mentionSpans(text, labels) : null), [labels, text]);
+  // Unlisted paths (hidden files, other chats) still resolve, but only after a pause.
+  // Every partial name would otherwise trigger synchronous file stats while typing.
+  const [checked, setChecked] = useState<{ text: string; labels: NonNullable<typeof labels>; spans: ReturnType<typeof mentionSpans> }>();
+  useEffect(() => {
+    if (!labels?.path || !atCount || hidden || !screenFocused) return;
+    const timer = setTimeout(() => setChecked({ text, labels, spans: mentionSpans(text, labels) }), 300);
+    return () => clearTimeout(timer);
+  }, [text, labels, atCount, hidden, screenFocused]);
+  const spans = useMemo(() => {
+    if (!labels) return null;
+    if (checked?.labels === labels && checked.text === text) return checked.spans;
+    return mentionSpans(text, labels, false);
+  }, [labels, text, checked]);
   const hasMentions = !!spans?.some((s) => s.mention);
   // The web's textarea can't color its runs, so there a copy behind it does (MentionBackdrop).
   const coloredMentions = Platform.OS !== 'web' && hasMentions;
@@ -653,7 +681,7 @@ export function Composer({
     if (option.kind === 'command') {
       // Commands only work at the start of a message: wherever it was picked, it goes there.
       const { text: next, cursor: at } = placeCommand(text, start, end, option.label);
-      setDismissed(0);
+      setDismissed({ start: 0, token: `/${option.label} ` });
       writeText(next, at);
     } else writeMention(start, end, `${SLASH_KINDS.includes(option.kind) ? '/' : '@'}${option.label}`);
     if (option.item && option.attach) void attachLibrary(option.item);
@@ -673,7 +701,7 @@ export function Composer({
     const before = text.slice(0, start);
     const lead = before && !/\s$/.test(before) ? ' ' : '';
     // Written, its list stays shut while the cursor sits just after it.
-    setDismissed(before.length + lead.length);
+    setDismissed({ start: before.length + lead.length, token });
     writeText(`${before}${lead}${token}${text.slice(end).replace(/^ +/, '')}`, before.length + lead.length + token.length);
   };
 
@@ -684,6 +712,7 @@ export function Composer({
     setPicks((n) => n + 1);
     // Once the new text has reached the input, the cursor goes after what was written.
     requestAnimationFrame(() => {
+      if (Platform.OS === 'web' && (input.current as unknown as HTMLTextAreaElement | null)?.value !== next) return;
       input.current?.focus();
       // On the web the ref is the page's textarea, which has no setSelection.
       if (Platform.OS === 'web') (input.current as unknown as HTMLTextAreaElement | null)?.setSelectionRange(at, at);
@@ -728,7 +757,6 @@ export function Composer({
       return { ok: true };
     };
   });
-  const screenFocused = useIsFocused();
   useEffect(() => {
     if (!screenFocused || side) return;
     return onFileMention((m) => takeFileMention.current?.(m) ?? { ok: false, reason: 'The message box isn’t ready yet.' });
@@ -736,7 +764,7 @@ export function Composer({
 
   const closeMention = () => {
     if (popover === 'browse') setPopover(null);
-    else if (triggerStart !== undefined) setDismissed(triggerStart);
+    else if (triggerStart !== undefined) setDismissed({ start: triggerStart, token: text.slice(triggerStart, cursor) });
   };
 
   const removeAttachment = (a: AttachmentPart) => {
@@ -766,7 +794,6 @@ export function Composer({
   const projectList = useMemo(() => Object.values(projects).sort((a, b) => a.name.localeCompare(b.name)), [projects]);
   const [projectMenu, setProjectMenu] = useState<MenuAnchor | null>(null);
   // The chat about to start goes in this project (on the main screen, without leaving it).
-  const chosenProjectId = useUI((s) => s.newChatProjectId);
   const chosenProject = chosenProjectId ? projects[chosenProjectId] : undefined;
   const projectItems = [
     ...projectList.map((p) => ({
@@ -877,7 +904,8 @@ export function Composer({
         slash={!remote && !side}
       />
       <MentionMenu
-        visible={!hidden && mentionOpen}
+        input={input}
+        visible={!hidden && screenFocused && mentionOpen}
         sections={sections}
         query={browsing ? '' : scoped ? leaf : (trigger?.query ?? '')}
         left={anchor.left}
@@ -1045,7 +1073,16 @@ export function Composer({
           // as is; left without a value, it would keep showing the "@" after a mention is picked.
           value={coloredMentions ? undefined : text}
           onChangeText={onChangeText}
-          onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
+          // On web selection events can arrive several characters late (or not at all
+          // for paste/IME). Read the actual caret in the same update as the new text.
+          onChange={Platform.OS === 'web' ? (e) => {
+            const area = e.target as unknown as HTMLTextAreaElement;
+            setSelection({ start: area.selectionStart, end: area.selectionEnd });
+          } : undefined}
+          onSelectionChange={(e) => {
+            const { start, end } = e.nativeEvent.selection;
+            setSelection((old) => old.start === start && old.end === end ? old : { start, end });
+          }}
           onFocus={() => {
             focusedRef.current = true;
           }}

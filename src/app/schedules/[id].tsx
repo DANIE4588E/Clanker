@@ -8,6 +8,8 @@ import {
   editSchedule,
   editScheduleInChat,
   openScheduleChat,
+  openWorkflowRun,
+  openWorkflows,
   pickScheduleDevice,
   runNow,
   shortTime,
@@ -16,12 +18,14 @@ import {
 import { useReach } from '@/lib/devices/reach';
 import { cantRunNow } from '@/lib/schedules/runner';
 import { describeWhen, nextRuns } from '@/lib/schedules/cron';
+import { inputRows, targetProblem, trustNote, workflowOf } from '@/lib/schedules/targets';
 import { deviceChoices, deviceLabel, runsOn } from '@/lib/schedules/where';
 import { useTheme } from '@/lib/theme';
 import { useChatList } from '@/store/chats';
 import { selfDeviceId, useDevices } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import { ANY_DEVICE, limitReached, useSchedules } from '@/store/schedules';
+import { useFlowHistory, useWorkflows } from '@/store/workflows';
 
 const RUN_CHATS_SHOWN = 20;
 
@@ -32,6 +36,9 @@ export default function ScheduleScreen() {
   const s = useSchedules((st) => st.schedules[id]);
   const project = useProjects((st) => (s?.projectId ? st.projects[s.projectId] : undefined));
   const conversations = useChatList();
+  // Its workflow, and whether this device has it or has trusted it, change what the page says.
+  const workflows = useWorkflows((st) => st.workflows);
+  useFlowHistory((st) => st.trusted);
   const now = useMinute();
   // Which device it runs on, and whether Run now can reach it, change with these.
   useDevices((st) => st.devices);
@@ -64,6 +71,10 @@ export default function ScheduleScreen() {
   const last = s.lastRun;
   const why = cantRunNow(s);
   const where = runsOn(s);
+  const workflow = workflowOf(s, workflows);
+  const problem = targetProblem(s, workflows);
+  // Only the device that runs it knows whether it has read and trusted its workflow.
+  const review = workflow && (where === ANY_DEVICE || where === selfDeviceId()) ? trustNote(s, workflow) : null;
   const lastStatus = last
     ? last.status === 'running'
       ? 'Running now'
@@ -85,13 +96,34 @@ export default function ScheduleScreen() {
         }}
       />
 
-      <Section title="Prompt">
-        <View style={styles.prompt}>
-          <Text selectable style={[styles.promptText, { color: colors.text }]}>
-            {s.prompt}
-          </Text>
-        </View>
-      </Section>
+      {s.workflowId ? (
+        <Section
+          title="Runs"
+          footer={
+            problem
+              ? problem.detail
+              : 'Each run launches the workflow itself on the device it’s set to, with these inputs. Nothing is sent as a prompt.'
+          }
+        >
+          <Row
+            icon="git-branch"
+            title={workflow ? workflow.name : 'A workflow that isn’t here'}
+            detail={workflow ? `/${workflow.slug}${problem ? ` · its inputs need fixing` : ''}` : 'It was deleted, or hasn’t synced to this device yet.'}
+            onPress={workflow ? openWorkflows : undefined}
+          />
+          {workflow &&
+            inputRows(s, workflow).map(([name, value]) => <Row key={name} title={name} value={value || '(nothing)'} muted />)}
+          {!!review && <Row icon="alert-circle" title="Review and trust it here" detail={review} tint="link" onPress={openWorkflows} />}
+        </Section>
+      ) : (
+        <Section title="Prompt">
+          <View style={styles.prompt}>
+            <Text selectable style={[styles.promptText, { color: colors.text }]}>
+              {s.prompt}
+            </Text>
+          </View>
+        </Section>
+      )}
 
       <Section
         title="When"
@@ -138,7 +170,7 @@ export default function ScheduleScreen() {
           title={deviceLabel(where)}
           tint="link"
           detail="Tap to change"
-          onPress={() => pickScheduleDevice(where, (runOn) => update(s.id, { runOn }))}
+          onPress={() => pickScheduleDevice(where, (runOn) => update(s.id, { runOn }), !!s.workflowId)}
         />
       </Section>
 
@@ -172,13 +204,16 @@ export default function ScheduleScreen() {
       </Section>
 
       {last && (
-        <Section title="Last run">
+        <Section title="Last run" footer={last.runId ? 'A workflow run’s steps are kept on the device that ran it.' : undefined}>
           <Row
             icon={last.status === 'error' ? 'alert-circle' : last.status === 'running' ? 'loader' : 'check-circle'}
             title={lastStatus!}
             detail={`${shortTime(last.at)}${last.deviceName ? ` on ${last.deviceName}` : ''}`}
             onPress={last.chatId ? () => openScheduleChat(last.chatId!) : undefined}
           />
+          {!!last.runId && (
+            <Row icon="git-branch" title="Its workflow run" detail="What each step did" tint="link" onPress={() => openWorkflowRun(last.runId!)} />
+          )}
         </Section>
       )}
 

@@ -26,6 +26,7 @@ import '@/lib/engineModules';
 import '@/lib/local/endpoint';
 import { DIALOG_ROUTES, useWideLayout } from '@/lib/layout';
 import { startPresence } from '@/lib/presence';
+import { installWorkflowSkill } from '@/lib/skills/workflowCreation';
 import { useTheme } from '@/lib/theme';
 import { isWebClient } from '@/platform/desktop';
 import { startLink } from '@/platform/link';
@@ -51,6 +52,10 @@ export function AppRoot() {
   useEffect(() => {
     startLink();
     startPresence();
+  }, []);
+
+  useEffect(() => {
+    if (!isWebClient()) return installWorkflowSkill();
   }, []);
 
   // Replies cut off when the app was last closed carry on where they stopped, once the first frame
@@ -191,6 +196,9 @@ export function AppRoot() {
               {/* A popup on a desktop, as the project form is. */}
               <Stack.Screen name="schedules/edit" options={{ title: 'New schedule', ...dialog }} />
               <Stack.Screen name="schedules/[id]" options={{ title: '' }} />
+              {/* Workflows: the runs of the saved step plans, as the workbench's Workflows tab has them. */}
+              {/* Full width: the workflow editor is a canvas; the list pages centre themselves. */}
+              <Stack.Screen name="workflows/index" options={{ title: 'Workflows', ...top, ...full }} />
               <Stack.Screen name="skills/index" options={{ title: 'Skills', headerShown: !wide, ...full }} />
               <Stack.Screen name="skills/skill" options={{ title: '' }} />
               <Stack.Screen name="skills/edit" options={{ title: '' }} />

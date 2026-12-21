@@ -1,3 +1,4 @@
+import { WorkflowLink } from './WorkflowLink';
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
@@ -787,6 +788,10 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
       })}
       {workStep}
       {streaming && message.awaitingAgents && <AgentsWaiting conversationId={conversationId} />}
+      {!!message.workflowRunId && <WorkflowLink runId={message.workflowRunId} chatId={conversationId} label="View run" />}
+      {Object.entries(message.workflowLinks ?? {}).map(([id, summary]) => (
+        <WorkflowLink key={id} runId={id} chatId={conversationId} label={`View run · ${summary}`} />
+      ))}
       {asking.map((part) => (
         <QuestionCard key={part.id} part={part} />
       ))}

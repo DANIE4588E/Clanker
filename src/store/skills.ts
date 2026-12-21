@@ -29,6 +29,8 @@ export interface Skill {
 }
 
 interface SkillsState {
+  /** Local install marker, separate from the synced skill so deletion sticks. */
+  workflowSkillSeeded?: boolean;
   skills: Record<string, Skill>;
   put: (skill: Skill) => void;
   patch: (name: string, patch: Partial<Skill>) => void;
@@ -51,7 +53,7 @@ export const useSkills = create<SkillsState>()(
       },
       setEnabled: (name, enabled) => get().patch(name, { enabled }),
     }),
-    { name: 'skills', storage: jsonFileStorage, partialize: (s) => ({ skills: s.skills }) }
+    { name: 'skills', storage: jsonFileStorage, partialize: (s) => ({ skills: s.skills, workflowSkillSeeded: s.workflowSkillSeeded }) }
   )
 );
 

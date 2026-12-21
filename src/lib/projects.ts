@@ -204,7 +204,7 @@ export async function addSources(projectId: string): Promise<{ added: string[]; 
 }
 
 /** The project part of a chat's system prompt, or '' outside a project. */
-export function projectSection(conversationId: string | null, withTools: boolean) {
+export function projectSection(conversationId: string | null, withTools: boolean, instructionSection?: string) {
   const project = projectOf(conversationId);
   if (!project) return '';
   const instructions = project.instructions.trim();
@@ -216,7 +216,7 @@ export function projectSection(conversationId: string | null, withTools: boolean
     }`,
     folder &&
       `The workspace is the project's folder on the user's computer, ${folder}: the user's own files, which they also open and edit themselves. File tools work in it and run_shell starts in it. Change what the task needs, and don't delete, move or overwrite the user's files unless asked.`,
-    folder && agentFilesSection(agentFilesIn(folder)),
+    folder && (instructionSection ?? agentFilesSection(agentFilesIn(folder))),
     folder &&
       'Folders inside it may have their own AGENTS.md or CLAUDE.md for the files under them: read those before working there, and where they differ from ones higher up, the deeper file wins.',
     withTools &&
