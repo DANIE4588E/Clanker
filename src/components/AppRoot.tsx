@@ -1,8 +1,9 @@
-import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider } from 'expo-router';
+import Feather from '@expo/vector-icons/Feather';
+import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider, useNavigation } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import { useEffect, useMemo, useState } from 'react';
-import { Appearance, Platform } from 'react-native';
+import { Appearance, Platform, Pressable } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -33,6 +34,31 @@ import { startLink } from '@/platform/link';
 import { useSettings } from '@/store/settings';
 
 const RUNTIME_DELAY = 600;
+
+/**
+ * The settings tabs' way back to the Settings list, for the desktop window: the tabs are opened
+ * from the section panel in place of whatever was open, so the stack's own back button would
+ * leave settings behind entirely.
+ */
+function SettingsBack() {
+  const { colors } = useTheme();
+  const navigation = useNavigation();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Back to Settings"
+      onPress={() => {
+        const routes = navigation.getState()?.routes ?? [];
+        if (routes[routes.length - 2]?.name === 'settings/index') navigation.goBack();
+        else router.replace('/settings');
+      }}
+      hitSlop={8}
+      style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 6, marginStart: 4, opacity: pressed ? 0.4 : 1 })}
+    >
+      <Feather name="chevron-left" size={22} color={colors.text} />
+    </Pressable>
+  );
+}
 
 /** The app: its navigator, the desktop shell and the services the main window runs (see app/_layout). */
 export function AppRoot() {
@@ -110,6 +136,9 @@ export function AppRoot() {
   // they have no page to go back to.
   const wide = useWideLayout();
   const top = wide ? { headerBackVisible: false, headerLeft: () => null } : null;
+  // The settings tabs instead get a back button of their own: the stack's would leave settings
+  // for whichever page the panel replaced, so this one goes to the Settings list.
+  const settings = wide ? { headerLeft: () => <SettingsBack /> } : null;
   // Settings-style pages read best in a centred column on a desktop; screens that lay themselves
   // out for a desktop (the chat, Library, the Plugins and Skills indexes) take the whole width.
   const column = wide ? { contentStyle: { width: '100%', maxWidth: 820, alignSelf: 'center' } as const } : null;
@@ -151,16 +180,16 @@ export function AppRoot() {
             >
               <Stack.Screen name="(drawer)" options={{ headerShown: false, ...full }} />
               <Stack.Screen name="settings/index" options={{ title: 'Settings', ...top }} />
-              <Stack.Screen name="settings/general" options={{ title: 'General', ...top }} />
+              <Stack.Screen name="settings/general" options={{ title: 'General', ...top, ...settings }} />
               <Stack.Screen name="settings/custom-instructions" options={{ title: 'Custom instructions' }} />
-              <Stack.Screen name="settings/providers" options={{ title: 'Providers', ...top }} />
-              <Stack.Screen name="settings/agent" options={{ title: 'Agent', ...top }} />
-              <Stack.Screen name="settings/voice" options={{ title: 'Voice' }} />
-              <Stack.Screen name="settings/computer" options={{ title: 'Computer' }} />
-              <Stack.Screen name="settings/appearance" options={{ title: 'Appearance', ...top }} />
-              <Stack.Screen name="settings/updates" options={{ title: 'Updates', ...top }} />
-              <Stack.Screen name="settings/devices" options={{ title: 'Devices', ...top }} />
-              <Stack.Screen name="settings/desktop" options={{ title: 'Desktop', ...top }} />
+              <Stack.Screen name="settings/providers" options={{ title: 'Providers', ...top, ...settings }} />
+              <Stack.Screen name="settings/agent" options={{ title: 'Agent', ...top, ...settings }} />
+              <Stack.Screen name="settings/voice" options={{ title: 'Voice', ...settings }} />
+              <Stack.Screen name="settings/computer" options={{ title: 'Computer', ...settings }} />
+              <Stack.Screen name="settings/appearance" options={{ title: 'Appearance', ...top, ...settings }} />
+              <Stack.Screen name="settings/updates" options={{ title: 'Updates', ...top, ...settings }} />
+              <Stack.Screen name="settings/devices" options={{ title: 'Devices', ...top, ...settings }} />
+              <Stack.Screen name="settings/desktop" options={{ title: 'Desktop', ...top, ...settings }} />
               <Stack.Screen name="settings/backend" options={{ presentation: 'modal', title: 'Backend', ...dialog }} />
               <Stack.Screen name="settings/endpoint" options={{ presentation: 'modal', title: 'Endpoint', ...dialog }} />
               <Stack.Screen name="settings/subscription" options={{ presentation: 'modal', title: 'Subscription', ...dialog }} />
