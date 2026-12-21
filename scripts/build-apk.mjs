@@ -63,6 +63,8 @@ Options:
                      transitional release before switching to a release key; see README)
   --no-p2p           Build even though libclanker_p2p.so (npm run build:p2p) is missing, leaving
                      "Connect from any network" out of the app
+  --gradle-arg <arg> Pass an extra argument to gradlew assembleRelease, repeatable
+                     (e.g. --gradle-arg=--stacktrace to see what a failed task really hit)
   --dry-run          Print planned commands and output paths without building
   -h, --help         Show this help message
 
@@ -83,6 +85,7 @@ function parseArgs(argv) {
     preview: false,
     allowDebugKey: false,
     p2p: true,
+    gradleArgs: [],
     dryRun: false,
     help: false,
   };
@@ -107,6 +110,10 @@ function parseArgs(argv) {
       const value = arg.includes('=') ? arg.slice('--arch='.length) : argv[++i];
       if (!value) throw new Error('--arch requires an ABI value (e.g. arm64-v8a).');
       opts.arch = value;
+    } else if (arg === '--gradle-arg' || arg.startsWith('--gradle-arg=')) {
+      const value = arg.includes('=') ? arg.slice('--gradle-arg='.length) : argv[++i];
+      if (!value) throw new Error('--gradle-arg requires a Gradle argument (e.g. --stacktrace).');
+      opts.gradleArgs.push(value);
     } else {
       throw new Error(`Unknown option: ${arg} (use --help for usage)`);
     }
@@ -349,6 +356,7 @@ Switching android/ from ${builtVariant} to ${variant}: regenerating it.`);
   if (opts.minify) gradleArgs.push('-Pandroid.enableMinifyInReleaseBuilds=true');
   if (opts.arch) gradleArgs.push(`-PreactNativeArchitectures=${opts.arch}`);
   else gradleArgs.push('-PclankerAbiSplits=true');
+  gradleArgs.push(...opts.gradleArgs);
 
   run(gradleCmd, gradleArgs, { cwd: ANDROID_DIR, dryRun: opts.dryRun, env: { ...env, ...signingEnv } });
 

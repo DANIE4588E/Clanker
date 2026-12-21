@@ -13,10 +13,13 @@
  * ABI splits: a release built with -PclankerAbiSplits=true also produces one APK per CPU ABI
  * (app-<abi>-release.apk) beside the universal one (app-universal-release.apk). Off by default,
  * so `expo run:android` and other builds keep producing a single APK.
+ *
+ * Gradle heap: org.gradle.jvmargs is raised to 4g, since packaging all five APKs in one run
+ * overran the template's 2 GB heap ("Java heap space" in :app:packageRelease at 1.3.0-beta.34).
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { withAppBuildGradle } = require('expo/config-plugins');
+const { withAppBuildGradle, withGradleProperties } = require('expo/config-plugins');
 
 const SIGNING_TAG = '// @clanker release-signing';
 const SPLITS_TAG = '// @clanker abi-splits';
@@ -90,7 +93,23 @@ function addSplits(contents) {
   return contents.replace(anchor, (m) => `\n${block}${m.slice(1)}`);
 }
 
+/**
+ * The Gradle daemon's heap, which is where :app:packageRelease runs. The template's 2048m is not
+ * enough to package four per-ABI APKs plus the universal one in one go: 1.3.0-beta.34 died there
+ * with "Java heap space" on a GitHub runner, where 1.3.0-beta.33 fitted. 4g is the usual size for
+ * a React Native build and the runners have 16 GB.
+ */
+const GRADLE_JVMARGS = '-Xmx4g -XX:MaxMetaspaceSize=1g';
+
 module.exports = function withAndroidRelease(config) {
+  config = withGradleProperties(config, (cfg) => {
+    const items = cfg.modResults;
+    const heap = items.find((item) => item.type === 'property' && item.key === 'org.gradle.jvmargs');
+    if (heap) heap.value = GRADLE_JVMARGS;
+    else items.push({ type: 'property', key: 'org.gradle.jvmargs', value: GRADLE_JVMARGS });
+    return cfg;
+  });
+
   return withAppBuildGradle(config, (cfg) => {
     if (cfg.modResults.language !== 'groovy') {
       throw new Error('withAndroidRelease: android/app/build.gradle is expected to be Groovy.');
