@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.38
 
 ## Workflows
 - **See what each agent did.** Open a step from a run's graph or its log to read the agent's whole transcript: its thoughts, tool calls, messages and any subagents, live while it works. Scripts and checks open too, with what they ran and printed. Runs from before this update have no transcript to show.
