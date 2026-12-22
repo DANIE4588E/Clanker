@@ -19,9 +19,10 @@
  *
  * Long native paths: Android's ninja on Windows can't create object files whose full path is over
  * 260 characters. React Native modules keep their C++ sources in node_modules, so a deep source
- * file plus a long project folder (e.g. under OneDrive) overflows that limit. Every module's CMake
- * build gets CMAKE_OBJECT_PATH_MAX, which makes CMake hash the leading directories of object paths
- * that would be too long.
+ * file plus a long project folder (e.g. under OneDrive) overflows that limit. Every CMake build in
+ * the project, the app's own included (its autolinked codegen objects sit under the deepest paths),
+ * gets CMAKE_OBJECT_PATH_MAX, which makes CMake hash the leading directories of object paths that
+ * would be too long.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -114,9 +115,11 @@ function addLongPathArgs(contents) {
     LONG_PATHS_TAG + ": keep CMake object paths under Windows' 260-character limit by hashing their",
     '// leading directories when they would be longer (deep C++ sources under node_modules).',
     'subprojects { project ->',
-    "    project.plugins.withId('com.android.library') {",
-    "        def cmakeArgs = project.extensions.getByName('android').defaultConfig.externalNativeBuild.cmake.arguments",
-    "        if (!cmakeArgs.contains('-DCMAKE_OBJECT_PATH_MAX=240')) cmakeArgs.add('-DCMAKE_OBJECT_PATH_MAX=240')",
+    "    ['com.android.library', 'com.android.application'].each { pluginId ->",
+    "        project.plugins.withId(pluginId) {",
+    "            def cmakeArgs = project.extensions.getByName('android').defaultConfig.externalNativeBuild.cmake.arguments",
+    "            if (!cmakeArgs.contains('-DCMAKE_OBJECT_PATH_MAX=240')) cmakeArgs.add('-DCMAKE_OBJECT_PATH_MAX=240')",
+    '        }',
     '    }',
     '}',
     '',
