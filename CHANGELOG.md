@@ -1,3 +1,22 @@
+# Clanker 1.3.0-beta.37
+
+## Desktop
+
+- **A terminal opens where you left off.** A workbench terminal now starts in the folder the last terminal for that chat used, remembered per chat and project on your PC, instead of always opening in the project root.
+- **The tab follows `cd`.** cmd and bash already moved their working folder, and Clanker now reads it; PowerShell doesn't, so the terminal starts PowerShell with a small prompt hook that reports the folder back. The tab is named for the folder it's in, so ten terminals across three repos stay tellable apart.
+
+## Chat
+
+- **What a reply waits on now sits in the message box.** A command awaiting approval, a question from `ask_user`, or a plan to approve shows as a row at the top of the composer, with the command in mono and the answers beside it, instead of a card inside the reply — where a collapsed activity block in compact view could hide it entirely. Answer it there or on the step in the reply; both are the same ask.
+
+## Usage
+
+- **The activity grid is a block that matches the range.** Today, 7D and 30D show 30 days as 3 rows of 10, 90D shows 90 days as 5 rows of 18, and All shows a year in 7 rows, always ending with today. The weekday and month gutters are gone, since the rows no longer line up with weeks; the streaks and the total under the block follow the window you picked.
+
+## Builds and releases
+
+- **Long paths on Windows, again.** The room given to Android's C++ builds for long object paths now covers the app's own build as well, so a beta APK built on Windows gets through `:app:buildCMakeRelWithDebInfo`, where gesture-handler's codegen was dying at 260 characters.
+
 # Clanker 1.3.0-beta.36
 
 ## Permissions
