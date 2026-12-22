@@ -108,6 +108,12 @@ type Result = Drawn | Failed;
 type Job = { id: number; key: string; source: string; dark: boolean; width: number };
 
 const results = new Map<string, Result>();
+// Far more than are ever on screen; older ones are read back from disk.
+const RESULTS_MAX = 80;
+function keep(key: string, result: Result) {
+  results.set(key, result);
+  if (results.size > RESULTS_MAX) results.delete(results.keys().next().value!);
+}
 // Keys being looked up on disk; jobs waiting for the renderer or being drawn, by key; and those
 // sent to it, by id.
 const checking = new Set<string>();
@@ -189,7 +195,7 @@ function request(source: string, dark: boolean, width: number) {
   void readDisk(key).then((drawn) => {
     checking.delete(key);
     if (drawn) {
-      results.set(key, drawn);
+      keep(key, drawn);
     } else {
       if (!pump) hostWidth = width;
       queued.set(key, { id: nextId++, key, source, dark, width });
@@ -201,7 +207,7 @@ function request(source: string, dark: boolean, width: number) {
 
 function settle(job: Job, result: Result) {
   queued.delete(job.key);
-  results.set(job.key, result);
+  keep(job.key, result);
   if ('svg' in result) void writeDisk(job.key, result);
   notify();
 }

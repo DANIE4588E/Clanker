@@ -3,7 +3,7 @@
  * layout). It fills in the parts of React Native's API that react-native-web leaves out and that
  * the app calls unconditionally.
  */
-import { Alert, Appearance, Keyboard, Linking } from 'react-native';
+import { Alert, Keyboard, Linking } from 'react-native';
 import { choose, confirm, notify } from '@/components/Dialogs';
 import { isDesktop, isWebClient, openExternal } from './desktop';
 import { installFetchProxy } from './fetchProxy';
@@ -46,9 +46,13 @@ keyboard.isVisible ??= () => false;
 keyboard.metrics ??= () => undefined;
 keyboard.scheduleLayoutAnimation ??= () => {};
 
-// The app follows its own theme setting; the page has no system-wide override to set.
-const appearance = Appearance as unknown as Record<string, unknown>;
-appearance.setColorScheme ??= () => {};
+// WebKit (the macOS app's web view) doesn't have these.
+const page = globalThis as unknown as Record<string, unknown>;
+if (!page.requestIdleCallback) {
+  page.requestIdleCallback = (fn: IdleRequestCallback) =>
+    setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 8 }), 1);
+  page.cancelIdleCallback = (handle: number) => clearTimeout(handle);
+}
 
 /** A small rounded triangle pointing `dir`, as a CSS url(), for a scrollbar's arrow buttons. */
 function arrow(dir: 'up' | 'down' | 'left' | 'right', alpha: number) {

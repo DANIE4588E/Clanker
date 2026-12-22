@@ -3,6 +3,7 @@ import { engineSync } from '@/platform/link';
 import { useChats, type PermissionMode } from '@/store/chats';
 import { changesThings } from './commands';
 import { notifyQuestion } from './notifications';
+import { uid } from './storage';
 
 export type { PermissionMode };
 
@@ -34,6 +35,9 @@ export const PLAN_REFUSAL =
 const DENIED =
   'Not run: the user didn’t approve this command. Try a safer way, or ask them how they want it handled.';
 
+const UNATTENDED =
+  'Not run: this command looks hard to undo, and there is no way to ask the user for permission from a swarm worker or a workflow step. Use a safer command, or report that it needs the chat to be in Auto mode.';
+
 // ---- risky commands ------------------------------------------------------------------------------
 
 /** First words of a command that delete, kill or change the machine itself. */
@@ -46,8 +50,13 @@ const RISKY_FIRST = new Set([
   'chmod', 'chown', 'set-mpreference', 'set-executionpolicy', 'set-mcuacpolicy', 'set-service', 'new-service',
 ]);
 
-/** What a permission ask carries: why it stopped, and the word "always allow this chat" grants. */
-export type ApprovalAsk = { reason: string; key: string };
+/**
+ * What a permission ask carries: why it stopped, and the word "always allow this chat" grants.
+ * `id` is what to answer it by where the call's own id won't do (a subagent's, which another
+ * agent's call may share). `what` is what is asked about when that isn't a command in the call
+ * (a click in the browser, say).
+ */
+export type ApprovalAsk = { reason: string; key: string; id?: string; what?: string };
 
 /** The risky word in a command line, or null when it looks safe. Checked per statement, quoted parts included. */
 export function riskyCommand(text: string): string | null {
@@ -93,7 +102,7 @@ export function decideToolPermission(
 
 type Choice = 'once' | 'always' | 'deny';
 
-// Calls waiting for the user, by call id. The reply is paused on them; nothing survives a restart,
+// Calls waiting for the user, by ask id (the call's, unless the ask has its own). The reply is paused on them; nothing survives a restart,
 // where the store marks the call interrupted like any other that was running.
 const waiting = new Map<string, { conversationId: string; decide: (c: Choice) => void }>();
 // Choices for calls that show already but haven't started: earlier calls of their step still run.
@@ -124,46 +133,75 @@ const markApproval = (conversationId: string, messageId: string | undefined, cal
  */
 export async function gateToolCall(
   call: { id: string; name: string; input: Record<string, unknown> },
-  ctx: { conversationId: string; messageId?: string; signal: AbortSignal }
+  ctx: {
+    conversationId: string;
+    messageId?: string;
+    signal: AbortSignal;
+    /** Shows the ask where the caller keeps its calls, when they aren't the reply's own (a subagent). */
+    onApproval?: (approval: ApprovalAsk | undefined) => void;
+    /** Nothing can show an ask for this caller: it's refused rather than left waiting unseen. */
+    unattended?: boolean;
+  }
 ): Promise<{ output: string; isError: true } | undefined> {
   const chat = useChats.getState().conversations[ctx.conversationId];
   const asked = decideToolPermission(call.name, call.input, chat?.mode ?? DEFAULT_MODE, chat?.grants ?? []);
   if (asked === 'allow') return undefined;
   if ('block' in asked) return { output: asked.block, isError: true };
+  if (ctx.unattended) return { output: UNATTENDED, isError: true };
+  const allowed = await askApproval({ ...ctx, callId: call.id }, asked.ask, call.input);
+  return allowed ? undefined : { output: DENIED, isError: true };
+}
 
-  const command = typeof call.input.command === 'string' ? call.input.command : call.name;
-  markApproval(ctx.conversationId, ctx.messageId, call.id, asked.ask);
-  void notifyQuestion(ctx.conversationId, `Run this command? ${command.split('\n')[0].slice(0, 120)}`);
+/**
+ * Waits for the user's answer to an ask, shown under the reply (see ApprovalCard). True when they
+ * allowed it; "always" is remembered as the chat's grant of the ask's key.
+ */
+export async function askApproval(
+  ctx: {
+    conversationId: string;
+    messageId?: string;
+    callId: string;
+    signal: AbortSignal;
+    onApproval?: (approval: ApprovalAsk | undefined) => void;
+    unattended?: boolean;
+  },
+  ask: ApprovalAsk,
+  input: Record<string, unknown> = {}
+): Promise<boolean> {
+  if (ctx.unattended) return false;
+  const id = ctx.onApproval ? `${ctx.messageId}/${ctx.callId}/${uid()}` : ctx.callId;
+  const mark = (approval: ApprovalAsk | undefined) =>
+    ctx.onApproval ? ctx.onApproval(approval) : markApproval(ctx.conversationId, ctx.messageId, ctx.callId, approval);
+
+  const command = ask.what ?? (typeof input.command === 'string' ? input.command : '');
+  mark(ctx.onApproval ? { ...ask, id } : ask);
+  void notifyQuestion(ctx.conversationId, `${ask.what ? 'Allow this?' : 'Run this command?'} ${command.split('\n')[0].slice(0, 120)}`);
   let choice: Choice;
   try {
     choice =
-      early.get(call.id) ??
+      early.get(id) ??
       (await new Promise<Choice>((resolve, reject) => {
         const onAbort = () => {
-          waiting.delete(call.id);
+          waiting.delete(id);
           reject(new Error('Stopped before the user approved the command.'));
         };
         ctx.signal.addEventListener('abort', onAbort, { once: true });
-        waiting.set(call.id, {
+        waiting.set(id, {
           conversationId: ctx.conversationId,
           decide: (c) => {
             ctx.signal.removeEventListener('abort', onAbort);
-            waiting.delete(call.id);
+            waiting.delete(id);
             resolve(c);
           },
         });
       }));
   } catch (e) {
-    markApproval(ctx.conversationId, ctx.messageId, call.id, undefined);
+    mark(undefined);
     throw e;
   } finally {
-    early.delete(call.id);
+    early.delete(id);
   }
-  markApproval(ctx.conversationId, ctx.messageId, call.id, undefined);
-  if (choice === 'always') {
-    useChats.getState().grantTool(ctx.conversationId, asked.ask.key);
-    return undefined;
-  }
-  if (choice === 'once') return undefined;
-  return { output: DENIED, isError: true };
+  mark(undefined);
+  if (choice === 'always') useChats.getState().grantTool(ctx.conversationId, ask.key);
+  return choice !== 'deny';
 }

@@ -94,6 +94,8 @@ const ROW = 52;
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp|heic|avif)$/i;
 const BUTTON = 36;
 const TOOLBAR_PAD = 8;
+/** The most the permission mode's slot opens to: more than its longest label needs. */
+const MODE_SLOT_MAX = 220;
 const COLLAPSED = { margin: 36, padLeft: TOOLBAR_PAD + BUTTON + 2, padRight: TOOLBAR_PAD + BUTTON + 8, padBottom: 0 };
 const EXPANDED = { margin: 12, padLeft: 16, padRight: 16, padBottom: ROW - 6 };
 const TWEEN = { duration: 80, easing: Easing.bezier(0.2, 0, 0, 1) };
@@ -236,14 +238,15 @@ function ModeChip({ conversationId }: { conversationId?: string | null }) {
       hitSlop={6}
       accessibilityRole="button"
       accessibilityLabel={`Permission mode: ${MODE_LABEL[mode]}`}
+      {...({ title: 'Permission mode (Shift+Tab)' } as object)}
       accessibilityHint="Tap to switch: Accept edits, Auto, Plan"
       style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
         styles.modeChip,
         (pressed || hovered) && { backgroundColor: colors.surfaceHover },
       ]}
     >
-      <Feather name={mode === 'plan' ? 'map' : mode === 'auto' ? 'zap' : 'edit-3'} size={13} color={tint} />
-      <Text style={[styles.modeText, { color: tint }]}>{MODE_LABEL[mode]}</Text>
+      <Feather name={mode === 'plan' ? 'map' : mode === 'auto' ? 'zap' : 'edit-3'} size={15} color={tint} />
+      <Text numberOfLines={1} style={[styles.modeText, { color: tint }]}>{MODE_LABEL[mode]}</Text>
     </Pressable>
   );
 }
@@ -431,6 +434,13 @@ export function Composer({
     marginLeft: interpolate(progress.value, [0, 1], [0, quotaGap]),
     opacity: progress.value,
   }));
+  // A narrow box, collapsed, has no room for the permission mode beside the text: it grows in too.
+  const wide = useWideLayout();
+  const hideMode = !wide && !keyboardVisible;
+  const modeStyle = useAnimatedStyle(
+    () => (wide ? { maxWidth: MODE_SLOT_MAX, opacity: 1 } : { maxWidth: interpolate(progress.value, [0, 1], [0, MODE_SLOT_MAX]), opacity: progress.value }),
+    [wide]
+  );
 
   const bringIn = async (load: () => Promise<AttachmentPart[]>, failure = 'Could not attach') => {
     setImporting(true);
@@ -1212,7 +1222,16 @@ export function Composer({
               </Pressable>
             </Animated.View>
           )}
-          {!side && <ModeChip conversationId={conversationId} />}
+          {!side && (
+            <Animated.View
+              style={[styles.modeSlot, modeStyle]}
+              pointerEvents={hideMode ? 'none' : 'auto'}
+              accessibilityElementsHidden={hideMode}
+              importantForAccessibility={hideMode ? 'no-hide-descendants' : 'auto'}
+            >
+              <ModeChip conversationId={conversationId} />
+            </Animated.View>
+          )}
         </View>
 
         <View style={styles.trailing}>
@@ -1499,18 +1518,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: TOOLBAR_PAD,
   },
-  leading: { flexDirection: 'row', alignItems: 'center' },
+  leading: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
   trailing: { flexDirection: 'row', alignItems: 'center', gap: TOOLBAR_GAP },
-  modeChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 12,
-  },
-  modeText: { fontSize: 12, fontWeight: '500' },
+  // Sized like the model button across the toolbar.
+  modeChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, borderRadius: BUTTON / 2, paddingHorizontal: 10, marginLeft: 4, flexShrink: 1 },
+  modeText: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
   meterSlot: { height: BUTTON, overflow: 'hidden' },
+  // A row, so the chip keeps its own width and is clipped rather than wrapped while the slot grows.
+  modeSlot: { flexDirection: 'row', alignItems: 'center', overflow: 'hidden', flexShrink: 1 },
   // Width and side padding are set inline from the neighbours; the glyph sits between the paddings.
   meterButton: { height: BUTTON, alignItems: 'center', justifyContent: 'center' },
   circle: { width: BUTTON, height: BUTTON, borderRadius: BUTTON / 2, alignItems: 'center', justifyContent: 'center' },

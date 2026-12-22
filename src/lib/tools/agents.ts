@@ -16,7 +16,8 @@ export const MESSAGE_AGENT = 'message_agent';
 /**
  * Tools subagents don't get: they can't talk to the user, run the chat's plan, todos, goals or
  * study mode, manage the chat's history or memories, hand files to the user, start background
- * jobs, or work the phone (several at once would fight over it).
+ * jobs, or work the phone, the computer or the chat's browser tab (several at once would fight
+ * over them).
  */
 export const SUBAGENT_EXCLUDED = [
   'ask_user',
@@ -37,6 +38,7 @@ export const SUBAGENT_EXCLUDED = [
   'memory_forget',
   'skill_manage',
   'workflow_run',
+  'workflow_stop',
   'workflow_create',
   'workflow_update',
   'schedule_create',
@@ -50,7 +52,7 @@ export const SUBAGENT_EXCLUDED = [
 ];
 
 export const isSubagentExcluded = (name: string) =>
-  SUBAGENT_EXCLUDED.includes(name) || name.startsWith('phone_') || name.startsWith('computer_');
+  SUBAGENT_EXCLUDED.includes(name) || name.startsWith('phone_') || name.startsWith('computer_') || name.startsWith('browser_');
 
 export const SUBAGENT_REFUSAL =
   'Not run: subagents work on their own and can’t use this tool (asking the user, plans, todos, goals, study mode, history and memory changes, presenting files, background jobs and phone control stay with the chat’s agent). Do what you can and say in your report what the agent above should do.';

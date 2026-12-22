@@ -130,7 +130,9 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
     case 'workflow_create': return 'Create workflow';
     case 'workflow_update': return 'Edit workflow';
     case 'workflow_run': return 'Run workflow';
-    case 'workflow_status': return 'Check workflow progress';
+    case 'workflow_status': return p('runId') ? 'Check workflow progress' : 'List workflow runs';
+    case 'workflow_read': return `Read workflow step ${p('step')}`.trim();
+    case 'workflow_stop': return 'Stop workflow';
     case 'board_view':
       return 'Look at the task board';
     case 'board_add': {
@@ -184,6 +186,24 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return `Open ${p('app')}`;
     case 'phone_list_apps':
       return 'List apps';
+    case 'browser_navigate':
+      return input.action
+        ? `Browser: ${p('action')}`
+        : `Browse ${p('url').replace(/^https?:\/\/(www\.)?/, '')}`;
+    case 'browser_snapshot':
+      return input.find ? `Find “${short(p('find'))}” on the page` : 'Read the page';
+    case 'browser_click':
+      return input.ref != null ? `Click [${input.ref}] in the browser` : `Click (${input.x ?? '?'}, ${input.y ?? '?'}) in the browser`;
+    case 'browser_type':
+      return `Type “${short(p('text'))}” in the browser`;
+    case 'browser_key':
+      return `Press ${p('key')} in the browser`;
+    case 'browser_scroll':
+      return `Scroll the page ${p('direction') || 'down'}`;
+    case 'browser_wait':
+      return `Wait ${p('seconds')}s in the browser`;
+    case 'browser_close':
+      return 'Close the browser tab';
     case 'computer_stop':
       return 'Stop computer use';
     case 'computer_observe':
@@ -258,6 +278,14 @@ const DID: Record<string, [string, string]> = {
   job_kill: ['stopped a job', 'stopped jobs'],
   web_search: ['searched the web', 'searched the web'],
   web_fetch: ['fetched a page', 'fetched pages'],
+  browser_navigate: ['browsed a page', 'browsed pages'],
+  browser_snapshot: ['read a page', 'read pages'],
+  browser_click: ['used the browser', 'used the browser'],
+  browser_type: ['used the browser', 'used the browser'],
+  browser_key: ['used the browser', 'used the browser'],
+  browser_scroll: ['used the browser', 'used the browser'],
+  browser_wait: ['used the browser', 'used the browser'],
+  browser_close: ['used the browser', 'used the browser'],
   compress: ['managed context', 'managed context'],
   decompress: ['managed context', 'managed context'],
   search_context: ['managed context', 'managed context'],

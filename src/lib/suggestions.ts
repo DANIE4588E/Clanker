@@ -149,9 +149,10 @@ type SuggestionRequest = [endpoint: Endpoint, model: string, project: string | u
 
 /**
  * Reuses persisted results until the refresh setting makes a new set due: daily, each app launch,
- * or each new chat. The allowance is shared across every screen and model.
+ * or each new chat. The allowance is shared across every screen and model. None are asked for while
+ * the screen is `covered` by another.
  */
-export function useSuggestions(project?: string, memoryOff?: boolean) {
+export function useSuggestions(project?: string, memoryOff?: boolean, covered = false) {
   const suggestionsEnabled = useSettings((s) => s.suggestions);
   const selectedBackend = useBackends((s) => s.selected);
   // The model picked for suggestions in Settings, or the selected chat model when none is (or it's gone).
@@ -182,7 +183,7 @@ export function useSuggestions(project?: string, memoryOff?: boolean) {
   });
 
   useEffect(() => {
-    if (!enabled || !endpoint || !model || !endpoint.models.includes(model)) return;
+    if (covered || !enabled || !endpoint || !model || !endpoint.models.includes(model)) return;
     const refresh = () => {
       const cache = useSuggestionCache.getState();
       if (!suggestionsDue(cache.lastAttemptAt)) return;
@@ -204,7 +205,7 @@ export function useSuggestions(project?: string, memoryOff?: boolean) {
       clearTimeout(timeout);
       subscription.remove();
     };
-  }, [enabled, endpoint, model, project, scope, currentId, projectId, historyEnabled, lastAttemptAt, refreshMode]);
+  }, [covered, enabled, endpoint, model, project, scope, currentId, projectId, historyEnabled, lastAttemptAt, refreshMode]);
 
   return {
     suggestions: enabled && cacheVisible ? cached.suggestions.slice(0, SUGGESTION_COUNT) : [],

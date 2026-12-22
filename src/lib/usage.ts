@@ -53,11 +53,41 @@ function useThrottledConversation(id: string | null) {
   return conversation?.id === id ? conversation : undefined;
 }
 
+/** What each chat's meter last said, shown until it's been worked out again. */
+const lastShown = new Map<string, ContextUsage>();
+const SHOWN_MAX = 50;
+
 /**
  * Context usage of a chat (or the new-chat state) with the selected model, or null when `enabled`
- * is off or no model is selected. Same rough estimates the agent loop compresses by.
+ * is off or no model is selected. It counts the chat's whole history, the prompt and every tool, so
+ * it waits for the app to be idle after a chat opens, and does nothing while the screen isn't
+ * `active`.
  */
-export function useContextUsage(conversationId: string | null, enabled: boolean): ContextUsage | null {
+export function useContextUsage(conversationId: string | null, enabled: boolean, active = true): ContextUsage | null {
+  const key = conversationId ?? '';
+  const wanted = enabled && active;
+  const [settled, setSettled] = useState<string | null>(null);
+  useEffect(() => {
+    if (!wanted) return;
+    const idle = requestIdleCallback(() => setSettled(key), { timeout: 1000 });
+    return () => {
+      cancelIdleCallback(idle);
+      setSettled(null);
+    };
+  }, [key, wanted]);
+  const ready = wanted && settled === key;
+  const usage = useCountedUsage(conversationId, ready);
+  useEffect(() => {
+    if (!ready || !usage) return;
+    lastShown.delete(key);
+    lastShown.set(key, usage);
+    if (lastShown.size > SHOWN_MAX) lastShown.delete(lastShown.keys().next().value!);
+  });
+  return ready ? usage : enabled ? (lastShown.get(key) ?? null) : null;
+}
+
+/** Same rough estimates the agent loop compresses by. */
+function useCountedUsage(conversationId: string | null, enabled: boolean): ContextUsage | null {
   const { run, endpoints, active } = useRun(conversationId);
   const conversation = useThrottledConversation(enabled ? conversationId : null);
   const streaming = conversation?.messages.find((m) => m.status === 'streaming');

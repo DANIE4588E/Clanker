@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { BrandIcon } from '@/components/BrandIcon';
 import { ComposerPopover } from '@/components/ComposerPopover';
@@ -14,6 +14,8 @@ import { popupRadius, useTheme } from '@/lib/theme';
 
 const WIDTH = 280;
 const LIST_MAX = 380;
+/** What the card needs besides the list: its title, the row under the list and a gap from the window's edge. */
+const AROUND_LIST = 104;
 // Switching between the effort card and the model list: the card's height eases from one to the
 // other while the effort card slides out to the left and the list in from the right (and back).
 const MORPH = { duration: 300, easing: Easing.bezier(0.23, 1, 0.32, 1) };
@@ -63,6 +65,9 @@ type Props = {
  */
 export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationId, local, modelTitle, orchestrator, effort, onMore, onClose }: Props) {
   const { colors } = useTheme();
+  const { height } = useWindowDimensions();
+  // A short window shortens the list, so the row under it stays in view.
+  const listMax = Math.min(LIST_MAX, Math.max(120, height - (top ?? bottom ?? 0) - AROUND_LIST));
   const { sections, remoteLocked, note } = useModelSections(conversationId, '', local);
   // Model ids show tidied, as everywhere else that names a model to the user.
   const friendly = useSettings((s) => s.friendlyModelNames);
@@ -126,7 +131,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
         )}
         <Text style={[styles.listTitle, { color: colors.textTertiary }]}>Select model</Text>
       </View>
-      <ScrollView style={{ maxHeight: LIST_MAX }} contentContainerStyle={styles.list}>
+      <ScrollView style={{ maxHeight: listMax }} contentContainerStyle={styles.list}>
         {remoteLocked && (
           <Text style={[styles.note, { color: colors.textTertiary }]}>
             This chat stays on the model it started with. Start a new chat to use another.

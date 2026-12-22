@@ -103,6 +103,7 @@ native.Platform = { OS: 'web' };
 native.StyleSheet = { create: (s) => s, hairlineWidth: 1 };
 const named = {
   '@/lib/messageFooter': load('src/lib/messageFooter.ts'),
+  '@/lib/chatIndex': { approvalsIn: () => [], pendingApprovals: () => [] },
   '@/lib/quotes': load('src/lib/quotes.ts'),
   '@/lib/mentions': { mentionSpans: (text) => [{ text }], sentLabels: () => [] },
   'expo-clipboard': {}, '@/lib/haptics': {},

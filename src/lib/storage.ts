@@ -280,6 +280,58 @@ export function forgetMirrored(store: string, key?: string) {
   else loaded?.delete(key);
 }
 
+// Entries read on demand stay in memory until they're let go, below: which are still wanted is for
+// the store's owner to say (see lib/chatMemory). Nothing is lost by it, since a stub's file already
+// holds what was read from it, and the next use reads it again.
+
+/** How many readers are going through a whole store (search, say) and need what they've read kept. */
+const holds = new Map<string, number>();
+const loadListeners = new Map<string, () => void>();
+
+/** Calls `listener` after an entry of a lazy split store is read, and when a hold on it ends. */
+export function onEntriesLoaded(store: string, listener: () => void) {
+  loadListeners.set(store, listener);
+  return () => {
+    if (loadListeners.get(store) === listener) loadListeners.delete(store);
+  };
+}
+
+/** Keeps every entry of the store that's read in memory until the returned function is called. */
+export function holdLoaded(store: string): () => void {
+  holds.set(store, (holds.get(store) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const left = (holds.get(store) ?? 1) - 1;
+    if (left) holds.set(store, left);
+    else holds.delete(store);
+    loadListeners.get(store)?.();
+  };
+}
+
+/**
+ * Lets go of entries read on demand past the `max` read last, but for those `keep` names. The web
+ * version's came from the desktop app's page, which keeps them current, so those stay. `entries` is
+ * the store's record as it is now.
+ */
+export function releaseLoaded(store: string, max: number, keep: (key: string) => boolean, entries: Record<string, object>) {
+  const split = splits.get(store);
+  if (!split || isWebClient() || holds.has(store)) return;
+  let over = split.loaded.size - max;
+  if (over <= 0) return;
+  // In the order they were read.
+  for (const key of split.loaded.keys()) {
+    if (over <= 0) break;
+    if (keep(key)) continue;
+    split.loaded.delete(key);
+    // What was read is also kept to tell whether the file needs writing. A stub's never does; an
+    // entry changed since has fields of its own, still compared against these.
+    if (isStub(entries[key]) && split.files.has(key)) split.files.set(key, null);
+    over--;
+  }
+}
+
 /**
  * Renames an entry file that couldn't be read out of the way before a copy of its entry, loaded
  * empty, is written in its place. False when it can't be moved: then nothing may be written there.
@@ -381,6 +433,7 @@ function loadEntry(split: Split, key: string, stub: object): Record<string, unkn
   // What the file holds, as far as writing goes: reading it (and reviving) gives these again. An
   // entry with no readable file is written as soon as a copy of it is.
   if (split.files.has(key)) split.files.set(key, read ? onDisk(read, heavy, tailList !== heavy[lazy.tail?.field ?? ''], info?.version) : { refs: {} });
+  for (const [name, own] of splits) if (own === split) loadListeners.get(name)?.();
   return heavy;
 }
 

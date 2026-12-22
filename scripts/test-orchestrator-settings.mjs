@@ -278,3 +278,29 @@ test('a pair follows its provider when two endpoints become one, and so does the
   }
   assert.deepEqual(settings(b).active, { endpointId: 'a0', model: 'plan' }, 'the model in use followed too');
 });
+
+test('models, providers and pairs go where they are put, and a provider\'s model order syncs', async () => {
+  const [a, b] = await two('orc-move');
+  const s = settings(a);
+  s.upsertEndpoint({ id: 'ep-a', name: 'A', type: 'openai', baseUrl: 'http://a/v1', models: ['one', 'two', 'three'] });
+  await syncBoth(a, b);
+  const models = (d) => settings(d).endpoints.find((e) => e.id === 'ep-a').models;
+
+  s.moveModel('ep-a', 'one', 'three');
+  assert.deepEqual(models(a), ['two', 'three', 'one'], 'down, to the end');
+  s.moveModel('ep-a', 'one', 'three');
+  assert.deepEqual(models(a), ['two', 'one', 'three'], 'and back up one');
+  const before = settings(a).endpoints;
+  s.moveModel('ep-a', 'one', 'gone');
+  s.moveModel('gone', 'one', 'two');
+  s.moveEndpoint('ep-a', 'gone');
+  assert.equal(settings(a).endpoints, before, 'a move to or from something missing changes nothing');
+  await syncBoth(a, b);
+  assert.deepEqual(models(b), ['two', 'one', 'three']);
+
+  s.moveEndpoint('ep-b', 'ep-a');
+  assert.deepEqual(settings(a).endpoints.map((e) => e.id), ['ep-b', 'ep-a']);
+  const [x, y] = [s.addOrchestrator(example), s.addOrchestrator(example)];
+  s.moveOrchestrator(y, x);
+  assert.deepEqual(pairsOf(a).map((p) => p.id), [y, x]);
+});

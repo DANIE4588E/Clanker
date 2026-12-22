@@ -41,7 +41,7 @@ export const MAX_TITLE = 200;
 /** The most steps one run may execute, loops and nesting counted. */
 export const MAX_EXECUTIONS = 1000;
 
-const KINDS: StepKind[] = ['agent', 'shell', 'python', 'javascript', 'condition', 'join', 'loop'];
+const KINDS: StepKind[] = ['agent', 'shell', 'python', 'javascript', 'condition', 'join', 'loop', 'workflow'];
 const SCRIPT_KINDS: StepKind[] = ['shell', 'python', 'javascript'];
 const OPS = ['set', 'equals', 'contains', 'gt', 'lt'] as const;
 
@@ -100,6 +100,7 @@ export function validateGraph(w: Workflow): void {
   if (w.projectId !== undefined && typeof w.projectId !== 'string')
     throw new GraphError("The workflow's projectId must be text or left out.");
   if (typeof w.updatedAt !== 'number' || !Number.isFinite(w.updatedAt)) throw new GraphError('The workflow needs an updatedAt time.');
+  if (w.questions !== undefined && typeof w.questions !== 'boolean') throw new GraphError('questions must be true or false, or left out.');
   if (!Array.isArray(w.inputs)) throw new GraphError('The workflow needs a list of inputs.');
   const inputs = checkInputs(w.inputs);
   // What comes after the slash command when a workflow declares no inputs, or alongside the named
@@ -116,12 +117,15 @@ export function validateGraph(w: Workflow): void {
 
 /**
  * The most steps this workflow could ever run, counting every loop's limit and every nesting level:
- * a loop of 50 inside a loop of 50 is 2 500 turns of its steps, not 100.
+ * a loop of 50 inside a loop of 50 is 2 500 turns of its steps, not 100. `callee` finds the workflows
+ * its steps start, to count theirs too; they must not call each other in a circle.
  */
-function executions(graph: FlowGraph, times: number): number {
+export function executions(graph: FlowGraph, times: number, callee?: (id: string) => FlowGraph | undefined): number {
   let total = graph.steps.length * times;
   for (const step of graph.steps) {
-    if (step.kind === 'loop' && step.loop?.graph) total += executions(step.loop.graph, times * step.loop.limit);
+    if (step.kind === 'loop' && step.loop?.graph) total += executions(step.loop.graph, times * step.loop.limit, callee);
+    const called = step.kind === 'workflow' && step.call ? callee?.(step.call.workflow) : undefined;
+    if (called) total += executions(called, times, callee);
     if (total > MAX_EXECUTIONS) return total;
   }
   return total;
@@ -218,6 +222,20 @@ function checkStep(step: FlowStep, at: string, scope: Scope, depth: number, budg
   if (step.kind === 'agent') checkRefs(step.text as string, at, scope);
   if (step.kind === 'condition') checkCondition(step, at, scope);
   if (step.kind === 'loop') checkLoop(step, at, scope, depth, budget);
+  if (step.kind === 'workflow') checkCall(step, at, scope);
+}
+
+/** That the workflow exists and takes these inputs is checked where the others are known (see library.ts). */
+function checkCall(step: FlowStep, at: string, scope: Scope): void {
+  const call = step.call;
+  if (!isObject(call) || typeof call.workflow !== 'string' || !call.workflow.trim()) throw new GraphError(`${at} needs a workflow to run.`);
+  if (call.inputs === undefined) return;
+  if (!isObject(call.inputs)) throw new GraphError(`${at} needs its inputs as names with text values.`);
+  for (const [name, value] of Object.entries(call.inputs)) {
+    if (typeof value !== 'string') throw new GraphError(`${at} needs its input "${name}" as text.`);
+    if (value.length > MAX_TEXT) throw new GraphError(`${at}'s input "${name}" is longer than ${MAX_TEXT} characters.`);
+    checkRefs(value, at, scope);
+  }
 }
 
 function checkCondition(step: FlowStep, at: string, scope: Scope): void {
@@ -342,8 +360,8 @@ export interface RunOptions {
   parallel: number;
   /** Every step's start and finish, as it happens, keyed for a later retry. */
   log: (event: StepLog) => void;
-  /** Runs one agent or script step. The runner never calls it for a condition, a join or a loop. */
-  execute: (step: FlowStep, context: StepContext, signal: AbortSignal) => Promise<Result>;
+  /** Runs one agent, script or workflow step; `key` is its log's. The runner never calls it for a condition, a join or a loop. */
+  execute: (step: FlowStep, context: StepContext, signal: AbortSignal, key: string) => Promise<Result>;
   /** The earlier run's logs: a step that finished there is not run again. */
   previous?: StepLog[];
 }
@@ -579,7 +597,7 @@ async function flow(run: Run, graph: FlowGraph, parent: StepContext | undefined,
         }
         return;
       }
-      // An agent or a script: one slot of the run's parallelism, then the caller's `execute`.
+      // An agent, a script or another workflow: one slot of the run's parallelism, then the caller's `execute`.
       try {
         await run.gate.take(run.controller.signal);
       } catch {
@@ -590,7 +608,11 @@ async function flow(run: Run, graph: FlowGraph, parent: StepContext | undefined,
         run.options.log({ key, stepId: step.id, title: step.title, status: 'running', startedAt: at });
         // An agent's text is filled in here; a script gets the data whole and reads it itself.
         const text = step.kind === 'agent' ? renderTemplate(step.text ?? '', context) : (step.text ?? '');
-        const result = checkResult(await run.options.execute({ ...step, text }, context, run.controller.signal), step);
+        const call = step.call && {
+          ...step.call,
+          inputs: Object.fromEntries(Object.entries(step.call.inputs ?? {}).map(([k, v]) => [k, renderTemplate(v, context)])),
+        };
+        const result = checkResult(await run.options.execute({ ...step, text, ...(call ? { call } : {}) }, context, run.controller.signal, key), step);
         if (result.exitCode !== undefined && result.exitCode !== 0) throw new StepExit(failMessage(step, result), result);
         settle(step, 'done', at, { result });
       } catch (e) {

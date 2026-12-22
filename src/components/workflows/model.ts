@@ -33,15 +33,16 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), h
 
 // ── Steps ───────────────────────────────────────────────────────────────────
 
-export const STEP_KINDS: StepKind[] = ['agent', 'shell', 'python', 'javascript', 'condition', 'join', 'loop'];
+export const STEP_KINDS: StepKind[] = ['agent', 'shell', 'python', 'javascript', 'condition', 'join', 'loop', 'workflow'];
 
 /** Kinds that run code or tools which can touch files on disk. */
-const WRITE_KINDS: StepKind[] = ['agent', 'shell', 'python', 'javascript'];
+const WRITE_KINDS: StepKind[] = ['agent', 'shell', 'python', 'javascript', 'workflow'];
 
 export function newStep(kind: StepKind, index: number): FlowStep {
   const base: FlowStep = { id: stepId(), title: `${KIND_LABELS[kind]} ${index}`, kind };
   if (kind === 'condition') base.condition = { left: '', op: 'set' };
   if (kind === 'loop') base.loop = { limit: 3, graph: { steps: [], edges: [] } };
+  if (kind === 'workflow') base.call = { workflow: '' };
   return base;
 }
 
@@ -53,6 +54,7 @@ export const KIND_LABELS: Record<StepKind, string> = {
   condition: 'Condition',
   join: 'Join',
   loop: 'Loop',
+  workflow: 'Workflow',
 };
 
 /** Where a step's edges leave and enter, in canvas coordinates. */
@@ -333,6 +335,13 @@ export function conditionText(c: NonNullable<FlowStep['condition']>): string {
   return `${left} ${op?.label ?? c.op} ${c.right?.trim() || '…'}`;
 }
 
+/** What a workflow step passes on, an input to a line. */
+export const callText = (call: NonNullable<FlowStep['call']>) =>
+  Object.entries(call.inputs ?? {})
+    .filter(([, v]) => v.trim())
+    .map(([k, v]) => `${k}: ${v}`)
+    .join('\n');
+
 /** A short summary line for a card or list row. */
 export function stepDetail(step: FlowStep): string {
   switch (step.kind) {
@@ -346,6 +355,8 @@ export function stepDetail(step: FlowStep): string {
       return step.condition ? conditionText(step.condition) : '';
     case 'join':
       return 'Waits for every branch leading in';
+    case 'workflow':
+      return step.call?.workflow ? 'Runs another workflow' : '';
     case 'loop': {
       const l = step.loop;
       if (!l) return '';
@@ -383,34 +394,30 @@ export function refList(inputs: FlowInput[], steps: FlowStep[], inLoop: boolean)
   return groups;
 }
 
-/** The text a reference chip inserts, written the way this kind of step reads it. */
+/** The text a reference chip inserts: how a script reads the value, and `{{...}}` everywhere else. */
 export function tokenFor(kind: StepKind, ref: RefTarget): string {
   switch (ref.scope) {
     case 'input':
-      if (kind === 'agent') return `{{inputs.${ref.name}}}`;
       if (kind === 'shell') return `$workflow.inputs.${ref.name}`;
       if (kind === 'python') return `workflow["inputs"]["${ref.name}"]`;
       if (kind === 'javascript') return `workflow.inputs["${ref.name}"]`;
-      return ref.name;
+      return `{{inputs.${ref.name}}}`;
     case 'step':
       if (ref.exitCode) {
-        if (kind === 'agent') return `{{steps.${ref.id}.exitCode}}`;
         if (kind === 'shell') return `$workflow.steps.${ref.id}.exitCode`;
         if (kind === 'python') return `workflow["steps"]["${ref.id}"]["exitCode"]`;
         if (kind === 'javascript') return `workflow.steps["${ref.id}"].exitCode`;
-        return ref.id;
+        return `{{steps.${ref.id}.exitCode}}`;
       }
-      if (kind === 'agent') return ref.field ? `{{steps.${ref.id}.json.${ref.field}}}` : `{{steps.${ref.id}.output}}`;
       if (kind === 'shell') return `$workflow.steps.${ref.id}.output`;
       if (kind === 'python') return `workflow["steps"]["${ref.id}"]["output"]`;
       if (kind === 'javascript') return `workflow.steps["${ref.id}"].output`;
-      return ref.id;
+      return ref.field ? `{{steps.${ref.id}.json.${ref.field}}}` : `{{steps.${ref.id}.output}}`;
     case 'loop':
-      if (kind === 'agent') return `{{loop.${ref.prop}}}`;
       if (kind === 'shell') return `$workflow.loop.${ref.prop}`;
       if (kind === 'python') return `workflow["loop"]["${ref.prop}"]`;
       if (kind === 'javascript') return `workflow.loop.${ref.prop}`;
-      return `loop.${ref.prop}`;
+      return `{{loop.${ref.prop}}}`;
   }
 }
 
@@ -447,7 +454,8 @@ export function latestLog(logs: StepLog[], stepId: string): StepLog | null {
   let best: StepLog | null = null;
   for (const l of logs) {
     if (l.stepId !== stepId) continue;
-    if (!best || l.startedAt > best.startedAt) best = l;
+    // Logs are in order, so of two started in the same millisecond the later is newer.
+    if (!best || l.startedAt >= best.startedAt) best = l;
   }
   return best;
 }

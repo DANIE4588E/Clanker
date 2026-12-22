@@ -34,6 +34,7 @@ const state = {
   grantTool: (id, key) => (state.conversations[id] = { ...state.conversations[id], grants: [...(state.conversations[id].grants ?? []), key] }),
   patchTool: (id, messageId, toolId, patch) => state.patches.push({ messageId, toolId, approval: patch.approval }),
 };
+let ids = 0;
 const CHANGING = new Set(['write_file', 'edit_file', 'move_path', 'delete_path', 'run_shell', 'run_python']);
 const stubs = {
   '@/lib/devices/runs': { whereCallRuns: (_name, fn) => fn },
@@ -41,6 +42,7 @@ const stubs = {
   '@/store/chats': { useChats: { getState: () => state } },
   './commands': { changesThings: (name) => CHANGING.has(name) },
   './notifications': { notifyQuestion: async () => {} },
+  './storage': { uid: () => `u${++ids}` },
 };
 const permissions = load('permissions.ts', stubs);
 
@@ -173,4 +175,49 @@ test('a choice made before the call starts is kept for it', async () => {
   reset();
   permissions.approveToolCall('early1', 'once');
   assert.equal(await gate('run_shell', { command: 'rm x' }, 'early1').done, undefined);
+});
+
+test('a subagent’s ask shows where it keeps its calls, and two with the same call id are answered apart', async () => {
+  reset();
+  const shown = [[], []];
+  const [a, b] = shown.map((list) =>
+    permissions.gateToolCall(
+      { id: 'call_0', name: 'run_shell', input: { command: 'rm x' } },
+      { conversationId: 'c', messageId: 'm1', signal: new AbortController().signal, onApproval: (ask) => list.push(ask) }
+    )
+  );
+  await new Promise((r) => setImmediate(r));
+  assert.notEqual(shown[0][0].id, shown[1][0].id);
+  // Nothing goes on the reply's own calls, where no card would find it.
+  assert.equal(state.patches.length, 0);
+  permissions.denyToolCall(shown[1][0].id);
+  permissions.approveToolCall(shown[0][0].id, 'once');
+  assert.equal(await a, undefined);
+  assert.equal((await b).isError, true);
+  assert.deepEqual([shown[0].at(-1), shown[1].at(-1)], [undefined, undefined]);
+});
+
+test('a caller with nowhere to ask is refused rather than left waiting', async () => {
+  reset();
+  const ctx = { conversationId: 'c', messageId: 'run1', signal: new AbortController().signal, unattended: true };
+  const outcome = await permissions.gateToolCall({ id: 'w', name: 'run_shell', input: { command: 'rm x' } }, ctx);
+  assert.equal(outcome.isError, true);
+  assert.match(outcome.output, /Auto mode/);
+  assert.equal(await permissions.gateToolCall({ id: 'x', name: 'run_shell', input: { command: 'ls' } }, ctx), undefined);
+  assert.equal(state.patches.length, 0);
+});
+
+test('a subagent’s waiting command counts as the reply waiting, however deep the agent is', () => {
+  const { approvalsIn, pendingApprovals, waitingOn } = load('chatIndex.ts', {});
+  const call = { type: 'tool', id: 'x', name: 'run_shell', input: {}, status: 'running', approval: { reason: 'r', key: 'rm', id: 'ask' } };
+  const agent = (description, content, status = 'running') => ({ type: 'tool', id: description, name: 'spawn_agent', input: {}, status: 'done', agent: { description, status, content } });
+  const content = [agent('outer', [agent('inner', [call])])];
+  assert.deepEqual(approvalsIn(content), [{ part: call, from: 'inner' }]);
+  assert.equal(waitingOn([{ role: 'assistant', status: 'streaming', content }]), 'confirm');
+  assert.deepEqual(approvalsIn([agent('gone', [call], 'stopped')]), []);
+  // The reply that started the agent has finished and another is reviewing: still waiting.
+  const later = [{ role: 'assistant', status: 'done', content }, { role: 'user', content: [] }, { role: 'assistant', status: 'streaming', content: [] }];
+  assert.equal(waitingOn(later), 'confirm');
+  assert.deepEqual(pendingApprovals(later), [{ part: call, from: 'inner' }]);
+  assert.deepEqual(pendingApprovals(later.slice(0, 1)), []);
 });

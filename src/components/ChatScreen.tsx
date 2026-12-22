@@ -32,7 +32,7 @@ import { useContextUsage } from '@/lib/usage';
 import { messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useSettings, findOrchestrator, type ModelRef, type OrchestratorPair } from '@/store/settings';
-import { useUI } from '@/store/ui';
+import { mainView, useUI } from '@/store/ui';
 import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
 import { SwarmPanelDock, useSwarmBoard } from './SwarmPanel';
 import { useBackends } from '@/store/backends';
@@ -84,6 +84,12 @@ export function restorePick(
   return { active: stored };
 }
 
+type UI = ReturnType<typeof useUI.getState>;
+const NO_CHAT = { currentId: null, newChatMemoryOff: false, newChatProjectId: null };
+/** What a project's chat screen shows, and the main one (see `layered` below). */
+const ownView = (s: UI) => s;
+const mainChatView = (s: UI) => (Platform.OS === 'web' && s.layers.length ? NO_CHAT : mainView(s));
+
 /**
  * The chat on screen (store/ui currentId), or the new-chat state. The main one sits in the drawer
  * and opens it from the header; a project's chat is pushed over the project page and goes back
@@ -93,9 +99,12 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const { colors, scheme } = useTheme();
   const insets = useSafeAreaInsets();
 
-  // The drawer stays mounted under project routes (notably on web). Don't load and
-  // render the newly selected history a second time in that hidden screen.
-  const currentId = useUI((s) => !onBack && s.layers.length ? null : s.currentId);
+  // The main screen stays mounted under a project's. On a phone it keeps its own chat meanwhile, so
+  // going back shows it at once instead of building it again as the screen slides away. On the web
+  // it lets go of it: a hidden page's previews keep running, and its text would still be selectable.
+  const layered = useUI((s) => !onBack && s.layers.length > 0);
+  const viewOf = onBack ? ownView : mainChatView;
+  const currentId = useUI((s) => viewOf(s).currentId);
   const open = useUI((s) => s.open);
   const wide = useWideLayout();
   const covered = useWorkbench((s) => !wide && s.open);
@@ -105,7 +114,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   // Committed effort tier reported by the dock; the quiet page glow shows at max only.
   const [pageTier, setPageTier] = useState<EffortTier>(0);
   useFocusEffect(useCallback(() => {
-    if (!currentId || sidebarOpen || covered || useUI.getState().currentId !== currentId) return;
+    if (!currentId || layered || sidebarOpen || covered || useUI.getState().currentId !== currentId) return;
     useUI.setState({ visibleChatId: currentId });
     if (AppState.currentState === 'active') useChats.getState().markRead(currentId);
     const listener = AppState.addEventListener('change', (state) => {
@@ -117,7 +126,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       listener.remove();
       useUI.setState({ visibleChatId: null });
     };
-  }, [currentId, sidebarOpen, covered]));
+  }, [currentId, layered, sidebarOpen, covered]));
+  // Covered by another screen: nothing here is worth keeping up with until it's seen again.
+  const paused = Platform.OS !== 'web' && (!focused || layered);
   // Only what this screen shows itself. The streaming bubble reads its own updates.
   const conversation = useChats(
     useShallow((s) => {
@@ -159,12 +170,12 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const friendly = useSettings((s) => s.friendlyModelNames);
   const effects = useSettings((s) => s.specialEffects);
   const showUsage = useSettings((s) => s.contextUsage);
-  const usage = useContextUsage(currentId, showUsage && focused);
+  const usage = useContextUsage(currentId, showUsage, focused && !layered);
   const memorySetting = useSettings((s) => s.memory);
   const backendKind = useBackends((s) => s.remotes.find((b) => b.id === backendId)?.kind);
-  const newChatMemoryOff = useUI((s) => s.newChatMemoryOff);
+  const newChatMemoryOff = useUI((s) => viewOf(s).newChatMemoryOff);
   const memoryOff = !remote && memorySetting && (conversation ? conversation.memory === false : newChatMemoryOff);
-  const newChatProjectId = useUI((s) => s.newChatProjectId);
+  const newChatProjectId = useUI((s) => viewOf(s).newChatProjectId);
   const projectId = conversation ? conversation.projectId : newChatProjectId;
   const projectName = useProjects((s) => (projectId ? s.projects[projectId]?.name : undefined));
 
@@ -226,30 +237,32 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
     void refreshRemoteBackend(backendId).catch(() => {});
   }, [backendId, remote]);
   useEffect(() => {
-    if (!currentId || !remote) return;
+    if (!currentId || !remote || layered) return;
     void resumeRemoteChat(currentId);
     const listener = AppState.addEventListener('change', (state) => { if (state === 'active') void resumeRemoteChat(currentId); });
     return () => listener.remove();
-  }, [currentId, remote]);
+  }, [currentId, remote, layered]);
 
   // One that runs elsewhere is kept as it is there for as long as it's on screen.
   const runId = run?.id;
   useEffect(() => {
-    if (!currentId || !runId || !online) return;
+    if (!currentId || !runId || !online || layered) return;
     lookAtChat(currentId);
     const timer = setInterval(() => AppState.currentState !== 'background' && lookAtChat(currentId), LOOK_AGAIN_MS);
     return () => clearInterval(timer);
-  }, [currentId, runId, online]);
+  }, [currentId, runId, online, layered]);
 
-  // Reopening a chat switches back to what it was using, as ChatGPT does (see restorePick).
+  // Reopening a chat switches back to what it was using, as ChatGPT does (see restorePick), and so
+  // does coming back to it from a project, whose chats may have picked something else.
   useEffect(() => {
+    if (layered) return;
     const conversation = currentId ? useChats.getState().conversations[currentId] : undefined;
     if (!conversation || runOf(conversation) || (conversation.backendId && conversation.backendId !== 'local')) return;
     const settings = useSettings.getState();
     const next = restorePick(conversation, settings, settings);
     if (next.active) settings.setActive(next.active);
     if (next.activeOrchestratorId !== undefined) settings.setActiveOrchestrator(next.activeOrchestratorId);
-  }, [currentId]);
+  }, [currentId, layered]);
 
   const endEdit = useCallback(
     (sent: boolean) => {
@@ -268,9 +281,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   useEffect(() => {
     if (!editing) return;
     return useUI.subscribe((s) => {
-      if (s.currentId !== editing.chatId) endEdit(false);
+      if (viewOf(s).currentId !== editing.chatId) endEdit(false);
     });
-  }, [editing, endEdit]);
+  }, [editing, endEdit, viewOf]);
 
   const send = useCallback(
     (text: string, sent: AttachmentPart[]) => {
@@ -470,12 +483,15 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
           {hasMessages && currentId ? (
             <ListBox web={Platform.OS === 'web'} boxRef={listBox}>
             <MessageList
-              key={Platform.OS === 'web' ? currentId : undefined}
+              // A list of its own for each chat: one carried over would open the next chat with as
+              // many messages mounted as this one had been scrolled through.
+              key={currentId}
               conversationId={currentId}
               onRegenerate={remote || blocked ? undefined : onRegenerate}
               onEdit={remote || blocked ? undefined : onEdit}
               onBranch={remote || blocked ? undefined : onBranch}
               busy={busy}
+              paused={paused}
               topInset={topInset}
               bottomInset={bottomInset}
               find={finding ? find : null}
@@ -504,6 +520,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
           ) : (
             <Animated.View style={[styles.container, { paddingTop: topInset }, emptyInsetStyle, wide && styles.column]}>
               <EmptyState
+                covered={!focused || layered}
                 hasEndpoint={ready}
                 remote={elsewhere ? backendName : undefined}
                 remoteBrand={remote && friendly && backendKind ? brandOfBackendKind(backendKind) : undefined}

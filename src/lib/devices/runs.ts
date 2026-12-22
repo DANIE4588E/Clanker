@@ -2,9 +2,10 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { mirror } from '@/lib/mirror';
 import type { Endpoint } from '@/lib/providers';
+import { pendingApprovals } from '@/lib/chatIndex';
 import { jsonFileStorage } from '@/lib/storage';
 import { useBackends } from '@/store/backends';
-import { useChats, type Conversation } from '@/store/chats';
+import { isWorking, useChats, type Conversation } from '@/store/chats';
 import { selfDeviceId, useDevices, type PairedDevice } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import { useSettings, type ModelRef } from '@/store/settings';
@@ -198,8 +199,10 @@ export function whereCallRuns<F extends (callId: string, ...args: never[]) => un
 /** The chat whose last reply has the call. Only ones being written are looked through. */
 function chatOfCall(callId: string): Conversation | undefined {
   return Object.values(useChats.getState().conversations).find((c) => {
-    if (!c.runsOn && !c.projectId) return false;
+    // isWorking first: it knows without reading a chat that isn't loaded.
+    if ((!c.runsOn && !c.projectId) || !isWorking(c)) return false;
     const last = c.messages[c.messages.length - 1];
-    return last?.status === 'streaming' && last.content.some((p) => p.type === 'tool' && p.id === callId);
+    if (last?.status !== 'streaming') return false;
+    return last.content.some((p) => p.type === 'tool' && p.id === callId) || pendingApprovals(c.messages).some((a) => a.part.approval?.id === callId);
   });
 }

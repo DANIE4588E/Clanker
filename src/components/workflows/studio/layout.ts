@@ -45,6 +45,8 @@ export function estHeight(step: FlowStep): number {
       return 96;
     case 'loop':
       return 226;
+    case 'workflow':
+      return 170 + Object.keys(step.call?.inputs ?? {}).length * 64;
   }
 }
 
@@ -349,6 +351,7 @@ export const BLOCK_BLURBS: Record<StepKind, string> = {
   condition: 'Branch on true or false',
   join: 'Wait for branches to meet',
   loop: 'Repeat inner steps',
+  workflow: 'Run another workflow',
 };
 
 /** Block kinds whose name or blurb holds every word typed, best matches (name prefix) first. */
@@ -365,6 +368,7 @@ export function filterKinds(query: string): StepKind[] {
 export function cloneStep(step: FlowStep, newId: () => string): FlowStep {
   const copy: FlowStep = { ...step, id: newId() };
   if (step.condition) copy.condition = { ...step.condition };
+  if (step.call) copy.call = { ...step.call, ...(step.call.inputs ? { inputs: { ...step.call.inputs } } : {}) };
   if (step.loop) {
     const ids = new Map(step.loop.graph.steps.map((s) => [s.id, newId()]));
     copy.loop = {

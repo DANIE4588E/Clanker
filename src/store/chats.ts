@@ -3,12 +3,12 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { deleteAttachment } from '@/lib/attachments';
 import type { AttachmentPart, ContentPart, Role, ToolPart } from '@/lib/providers';
-import { interruptContent, isDraft, previewOf, summarize, waitingOn, type ChatSummary, type Waiting } from '@/lib/chatIndex';
+import { approvalsIn, interruptContent, isDraft, previewOf, summarize, waitingOn, type ChatSummary, type Waiting } from '@/lib/chatIndex';
 import { chatWire } from '@/lib/chatWire';
 import { mirror } from '@/lib/mirror';
 import { CHAT_ACTIONS, tellOwner } from '@/lib/devices/passing';
 import { chatInFront } from '@/lib/presence';
-import { isStub, loadStub, restub, splitJsonFileStorage, stubLoaded, stubSummary, uid } from '@/lib/storage';
+import { holdLoaded, isStub, loadStub, restub, splitJsonFileStorage, stubLoaded, stubSummary, uid } from '@/lib/storage';
 import { chatWorkspace } from '@/lib/workspace';
 import { isWebClient } from '@/platform/desktop';
 import type { Memory } from './memory';
@@ -449,7 +449,8 @@ const HEAVY = ['messages', 'forks', 'notes', 'compressions', 'observed', 'memory
  */
 function settleMessage(m: Message, local: boolean): Message {
   const lost = m.content.some((p) => p.type === 'tool' && p.background?.status === 'running');
-  const cut = m.status === 'streaming' && local;
+  // A background subagent can be left asking on a reply that had already finished.
+  const cut = local && (m.status === 'streaming' || approvalsIn(m.content).length > 0);
   if (!lost && !cut) return m;
   const content = lost
     ? m.content.map((p) =>
@@ -849,10 +850,12 @@ const later: (fn: () => void) => () => void =
 /**
  * Reads every chat not loaded yet, a few at a time while the app is idle, for features that look
  * through all of them (search). `onProgress` runs after each batch, so results can come in as
- * chats do, and `onDone` once all are read. Returns a function that stops it.
+ * chats do, and `onDone` once all are read. The chats stay in memory until the returned function
+ * is called, which also stops it.
  */
 export function hydrateChats({ onProgress, onDone }: { onProgress?: () => void; onDone?: () => void } = {}): () => void {
   let cancel: (() => void) | null = null;
+  const release = holdLoaded('chats');
   const step = () => {
     const started = Date.now();
     let read = false;
@@ -877,12 +880,19 @@ export function hydrateChats({ onProgress, onDone }: { onProgress?: () => void; 
   return () => {
     cancel?.();
     cancel = null;
+    release();
   };
 }
 
-/** Every chat read (see hydrateChats), for code about to look through all their messages. */
-export function hydrateAllChats(): Promise<void> {
-  return new Promise((resolve) => hydrateChats({ onDone: resolve }));
+/** Runs `look` with every chat read (see hydrateChats), for code that looks through all their messages. */
+export async function withAllChats<T>(look: () => T): Promise<T> {
+  let stop = () => {};
+  try {
+    await new Promise<void>((resolve) => (stop = hydrateChats({ onDone: resolve })));
+    return look();
+  } finally {
+    stop();
+  }
 }
 
 // Zustand reads the snapshot several times per render. Cache by immutable input,

@@ -476,8 +476,9 @@ export function ComposerDock({
             onSend={onSend}
             onStop={onStop}
             onContinue={onContinue}
-            // A desktop has no on-screen keyboard to wait for: the box stays open, toolbar and all.
-            keyboardVisible={(wide || keyboardVisible) && !dockHidden}
+            // A desktop has no on-screen keyboard to wait for: the box stays open, toolbar and all,
+            // in a narrow window too.
+            keyboardVisible={(wide || Platform.OS === 'web' || keyboardVisible) && !dockHidden}
             // Its popovers live in the root overlay, so they'd float over a page pushed on top
             // (the desktop's Library, say) unless closed while this screen isn't the one showing.
             hidden={dockHidden || !focused}

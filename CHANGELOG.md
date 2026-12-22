@@ -1,3 +1,54 @@
+# Unreleased
+
+## Workflows
+- **See what each agent did.** Open a step from a run's graph or its log to read the agent's whole transcript: its thoughts, tool calls, messages and any subagents, live while it works. Scripts and checks open too, with what they ran and printed. Runs from before this update have no transcript to show.
+- **Agents can ask you questions, if you let them.** Turn on Questions in the workflow editor and an agent can stop its run to ask about something that matters, such as which branch to push to. You answer on the run's page, and other steps carry on meanwhile. It's off by default, scheduled runs never ask, and changing it asks for your approval again.
+- **Told when a run needs you.** A question or a failed run sends a notification, or shows a card over the app when it's open, and the sidebar counts them until you've looked. They follow the notifications setting.
+- **Workflows can start other workflows.** The new Workflow block runs another saved workflow, fills in its inputs, waits for it and passes on its result. Open the block to see that run. Stopping the first stops both, and a retry carries on inside the second. The review shows everything that would run, so one approval covers them all. Update every paired device before using it, since older versions can't read these workflows.
+- **Agents can follow and stop runs.** Ask in chat how a workflow is going, what a step did, or to stop it. It works for runs you started yourself in the same project, and an agent can wait for a run to finish instead of checking again and again.
+- **Inserted values work in Condition and Loop blocks.** The value button there added a bare name, which was compared as plain text. It now adds the reference itself.
+- **The whole workflow, not a sketch.** Runs and workflows now show the editor's blocks with their prompts, scripts, checks and results, the branch a check took, and loops you can open. A big one opens on the step that is running or failed.
+
+## Sync
+- **Workflows in folder projects reach your other devices.** They used to stay on the computer with the folder, so a phone never showed them. They still run only on that computer, and each device still asks you to approve a workflow itself.
+- **Usage adds up across devices.** Chats that don't sync (folder projects', temporary ones and ones with sync off) now send their token counts, though nothing that was said, so the Usage page includes them everywhere. Update every paired device to see it.
+- **Workflow projects are all in view.** The project buttons on the Workflows page wrap onto more lines instead of running off the edge, and projects of the same name say which computer they're on.
+
+## Models
+- **A proper model list on desktop.** "All models and backends" opens as a dialog in the middle of the window instead of a phone sheet at the bottom. Where to run is listed down the side, providers show their usage in one line, and Enter picks the first search result.
+- **Put models in your own order.** On desktop, drag a model or an Orchestrator pair up or down its list, or press Alt+Up or Alt+Down, and move a whole provider with the arrows beside its name. On phones, tap Reorder at the bottom of the model sheet. The order shows everywhere models are listed. A provider's model order syncs to your other devices, while the order of providers and pairs is each device's own. Models on a bridge keep the order it sends them in.
+- **The quick model menu fits short windows.** Its last row, "All models and backends", no longer falls off the bottom of the window.
+
+## Appearance
+- **A cleaner collapsed message box on phones.** The permission mode no longer sits over the collapsed box; it appears when the box expands. A narrow desktop window keeps the box expanded, as a wide one does.
+- **A tidier permission mode button.** It is now the same size as the model button across the toolbar.
+- **Permission requests you can see.** A command waiting for your permission now shows as its own card under the reply, styled like questions and plans. It used to sit inside the collapsed steps, leaving the reply spinning with nothing to answer.
+- **Subagents can ask for permission.** A subagent’s risky command in Accept edits mode now shows the same card, naming the subagent, instead of waiting on a request that appeared nowhere. Swarm workers and workflow steps, which have no way to ask, are told the command wasn’t run rather than left waiting.
+- **Theme switching works again.** Picking Light, Dark or System in Settings changes the whole app at once, on phones and on desktop. The app now follows the setting itself instead of waiting for the system to report it back, which it often didn't.
+
+## Performance
+- **Leaving a project is quicker on phones.** The main chat stays ready underneath a project instead of being rebuilt while the screen slides away. While it's covered it doesn't redraw for streaming replies, check on remote chats or ask for suggestions.
+- **Chats open more smoothly.** The sidebar starts closing before the chat loads, the context meter is counted once the chat is on screen, and each chat opens with only its latest messages laid out.
+- **Smoother project pages.** Typing in a project's composer no longer redraws its header and every chat in the list.
+- **Less work while a reply streams.** Usage figures are no longer collected from every chat on each update.
+
+## Memory
+- **Chats you're done with are let go.** Searching or syncing used to leave every chat it read in memory until the app closed. Only the chats on screen and the last few opened are kept now, and phones let go of the rest when the app goes to the background. Chats changed since the app started stay loaded.
+- **The script runtime runs only when needed.** The hidden web view for Python and JavaScript starts with the first script and closes after five minutes without one. The first script after that takes a little longer to start.
+- **Diagrams don't pile up.** Only the most recent rendered diagrams are kept in memory.
+
+## Agent tools
+- **The agent can use a web browser, where you can watch.** In the desktop app, a model can open pages in a tab of the chat's side panel, read them, click, type, scroll and take screenshots. You see each click marked on the page and can step in at any time, for example to sign in. The browser uses your sign-ins: in Accept edits mode, clicks that look consequential (Buy, Send, Delete and so on) ask you first, and it never types passwords, one-time codes or card numbers. Plan mode lets it browse and read only. Turn it off under Settings like any other tool. Screenshots and key presses other than Enter need Windows.
+- **Stopping a command stops all of it.** On Windows, a command stopped by its request being cut off, such as one running on another device, could leave the programs it had started running, holding on to ports and files. They now end with it, as do programs still attached to a command whose own shell had already exited. Programs a finished command leaves open on purpose stay open.
+- **Automatic compression keeps track of the work.** When a long chat outgrows its context, the summary the app puts together now lists the files changed so far with where and why, keeps your requests, and carries over summaries the model wrote itself instead of cutting them to a line or two. Compressing again no longer wears earlier details away, though very long texts and lists are still shortened.
+- **Accents and symbols survive in PowerShell.** On Windows, a command that read a file with `Get-Content` garbled characters like é and — in most UTF-8 files. They now come through intact. A file in an older Windows encoding needs `-Encoding Default`.
+- **`job_kill` waits for the job to end.** It used to say "Stopped" before the processes had gone. Now it answers once they have, or says they may still be running. Stopping a chat is as instant as before.
+
+## Desktop
+- **macOS startup.** Added a stand-in for a browser feature that some versions of the macOS web view lack and that the app calls as it starts.
+
+---
+
 # Clanker 1.3.0-beta.37
 
 ## Desktop

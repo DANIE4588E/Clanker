@@ -29,6 +29,8 @@ export type WorkbenchTab = {
   workspace?: string;
   /** browser: the page it was last on. */
   url?: string;
+  /** browser: the chat's model drives it (see lib/tools/browser). */
+  driven?: boolean;
   /** agents: the subagent shown, by its key (see agentKey in lib/subagents). */
   agent?: string;
   /**
@@ -379,6 +381,15 @@ interface WorkbenchState {
    * pane is filled rather than another opened beside it.
    */
   openTab: (tab: Omit<WorkbenchTab, 'id'>, pane?: string) => string;
+  /**
+   * The browser tab the model of the chat `key` drives. These four work on that chat's workbench
+   * whether or not it's the one on screen.
+   */
+  drivenTab: (key: string) => WorkbenchTab | undefined;
+  /** Brings that tab to the front and opens the sidebar, first making it, with `id` and `url`, if it isn't there. */
+  showDriven: (key: string, id: string, url?: string) => void;
+  patchDriven: (key: string, id: string, patch: Partial<WorkbenchTab>) => void;
+  removeDriven: (key: string, id: string) => void;
   activate: (paneId: string, tabId: string) => void;
   /** Takes a tab away; a pane left empty in a split closes. Callers end its terminal or browser first. */
   removeTab: (tabId: string) => void;
@@ -499,6 +510,13 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
     if (at < 0 || at === floats.length - 1) return;
     set({ floats: [...floats.slice(0, at), ...floats.slice(at + 1), floats[at]] });
   };
+  /** A chat's panes, on screen or put away. */
+  const panesFor = (key: string): Panes => {
+    const s = get();
+    if (s.key === key) return { root: s.root, floats: s.floats };
+    const board = s.boards[key];
+    return { root: board?.root ?? defaultRoot(), floats: board?.floats ?? [] };
+  };
   /** The pinned tabs with one changed (or, with null, taken away), if it's one of them. */
   const pinnedWith = (tabId: string, next: ((t: WorkbenchTab) => WorkbenchTab) | null) => {
     const { pinned } = get();
@@ -607,6 +625,44 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       });
       get().focus(target.id);
       return id;
+    },
+    drivenTab: (key) =>
+      everyPane(panesFor(key))
+        .flatMap((p) => p.tabs)
+        // One pinned in another chat shows here too, but is that chat's to drive.
+        .find((t) => t.kind === 'browser' && t.driven && (!t.pinned || t.origin === key)),
+    showDriven: (key, id, url) => {
+      let panes = panesFor(key);
+      let pane = paneWithTab(panes, id);
+      if (!pane) {
+        const target = panesOf(panes.root)[0];
+        const tab: WorkbenchTab = { id, kind: 'browser', driven: true, url };
+        panes = mapEvery(panes, (p) => (p.id === target.id ? { ...p, tabs: [...p.tabs.filter((t) => t.kind !== 'new'), tab], active: id } : p));
+        pane = target;
+      } else panes = mapEvery(panes, (p) => (p.id === pane!.id ? { ...p, active: id } : p));
+      if (get().key === key) commit({ ...panes, open: true });
+      else commit({ boards: { ...get().boards, [key]: { open: true, ...panes } } });
+    },
+    patchDriven: (key, id, patch) => {
+      if (get().key === key || get().pinned.some((t) => t.id === id)) return get().updateTab(id, patch);
+      const board = get().boards[key];
+      if (!board) return;
+      const panes = mapEvery({ root: board.root, floats: board.floats ?? [] }, (p) =>
+        p.tabs.some((t) => t.id === id) ? { ...p, tabs: p.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)) } : p
+      );
+      commit({ boards: { ...get().boards, [key]: { ...board, ...panes } } });
+    },
+    removeDriven: (key, id) => {
+      if (get().key === key) return get().removeTab(id);
+      const board = get().boards[key];
+      if (!board) return;
+      let panes: Panes = { root: board.root, floats: board.floats ?? [] };
+      const pane = paneWithTab(panes, id);
+      if (!pane) return;
+      const tabs = pane.tabs.filter((t) => t.id !== id);
+      const next: PaneNode = { ...pane, tabs, active: pane.active === id ? (tabs[0]?.id ?? null) : pane.active };
+      panes = replaceEvery(panes, pane.id, !tabs.length && (panes.root.type === 'split' || !!floatOf(panes.floats, pane.id)) ? null : next);
+      commit({ boards: { ...get().boards, [key]: { ...board, ...panes } }, pinned: pinnedWith(id, null) });
     },
     activate: (paneId, tabId) => {
       commit(mapEvery(get(), (p) => (p.id === paneId ? { ...p, active: tabId } : p)));

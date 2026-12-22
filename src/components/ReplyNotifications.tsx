@@ -5,7 +5,10 @@ import { Notifications } from '@/lib/expoNotifications';
 import { hasTauri } from '@/platform/tauri';
 import { useChats } from '@/store/chats';
 import { useUI } from '@/store/ui';
+import { workflowRunOf } from '@/lib/notifications';
+import { useFlowHistory } from '@/store/workflows';
 import { openProjectChat } from './ProjectMenu';
+import { showWorkflowRun } from './WorkflowLink';
 
 /** Shows the chat from on top of whatever screens are open. */
 export function openChat(id: string) {
@@ -23,6 +26,13 @@ export function openChat(id: string) {
   });
 }
 
+/** What a notification is about: a chat, or a workflow run (see notifyWorkflow). */
+function openNotified(id: string) {
+  const runId = workflowRunOf(id);
+  if (runId) showWorkflowRun(runId, useFlowHistory.getState().runs[runId]?.chatId);
+  else openChat(id);
+}
+
 declare global {
   /** Called by the desktop app when a system notification is clicked (desktop/app/src/notify.rs). */
   var __clankerOpenChat: ((id: string) => void) | undefined;
@@ -33,7 +43,7 @@ export function ReplyNotifications() {
   useEffect(() => {
     if (!hasTauri()) return;
     globalThis.__clankerOpenChat = (id) => {
-      if (typeof id === 'string') openChat(id);
+      if (typeof id === 'string') openNotified(id);
     };
     return () => {
       globalThis.__clankerOpenChat = undefined;
@@ -49,7 +59,7 @@ export function ReplyNotifications() {
       handled = response.notification.date;
       notifications.clearLastNotificationResponse();
       const id = response.notification.request.content.data?.conversationId;
-      if (typeof id === 'string') openChat(id);
+      if (typeof id === 'string') openNotified(id);
     };
     // Tapped while the app wasn't running.
     handle(notifications.getLastNotificationResponse());

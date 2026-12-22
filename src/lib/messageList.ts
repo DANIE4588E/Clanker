@@ -29,6 +29,23 @@ export function createMessageRows() {
   };
 }
 
+/**
+ * What a bubble shows of its message: the live one as the reply grows, or, while the screen is
+ * covered (`paused`), the last one it showed. One per bubble.
+ */
+export function createLiveMessage() {
+  let from: Message | undefined;
+  let shown: Message | undefined;
+  return (row: Message, tail: Message | undefined, paused: boolean): Message => {
+    // A changed row (the reply ended, say) is always taken in.
+    if (!paused || !shown || from !== row) {
+      from = row;
+      shown = liveMessage(row, tail);
+    }
+    return shown;
+  };
+}
+
 /** Outgoing placeholders aren't in the store. Never substitute an unrelated reply. */
 export function liveMessage(row: Message, tail?: Message): Message {
   return row.role === 'assistant' && row.status === 'streaming' && tail?.id === row.id ? tail : row;

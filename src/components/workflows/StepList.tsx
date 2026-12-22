@@ -1,9 +1,10 @@
 import Feather from '@expo/vector-icons/Feather';
 import { StyleSheet, Text, View } from 'react-native';
 import { fonts, useTheme } from '@/lib/theme';
-import type { FlowGraph } from '@/lib/workflows/types';
+import type { FlowGraph, FlowStep } from '@/lib/workflows/types';
 import { KIND_META } from './bits';
-import { KIND_LABELS, conditionText, stepDetail, topoOrder } from './model';
+import { KIND_LABELS, callText, conditionText, stepDetail, topoOrder } from './model';
+import { useCalledName } from './studio/calls';
 import { IconTile, Pill } from './ui';
 
 /**
@@ -24,7 +25,7 @@ export function StepList({ graph, full, depth = 0 }: { graph: FlowGraph; full?: 
         const meta = KIND_META[step.kind];
         const color = meta.color(c);
         const last = i === steps.length - 1;
-        const summary = stepDetail(step);
+        const summary = step.call ? '' : stepDetail(step);
         const code = step.kind === 'shell' || step.kind === 'python' || step.kind === 'javascript';
         const body = step.kind === 'condition' && step.condition ? conditionText(step.condition) : step.text?.trim();
         const next = graph.edges.filter((e) => e.from === step.id);
@@ -55,6 +56,7 @@ export function StepList({ graph, full, depth = 0 }: { graph: FlowGraph; full?: 
                   </Text>
                 )
               )}
+              {!!step.call && <Called call={step.call} />}
               {step.kind === 'loop' && !!step.loop && (
                 <View style={[styles.loop, { borderColor: c.border }]}>
                   <Text style={[styles.loopHead, { color: c.textTertiary }]}>
@@ -85,6 +87,18 @@ export function StepList({ graph, full, depth = 0 }: { graph: FlowGraph; full?: 
         );
       })}
     </View>
+  );
+}
+
+/** The workflow a step starts, and what it is given. */
+function Called({ call }: { call: NonNullable<FlowStep['call']> }) {
+  const { colors: c } = useTheme();
+  const name = useCalledName(call.workflow);
+  const given = callText(call);
+  return (
+    <Text selectable style={[styles.summary, { color: c.textSecondary }]}>
+      {`Runs ${name || 'nothing yet'}${given ? `\n${given}` : ''}`}
+    </Text>
   );
 }
 

@@ -15,6 +15,10 @@ import { webInFront } from './presence';
  * or a macOS banner) whenever its window isn't the one in front: minimized, hidden in the tray, or
  * behind another app. The web version in front counts as well (lib/presence).
  *
+ * A workflow whose agent asks something, or that fails, is announced the same way and opens its run
+ * (`workflow:<run id>` in place of the chat's id). With the app on screen, components/WorkflowNotices
+ * says so instead.
+ *
  * Settings → General → Notifications turns both off.
  */
 
@@ -121,4 +125,15 @@ export async function notifyQuestion(conversationId: string, question: string) {
   if (onScreen()) return;
   const conversation = useChats.getState().conversations[conversationId];
   if (conversation) await notify(conversationId, conversation.title, preview(question));
+}
+
+const WORKFLOW = 'workflow:';
+
+/** The workflow run a notification's id is for, or null when it's a chat's. */
+export const workflowRunOf = (id: string) => (id.startsWith(WORKFLOW) ? id.slice(WORKFLOW.length) : null);
+
+/** Announces that a workflow run needs the user (a question, a failure), unless the app is on screen. */
+export async function notifyWorkflow(runId: string, title: string, body: string) {
+  if (onScreen()) return;
+  await notify(WORKFLOW + runId, title, preview(body));
 }

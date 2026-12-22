@@ -27,18 +27,18 @@ export function NeedsYouStrip({ conversationId }: { conversationId?: string | nu
   const divider = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.chromeBorder };
   return (
     <View style={[styles.strip, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.chromeBorder }]}>
-      {needs.map(({ kind, part }, i) => {
+      {needs.map(({ kind, part, from }, i) => {
         const questions = kind === 'ask' ? questionsOf(part.input) : [];
         // A lone question with choices is answered by tapping one, same as on the card in the reply.
         const instant = questions.length === 1 && !questions[0].multiSelect && questions[0].options.length > 0;
         const command = typeof part.input.command === 'string' ? part.input.command : '';
         const tint = kind === 'confirm' ? colors.danger : colors.accentText;
         const head =
-          kind === 'confirm' ? 'Run this command?' : kind === 'ask' ? (questions.length > 1 ? 'Answer the questions' : 'Answer the question') : 'Approve the plan';
+          kind === 'confirm' ? `${part.approval?.what ? 'Allow this?' : 'Run this command?'}${from ? ` (${from})` : ''}` : kind === 'ask' ? (questions.length > 1 ? 'Answer the questions' : 'Answer the question') : 'Approve the plan';
         const detail =
-          kind === 'confirm' ? command || part.approval?.reason || '' : kind === 'ask' ? questions.map((q) => q.question).join(' · ') : String(part.input.title ?? '');
+          kind === 'confirm' ? part.approval?.what || command || part.approval?.reason || '' : kind === 'ask' ? questions.map((q) => q.question).join(' · ') : String(part.input.title ?? '');
         return (
-          <View key={part.id} style={[styles.row, i > 0 ? divider : null]}>
+          <View key={part.approval?.id ?? part.id} style={[styles.row, i > 0 ? divider : null]}>
             <View style={styles.main} accessibilityRole="summary" accessibilityLabel={`${head}. ${detail}`}>
               <Feather name={kind === 'confirm' ? 'alert-circle' : kind === 'ask' ? 'help-circle' : 'map'} size={16} color={tint} />
               <Text numberOfLines={1} style={[styles.head, styles.fill, { color: colors.text }]}>

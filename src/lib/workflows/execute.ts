@@ -1,5 +1,5 @@
 import { uid } from '@/lib/storage';
-import { executeTool, type ToolOutcome } from '@/lib/tools';
+import { executeTool, toolOn, type ToolOutcome } from '@/lib/tools';
 import { runWorkflowAgent } from '@/lib/subagents';
 import { desktopConfig } from '@/platform/desktop';
 import {
@@ -12,14 +12,15 @@ import {
   type ToolReport,
   workflowData,
 } from './data';
-import type { FlowStep, Result, StepContext } from './types';
+import type { FlowStep, Result, StepAgent, StepContext } from './types';
 
 /**
  * What a workflow step actually does.
  *
  * An agent step is a real subagent (see lib/subagents): a fresh context with the brief, its own tool
  * loop, the chat's workspace, and the same settings and limits — only run so it can be waited for,
- * with nobody above it to ask and nothing left in the chat's report box. A script step goes through
+ * with no agent above it to ask and nothing left in the chat's report box. It can ask the user only
+ * where the workflow allows it (`questions`). A script step goes through
  * the app's own run_shell / run_python / run_javascript tools, so a workflow gets exactly the tool
  * permissions of a chat: a tool that is off, or refused in plan mode, is off or refused here too,
  * and stopping the run kills the command or the worker as it kills a tool call.
@@ -43,6 +44,21 @@ export const AGENT_RULES = [
   'If the step could not be done at all, start your report with "FAILED:" and the reason in a sentence or two.',
 ].join(' ');
 
+/** The same for a workflow whose agents may ask the user. */
+export const ASKING_RULES = [
+  'This is one step of a workflow: your report is the only thing this step hands on.',
+  'The user may not be watching, and the run waits while you ask. Decide the small and obvious things the brief leaves open yourself and say in your report what you chose. But if it leaves open something that matters and is hard to undo (what to commit, push, release, publish, delete or overwrite, which branch or version, anything reaching past this workspace), ask with ask_user before doing it.',
+  'If they skip the question, do not take that as permission: stop short of it and start your report with "FAILED:" and what you needed to know.',
+  'If the step could not be done at all, start your report with "FAILED:" and the reason in a sentence or two.',
+].join(' ');
+
+export type StepOptions = {
+  /** Set when the step's agent may ask the user: the workflow's name, for the notification. */
+  asks?: string;
+  /** The step's agent as it works, for showing. */
+  onAgent?: (agent: StepAgent) => void;
+};
+
 /** A report that starts this way says the step did not do its task. */
 const REPORT_FAILED = /^\s*(?:[*_]{1,3})?\s*FAILED\s*:/i;
 
@@ -53,10 +69,11 @@ export async function executeStep(
   step: FlowStep,
   context: StepContext,
   signal: AbortSignal,
+  options: StepOptions = {},
 ): Promise<Result> {
   switch (step.kind) {
     case 'agent':
-      return agentStep(chatId, runId, step, signal);
+      return agentStep(chatId, runId, step, signal, options);
     case 'shell':
       return shellStep(chatId, runId, step, context, signal);
     case 'python':
@@ -69,8 +86,10 @@ export async function executeStep(
 }
 
 /** A step's agent: the subagent runtime, awaited, with the workflow brief as its prompt. */
-async function agentStep(chatId: string, runId: string, step: FlowStep, signal: AbortSignal): Promise<Result> {
-  const prompt = `${step.text ?? ''}\n\n${AGENT_RULES}`;
+async function agentStep(chatId: string, runId: string, step: FlowStep, signal: AbortSignal, options: StepOptions): Promise<Result> {
+  // Turned off in Settings, ask_user is off here too.
+  const asks = options.asks !== undefined && toolOn('ask_user', chatId) ? options.asks : undefined;
+  const prompt = `${step.text ?? ''}\n\n${asks === undefined ? AGENT_RULES : ASKING_RULES}`;
   const run = await runWorkflowAgent({
     conversationId: chatId,
     runId,
@@ -78,6 +97,8 @@ async function agentStep(chatId: string, runId: string, step: FlowStep, signal: 
     title: step.title,
     prompt,
     ...(typeof step.model === 'string' && step.model.trim() ? { model: step.model } : {}),
+    ...(asks === undefined ? {} : { asks }),
+    ...(options.onAgent ? { onRun: (key, agent) => options.onAgent!({ key, prompt, run: agent }) } : {}),
     signal,
   });
   const report = (run.output ?? '').trim();
@@ -136,6 +157,8 @@ async function toolStep(
       step: runId,
       // Only context_status reads this, and a workflow step never calls it.
       budget: 0,
+      // A step has no call in the chat to be allowed on.
+      unattended: true,
     },
   );
   const report = readToolReport(typeof outcome.output === 'string' ? outcome.output : '', name === 'run_shell' ? 'shell' : 'script');

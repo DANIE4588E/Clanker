@@ -1,14 +1,31 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { attachRuntime, handleRuntimeMessage, resetRuntime } from '@/lib/runtime';
+import { attachRuntime, handleRuntimeMessage, onRuntimeBusy, resetRuntime, runtimeBusy } from '@/lib/runtime';
 import { RUNTIME_HTML } from '@/lib/runtime/page';
+
+// The web view is a process of its own, and Python in it takes well over a hundred megabytes. It's
+// kept this long after the last script, so the next one starts at once.
+const IDLE_MS = 5 * 60_000;
 
 /**
  * Invisible WebView that hosts the agent's Python and JavaScript runtimes. Mounted once at the
- * root so scripts keep running (and Pyodide stays loaded) while the user moves between screens.
+ * root so scripts keep running (and Pyodide stays loaded) while the user moves between screens. The
+ * web view itself comes with the first script and goes once there have been none for a while.
  */
 export function ScriptRuntime() {
+  const busy = useSyncExternalStore(onRuntimeBusy, runtimeBusy, runtimeBusy);
+  const [kept, setKept] = useState(false);
+  if (busy && !kept) setKept(true);
+  useEffect(() => {
+    if (busy || !kept) return;
+    const timer = setTimeout(() => setKept(false), IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [busy, kept]);
+  return kept ? <RuntimeView /> : null;
+}
+
+function RuntimeView() {
   // The type argument matters: the default `undefined` intersects the props down to `never`.
   const ref = useRef<WebView<object>>(null);
 

@@ -3,7 +3,7 @@ import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider, useNavigation } 
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import { useEffect, useMemo, useState } from 'react';
-import { Appearance, Platform, Pressable } from 'react-native';
+import { Platform, Pressable } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -13,6 +13,7 @@ import { GoalSheetHost } from '@/components/GoalSheet';
 import { SwarmSetupSheetHost } from '@/components/SwarmSetupSheet';
 import { OverlayHost } from '@/components/OverlayHost';
 import { ReplyNotifications } from '@/components/ReplyNotifications';
+import { WorkflowNotices } from '@/components/WorkflowNotices';
 import { PageCheckHost } from '@/components/PageCheckHost';
 import { ScriptRuntime } from '@/components/ScriptRuntime';
 import { RouteDialog } from '@/components/desktop/DesktopDialog';
@@ -21,6 +22,7 @@ import { SelectionMenu } from '@/components/desktop/SelectionMenu';
 import { MermaidHost } from '@/components/study/mermaid';
 import { UpdateCheck } from '@/components/Updates';
 import { resumeInterruptedReplies } from '@/lib/chat';
+import { startChatMemory } from '@/lib/chatMemory';
 import { startDevices } from '@/lib/devices/start';
 import '@/lib/engineModules';
 // Keeps the On-device endpoint in step with downloaded models.
@@ -28,7 +30,7 @@ import '@/lib/local/endpoint';
 import { DIALOG_ROUTES, useWideLayout } from '@/lib/layout';
 import { startPresence } from '@/lib/presence';
 import { installWorkflowSkill } from '@/lib/skills/workflowCreation';
-import { useTheme } from '@/lib/theme';
+import { applyTheme, useTheme } from '@/lib/theme';
 import { isWebClient } from '@/platform/desktop';
 import { startLink } from '@/platform/link';
 import { useSettings } from '@/store/settings';
@@ -84,6 +86,8 @@ export function AppRoot() {
     if (!isWebClient()) return installWorkflowSkill();
   }, []);
 
+  useEffect(() => startChatMemory(), []);
+
   // Replies cut off when the app was last closed carry on where they stopped, once the first frame
   // is up and the app is idle: picking one up reads its chat and starts a request. The web version
   // leaves all of this to the desktop app's page.
@@ -109,9 +113,7 @@ export function AppRoot() {
     };
   }, []);
 
-  useEffect(() => {
-    Appearance.setColorScheme(themePreference === 'system' ? 'unspecified' : themePreference);
-  }, [themePreference]);
+  useEffect(() => applyTheme(themePreference), [themePreference]);
 
   useEffect(() => {
     SystemUI.setBackgroundColorAsync(colors.background);
@@ -157,11 +159,11 @@ export function AppRoot() {
         <SafeAreaProvider>
           <ThemeProvider value={navTheme}>
             <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-            {/* Screens under the top one stay mounted; frozen, they skip re-rendering meanwhile (a
-                project's chat streaming over the main chat screen, which shows the same stores). */}
+            {/* Screens under the top one stay mounted, and Expo Router doesn't freeze them: each has
+                to hold off its own work while it's covered (see ChatScreen's `paused`). */}
             <DesktopShell>
             <Stack
-              screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', freezeOnBlur: true, ...column }}
+              screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', ...column }}
               screenLayout={({ route, options, navigation, children }) =>
                 wide && DIALOG_ROUTES.includes(route.name) ? (
                   // With a title bar of the frame's own, as `dialog` hides the stack's; Connect draws its own.
@@ -251,6 +253,7 @@ export function AppRoot() {
             <Asks />
             <UpdateCheck />
             <ReplyNotifications />
+            <WorkflowNotices />
             {runtimeOn && !isWebClient() && <ScriptRuntime />}
             {/* Runs pages for check_page, unseen; nothing until a check runs. */}
             {runtimeOn && Platform.OS !== 'web' && <PageCheckHost />}

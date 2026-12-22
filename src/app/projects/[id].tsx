@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -13,6 +13,7 @@ import { FileList } from '@/components/FileList';
 import { ItemSync } from '@/components/ItemSync';
 import { Opening } from '@/components/Opening';
 import { ModelPicker, useChatOrchestrator } from '@/components/ModelPicker';
+import type { MenuAnchor } from '@/components/ContextMenu';
 import { openProjectChat, useProjectMenu } from '@/components/ProjectMenu';
 import { submitMessage } from '@/lib/chat';
 import { usePlaces } from '@/lib/devices/listing';
@@ -25,7 +26,7 @@ import { useTheme } from '@/lib/theme';
 import { useContextUsage } from '@/lib/usage';
 import { useChatLayer } from '@/lib/useChatLayer';
 import { projectWorkspace } from '@/lib/workspace';
-import { chatPreview, useChatList } from '@/store/chats';
+import { chatPreview, useChatList, type Conversation } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useSettings } from '@/store/settings';
 
@@ -110,6 +111,34 @@ function ProjectContent({ id }: { id: string }) {
       .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
   }, [conversations, id, showArchived, listed]);
 
+  // Kept in a folder on another computer: its files are there, and only its chats show here.
+  const away = hosted && !online;
+  // The same objects from one render to the next: the page renders with every letter typed in the
+  // composer, and new ones had the header and every row of the list drawn again with it.
+  const options = useMemo(
+    () => ({
+      title: project?.name,
+      headerRight: () => (
+        <View style={styles.headerRight}>
+          <WorkbenchToggle />
+          <Pressable
+            onPress={(e) => project && show(project, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+            hitSlop={10}
+            accessibilityLabel="Project options"
+          >
+            <Feather name="more-vertical" size={22} color={colors.text} />
+          </Pressable>
+        </View>
+      ),
+    }),
+    [project, show, colors]
+  );
+  const listStyle = useMemo(() => ({ paddingBottom: composerBase + LIST_GAP }), [composerBase]);
+  const renderChat = useCallback(
+    ({ item }: { item: Conversation }) => <ProjectChatRow chat={item} away={away} onMenu={showChatMenu} />,
+    [away, showChatMenu]
+  );
+
   if (!project) return <View style={{ flex: 1, backgroundColor: colors.background }} />;
 
   const pickSources = async () => {
@@ -122,29 +151,9 @@ function ProjectContent({ id }: { id: string }) {
     }
   };
 
-  const listStyle = { paddingBottom: composerBase + LIST_GAP };
-  // Kept in a folder on another computer: its files are there, and only its chats show here.
-  const away = hosted && !online;
-
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <Stack.Screen
-        options={{
-          title: project.name,
-          headerRight: () => (
-            <View style={styles.headerRight}>
-              <WorkbenchToggle />
-              <Pressable
-                onPress={(e) => show(project, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-                hitSlop={10}
-                accessibilityLabel="Project options"
-              >
-                <Feather name="more-vertical" size={22} color={colors.text} />
-              </Pressable>
-            </View>
-          ),
-        }}
-      />
+      <Stack.Screen options={options} />
 
       {/* With KeyboardProvider mounted the window doesn't resize for the keyboard; this box pads
           for it, and the composer floats at its bottom as on the chat screen. The box runs to the
@@ -185,30 +194,7 @@ function ProjectContent({ id }: { id: string }) {
               windowSize={7}
               keyExtractor={(c) => c.id}
               contentContainerStyle={listStyle}
-              renderItem={({ item }) => {
-                const preview = chatPreview(item);
-                return (
-                  <Pressable
-                    onPress={() => openProjectChat(id, item.id, true)}
-                    onLongPress={(e) => showChatMenu(item, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
-                    style={({ pressed }) => [styles.chat, away && styles.away, pressed && { backgroundColor: colors.surfaceHover }]}
-                  >
-                    <View style={styles.chatHead}>
-                      <Text numberOfLines={1} style={[styles.chatTitle, { color: colors.text }]}>
-                        {item.title}
-                      </Text>
-                      <ItemSync compact chatId={item.id} off={item.sync?.off} />
-                      {!!item.pinnedAt && <MaterialCommunityIcons name="pin" size={16} color={colors.textTertiary} />}
-                      {!!item.archivedAt && <Feather name="archive" size={15} color={colors.textTertiary} />}
-                    </View>
-                    {!!preview && (
-                      <Text numberOfLines={1} style={[styles.chatPreview, { color: colors.textSecondary }]}>
-                        {preview}
-                      </Text>
-                    )}
-                  </Pressable>
-                );
-              }}
+              renderItem={renderChat}
               ListEmptyComponent={
                 <View style={styles.empty}>
                   <Feather name="message-circle" size={28} color={colors.textTertiary} />
@@ -279,6 +265,40 @@ function ProjectContent({ id }: { id: string }) {
     </View>
   );
 }
+
+const ProjectChatRow = memo(function ProjectChatRow({
+  chat,
+  away,
+  onMenu,
+}: {
+  chat: Conversation;
+  away: boolean;
+  onMenu: (chat: Conversation, anchor: MenuAnchor) => void;
+}) {
+  const { colors } = useTheme();
+  const preview = chatPreview(chat);
+  return (
+    <Pressable
+      onPress={() => openProjectChat(chat.projectId!, chat.id, true)}
+      onLongPress={(e) => onMenu(chat, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+      style={({ pressed }) => [styles.chat, away && styles.away, pressed && { backgroundColor: colors.surfaceHover }]}
+    >
+      <View style={styles.chatHead}>
+        <Text numberOfLines={1} style={[styles.chatTitle, { color: colors.text }]}>
+          {chat.title}
+        </Text>
+        <ItemSync compact chatId={chat.id} off={chat.sync?.off} />
+        {!!chat.pinnedAt && <MaterialCommunityIcons name="pin" size={16} color={colors.textTertiary} />}
+        {!!chat.archivedAt && <Feather name="archive" size={15} color={colors.textTertiary} />}
+      </View>
+      {!!preview && (
+        <Text numberOfLines={1} style={[styles.chatPreview, { color: colors.textSecondary }]}>
+          {preview}
+        </Text>
+      )}
+    </Pressable>
+  );
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1 },

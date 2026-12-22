@@ -132,11 +132,13 @@ type Props = {
   memoryOff?: boolean;
   /** The name of the project the chat about to be started goes in. */
   project?: string;
+  /** Another screen is over this one. */
+  covered?: boolean;
 };
 
-export function EmptyState({ hasEndpoint, onSuggestion, onAddEndpoint, onAddSubscription, memoryOff, project, remote, remoteBrand }: Props) {
+export function EmptyState({ covered, hasEndpoint, onSuggestion, onAddEndpoint, onAddSubscription, memoryOff, project, remote, remoteBrand }: Props) {
   const { colors } = useTheme();
-  const { suggestions, loading, error } = useSuggestions(project, memoryOff);
+  const { suggestions, loading, error } = useSuggestions(project, memoryOff, covered);
   const activityCalendar = useSettings((s) => s.activityCalendar);
   const suggestionsOn = useSettings((s) => s.suggestions);
 

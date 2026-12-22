@@ -144,6 +144,7 @@ const CHANGING_TOOLS = new Set([
   'goal_delete',
   'goal_done',
   'workflow_run',
+  'workflow_stop',
   'workflow_create',
   'workflow_update',
   'schedule_create',
@@ -158,6 +159,8 @@ export function changesThings(name: string) {
   if (name.startsWith('phone_')) return !PHONE_LOOKING.has(name);
   // Looking at the computer is fine in plan mode; acting on it is not.
   if (name.startsWith('computer_')) return name !== 'computer_observe' && name !== 'computer_stop';
+  // The browser: going to pages and reading them is research; clicking and typing on them isn't.
+  if (name.startsWith('browser_')) return name === 'browser_click' || name === 'browser_type' || name === 'browser_key';
   // Plugin tools say for themselves; for MCP servers, whatever isn't marked read-only counts.
   const plugin = pluginOfTool(name);
   return !!plugin && !!pluginTools(plugin).find((t) => t.name === name)?.write;

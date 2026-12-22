@@ -215,6 +215,8 @@ fn main() {
             browser::browser_close,
             browser::browser_keep,
             browser::browser_hide_all,
+            browser::browser_eval,
+            browser::browser_cdp,
             notify::notify,
             update::install_update,
             overlay::overlay_show,

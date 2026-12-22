@@ -8,6 +8,7 @@ import type { FlowGraph, StepKind, Workflow } from '@/lib/workflows/types';
 import { KIND_META } from '../bits';
 import { KIND_LABELS, STEP_KINDS, parallelWritePairs } from '../model';
 import { Btn, tint } from '../ui';
+import { EditedFlow } from './calls';
 import { BLOCK_BLURBS, graphAt, needsLayout, replaceAt, withLayout } from './layout';
 import { StudioCanvas, type StudioHandle } from './StudioCanvas';
 
@@ -71,6 +72,7 @@ export function Studio({
   const graph = graphAt(value, path) ?? value;
 
 
+  const owner = useMemo(() => ({ id: value.id, projectId: value.projectId }), [value.id, value.projectId]);
   const setGraph = (g: FlowGraph) => onChange(replaceAt(value, path, g));
 
   const crumbs = useMemo(() => {
@@ -195,6 +197,24 @@ export function Studio({
           )}
           <Feather name="chevron-down" size={14} color={colors.textTertiary} />
         </Pressable>
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Agents can ask you questions"
+          accessibilityState={{ checked: !!value.questions }}
+          onPress={() => {
+            // Left out when off, so turning it on and off again needs no new approval.
+            const { questions, ...rest } = value;
+            onChange(questions ? rest : { ...rest, questions: true });
+          }}
+          {...({ title: value.questions ? 'Agents can stop a run to ask you something. Scheduled runs never do.' : 'Agents decide for themselves, or fail with what they needed to know.' } as object)}
+          style={({ hovered }: Hover) => [
+            styles.project,
+            { borderColor: value.questions ? colors.accent : colors.border, backgroundColor: value.questions ? tint(colors.accent, 0.12) : hovered ? colors.surfaceHover : colors.background },
+          ]}
+        >
+          <Feather name="help-circle" size={14} color={value.questions ? colors.accentText : colors.textSecondary} />
+          {wide && <Text style={[styles.projectText, { color: colors.text }]}>{value.questions ? 'Questions on' : 'Questions off'}</Text>}
+        </Pressable>
         <Btn label="Save" icon="check" tone="primary" small onPress={onSave} />
         <Pressable
           ref={moreRef}
@@ -227,23 +247,25 @@ export function Studio({
 
         <View style={styles.canvasWrap}>
           {graph && (
-            <StudioCanvas
-              key={path.join('/')}
-              graph={graph}
-              inputs={value.inputs}
-              inLoop={path.length > 0}
-              onGraph={setGraph}
-              onInputs={(inputs) => onChange({ ...value, inputs })}
-              onOpenLoop={(id) => {
-                // Loop bodies drawn with the old small cards get spread out before they show.
-                const next = [...path, id];
-                const inner = graphAt(value, next);
-                if (inner && needsLayout(inner)) onChange(replaceAt(value, next, withLayout(inner)));
-                setPath(next);
-              }}
-              handleRef={canvas}
-              bottomInset={wide ? 0 : 64}
-            />
+            <EditedFlow.Provider value={owner}>
+              <StudioCanvas
+                key={path.join('/')}
+                graph={graph}
+                inputs={value.inputs}
+                inLoop={path.length > 0}
+                onGraph={setGraph}
+                onInputs={(inputs) => onChange({ ...value, inputs })}
+                onOpenLoop={(id) => {
+                  // Loop bodies drawn with the old small cards get spread out before they show.
+                  const next = [...path, id];
+                  const inner = graphAt(value, next);
+                  if (inner && needsLayout(inner)) onChange(replaceAt(value, next, withLayout(inner)));
+                  setPath(next);
+                }}
+                handleRef={canvas}
+                bottomInset={wide ? 0 : 64}
+              />
+            </EditedFlow.Provider>
           )}
 
           {crumbs.length > 0 && (

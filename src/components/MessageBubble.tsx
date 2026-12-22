@@ -1,4 +1,5 @@
 import { WorkflowLink } from './WorkflowLink';
+import { ApprovalCard } from './ApprovalCard';
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
@@ -9,6 +10,7 @@ import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 're
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { attachmentUri } from '@/lib/attachments';
+import { approvalsIn, pendingApprovals, type PendingApproval } from '@/lib/chatIndex';
 import { answerNow } from '@/lib/chat';
 import type { ContentPart, FilePart, ImagePart, ToolPart } from '@/lib/providers';
 import { mentionSpans, sentLabels } from '@/lib/mentions';
@@ -19,7 +21,7 @@ import { segmentsOf, streamedSegments, streamedSites, streamedTagged, type Segme
 import { formatStats } from '@/lib/stats';
 import { formatMessageTime } from '@/lib/messageFooter';
 import { lastPhase, phaseAfter, phaseChain, phaseText, phasesOf, type Phase, type Role } from '@/lib/orchestrationView';
-import { liveMessage } from '@/lib/messageList';
+import { createLiveMessage } from '@/lib/messageList';
 import { useTheme } from '@/lib/theme';
 import { useActivityLabel } from '@/lib/local/useActivityLabel';
 import { useWorkspace } from '@/lib/useWorkspace';
@@ -65,6 +67,8 @@ type Props = {
   onBranch?: (messageId: string) => void;
   /** A reply is running: the chat can't be edited, regenerated or switched to another version. */
   busy?: boolean;
+  /** Another screen covers the chat: the reply being written stays as it was last shown. */
+  paused?: boolean;
   /**
    * In a side chat (the desktop workbench's), whose messages aren't the chat's: nothing in them acts
    * on the chat `conversationId` names, and "Answer now" goes to `onAnswerNow`.
@@ -525,10 +529,13 @@ const Thoughts = memo(function Thoughts({
   );
 });
 
-function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate, onEdit, onBranch, busy, side, onAnswerNow }: Props) {
+const NO_APPROVALS: PendingApproval[] = [];
+
+function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate, onEdit, onBranch, busy, paused = false, side, onAnswerNow }: Props) {
+  const [live] = useState(createLiveMessage);
   const message = useChats((s) => {
     if (side || row.status !== 'streaming') return row;
-    return liveMessage(row, s.conversations[conversationId]?.messages.at(-1));
+    return live(row, s.conversations[conversationId]?.messages.at(-1), paused);
   });
   const { colors } = useTheme();
   const [copied, setCopied] = useState(false);
@@ -582,6 +589,15 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     };
   }, [content, reasoning, thoughtMs, assistant, streamingReply]);
   const { text, images, files, segments, tagged, asking, planning } = parts;
+  // Commands waiting for permission show under the reply being written, their own rows staying with
+  // the work. It asks for the whole chat: a subagent may still be on an earlier reply.
+  const approving = useChats(
+    useShallow((s) => {
+      if (!streamingReply) return NO_APPROVALS;
+      if (side) return approvalsIn(content);
+      return isLast ? pendingApprovals(s.conversations[conversationId]?.messages ?? []) : NO_APPROVALS;
+    })
+  );
   // Model ids shown as names, the way the reply's footer shows its own.
   const nameOf = useMemo(() => (model: string) => (friendly ? friendlyModelName(model) || model : model), [friendly]);
   // Which role is doing the work, on what model, and why it came to them: read off the reply's
@@ -849,6 +865,9 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
       ))}
       {planning.map((part) => (
         <PlanCard key={part.id} part={part} />
+      ))}
+      {approving.map(({ part, from }) => (
+        <ApprovalCard key={part.approval?.id ?? part.id} part={part} from={from} />
       ))}
       {/* Folded work already says the model is at it, in its header and current step. */}
       {waiting && !(split && !workOpen) && (

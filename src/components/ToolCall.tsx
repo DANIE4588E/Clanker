@@ -253,48 +253,27 @@ function ToolCallInner(props: { part: ToolPart; showImages?: boolean; conversati
 }
 
 /**
- * A command the chat has to let run first (Accept edits mode): what it is, why it's asked about, and
- * the three ways to answer. The reply waits on whichever answer is reached first, so this shows on
- * the call itself and above the message box (ChatStatus), where a folded reply still puts it in view.
- */
-export function ApprovalNote({ part }: { part: ToolPart }) {
-  const { colors } = useTheme();
-  const selectable = useTextSelection() && !areasSelect;
-  const approval = part.approval;
-  if (!approval) return null;
-  return (
-    <View style={[styles.approvalNote, { borderLeftColor: colors.border }]}>
-      {typeof part.input.command === 'string' && (
-        <Text numberOfLines={3} selectable={selectable} style={[styles.mono, { color: colors.text }]}>
-          {part.input.command}
-        </Text>
-      )}
-      <Text style={[styles.approvalWhy, { color: colors.textSecondary }]}>
-        {approval.reason} The reply waits until you answer.
-      </Text>
-      <ApprovalActions part={part} />
-    </View>
-  );
-}
-
-/**
- * The three ways to answer a held command, shared by the note inside the reply and the flat row above
- * the message box so the two can't drift. Bare text answers, like every other action in the app.
+ * The three ways to answer a held call, on the flat row at the top of the message box (see NeedsYou).
+ * The card under the reply (see ApprovalCard) shows the whole command. Bare text answers, like every
+ * other action in the app.
  */
 export function ApprovalActions({ part }: { part: ToolPart }) {
   const { colors } = useTheme();
   const approval = part.approval;
   if (!approval) return null;
+  // A subagent's ask has an id of its own; what is asked about may not be a command (a click in the browser, say).
+  const id = approval.id ?? part.id;
+  const other = !!approval.what;
   return (
     <View style={styles.approvalRow}>
-      <Pressable onPress={() => approveToolCall(part.id, 'once')} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.approvalPlain, pressed && { opacity: 0.5 }]}>
-        <Text style={[styles.approvalButtonText, { color: colors.accentText }]}>Run once</Text>
+      <Pressable onPress={() => approveToolCall(id, 'once')} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.approvalPlain, pressed && { opacity: 0.5 }]}>
+        <Text style={[styles.approvalButtonText, { color: colors.accentText }]}>{other ? 'Allow once' : 'Run once'}</Text>
       </Pressable>
-      <Pressable onPress={() => approveToolCall(part.id, 'always')} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.approvalPlain, pressed && { opacity: 0.5 }]}>
+      <Pressable onPress={() => approveToolCall(id, 'always')} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.approvalPlain, pressed && { opacity: 0.5 }]}>
         <Text style={[styles.approvalButtonText, { color: colors.textSecondary }]}>Always allow “{approval.key}” in this chat</Text>
       </Pressable>
-      <Pressable onPress={() => denyToolCall(part.id)} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.approvalPlain, pressed && { opacity: 0.5 }]}>
-        <Text style={[styles.approvalButtonText, { color: colors.danger }]}>Don’t run</Text>
+      <Pressable onPress={() => denyToolCall(id)} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.approvalPlain, pressed && { opacity: 0.5 }]}>
+        <Text style={[styles.approvalButtonText, { color: colors.danger }]}>{other ? 'Don’t allow' : 'Don’t run'}</Text>
       </Pressable>
     </View>
   );
@@ -307,7 +286,7 @@ function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages
   const [open, setOpen] = useState(false);
   const job = part.background;
   const writing = part.status === 'writing';
-  // A command the chat must let run first (Accept edits mode, see lib/permissions).
+  // A command waiting for permission: the reply asks under its work (see ApprovalCard).
   const approval = part.status === 'running' ? part.approval : undefined;
   // A background job's row tracks the job, not the call that started it.
   const running = writing || part.status === 'running' || job?.status === 'running';
@@ -350,8 +329,6 @@ function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages
           style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
         />
       </Pressable>
-
-      {approval && <ApprovalNote part={part} />}
 
       {open && (
         <SelectionArea style={[styles.details, { borderLeftColor: colors.border }]}>
@@ -406,9 +383,6 @@ const styles = StyleSheet.create({
   outputContent: { padding: 10 },
   mono: { fontFamily: fonts.mono, fontSize: 12.5, lineHeight: 18 },
   summary: { fontSize: 14, lineHeight: 20 },
-  // The held command sits under its own row, on the same left rail as expanded output: no box.
-  approvalNote: { gap: 8, marginLeft: 5, paddingLeft: 12, borderLeftWidth: 3, marginBottom: 6, maxWidth: 560 },
-  approvalWhy: { fontSize: 13.5, lineHeight: 19 },
   approvalRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   approvalPlain: { paddingHorizontal: 8, paddingVertical: 6 },
   approvalButtonText: { fontSize: 13, fontWeight: '600' },

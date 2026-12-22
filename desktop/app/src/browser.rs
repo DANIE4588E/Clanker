@@ -3,10 +3,16 @@
 //!
 //! The page owns the layout. It creates a webview per browser tab, tells it where its pane is
 //! whenever that moves, hides it while the tab isn't showing, and polls for its address and title.
+//!
+//! The browser tools (src/lib/tools/browser.ts) drive the same webviews: they read and act on a page
+//! with scripts (browser_eval) and, on Windows, the DevTools protocol (browser_cdp). A browser they
+//! drive is moved out of sight rather than hidden, so it goes on painting and can still be clicked
+//! and captured while its tab isn't showing.
 //! Only the app's own page may call these commands: the sites in the browsers can't drive them.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -18,12 +24,25 @@ pub struct PageState {
     pub url: String,
     pub title: String,
     pub loading: bool,
+    /// The agent drives it.
+    #[serde(skip)]
+    driven: bool,
+    /// The page has it on screen.
+    #[serde(skip)]
+    shown: bool,
 }
 
 #[derive(Default)]
 pub struct Browsers(Mutex<HashMap<String, PageState>>);
 
 type Result<T> = std::result::Result<T, String>;
+
+/// Where a driven browser waits while its tab isn't showing: far outside the window.
+const AWAY: f64 = -20000.0;
+
+/// How long a page has to answer a script or a DevTools call.
+const ANSWER: Duration = Duration::from_secs(15);
+const SILENT: &str = "The page didn't answer. It may be busy, or showing a dialog of its own.";
 
 /// Commands come only from the app's own page.
 fn from_app<R: Runtime>(caller: &Webview<R>) -> Result<()> {
@@ -64,7 +83,9 @@ fn get<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<Webview<R>> {
     app.get_webview(checked(label)?).ok_or_else(|| "That browser has closed.".to_string())
 }
 
-/// Opens a browser at `url` over the given part of the window, or moves an open one there.
+/// Opens a browser at `url` over the given part of the window, or moves an open one there. With
+/// `background`, it's the agent taking a browser: a new one starts out of sight at that size, and an
+/// open one stays where it is.
 #[tauri::command]
 pub async fn browser_open<R: Runtime>(
     app: AppHandle<R>,
@@ -75,12 +96,26 @@ pub async fn browser_open<R: Runtime>(
     y: f64,
     width: f64,
     height: f64,
+    background: Option<bool>,
 ) -> Result<()> {
     from_app(&webview)?;
     let label = checked(&label)?.to_string();
+    let background = background.unwrap_or(false);
     let position = LogicalPosition::new(x, y);
     let size = LogicalSize::new(width.max(1.0), height.max(1.0));
     if let Some(existing) = app.get_webview(&label) {
+        if background {
+            let mut shown = false;
+            update(&app, &label, |s| {
+                s.driven = true;
+                shown = s.shown;
+            });
+            if !shown {
+                existing.set_position(LogicalPosition::new(AWAY, 0.0)).map_err(|e| e.to_string())?;
+                existing.show().map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         existing.set_position(position).map_err(|e| e.to_string())?;
         existing.set_size(size).map_err(|e| e.to_string())?;
         return Ok(());
@@ -90,7 +125,7 @@ pub async fn browser_open<R: Runtime>(
         .0
         .lock()
         .unwrap()
-        .insert(label.clone(), PageState { url: start.to_string(), title: String::new(), loading: true });
+        .insert(label.clone(), PageState { url: start.to_string(), loading: true, driven: background, ..PageState::default() });
 
     let on_load = app.clone();
     let on_title = app.clone();
@@ -98,7 +133,9 @@ pub async fn browser_open<R: Runtime>(
     let popup_label = label.clone();
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(start))
         // A browser hidden behind another tab keeps running at full speed. macOS 14+; 13 ignores it.
-        .background_throttling(BackgroundThrottlingPolicy::Disabled);
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
+        // The agent opening one mustn't take the keyboard from what the user is typing.
+        .focused(!background);
     // Browser arguments are WebView2's alone.
     #[cfg(windows)]
     let builder = builder.additional_browser_args(crate::BROWSER_ARGS);
@@ -126,6 +163,7 @@ pub async fn browser_open<R: Runtime>(
             NewWindowResponse::Deny
         });
     let window = webview.window();
+    let position = if background { LogicalPosition::new(AWAY, 0.0) } else { position };
     window.add_child(builder, position, size).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -144,10 +182,17 @@ pub async fn browser_place<R: Runtime>(
 ) -> Result<()> {
     from_app(&webview)?;
     let w = get(&app, &label)?;
+    let mut driven = false;
+    update(&app, &label, |s| {
+        s.shown = visible;
+        driven = s.driven;
+    });
     if visible {
         w.set_position(LogicalPosition::new(x, y)).map_err(|e| e.to_string())?;
         w.set_size(LogicalSize::new(width.max(1.0), height.max(1.0))).map_err(|e| e.to_string())?;
         w.show().map_err(|e| e.to_string())?;
+    } else if driven {
+        w.set_position(LogicalPosition::new(AWAY, 0.0)).map_err(|e| e.to_string())?;
     } else {
         w.hide().map_err(|e| e.to_string())?;
     }
@@ -180,6 +225,60 @@ pub async fn browser_action<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, 
         other => return Err(format!("Unknown browser action \"{other}\".")),
     };
     w.eval(script).map_err(|e| e.to_string())
+}
+
+/// Runs a script in the page and returns its value as JSON.
+#[tauri::command]
+pub async fn browser_eval<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, label: String, script: String) -> Result<String> {
+    from_app(&webview)?;
+    let w = get(&app, &label)?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let tx = Mutex::new(Some(tx));
+    w.eval_with_callback(script, move |value| {
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send(value);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    tokio::time::timeout(ANSWER, rx).await.ok().and_then(|r| r.ok()).ok_or_else(|| SILENT.to_string())
+}
+
+/// Calls a DevTools protocol method on the page, for input the page trusts and for screenshots.
+/// WebView2 only.
+#[tauri::command]
+pub async fn browser_cdp<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, label: String, method: String, params: String) -> Result<String> {
+    from_app(&webview)?;
+    let w = get(&app, &label)?;
+    #[cfg(windows)]
+    {
+        use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+        use windows_core::HSTRING;
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<String>>();
+        w.with_webview(move |platform| {
+            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, json| {
+                let _ = tx.send(match status {
+                    Ok(()) => Ok(json),
+                    Err(e) => Err(format!("The browser refused that: {e} {json}")),
+                });
+                Ok(())
+            }));
+            // A call that fails here drops the handler, and with it the sender.
+            let _ = unsafe {
+                platform
+                    .controller()
+                    .CoreWebView2()
+                    .and_then(|core| core.CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(params), &handler))
+            };
+        })
+        .map_err(|e| e.to_string())?;
+        tokio::time::timeout(ANSWER, rx).await.ok().and_then(|r| r.ok()).unwrap_or_else(|| Err(SILENT.to_string()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (w, method, params);
+        Err("The DevTools protocol is only available on Windows.".into())
+    }
 }
 
 /// The address, title and loading state of the browsers named.

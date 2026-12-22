@@ -19,6 +19,7 @@ export const KIND_META: Record<StepKind, { icon: IconName; color: (c: Colors) =>
   condition: { icon: 'git-branch', color: (c) => c.success, blurb: 'Branches on true or false' },
   join: { icon: 'git-merge', color: (c) => c.textTertiary, blurb: 'Waits for the branches to meet' },
   loop: { icon: 'repeat', color: (c) => c.accentText, blurb: 'Repeats its own inner graph' },
+  workflow: { icon: 'activity', color: (c) => c.accentText, blurb: 'Runs another saved workflow' },
 };
 
 export function StepKindIcon({ kind, size = 16 }: { kind: StepKind; size?: number }) {

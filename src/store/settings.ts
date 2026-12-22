@@ -140,6 +140,14 @@ export const ORCHESTRATOR_NAME_MAX = 40;
 
 const orchestratorName = (name: unknown) => (typeof name === 'string' ? name.trim().normalize('NFKC') : '').slice(0, ORCHESTRATOR_NAME_MAX);
 
+/** The list with one item moved to another's place, or the same list when either isn't in it. */
+function moved<T>(list: T[], from: number, to: number): T[] {
+  if (from < 0 || to < 0 || from === to) return list;
+  const next = [...list];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+
 const sameModelRef = (a: ModelRef, b: ModelRef) => a.endpointId === b.endpointId && a.model === b.model;
 
 /**
@@ -271,6 +279,10 @@ interface SettingsState {
   computer: ComputerSettings;
   upsertEndpoint: (endpoint: Endpoint) => void;
   removeEndpoint: (id: string) => void;
+  /** Puts a provider where another one is in the lists, pushing that one along. Each device has its own order. */
+  moveEndpoint: (id: string, target: string) => void;
+  /** Puts a model where another of its provider's is in the lists. The order syncs with the provider. */
+  moveModel: (endpointId: string, model: string, target: string) => void;
   setActive: (ref: ModelRef) => void;
   setTheme: (theme: ThemePreference) => void;
   setEffort: (ref: ModelRef, level: string) => void;
@@ -311,6 +323,8 @@ interface SettingsState {
   putOrchestrator: (pair: unknown) => void;
   updateOrchestrator: (id: string, patch: Partial<Omit<OrchestratorPair, 'id'>>) => void;
   removeOrchestrator: (id: string) => void;
+  /** Puts a pair where another one is in the lists. */
+  moveOrchestrator: (id: string, target: string) => void;
   /** Runs the app on the pair: the picked model becomes its planner. Undefined goes back to a plain model. */
   setActiveOrchestrator: (id: string | undefined) => void;
   setSwarmLeadName: (name: string) => void;
@@ -421,6 +435,17 @@ export const useSettings = create<SettingsState>()(
         // being moved to another model behind their back.
         set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel, swarmRoleModels });
       },
+      moveEndpoint: (id, target) => {
+        const { endpoints } = get();
+        const next = moved(endpoints, endpoints.findIndex((e) => e.id === id), endpoints.findIndex((e) => e.id === target));
+        if (next !== endpoints) set({ endpoints: next });
+      },
+      moveModel: (endpointId, model, target) => {
+        const endpoint = get().endpoints.find((e) => e.id === endpointId);
+        if (!endpoint) return;
+        const models = moved(endpoint.models, endpoint.models.indexOf(model), endpoint.models.indexOf(target));
+        if (models !== endpoint.models) set({ endpoints: get().endpoints.map((e) => (e === endpoint ? { ...e, models } : e)) });
+      },
       // Picking a model of the user's own leaves the pair mode: the id goes with it, not silently kept.
       setActive: (active) => set({ active, activeOrchestratorId: undefined }),
       setTheme: (theme) => set({ theme }),
@@ -504,6 +529,11 @@ export const useSettings = create<SettingsState>()(
           orchestrators: get().orchestrators.filter((p) => p.id !== id),
           ...(wasActive ? { activeOrchestratorId: undefined } : {}),
         });
+      },
+      moveOrchestrator: (id, target) => {
+        const { orchestrators } = get();
+        const next = moved(orchestrators, orchestrators.findIndex((p) => p.id === id), orchestrators.findIndex((p) => p.id === target));
+        if (next !== orchestrators) set({ orchestrators: next });
       },
       setActiveOrchestrator: (id) => {
         if (id === undefined) return set({ activeOrchestratorId: undefined });

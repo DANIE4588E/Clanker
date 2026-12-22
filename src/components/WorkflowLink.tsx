@@ -45,6 +45,12 @@ export function openWorkflowRun(runId: string, chatId: string) {
   router.push({ pathname: '/workflows', params: { runId, chatId } });
 }
 
+/** Shows a run from anywhere, such as a notification: a page on top when others cover the chat. */
+export function showWorkflowRun(runId: string, chatId?: string) {
+  if (chatId && !router.canDismiss()) return openWorkflowRun(runId, chatId);
+  router.push({ pathname: '/workflows', params: { runId, ...(chatId ? { chatId } : {}) } });
+}
+
 const styles = StyleSheet.create({
   button: {
     flexDirection: 'row',

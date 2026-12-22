@@ -179,6 +179,7 @@ native.StyleSheet = { create: (s) => s, hairlineWidth: 1 };
 
 const named = {
   '@/lib/messageFooter': load('src/lib/messageFooter.ts'),
+  '@/lib/chatIndex': { approvalsIn: () => [], pendingApprovals: () => [] },
   'expo-clipboard': {}, '@/lib/haptics': {},
   '@/lib/replyDetail': policy, '@/lib/useDisclosure': hook, '@/lib/notes': notes, '@/lib/sources': sources,
   '@/store/chats': { useChats: (select) => select({ conversations: {} }), messageText: ({ content }) => content.filter((p) => p.type === 'text').map((p) => p.text).join('') },

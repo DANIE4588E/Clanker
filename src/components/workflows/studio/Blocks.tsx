@@ -9,6 +9,7 @@ import type { FlowInput, FlowStep, StepKind } from '@/lib/workflows/types';
 import { KIND_META } from '../bits';
 import { COND_OPS, KIND_LABELS, insertToken, stepDetail, tokenFor, type RefTarget } from '../model';
 import { tint } from '../ui';
+import { useCallable, useCalledName } from './calls';
 import { BRANCH_ROW, HEADER_H, NODE_W, PORT_Y, START, START_W, type Point } from './layout';
 
 /**
@@ -459,7 +460,8 @@ export const StepBlock = memo(function StepBlock({
   };
 
   const script = step.kind === 'shell' || step.kind === 'python' || step.kind === 'javascript';
-  const detail = stepDetail(step);
+  const called = useCalledName(step.call?.workflow);
+  const detail = called || stepDetail(step);
   const summary = (
     <Text numberOfLines={1} style={[styles.summary, { color: detail ? colors.textSecondary : colors.textTertiary }, script && { fontFamily: fonts.mono, fontSize: 12 }]}>
       {detail || 'Not set up yet'}
@@ -521,7 +523,7 @@ export const StepBlock = memo(function StepBlock({
                 value={step.condition.left}
                 onChangeText={(left) => patch({ condition: { ...step.condition!, left } })}
                 onSelectionChange={track}
-                placeholder="inputs.branch"
+                placeholder="{{inputs.branch}}"
                 mono
                 accessibilityLabel="Value to test"
               />
@@ -609,6 +611,7 @@ export const StepBlock = memo(function StepBlock({
                   />
                 </>
               )}
+              {step.kind === 'workflow' && step.call && <CallFields call={step.call} refs={refs} onChange={(call) => patch({ call })} openMenu={openMenu} />}
               {step.kind === 'join' && <Text style={[styles.note, { color: colors.textSecondary }]}>Waits for every step wired into it, then carries on.</Text>}
               {step.kind === 'loop' && step.loop && (
                 <>
@@ -657,6 +660,42 @@ export const StepBlock = memo(function StepBlock({
     </View>
   );
 });
+
+/** Which workflow the step starts, and a field for each input it takes. */
+function CallFields({ call, refs, onChange, openMenu }: { call: NonNullable<FlowStep['call']>; refs: RefGroup[]; onChange(call: NonNullable<FlowStep['call']>): void; openMenu: OpenMenu }) {
+  const { colors } = useTheme();
+  const flows = useCallable();
+  const name = useCalledName(call.workflow);
+  const flow = flows.find((w) => w.id === call.workflow);
+  const given = call.inputs ?? {};
+  const asked: FlowInput[] = flow ? [...flow.inputs, ...(flow.inputs.some((i) => i.name === 'prompt') ? [] : [{ name: 'prompt', label: 'Prompt' }])] : [];
+  // One it no longer asks for stays on show, so it can be cleared.
+  const rows = [...asked, ...Object.keys(given).filter((k) => !asked.some((i) => i.name === k)).map((k): FlowInput => ({ name: k, label: `${k} (no longer asked for)` }))];
+  const set = (key: string, value: string) => {
+    const { [key]: _, ...rest } = given;
+    onChange({ ...call, inputs: value ? { ...rest, [key]: value } : rest });
+  };
+  return (
+    <>
+      <FieldLabel>Runs</FieldLabel>
+      <Select
+        label="Workflow to run"
+        icon="activity"
+        value={name}
+        placeholder={flows.length ? 'Choose a workflow' : 'No other workflows here'}
+        openMenu={openMenu}
+        items={() => flows.map((w) => ({ label: w.name, icon: { feather: 'activity' as const }, selected: w.id === call.workflow, onPress: () => w.id !== call.workflow && onChange({ workflow: w.id }) }))}
+      />
+      {rows.map((i) => (
+        <View key={i.name}>
+          <FieldLabel right={<InsertRef refs={refs} kind="workflow" openMenu={openMenu} onInsert={(t) => set(i.name, (given[i.name] ?? '') + t)} />}>{`${i.label || i.name}${i.required ? ' *' : ''}`}</FieldLabel>
+          <BlockField value={given[i.name] ?? ''} onChangeText={(v) => set(i.name, v)} placeholder={i.default || (i.required ? 'Required' : 'Optional')} accessibilityLabel={i.label || i.name} />
+        </View>
+      ))}
+      <Text style={[styles.legend, { color: colors.textTertiary }]}>This step waits for it to finish.</Text>
+    </>
+  );
+}
 
 /** Remounted whenever the committed limit changes, so the raw text re-syncs without an effect. */
 function LoopLimit({ limit, onCommit }: { limit: number; onCommit: (n: number) => void }) {

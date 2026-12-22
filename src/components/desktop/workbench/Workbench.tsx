@@ -414,6 +414,7 @@ function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
   if (tab.kind === 'terminal') {
     return <MaterialCommunityIcons name={tab.shell === 'powershell' ? 'powershell' : tab.shell === 'cmd' ? 'console-line' : 'bash'} size={15} color={color} />;
   }
+  if (tab.kind === 'browser' && tab.driven) return <MaterialCommunityIcons name="robot-outline" size={15} color={color} />;
   const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : tab.kind === 'agents' ? 'git-branch' : tab.kind === 'board' ? 'trello' : tab.kind === 'swarm' ? 'users' : tab.kind === 'workflows' ? 'activity' : 'globe';
   return <Feather name={icon} size={13} color={color} />;
 }

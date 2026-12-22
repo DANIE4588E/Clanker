@@ -1,5 +1,5 @@
 import { normalizeInputs } from '@/lib/workflows/inputs';
-import { revision } from '@/lib/workflows/library';
+import { revision, unapproved } from '@/lib/workflows/library';
 import type { FlowInput, LaunchOptions, Values, Workflow } from '@/lib/workflows/types';
 import { destinationChat } from './destination';
 import { useFlowHistory, useWorkflows } from '@/store/workflows';
@@ -55,7 +55,13 @@ export function trustNote(s: Pick<Schedule, 'workflowId' | 'projectId'>, w: Work
   } catch {
     return null;
   }
-  if (useFlowHistory.getState().trusted[key]) return null;
+  let others: Workflow[];
+  try {
+    others = unapproved(w, s.projectId);
+  } catch (e) {
+    return `“${w.name}” can’t run as it is: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  if (useFlowHistory.getState().trusted[key] && !others.length) return null;
   return `“${w.name}” isn’t reviewed and trusted on this device yet, so it can’t run here while you’re away. Run it once by hand and trust it on the Workflows page.`;
 }
 

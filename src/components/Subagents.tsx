@@ -1,18 +1,21 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
-import { createContext, Fragment, memo, useContext, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 import { buildAgentGroups, createAgentCache, type AgentGroup } from '@/lib/agentGroups';
 import { friendlyModelName } from '@/lib/modelNames';
 import { splitNotes } from '@/lib/notes';
 import type { AgentRun, ContentPart, ToolPart } from '@/lib/providers';
 import { agentTree, answerAgentNow, shownStatus, stopAgent, type AgentNode } from '@/lib/subagents';
 import { useTheme } from '@/lib/theme';
+import { describeCall } from '@/lib/tools';
+import type { StepAgent } from '@/lib/workflows/types';
 import { isWorking, useChats, type Message } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { useWorkbench } from '@/store/workbench';
 import { Markdown } from './Markdown';
 import { NestedScroll } from './NestedScroll';
+import { QuestionCard } from './QuestionCard';
 import { ToolCall } from './ToolCall';
 
 /**
@@ -53,15 +56,18 @@ function useModelName(model: string) {
 }
 
 /** The tool calls a run has made so far. */
-const callsOf = (run: AgentRun) => run.content.filter((p) => p.type === 'tool' && p.status !== 'writing').length;
+export const callsOf = (run: AgentRun) => run.content.filter((p) => p.type === 'tool' && p.status !== 'writing').length;
 
 /** What the agent is doing right now, in a few words. */
-function currentStep(run: AgentRun): string {
+export function currentStep(run: AgentRun): string {
   const last = run.content[run.content.length - 1];
   if (!last) return 'Starting…';
   if (last.type === 'thought') return 'Thinking…';
   if (last.type === 'text') return 'Writing…';
-  if (last.type === 'tool') return last.status === 'running' || last.status === 'writing' ? `${last.name}…` : 'Thinking…';
+  if (last.type === 'tool') {
+    if (last.status === 'running' && last.name === 'ask_user') return 'Waiting for your answer';
+    return last.status === 'running' || last.status === 'writing' ? `${describeCall(last.name, last.input)}…` : 'Thinking…';
+  }
   return 'Working…';
 }
 
@@ -219,7 +225,7 @@ export function useChatAgents(conversationId: string | null): Group[] {
 }
 const EMPTY: Message[] = [];
 
-function findNode(groups: Group[], key: string | undefined): AgentNode | null {
+function findNode(groups: Pick<Group, 'nodes'>[], key: string | undefined): AgentNode | null {
   if (!key) return null;
   const walk = (nodes: AgentNode[]): AgentNode | null => {
     for (const n of nodes) {
@@ -347,6 +353,24 @@ function AgentRow({ node, level, onSelect }: { node: AgentNode; level: number; o
   );
 }
 
+/**
+ * A workflow step's agent (see useFlowAgents), shown as a chat's subagent is: its thoughts, tool
+ * calls and text as they come, the question it waits on, and any subagents it started.
+ */
+export function StepAgentView({ conversationId, agent, onBack }: { conversationId: string; agent: StepAgent; onBack: () => void }) {
+  const [selected, setSelected] = useState(agent.key);
+  const root = useMemo((): AgentNode => {
+    const { key, prompt, run } = agent;
+    return {
+      key,
+      part: { type: 'tool', id: key, name: 'spawn_agent', input: { description: run.description, prompt }, status: 'running', agent: run },
+      children: agentTree(run.content, key),
+    };
+  }, [agent]);
+  const node = findNode([{ nodes: [root] }], selected) ?? root;
+  return <AgentDetail key={node.key} conversationId={conversationId} node={node} onSelect={(key) => (key ? setSelected(key) : onBack())} />;
+}
+
 function AgentDetail({ conversationId, node, onSelect }: { conversationId: string; node: AgentNode; onSelect: (key: string | undefined) => void }) {
   const { colors } = useTheme();
   const run = node.part.agent;
@@ -356,13 +380,16 @@ function AgentDetail({ conversationId, node, onSelect }: { conversationId: strin
   const meta = useMeta(node.part);
   const prompt = typeof node.part.input.prompt === 'string' ? node.part.input.prompt : '';
   const [briefOpen, setBriefOpen] = useState(false);
+  // Keeps up with the newest while it works, unless scrolled up to read.
+  const scroll = useRef<ScrollViewInstance>(null);
+  const atEnd = useRef(true);
   // The agent above, to step back up to, when this one was started by another subagent.
   const up = node.key.split('/').length > 2 ? node.key.split('/').slice(0, -1).join('/') : undefined;
 
   return (
     <View style={styles.flex}>
       <View style={[styles.detailHeader, { borderBottomColor: colors.border }]}>
-        <Pressable onPress={() => onSelect(up)} hitSlop={8} accessibilityRole="button" accessibilityLabel={up ? 'Back to the agent above' : 'All subagents'}>
+        <Pressable onPress={() => onSelect(up)} hitSlop={8} accessibilityRole="button" accessibilityLabel={up ? 'Back to the agent above' : 'Back'}>
           <Feather name="chevron-left" size={18} color={colors.textSecondary} />
         </Pressable>
         <StatusMark part={node.part} />
@@ -382,7 +409,19 @@ function AgentDetail({ conversationId, node, onSelect }: { conversationId: strin
           </>
         )}
       </View>
-      <ScrollView style={styles.flex} contentContainerStyle={styles.transcript}>
+      <ScrollView
+        ref={scroll}
+        style={styles.flex}
+        contentContainerStyle={styles.transcript}
+        keyboardShouldPersistTaps="handled"
+        scrollEventThrottle={100}
+        onScroll={({ nativeEvent: e }) => {
+          atEnd.current = e.contentOffset.y + e.layoutMeasurement.height >= e.contentSize.height - 60;
+        }}
+        onContentSizeChange={() => {
+          if (live && atEnd.current) scroll.current?.scrollToEnd({ animated: false });
+        }}
+      >
         <Pressable onPress={() => setBriefOpen(!briefOpen)} style={styles.briefToggle} accessibilityRole="button">
           <Feather name="file-text" size={13} color={colors.textTertiary} />
           <Text style={[styles.sectionLabel, { color: colors.textTertiary }]}>Brief</Text>
@@ -486,6 +525,7 @@ function AgentTranscript({
             </View>
           );
         }
+        if (p.name === 'ask_user' && p.status === 'running' && live) return <QuestionCard key={p.id} part={p} />;
         return <ToolCall key={p.id} part={p} />;
   }
 }

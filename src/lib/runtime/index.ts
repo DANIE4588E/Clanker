@@ -116,6 +116,22 @@ function failAll(worker: string | null, error: string) {
   }
 }
 
+// Scripts running or waiting to, for the host component: its web view is only up while there are some.
+let runs = 0;
+const busyListeners = new Set<() => void>();
+
+function countRuns(change: 1 | -1) {
+  const before = runs > 0;
+  runs += change;
+  if (runs > 0 !== before) for (const l of busyListeners) l();
+}
+
+export const runtimeBusy = () => runs > 0;
+export function onRuntimeBusy(listener: () => void) {
+  busyListeners.add(listener);
+  return () => void busyListeners.delete(listener);
+}
+
 /** Called by the host component with a function that runs JS in the page, or null on unmount. */
 export function attachRuntime(fn: ((js: string) => void) | null) {
   inject = fn;
@@ -278,6 +294,7 @@ type RunOptions = {
  * timeout starts once it begins.
  */
 export async function runScript(opts: RunOptions): Promise<ScriptResult> {
+  countRuns(1);
   const pooled = !opts.worker;
   const worker = opts.worker ?? workerKey(opts.lang, opts.workspace);
   const previous = queues.get(worker) ?? Promise.resolve();
@@ -304,6 +321,7 @@ export async function runScript(opts: RunOptions): Promise<ScriptResult> {
     if (queues.get(worker) === run) queues.delete(worker);
     // A worker that was busy when it fell past the limit can go now.
     if (pooled) trimWarm(opts.lang);
+    countRuns(-1);
   }
 }
 

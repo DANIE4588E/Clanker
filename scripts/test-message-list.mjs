@@ -12,7 +12,7 @@ function load(source, bindings = {}) {
   return exports;
 }
 
-const { createMessageRows, liveMessage } = load(readFileSync(new URL('../src/lib/messageList.ts', import.meta.url), 'utf8'));
+const { createLiveMessage, createMessageRows, liveMessage } = load(readFileSync(new URL('../src/lib/messageList.ts', import.meta.url), 'utf8'));
 const user = { id: 'user', role: 'user', status: 'done' };
 const reply = { id: 'reply', role: 'assistant', status: 'streaming' };
 
@@ -74,4 +74,15 @@ test('sidebar ignores tokens and unrelated projects, not metadata, ordering or r
   assert.notDeepEqual(select({ conversations: { b, a } }), original);
   assert.deepEqual(select({ conversations: { a } }), scoped);
   assert.deepEqual(select({ conversations: {} }), []);
+});
+
+test('a covered reply holds still, then catches up, and always takes in its end', () => {
+  const live = createLiveMessage();
+  const one = { ...reply, content: ['one'] };
+  const two = { ...reply, content: ['one', 'two'] };
+  assert.equal(live(reply, one, false), one);
+  assert.equal(live(reply, two, true), one);
+  assert.equal(live(reply, two, false), two);
+  const ended = { ...two, status: 'done' };
+  assert.equal(live(ended, ended, true), ended);
 });

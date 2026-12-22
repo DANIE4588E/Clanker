@@ -73,7 +73,7 @@ const MAX_GLIDE_JUMP = 120;
 const GLIDE_MARGIN = 200;
 // Screens of messages kept rendered (half each way); each one rendered is laid out again as a reply
 // grows above it. The default of 21 kept far more than scrolling needs.
-const WINDOW_SIZE = 9;
+const WINDOW_SIZE = Platform.OS === 'web' ? 9 : 7;
 const INITIAL_BATCH = Platform.OS === 'web' ? 10 : 5;
 const WEB_ORIGIN = { x: 0, y: 0 };
 // The desktop app (web): no glides, no snap-backs, and the browser's own scroll anchoring.
@@ -139,6 +139,8 @@ type Props = {
   onBranch?: (messageId: string) => void;
   /** A reply is running, so the chat's messages can't be changed. */
   busy?: boolean;
+  /** Another screen covers the chat: a reply being written waits to be seen again. */
+  paused?: boolean;
   // Heights of the header and composer floating over the list, so content rests clear of them.
   // The composer's is a shared value: it follows the box's expand animation on the UI thread.
   topInset: number;
@@ -157,6 +159,7 @@ export const MessageList = memo(function MessageList({
   onEdit,
   onBranch,
   busy,
+  paused = false,
   topInset,
   bottomInset,
   find,
@@ -567,10 +570,11 @@ export const MessageList = memo(function MessageList({
           onEdit={onEdit}
           onBranch={onBranch}
           busy={busy}
+          paused={paused && item.status === 'streaming'}
         />
       </FindContext.Provider>
     ),
-    [conversationId, lastAssistantId, onRegenerate, onEdit, onBranch, busy, focusId, findCurrent, findOther],
+    [conversationId, lastAssistantId, onRegenerate, onEdit, onBranch, busy, paused, focusId, findCurrent, findOther],
   );
 
   return (

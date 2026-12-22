@@ -1,7 +1,7 @@
 import { whereCallRuns } from '@/lib/devices/runs';
 import { engineSync } from '@/platform/link';
 import { useChats } from '@/store/chats';
-import { notifyQuestion } from '../notifications';
+import { notifyQuestion, notifyWorkflow } from '../notifications';
 import type { Tool } from './index';
 
 export type QuestionOption = { label: string; description?: string };
@@ -15,7 +15,8 @@ type Reply = { answers: string[] } | { skipped: true } | { words: string };
 
 // Calls waiting for the user, by call id. The reply is paused on them; nothing survives a restart,
 // where the store marks the call interrupted like any other that was running.
-const waiting = new Map<string, { conversationId: string; answer: (reply: Reply) => void }>();
+// `workflow`: asked by a workflow step's agent, so a message typed in the chat isn't its answer.
+const waiting = new Map<string, { conversationId: string; workflow: boolean; answer: (reply: Reply) => void }>();
 // Replies to calls that show already but haven't started: earlier calls of their step still run.
 const early = new Map<string, Reply>();
 
@@ -94,7 +95,7 @@ export const askUser: Tool = {
     },
     required: ['questions'],
   },
-  async run(input, { conversationId, callId, signal }) {
+  async run(input, { conversationId, callId, signal, agent }) {
     const questions = questionsOf(input);
     if (!questions.length) throw new Error('Pass at least one question in "questions", each with its "question" text.');
     const given = early.get(callId);
@@ -102,13 +103,15 @@ export const askUser: Tool = {
     if (given) return { output: report(questions, given) };
     if (signal.aborted) throw new Error('Stopped before the user answered.');
     // A schedule's run goes on without them.
-    if (scheduledTurn(conversationId)) {
+    const workflow = agent?.asks;
+    if (!workflow && scheduledTurn(conversationId)) {
       return {
         output:
           'The user is away: this turn was started by a schedule, so no one can answer now. Go on with your best judgment, and say in your final report what you assumed and what they should decide.',
       };
     }
-    void notifyQuestion(conversationId, questions[0].question);
+    if (workflow) void notifyWorkflow(workflow.runId, `${workflow.workflow} has a question`, questions[0].question);
+    else void notifyQuestion(conversationId, questions[0].question);
     const reply = await new Promise<Reply>((resolve, reject) => {
       const onAbort = () => {
         waiting.delete(callId);
@@ -117,6 +120,7 @@ export const askUser: Tool = {
       signal.addEventListener('abort', onAbort, { once: true });
       waiting.set(callId, {
         conversationId,
+        workflow: !!workflow,
         answer: (reply) => {
           signal.removeEventListener('abort', onAbort);
           waiting.delete(callId);
@@ -148,7 +152,7 @@ export const skipQuestions = engineSync('skipQuestions', whereCallRuns('skipQues
  */
 export function answerInWords(conversationId: string, words: string) {
   for (const call of waiting.values()) {
-    if (call.conversationId !== conversationId) continue;
+    if (call.conversationId !== conversationId || call.workflow) continue;
     call.answer({ words });
     return true;
   }

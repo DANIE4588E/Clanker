@@ -115,6 +115,10 @@ function world({
     '@/lib/workflows/inputs': inputs,
     // Trust belongs to one device and one folder, which the real library reads off this machine.
     '@/lib/workflows/library': {
+      unapproved: (w) => {
+        if (w.broken) throw new Error('its inner workflow is gone');
+        return [];
+      },
       revision: (w, projectId) => {
         if (w.away) throw new Error('Its project’s folder is on another computer.');
         return `rev:${w.id}:${projectId ?? ''}`;
@@ -308,6 +312,7 @@ test('a workflow that hasn’t been trusted here yet says so, and stops once it 
   // Trusting it, for this device and project, is what stops the note.
   const trusted = world({ trusted: { 'rev:w1:': 'me' } });
   assert.equal(trusted.targets.trustNote(s, digest), null);
+  assert.match(trusted.targets.trustNote(s, { ...digest, broken: true }), /inner workflow is gone/);
   // Trust for another project doesn't carry over.
   assert.match(trusted.targets.trustNote({ workflowId: inProject.id, projectId: 'p1' }, inProject), /isn’t reviewed/);
   // A project whose folder is elsewhere: this device can't tell, so it says nothing.

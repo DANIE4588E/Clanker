@@ -273,6 +273,7 @@ function launch(base) {
     '@/store/library': { useLibrary: {} },
     '@/store/backends': {},
     '@/store/settings': {},
+    '@/store/usageLedger': {},
   };
   const real = ['@/lib/storage', '@/lib/chatIndex', '@/store/chats', '@/store/ui', '@/lib/presence', '@/lib/library', '@/lib/activity'];
   const load = (spec) => {
@@ -975,4 +976,59 @@ test('the Library and usage come out the same from the chat list as from the cha
   perReply.sort((a, b) => a.at - b.at);
   assert.deepEqual(activity.summarize(usageFromList, -Infinity), activity.summarize(perReply, -Infinity));
   assert.deepEqual([...activity.dailyTotals(usageFromList)], [...activity.dailyTotals(perReply)]);
+});
+
+// ---- letting go of chats read on demand -----------------------------------------------------------
+
+const never = () => false;
+const release = (app, max, keep = never) => app.storage.releaseLoaded('chats', max, keep, app.state().conversations);
+
+test('a chat let go is unloaded, reads back the same and is never rewritten', async (t) => {
+  const { base, a, b, before } = twoChats(t);
+  const app = launch(base);
+  const { conversations } = app.state();
+  // Not even storage's own bookkeeping may hold on to the messages.
+  const messages = new WeakRef(conversations[a].messages);
+  void conversations[b].messages;
+  release(app, 0, (id) => id === b);
+  assert.equal(app.storage.stubLoaded(conversations[a]), false);
+  assert.equal(app.storage.stubLoaded(conversations[b]), true);
+  if (globalThis.gc) {
+    await new Promise((r) => setTimeout(r, 0));
+    globalThis.gc();
+    assert.equal(messages.deref(), undefined);
+  }
+  app.flush();
+  assert.deepEqual(app.writes.filter((w) => w.startsWith('data/chats/')), []);
+  assert.deepEqual(plain(conversations[a].messages), plain(before[a].messages));
+  // Changed after coming back, it is saved whole.
+  say(app, a, 'user', 'later');
+  app.flush();
+  assert.equal(launch(base).state().conversations[a].messages.length, 3);
+});
+
+test('a changed chat keeps its changes when what was read of it is let go', (t) => {
+  const { base, a } = twoChats(t);
+  const app = launch(base);
+  say(app, a, 'user', 'unsaved');
+  release(app, 0);
+  assert.equal(app.state().conversations[a].messages.length, 3);
+  app.flush();
+  assert.equal(launch(base).state().conversations[a].messages.length, 3);
+});
+
+test('the chats read last are kept, and all of them while something reads through the store', (t) => {
+  const { base, a, b } = twoChats(t);
+  const app = launch(base);
+  const { conversations } = app.state();
+  const done = app.storage.holdLoaded('chats');
+  void conversations[a].messages;
+  void conversations[b].messages;
+  release(app, 0);
+  assert.equal(app.storage.stubLoaded(conversations[a]), true);
+  done();
+  done();
+  release(app, 1);
+  assert.equal(app.storage.stubLoaded(conversations[a]), false);
+  assert.equal(app.storage.stubLoaded(conversations[b]), true);
 });

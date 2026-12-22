@@ -160,6 +160,10 @@ type Runtime = {
   orphaned: boolean;
   /** A workflow step's agent: the runner awaits its report, so it never goes to a chat or an agent above. */
   isolated?: boolean;
+  /** A workflow step's agent that may ask the user: the workflow's name. */
+  asks?: string;
+  /** Where a workflow step's agent shows its work, having no call in a reply to show it on. */
+  onRun?: (key: string, run: AgentRun) => void;
 };
 
 const running = new Map<string, Runtime>();
@@ -243,6 +247,9 @@ function listWorking(conversationId: string): string[] {
   });
 }
 
+/** Whether this agent works for a workflow step rather than the chat's reply. */
+const underWorkflow = (rt: Runtime): boolean => (rt.parent ? underWorkflow(rt.parent) : !!rt.isolated);
+
 const callsSoFar = (rt: Runtime) => rt.content.filter((p) => p.type === 'tool').length;
 
 /** Route exactly one edge up the tree. Only top-level events enter the chat. */
@@ -316,9 +323,10 @@ async function messageAgent(input: Record<string, unknown>, ctx: ToolContext): P
     // A workflow step's agent has nobody above it: answer it in the same step instead of putting it
     // to sleep on a reply that would never come and stop the run.
     if (sender.isolated) {
-      sender.inbox.push({ text: NO_AGENT_ABOVE });
+      const answer = sender.asks === undefined ? NO_AGENT_ABOVE : ASK_THE_USER;
+      sender.inbox.push({ text: answer });
       sender.wake?.();
-      return { output: NO_AGENT_ABOVE };
+      return { output: answer };
     }
     if (sender.waiting) return { output: 'Already waiting for a reply.', isError: true };
     sender.reminded = false;
@@ -379,6 +387,7 @@ function publish(rt: Runtime, now = false) {
     publish(rt.parent, rt.run.status !== 'running');
     return;
   }
+  if (rt.isolated) return rt.onRun?.(rt.key, run);
   useChats.getState().patchTool(rt.conversationId, rt.messageId, rt.callId, { agent: run });
 }
 
@@ -487,7 +496,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
   const settings = useSettings.getState();
   const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
   // On-device models only get tools when they're turned on for the model, as in chats.
-  const tools = endpoint.type !== 'local' || localToolsOn(model) ? availableTools(rt.conversationId, { agentDepth: depth }) : [];
+  const tools = endpoint.type !== 'local' || localToolsOn(model) ? availableTools(rt.conversationId, { agentDepth: depth, asks: rt.asks !== undefined }) : [];
   const system = subagentSystemPrompt(rt.conversationId, depth);
   const effort = resolveEffort(settings, { endpointId: endpoint.id, model });
   const budget = resolveBudget(endpoint, model);
@@ -683,7 +692,9 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     const { toolCalls, thinking, reasoningField } = result;
     const calls = toolCalls.map((c, i): ToolPart => ({
       type: 'tool',
-      id: drafted.get(c.id) ?? (taken.has(c.id) ? `${c.id}_${uid()}` : c.id),
+      // Steps run side by side, and an answer finds its question by the call's id, which some
+      // providers only number within a response.
+      id: rt.asks !== undefined && c.name === 'ask_user' ? `${c.id}_${uid()}` : (drafted.get(c.id) ?? (taken.has(c.id) ? `${c.id}_${uid()}` : c.id)),
       name: c.name,
       input: c.input,
       status: 'running',
@@ -710,14 +721,21 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
           return;
         }
         const started = Date.now();
+        // Others may work while this one waits for the user.
+        const asking = rt.asks !== undefined && call.name === 'ask_user';
+        if (asking) hold.give();
         const outcome = await executeTool(call, {
           signal,
           conversationId: rt.conversationId,
           messageId: rt.messageId,
           step: stepId,
           budget,
-          agent: { id: rt.id, depth },
+          agent: { id: rt.id, depth, ...(rt.asks === undefined ? {} : { asks: { runId: rt.messageId, workflow: rt.asks } }) },
+          // An ask goes with this agent's work, on the spawn_agent call. A workflow step's agents
+          // report to the run, which doesn't take permission requests.
+          ...(underWorkflow(rt) ? { unattended: true } : { onApproval: (approval) => settle(call, { approval }) }),
         });
+        if (asking) await hold.take().catch(() => {});
         for (const f of outcome.files ?? []) files.add(f);
         settle(call, {
           status: outcome.isError ? 'error' : 'done',
@@ -753,6 +771,9 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
 /** What a workflow step's agent gets in place of an answer from an agent above it. */
 const NO_AGENT_ABOVE =
   'There is no agent above you in this run: it is a step of a workflow, and nothing you send is waited on. Decide what the brief leaves open yourself and say in your report what you chose; if what it leaves open matters and is hard to undo, stop short of it and start your report with "FAILED:" and the question you would have asked.';
+
+/** The same where it may ask the user instead. */
+const ASK_THE_USER = 'There is no agent above you in this run: it is a step of a workflow. Ask the user with ask_user if this is theirs to decide; otherwise decide it yourself and say in your report what you chose.';
 
 /** The work itself: the slot, the loop, and the outcome of whatever ended it. */
 async function agentLife(rt: Runtime, chosen: Picked, prompt: string, depth: number): Promise<ToolOutcome> {
@@ -837,6 +858,8 @@ type AgentStart = {
   parent?: Runtime;
   /** A workflow step's agent: the runner awaits its report, so it never reaches a chat. */
   isolated?: boolean;
+  asks?: string;
+  onRun?: Runtime['onRun'];
 };
 
 /** Builds the runtime, puts it in the tables, and hands back its run and its cleanup. */
@@ -873,6 +896,8 @@ function makeAgent(o: AgentStart) {
     inbox: [],
     orphaned: false,
     isolated: o.isolated,
+    asks: o.asks,
+    onRun: o.onRun,
   };
   running.set(rt.key, rt);
   byId.set(rt.id, rt);
@@ -930,7 +955,8 @@ export type AgentStepRun = { status: 'done' | 'error' | 'stopped'; output: strin
  * One agent step of a workflow: the same subagent `spawn_agent` gives — a fresh context with only the
  * brief, its own tool loop and model, the chat's workspace and the app's slots and limits — run so it
  * can be waited for instead of reported. Nothing of it is left in the chat's report box; there is no
- * agent above it to ask, so a question comes back answered as "decide it yourself"; and the run's
+ * agent above it to ask, so a question comes back answered as "decide it yourself" (or "ask the
+ * user", where the workflow's agents may); and the run's
  * signal stopping it stops it and every subagent it started, at once, with their commands.
  */
 export async function runWorkflowAgent(o: {
@@ -942,6 +968,10 @@ export async function runWorkflowAgent(o: {
   title: string;
   prompt: string;
   model?: string;
+  /** Set when it may ask the user: the workflow's name, for the notification. */
+  asks?: string;
+  /** Its work as it goes, with the key to stop it by. */
+  onRun?: (key: string, run: AgentRun) => void;
   signal: AbortSignal;
 }): Promise<AgentStepRun> {
   const pick = chooseModel(o.conversationId, typeof o.model === 'string' ? o.model.trim() : '');
@@ -958,6 +988,8 @@ export async function runWorkflowAgent(o: {
     depth: 1,
     handle: `step-${o.stepId}`,
     isolated: true,
+    asks: o.asks,
+    onRun: o.onRun,
   });
   const stop = () => rt.controller.abort();
   if (o.signal.aborted) stop();

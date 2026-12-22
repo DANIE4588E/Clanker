@@ -37,6 +37,7 @@ const inspection = new Set([
   'workflow_list',
   'workflow_inspect',
   'workflow_status',
+  'workflow_read',
   'weather_forecast',
   'job_output',
 ]);

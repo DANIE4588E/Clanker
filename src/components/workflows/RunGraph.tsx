@@ -1,112 +1,113 @@
+import Feather from '@expo/vector-icons/Feather';
 import { useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { fonts, useTheme } from '@/lib/theme';
-import type { FlowRun } from '@/lib/workflows/types';
-import { GraphCanvas, type CanvasHandle, type CanvasStatus } from './GraphCanvas';
-import { IconBtn, RunToneIcon, runToneColor } from './bits';
-import { RUN_TONE_LABELS, displayPositions, formatDuration, latestLog, type RunTone } from './model';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useTheme } from '@/lib/theme';
+import { stepPath, type RunAsk } from '@/lib/workflows/asks';
+import type { FlowRun, StepAgent, StepLog, Workflow } from '@/lib/workflows/types';
+import { callsOf, currentStep } from '../Subagents';
+import { formatDuration, latestLog, type RunTone } from './model';
+import { graphAt, withLayout } from './studio/layout';
+import { StudioCanvas, type StudioHandle } from './studio/StudioCanvas';
+import type { BlockState } from './studio/ViewBlocks';
 
 /**
- * The read-only twin of the editor graph: the same cards and wires, coloured by how the run is
- * going. Tapping a card shows that step's latest attempt below the graph. It takes the run's
- * workflow snapshot, not the live one, so it keeps drawing the shape the run started with.
+ * A workflow as the studio draws it, for looking at: every block with its prompt, script or check,
+ * and loops that open onto their own steps. Given a run it draws the snapshot that run started with,
+ * coloured by how each step is going; tapping a block opens what it did.
  */
 
-const RUN_STATUS_META: Record<FlowRun['status'], { label: string; tone: RunTone }> = {
-  review: { label: 'Waiting for input', tone: 'idle' },
-  running: { label: 'Running', tone: 'running' },
-  done: { label: 'Done', tone: 'done' },
-  error: { label: 'Failed', tone: 'error' },
-  stopped: { label: 'Stopped', tone: 'stopped' },
-  interrupted: { label: 'Interrupted', tone: 'stopped' },
-};
+const nothing = () => {};
 
-/** `hideStatus` leaves the run's status chip out, for a page that already shows it in its header. */
-export function RunGraph({ run, hideStatus }: { run: FlowRun; hideStatus?: boolean }) {
+/** What an agent is doing, or how much it did. */
+export function agentActivity(agent: StepAgent | undefined): string {
+  if (!agent) return '';
+  if (agent.run.status === 'queued') return 'Waiting for a free slot…';
+  if (agent.run.status === 'running') return currentStep(agent.run);
+  const calls = callsOf(agent.run);
+  return calls ? `${calls} tool call${calls === 1 ? '' : 's'}` : '';
+}
+
+export function RunGraph({
+  workflow,
+  run,
+  agents,
+  asks,
+  onOpen,
+}: {
+  workflow: Workflow;
+  run?: FlowRun;
+  agents?: Record<string, StepAgent>;
+  /** Questions the run waits on (see useRunAsks). */
+  asks?: RunAsk[];
+  /** Opens a step by its log's key. */
+  onOpen?: (key: string) => void;
+}) {
   const { colors } = useTheme();
-  const positions = useMemo(() => displayPositions(run.workflow), [run.workflow]);
-  const canvasRef = useRef<CanvasHandle | null>(null);
+  const [path, setPath] = useState<string[]>([]);
+  const handle = useRef<StudioHandle | null>(null);
+  const graph = useMemo(() => withLayout(graphAt(workflow, path) ?? workflow), [workflow, path]);
 
-  const statuses = useMemo(() => {
-    const map = new Map<string, CanvasStatus>();
-    for (const step of run.workflow.steps) {
-      const mine = run.logs.filter((l) => l.key === step.id);
-      if (!mine.length) continue;
-      const last = latestLog(mine, step.id)!;
-      const tone = (last.status === 'running' ? 'running' : last.status) as RunTone;
-      const note = mine.length > 1 ? `×${mine.length}` : last.endedAt ? formatDuration(last.endedAt - last.startedAt) : undefined;
-      map.set(step.id, { tone, note });
+  // The newest attempt at each step on show; inside a loop, that is its latest turn.
+  const newest = useMemo(() => {
+    const map = new Map<string, { log: StepLog; times: number }>();
+    if (!run) return map;
+    const place = [...path, ''].join('/');
+    for (const step of graph.steps) {
+      const mine = run.logs.filter((l) => l.stepId === step.id && stepPath(l.key).join('/') === place + step.id);
+      const log = latestLog(mine, step.id);
+      if (log) map.set(step.id, { log, times: mine.length });
     }
     return map;
-  }, [run.workflow, run.logs]);
+  }, [run, graph, path]);
 
-  const [openId, setOpenId] = useState<string | null>(null);
-  const openLog = openId
-    ? latestLog(
-        run.logs.filter((l) => l.key === openId),
-        openId,
-      )
-    : null;
-  const openStep = openId ? run.workflow.steps.find((s) => s.id === openId) : null;
+  const states = useMemo(() => {
+    const asking = (asks ?? []).map((a) => a.at);
+    return new Map(
+      [...newest].map(([id, { log, times }]): [string, BlockState] => [
+        id,
+        {
+          tone: log.status as RunTone,
+          note: times > 1 ? `×${times}` : log.endedAt && log.status === 'done' ? formatDuration(log.endedAt - log.startedAt) : undefined,
+          activity: agentActivity(agents?.[log.key]),
+          // A loop is waiting when a step in it is.
+          asking: asking.some((k) => k === log.key || k.startsWith(`${log.key}/`)),
+          output: log.output,
+        },
+      ]),
+    );
+  }, [newest, agents, asks]);
 
-  const meta = RUN_STATUS_META[run.status];
-  const finished = run.logs.filter((l) => l.key === l.stepId && l.status !== 'running').length;
-  const elapsed = run.endedAt != null ? formatDuration(run.endedAt - run.startedAt) : null;
+  const focus = [...states].find(([, st]) => st.asking || st.tone === 'running' || st.tone === 'error')?.[0];
+  const crumbs = path.map((_, i) => graphAt(workflow, path.slice(0, i))?.steps.find((s) => s.id === path[i])?.title || 'Loop');
 
   return (
-    <View style={styles.root}>
-      <View style={styles.head}>
-        {!hideStatus && (
-          <View style={[styles.statusChip, { borderColor: runToneColor(meta.tone, colors) }]}>
-            <RunToneIcon tone={meta.tone} size={13} />
-            <Text style={[styles.statusText, { color: runToneColor(meta.tone, colors) }]}>{meta.label}</Text>
-          </View>
-        )}
-        <Text style={[styles.headText, { color: colors.textTertiary }]}>
-          {finished}/{run.workflow.steps.length} steps{elapsed ? ` · ${elapsed}` : ''}
-        </Text>
-        <View style={styles.spacer} />
-        <IconBtn icon={{ feather: 'minus' }} label="Zoom out" onPress={() => canvasRef.current?.zoomBy(1 / 1.25)} size={28} />
-        <IconBtn icon={{ feather: 'maximize' }} label="Fit graph" onPress={() => canvasRef.current?.fit()} size={28} />
-        <IconBtn icon={{ feather: 'plus' }} label="Zoom in" onPress={() => canvasRef.current?.zoomBy(1.25)} size={28} />
-      </View>
-
-      <GraphCanvas
-        graph={run.workflow}
-        positions={positions}
-        height={360}
-        readOnly
-        statuses={statuses}
-        selectedId={openId}
-        emptyHint="This workflow had no steps."
-        onSelect={(id) => setOpenId((cur) => (cur === id ? null : id))}
-        onBackground={() => setOpenId(null)}
-        handleRef={canvasRef}
+    <View style={[styles.frame, { borderColor: colors.border }]}>
+      <StudioCanvas
+        key={path.join('/')}
+        graph={graph}
+        inputs={workflow.inputs}
+        inLoop={path.length > 0}
+        onGraph={nothing}
+        onInputs={nothing}
+        onOpenLoop={(id) => setPath([...path, id])}
+        handleRef={handle}
+        viewing={{
+          values: run?.inputs,
+          states,
+          focus,
+          onOpen: run && onOpen ? (id) => newest.has(id) && onOpen(newest.get(id)!.log.key) : undefined,
+        }}
       />
-
-      {openStep && (
-        <View style={[styles.detail, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.detailHead}>
-            <RunToneIcon tone={(openLog?.status ?? 'idle') as RunTone} />
-            <Text numberOfLines={1} style={[styles.detailTitle, { color: colors.text }]}>
-              {openStep.title || openStep.kind}
-            </Text>
-            {!!openLog && (
-              <Text style={[styles.detailMeta, { color: colors.textTertiary }]}>
-                {RUN_TONE_LABELS[(openLog.status ?? 'idle') as RunTone]}
-                {openLog.endedAt ? ` · ${formatDuration(openLog.endedAt - openLog.startedAt)}` : ''}
-                {openLog.exitCode !== undefined ? ` · exit ${openLog.exitCode}` : ''}
+      {path.length > 0 && (
+        <View style={[styles.crumbs, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          {[workflow.name || 'Workflow', ...crumbs].map((title, i) => (
+            <Pressable key={i} accessibilityRole="button" accessibilityLabel={`Show ${title}`} onPress={() => setPath(path.slice(0, i))} style={styles.crumb}>
+              <Feather name={i ? 'chevron-right' : 'arrow-left'} size={13} color={colors.textTertiary} />
+              <Text numberOfLines={1} style={[styles.crumbText, { color: i === path.length ? colors.text : colors.textSecondary }]}>
+                {title}
               </Text>
-            )}
-          </View>
-          {!openLog && <Text style={[styles.detailBody, { color: colors.textTertiary }]}>Hasn’t run yet.</Text>}
-          {!!openLog?.output && (
-            <ScrollView style={styles.output} nestedScrollEnabled>
-              <Text selectable style={[styles.outputText, { color: colors.textSecondary, fontFamily: fonts.mono }]}>
-                {openLog.output}
-              </Text>
-            </ScrollView>
-          )}
+            </Pressable>
+          ))}
         </View>
       )}
     </View>
@@ -114,27 +115,8 @@ export function RunGraph({ run, hideStatus }: { run: FlowRun; hideStatus?: boole
 }
 
 const styles = StyleSheet.create({
-  root: { gap: 10 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  statusChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  statusText: { fontSize: 12.5, fontWeight: '600' },
-  headText: { fontSize: 12.5, fontVariant: ['tabular-nums'] },
-  spacer: { flex: 1 },
-  error: { fontSize: 13, lineHeight: 18 },
-
-  detail: { borderRadius: 14, borderWidth: 1, padding: 12, gap: 8 },
-  detailHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  detailTitle: { fontSize: 14.5, fontWeight: '600', flex: 1 },
-  detailMeta: { fontSize: 12, fontVariant: ['tabular-nums'] },
-  detailBody: { fontSize: 13, lineHeight: 18 },
-  output: { maxHeight: 180 },
-  outputText: { fontSize: 12.5, lineHeight: 18 },
+  frame: { height: 480, borderWidth: 1, borderRadius: 16, overflow: 'hidden' },
+  crumbs: { position: 'absolute', top: 10, left: 10, maxWidth: '90%', flexDirection: 'row', borderWidth: 1, borderRadius: 10, paddingHorizontal: 4 },
+  crumb: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 34, paddingHorizontal: 5, flexShrink: 1 },
+  crumbText: { fontSize: 13, fontWeight: '500', flexShrink: 1 },
 });

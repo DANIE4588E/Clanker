@@ -6,12 +6,13 @@ import Svg, { Circle, Defs, Path, Pattern, Rect } from 'react-native-svg';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import * as Haptics from '@/lib/haptics';
 import { useTheme } from '@/lib/theme';
-import type { FlowGraph, FlowInput, FlowStep, StepKind } from '@/lib/workflows/types';
+import type { FlowGraph, FlowInput, FlowStep, StepKind, Values } from '@/lib/workflows/types';
 import { KIND_META } from '../bits';
 import { tint } from '../ui';
 import { KIND_LABELS, MAX_ZOOM, connectSteps, newStep, refList, stepId, wouldCycle, zoomAround } from '../model';
 import { BlockPicker, PICKER_W, type Pick } from './BlockPicker';
 import { StartBlock, StepBlock } from './Blocks';
+import { ViewBlock, ViewStart, type BlockState } from './ViewBlocks';
 import {
   NODE_W,
   PORT_Y,
@@ -72,10 +73,16 @@ type Props = {
   handleRef: MutableRefObject<StudioHandle | null>;
   /** Room kept clear at the bottom (the palette strip on narrow screens). */
   bottomInset?: number;
+  /** For looking only: blocks can't be moved or edited, and show how a run is going. */
+  viewing?: { values?: Values; states?: ReadonlyMap<string, BlockState>; /** The block to open on, when they don't all fit. */ focus?: string; onOpen?: (id: string) => void };
 };
 
-export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenLoop, handleRef, bottomInset = 0 }: Props) {
+/** Below this, a block's text is too small to read: a big graph opens on one block instead. */
+const READABLE = 0.85;
+
+export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenLoop, handleRef, bottomInset = 0, viewing }: Props) {
   const { colors } = useTheme();
+  const readOnly = !!viewing;
   const [view, setView] = useState<View3>({ tx: 40, ty: 40, scale: 1 });
   const [size, setSize] = useState({ w: 0, h: 0 });
   // Blocks picked by a click or a selection box; a drag on any of them moves them all.
@@ -151,6 +158,21 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
     setView({ scale, tx: pad + (avail.w - (b.x1 - b.x0) * scale) / 2 - b.x0 * scale, ty: pad + (avail.h - (b.y1 - b.y0) * scale) / 2 - b.y0 * scale });
   }, [contentBox, bottomInset]);
 
+  /** The view a graph opens at. */
+  const focus = useRef(viewing?.focus);
+  const frame = useCallback(() => {
+    fit();
+    if (!readOnly) return;
+    const b = contentBox();
+    const { w } = live.current.size;
+    const at = live.current.graph.steps.find((s) => s.id === focus.current);
+    const x = at?.x ?? b.x0;
+    const y = at?.y ?? b.y0;
+    // Its middle for a block being pointed out; the left edge for the start.
+    const left = at ? Math.max(16, (w - NODE_W * READABLE) / 2) : 24;
+    setView((v) => (v.scale >= READABLE ? v : { scale: READABLE, tx: left - x * READABLE, ty: 56 - y * READABLE }));
+  }, [fit, readOnly, contentBox]);
+
   const zoomBy = useCallback((factor: number, cx?: number, cy?: number) => {
     touched.current = true;
     const { w, h } = live.current.size;
@@ -178,9 +200,9 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
   // finishing their layout), until you pan or zoom yourself.
   useEffect(() => {
     if (touched.current || !size.w) return;
-    const raf = requestAnimationFrame(fit);
+    const raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
-  }, [fit, size.w, size.h]);
+  }, [frame, size.w, size.h]);
 
   const toGraph = (lx: number, ly: number, v = live.current.view): Point => ({ x: (lx - v.tx) / v.scale, y: (ly - v.ty) / v.scale });
 
@@ -425,7 +447,7 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
     mouseButton: MouseButton.LEFT,
     onActivate: (e) => {
       setPicker(null);
-      bgMode.current = e.pointerType === PointerType.MOUSE ? 'box' : 'pan';
+      bgMode.current = e.pointerType === PointerType.MOUSE && !readOnly ? 'box' : 'pan';
       if (bgMode.current === 'pan') touched.current = true;
       panBase.current = live.current.view;
       if (bgMode.current === 'box') setBox({ x0: e.x - e.translationX, y0: e.y - e.translationY, x1: e.x, y1: e.y });
@@ -481,6 +503,8 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
       const area = t?.closest?.('textarea');
       if (area && area.scrollHeight > area.clientHeight && !e.ctrlKey && !e.shiftKey) return;
       if (t?.closest?.('#studio-picker')) return;
+      // Inside a page, plain scrolling is the page's.
+      if (readOnly && !e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       touched.current = true;
       const r = el.getBoundingClientRect();
@@ -493,11 +517,11 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [zoomBy]);
+  }, [zoomBy, readOnly]);
 
   // Delete removes the selected block; Escape lets go of it. Typing in a field is left alone.
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    if (Platform.OS !== 'web' || typeof document === 'undefined' || readOnly) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
@@ -512,7 +536,7 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [selected, removeSteps, setSelected]);
+  }, [selected, removeSteps, setSelected, readOnly]);
 
   // ── Handle for the palette ────────────────────────────────────────────────
 
@@ -648,14 +672,14 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
         <GestureDetector gesture={bgPan} enableContextMenu={false}>
           <GestureDetector gesture={bgSelect}>
             <Pressable
-              style={[StyleSheet.absoluteFill, Platform.OS === 'web' && ({ cursor: 'default' } as object)]}
+              style={[StyleSheet.absoluteFill, Platform.OS === 'web' && ({ cursor: readOnly ? 'grab' : 'default' } as object)]}
               onPress={() => {
                 if (Date.now() - bgDragged.current < 300) return;
                 setSelected(null);
                 setPicker(null);
               }}
               accessibilityLabel="Workflow canvas"
-              accessibilityHint="Drag to select blocks, right-drag to move around, tap to deselect"
+              accessibilityHint={readOnly ? 'Drag to move around' : 'Drag to select blocks, right-drag to move around, tap to deselect'}
             />
           </GestureDetector>
         </GestureDetector>
@@ -683,7 +707,15 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
           {wiring && <Circle cx={wiring.b.x} cy={wiring.b.y} r={5} fill={colors.accent} />}
         </Svg>
 
-        <StartBlock
+        {viewing && (
+          <>
+            <ViewStart at={{ x: start.x - origin.x, y: start.y - origin.y }} inputs={inputs} values={viewing.values} inLoop={inLoop} onMeasure={(h) => measure1(START, h)} />
+            {graph.steps.map((s) => (
+              <ViewBlock key={s.id} step={s} origin={originPoint} state={viewing.states?.get(s.id)} onOpen={viewing.onOpen} onOpenLoop={onOpenLoop} onMeasure={measure1} />
+            ))}
+          </>
+        )}
+        {!viewing && <StartBlock
           at={{ x: start.x - origin.x, y: start.y - origin.y }}
           inputs={inputs}
           inLoop={inLoop}
@@ -694,8 +726,8 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
           onMeasure={(h) => measure1(START, h)}
           drag={drag}
           port={port}
-        />
-        {graph.steps.map((s) => (
+        />}
+        {!viewing && graph.steps.map((s) => (
           <StepBlock
             key={s.id}
             step={s}
@@ -734,7 +766,7 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
         />
       )}
 
-      {!graph.steps.length && (
+      {!graph.steps.length && !viewing && (
         <View pointerEvents="none" style={[styles.emptyWrap, { bottom: bottomInset + 72 }]}>
           <View style={[styles.empty, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <Feather name="mouse-pointer" size={14} color={colors.textTertiary} />

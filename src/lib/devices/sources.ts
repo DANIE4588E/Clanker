@@ -23,6 +23,7 @@ import { useProjects, type Project } from '@/store/projects';
 import { mergeSchedules, useSchedules, type Schedule } from '@/store/schedules';
 import { useSettings, sanitizeOrchestrator, type OrchestratorPair, type SearchProvider } from '@/store/settings';
 import { useSkills, type Skill } from '@/store/skills';
+import { useUsageLedger, type LedgerChat } from '@/store/usageLedger';
 import { useWidgetState, WIDGET_STATE_MAX, type SavedWidget } from '@/store/widgets';
 import { canonical, mergeChats } from './merge';
 import { projectHost, staysHere } from './owner';
@@ -33,7 +34,7 @@ import { projectHost, staysHere } from './owner';
  *
  * Never synced: models on this device, sign-ins (subscriptions, and plugins with an account: each
  * device signs in itself, as a refreshed token would sign the other out), how the app looks, side
- * chats and temporary chats.
+ * chats and temporary chats. What chats that don't sync used does, as bare token counts.
  */
 export type Source = {
   store?: { subscribe: (fn: () => void) => () => void; persist: { hasHydrated: () => boolean; onFinishHydration: (fn: () => void) => () => void } };
@@ -109,10 +110,8 @@ const flowOf = (id: string) => useWorkflows.getState().workflows[id];
 const workflows: Source = {
   store: useWorkflows,
   items: () => useWorkflows.getState().workflows,
-  held: id => {
-    const pid = flowOf(id)?.projectId;
-    return !!pid && !!projectHost(useProjects.getState().projects[pid]);
-  },
+  // A folder project's sync too (it's used from every device, and runs only where the folder is).
+  // Approval to run one is each device's own.
   changedAt: id => flowOf(id)?.updatedAt,
   read: flowOf,
   write: (id, w: Workflow) => {
@@ -122,6 +121,25 @@ const workflows: Source = {
     useWorkflows.getState().put(incoming);
   },
   remove: id => useWorkflows.getState().remove(id),
+};
+
+// ---- Usage of chats that stay put -------------------------------------------------------------
+
+const usage: Source = {
+  store: useUsageLedger,
+  items: () => useUsageLedger.getState().chats,
+  read: (id) => useUsageLedger.getState().chats[id],
+  write: (id, entry: LedgerChat) => {
+    // From outside: only what a ledger entry could be.
+    if (typeof entry?.chat !== 'string' || typeof entry.model !== 'string' || typeof entry.provider !== 'string') return;
+    if (!Array.isArray(entry.u) || !entry.u.every((b) => Array.isArray(b) && b.length === 7 && [0, 2, 3, 4, 5, 6].every((i) => Number.isFinite(b[i])))) return;
+    useUsageLedger.setState((s) => ({ chats: { ...s.chats, [id]: entry } }));
+  },
+  remove: (id) =>
+    useUsageLedger.setState((s) => {
+      const { [id]: _gone, ...chats } = s.chats;
+      return { chats };
+    }),
 };
 
 // ---- Schedules -------------------------------------------------------------------------------
@@ -625,6 +643,8 @@ export const SOURCES: Record<string, Source> = {
   p: projects,
   m: memories,
   c: chats,
+  // Token counts of the chats that don't sync.
+  u: usage,
   // After the projects and chats they point at.
   f: workflows,
   j: schedules,

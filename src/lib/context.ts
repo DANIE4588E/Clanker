@@ -691,26 +691,166 @@ export function contextStatus(scope: ContextScope, budget: number) {
 
 // ---- automatic compression -------------------------------------------------------------------
 
-function mechanicalSummary(units: Unit[], blocks: CompressionBlock[], start: number, end: number) {
-  const ranges = applied(units, blocks);
-  const lines: string[] = [];
+// How much of what it replaces an automatic summary may take, and its bounds in characters. It has to
+// free most of the room in a small window too, where there is little to replace.
+const SUMMARY_SHARE = 1 / 3;
+const SUMMARY_MIN_CHARS = 6000;
+const SUMMARY_MAX_CHARS = 32_000;
+/** Shorter than this, a cut text says nothing: fewer are kept instead. */
+const MIN_CUT = 120;
+/** A command that touched more files than this was a build or a checkout, not edits to list by name. */
+const MANY_FILES = 20;
+
+const oneLine = (text: string) => text.replace(/<\/?note>/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** `text` in at most `max` characters: its start and its end, as either may hold what matters. */
+function cut(text: string, max: number) {
+  if (text.length <= max) return text;
+  const tail = Math.floor((max - 3) / 3);
+  return `${text.slice(0, max - 3 - tail).trimEnd()} … ${text.slice(text.length - tail).trimStart()}`;
+}
+
+/**
+ * The texts in at most about `budget` characters together: short ones whole, long ones cut to the
+ * same length. With too many for that, the first and the latest ones; the rest are null.
+ */
+function share(texts: string[], budget: number): (string | null)[] {
+  const room = Math.max(1, Math.floor(budget / MIN_CUT));
+  const kept = texts.map((_, i) => texts.length <= room || i === 0 || i > texts.length - room);
+  const lengths = texts.filter((_, i) => kept[i]).map((t) => t.length).sort((a, b) => a - b);
+  let left = budget;
+  let max = Infinity;
+  for (let i = 0; i < lengths.length; i++) {
+    const each = Math.floor(left / (lengths.length - i));
+    if (lengths[i] > each) {
+      max = each;
+      break;
+    }
+    left -= lengths[i];
+  }
+  return texts.map((t, i) => (kept[i] ? cut(t, max) : null));
+}
+
+/** Whole lines in at most `budget` characters: the first third and the latest, with a gap between. */
+function headAndTail(lines: string[], budget: number) {
+  if (lines.join('\n').length <= budget) return lines;
+  let used = 0;
+  let head = 0;
+  while (head < lines.length && used + lines[head].length < budget / 3) used += lines[head++].length + 1;
+  let tail = lines.length;
+  while (tail > head && used + lines[tail - 1].length < budget) used += lines[--tail].length + 1;
+  return [...lines.slice(0, head), `- … ${tail - head} more left out`, ...lines.slice(tail)];
+}
+
+/** The files a call changed, as it named them. */
+function changedBy(c: ToolPart): { path: string; how?: string }[] {
+  if (c.status === 'error' && !c.files?.length) return [];
+  const path = typeof c.input.path === 'string' ? c.input.path : '';
+  if (c.name === 'present_files') return [];
+  if (c.name === 'delete_path') return path ? [{ path, how: 'deleted' }] : [];
+  if (c.name === 'move_path') {
+    const { from, to, copy } = c.input;
+    return typeof to === 'string' ? [{ path: to, how: `${copy ? 'copied' : 'moved'} from ${from}` }] : [];
+  }
+  if (c.files?.length) return c.files.length > MANY_FILES ? [] : c.files.map((f) => ({ path: f }));
+  // On another device: such calls don't list the file as one of the workspace's.
+  return (c.name === 'write_file' || c.name === 'edit_file') && path ? [{ path }] : [];
+}
+
+/** Every file changed in units [start, end], the latest first: where, and what the model said it was doing. */
+function changedFiles(units: Unit[], start: number, end: number) {
+  const files = new Map<string, { refs: string[]; how?: string; why: string }>();
+  let why = '';
   for (let i = start; i <= end; i++) {
-    const r = ranges.find((x) => x.start === i);
+    const u = units[i];
+    // What was said for one request doesn't explain work on the next.
+    if (u.kind === 'user') why = '';
+    else if (u.text.trim()) why = oneLine(u.text);
+    for (const c of u.calls) {
+      for (const { path, how } of changedBy(c)) {
+        const before = files.get(path);
+        files.delete(path);
+        const refs = before?.refs ?? [];
+        const ref = refName(u.ref!);
+        files.set(path, { refs: refs.includes(ref) ? refs : [...refs, ref], how, why: why || before?.why || '' });
+      }
+    }
+  }
+  return [...files].reverse().map(([path, f]) => {
+    const refs = `${f.refs.length > 5 ? '…, ' : ''}${f.refs.slice(-5).join(', ')}`;
+    return `- ${path} (${f.how ? `${f.how}; ` : ''}${refs})${f.why ? `: ${cut(f.why, 160)}` : ''}`;
+  });
+}
+
+/** The summaries written by a model, not by mechanicalSummary: a block's own, or those it absorbed. */
+const written = (block: CompressionBlock): CompressionBlock[] => (block.auto ? (block.children ?? []).flatMap(written) : [block]);
+
+/**
+ * Stands in for units [start, end] without asking a model. It's made from the units themselves each
+ * time, blocks from earlier rounds included, so nothing wears away by being summarized again. What
+ * the work can't go on without comes first: what the user asked, which files were changed, and
+ * summaries the model wrote to keep. The steps get what room is left.
+ */
+export function mechanicalSummary(units: Unit[], blocks: CompressionBlock[], start: number, end: number) {
+  const inside = applied(units, blocks).filter((r) => r.start >= start && r.end <= end);
+  const kept = applied(units, inside.flatMap((r) => written(r.block)));
+  let replaced = 0;
+  for (let i = start; i <= end; i++) {
+    const r = inside.find((x) => x.start === i);
+    replaced += r ? tokensOf(r.block.summary) : units[i].tokens;
+    if (r) i = r.end;
+  }
+  const budget = Math.min(SUMMARY_MAX_CHARS, Math.max(SUMMARY_MIN_CHARS, Math.floor(replaced * CHARS_PER_TOKEN * SUMMARY_SHARE)));
+
+  const asked: { ref: string; text: string }[] = [];
+  const steps: string[] = [];
+  for (let i = start; i <= end; i++) {
+    const r = kept.find((x) => x.start === i);
     if (r) {
-      lines.push(`- ${r.block.id}: ${r.block.summary.replace(/\s+/g, ' ').slice(0, 400)}`);
       i = r.end;
       continue;
     }
     const u = units[i];
-    if (u.kind === 'user') lines.push(`- ${refName(u.ref!)} user: ${u.text.replace(/\s+/g, ' ').slice(0, 300)}`);
-    else if (u.kind === 'step') {
-      const calls = u.calls.map((c) => `${describeCall(c.name, c.input)} → ${(c.output ?? '').replace(/\s+/g, ' ').slice(0, 120)}`);
-      lines.push(`- ${refName(u.ref!)} ${u.text ? `${u.text.replace(/\s+/g, ' ').slice(0, 120)} ` : ''}[${calls.join('; ')}]`);
-    } else lines.push(`- assistant: ${u.text.replace(/\s+/g, ' ').slice(0, 200)}`);
+    if (u.kind === 'user') {
+      const names = u.message.content.flatMap((p) => (p.type === 'file' ? [p.name] : p.type === 'image' ? [p.path ?? 'an image'] : []));
+      asked.push({ ref: refName(u.ref!), text: oneLine(u.text) + (names.length ? ` [attached: ${names.join(', ')}]` : '') });
+    } else if (u.kind === 'step') {
+      const calls = u.calls.map((c) => `${oneLine(describeCall(c.name, c.input)).slice(0, 200)} → ${(c.output ?? '').replace(/\s+/g, ' ').slice(0, 120)}`);
+      const text = oneLine(u.text);
+      steps.push(`- ${refName(u.ref!)} ${text ? `${text.slice(0, 200)} ` : ''}[${calls.join('; ')}]`);
+    } else steps.push(`- assistant: ${cut(oneLine(u.text), 500)}`);
   }
-  let body = lines.join('\n');
-  if (body.length > 6000) body = `${body.slice(0, 2000)}\n…\n${body.slice(-3500)}`;
-  return `[Compressed automatically because the chat outgrew the context budget. One line per item; use search_context and decompress for details.]\n${body}`;
+
+  const sections: string[] = [];
+  let left = budget;
+  const add = (title: string, lines: string[]) => {
+    if (!lines.length) return;
+    const section = `## ${title}\n${lines.join('\n')}`;
+    left -= section.length + 2;
+    sections.push(section);
+  };
+  const texts = share(asked.map((a) => a.text), budget * 0.25);
+  const dropped = texts.filter((t) => t == null).length;
+  add('What the user said', [
+    ...asked.flatMap((a, i) => (texts[i] == null ? [] : [`- ${a.ref}: ${texts[i]}`])),
+    ...(dropped ? [`- (${dropped} earlier messages left out)`] : []),
+  ]);
+  const files = changedFiles(units, start, end);
+  let listed = 0;
+  for (let room = budget * 0.2; listed < files.length && room >= files[listed].length; listed++) room -= files[listed].length + 1;
+  add('Files changed, latest first', [
+    ...files.slice(0, listed),
+    ...(listed < files.length ? [`- (${files.length - listed} more changed earlier)`] : []),
+  ]);
+  // The steps keep a sixth of the room at least.
+  const summaries = share(kept.map((r) => r.block.summary), left - budget / 6);
+  add('Summaries from before', kept.flatMap((r, i) => (summaries[i] == null ? [] : [`### ${r.block.id} (${rangeLabel(units, r.start, r.end)})\n${summaries[i]}`])));
+  add('Steps', headAndTail(steps, Math.max(budget / 6, Math.min(left, SUMMARY_MIN_CHARS))));
+  return (
+    '[Compressed automatically because the chat outgrew the context budget: the app put this together, cutting long texts. ' +
+    'Before going on with a file changed here, look at it (or its diff) again; use search_context and decompress for details.]\n\n' +
+    sections.join('\n\n')
+  );
 }
 
 /** Estimated tokens of a chat's history as it would be sent now. */

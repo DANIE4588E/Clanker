@@ -1,4 +1,4 @@
-import { hydrateAllChats, messageText, useChats, type Conversation } from '@/store/chats';
+import { messageText, useChats, withAllChats, type Conversation } from '@/store/chats';
 import { inPool, MemoryError, normalize, poolOf, useMemory, type Memory } from '@/store/memory';
 import { resolveTaskModel, thinkingEffort, useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
@@ -108,7 +108,10 @@ export async function searchChats(query: string, excludeId: string, limit: numbe
   const q = query.trim().toLowerCase();
   if (!q) throw new MemoryError('Pass a query.');
   // Chats not loaded yet are read first, a few at a time, rather than all at once mid-reply.
-  await hydrateAllChats();
+  return withAllChats(() => findChats(query, q, excludeId, limit));
+}
+
+function findChats(query: string, q: string, excludeId: string, limit: number) {
   const found: { c: Conversation; hits: string[] }[] = [];
   for (const c of Object.values(useChats.getState().conversations)) {
     if (c.id === excludeId || !canSee(excludeId, c)) continue;

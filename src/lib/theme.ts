@@ -1,4 +1,6 @@
-import { Platform, useColorScheme } from 'react-native';
+import { useSyncExternalStore } from 'react';
+import { Appearance, Platform } from 'react-native';
+import { useSettings, type ThemePreference } from '@/store/settings';
 
 // Palettes sampled from the ChatGPT apps.
 const light = {
@@ -79,9 +81,70 @@ const dark: Colors = {
   findCurrentText: '#0D0D0D',
 };
 
-export function useTheme() {
-  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
-  return { scheme, colors: scheme === 'dark' ? dark : light } as const;
+type Theme = { readonly scheme: 'light' | 'dark'; readonly colors: Colors };
+const LIGHT: Theme = { scheme: 'light', colors: light };
+const DARK: Theme = { scheme: 'dark', colors: dark };
+
+/**
+ * The theme in Settings, or the system's when that's the setting. It's read from the setting
+ * itself: React Native only reports a chosen theme back once the system has applied it (and says
+ * nothing until then), and on the web there is nothing to apply it to.
+ */
+function currentTheme(): Theme {
+  const chosen = useSettings.getState().theme;
+  return (chosen === 'system' ? Appearance.getColorScheme() : chosen) === 'dark' ? DARK : LIGHT;
+}
+
+// Nearly every component reads the theme, so they share one subscription to each source.
+const listeners = new Set<() => void>();
+let shown: Theme | undefined;
+let stop: (() => void) | undefined;
+
+function check() {
+  const next = currentTheme();
+  if (next === shown) return;
+  shown = next;
+  for (const listener of [...listeners]) listener();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (!stop) {
+    const system = Appearance.addChangeListener(check);
+    const setting = useSettings.subscribe((s, before) => {
+      if (s.theme !== before.theme) check();
+    });
+    stop = () => {
+      system.remove();
+      setting();
+    };
+    shown = currentTheme();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size) return;
+    stop?.();
+    stop = undefined;
+  };
+}
+
+export function useTheme(): Theme {
+  return useSyncExternalStore(subscribe, currentTheme, currentTheme);
+}
+
+/** Has the phone's own controls (keyboard, dialogs, pickers) follow the theme in Settings. */
+export function applyTheme(chosen: ThemePreference) {
+  if (Platform.OS === 'web') return;
+  const apply = () => Appearance.setColorScheme(chosen === 'system' ? 'unspecified' : chosen);
+  apply();
+  if (chosen !== 'system') return;
+  // The system's theme is read as this is called, a moment before the last choice is lifted, so it's
+  // read again once it has been.
+  const timer = setTimeout(() => {
+    apply();
+    check();
+  }, 250);
+  return () => clearTimeout(timer);
 }
 
 /**

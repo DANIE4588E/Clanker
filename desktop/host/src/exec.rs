@@ -50,11 +50,10 @@ pub struct Processes {
     running: Mutex<HashMap<String, Run>>,
 }
 
-/// A command that is running: the pid `kill` signals, and whether a caller asked for it to be
-/// killed. `run` keeps the flag after the map entry is gone, so it can tell a command it stopped
-/// from one that exited on its own.
+/// A command that is running: the processes `kill` ends, and whether a caller asked for that, so
+/// `run` can tell a command that was stopped from one that exited on its own.
 struct Run {
-    pid: u32,
+    tree: Arc<Tree>,
     killed: Arc<AtomicBool>,
 }
 
@@ -168,9 +167,10 @@ fn merge_path(login: &str, current: &std::ffi::OsStr) -> std::ffi::OsString {
 fn command_for(script: &str) -> Command {
     if cfg!(windows) {
         let mut c = Command::new("powershell.exe");
-        // UTF-8 output, so non-ASCII text comes back intact.
+        // UTF-8 output, so non-ASCII text comes back intact. Get-Content would otherwise read files
+        // without a byte order mark as the system's ANSI code page; one with a mark still goes by it.
         let wrapped = format!(
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; {script}"
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $PSDefaultParameterValues['Get-Content:Encoding']='UTF8'; $ProgressPreference='SilentlyContinue'; {script}"
         );
         c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &wrapped]);
         #[cfg(windows)]
@@ -324,6 +324,8 @@ fn signalled(_: &std::process::ExitStatus) -> bool {
     false
 }
 
+/// Ends a process and those it started, found by their parents' ids: ones whose parent has exited
+/// are missed on Windows (see `Tree`).
 fn kill_tree(pid: u32) {
     if cfg!(windows) {
         let mut c = std::process::Command::new("taskkill");
@@ -345,7 +347,7 @@ fn kill_tree(pid: u32) {
         // timeout path there is no window: the child has not been reaped yet, so its pid cannot
         // have been given to anyone else. In `Processes::kill` there is one: the child can exit
         // and be reaped before the entry for it is removed, so the number can be reused in the
-        // gap before the signal is sent.
+        // gap before the signal is sent (`Tree::exited` narrows it).
         #[cfg(unix)]
         {
             if pid != 0 && unsafe { libc::getpgid(pid as i32) } == pid as i32 {
@@ -361,6 +363,94 @@ fn kill_tree(pid: u32) {
     }
 }
 
+/// A Windows job object holding a command's shell and everything started from it, whichever of them
+/// are still running. Closing it ends nothing: a program the command left open on purpose stays.
+#[cfg(windows)]
+struct Job(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl Job {
+    /// None when the process can't be put in one.
+    fn holding(child: &tokio::process::Child) -> Option<Job> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        };
+        let process = HANDLE(child.raw_handle()?);
+        unsafe {
+            let job = CreateJobObjectW(None, None).ok()?;
+            let owned = OwnedHandle::from_raw_handle(job.0);
+            // Programs that ask to leave their parent's job would otherwise fail to start.
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            let size = std::mem::size_of_val(&limits) as u32;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits as *const _ as *const _, size).ok()?;
+            AssignProcessToJobObject(job, process).ok()?;
+            Some(Job(owned))
+        }
+    }
+
+    fn end(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, System::JobObjects::TerminateJobObject};
+        unsafe { TerminateJobObject(HANDLE(self.0.as_raw_handle()), 1) }.is_ok()
+    }
+}
+
+/// A command's shell and what it started, to be ended together.
+struct Tree {
+    pid: u32,
+    /// The shell has exited and been waited for, so its pid may be another process's by now.
+    exited: AtomicBool,
+    #[cfg(windows)]
+    job: Option<Job>,
+}
+
+impl Tree {
+    fn of(child: &tokio::process::Child) -> Tree {
+        Tree {
+            pid: child.id().unwrap_or(0),
+            exited: AtomicBool::new(false),
+            #[cfg(windows)]
+            job: Job::holding(child),
+        }
+    }
+
+    /// Whether there was anything it could end.
+    fn end(&self) -> bool {
+        #[cfg(windows)]
+        if self.job.as_ref().is_some_and(Job::end) {
+            return true;
+        }
+        if self.pid == 0 || self.exited.load(Ordering::SeqCst) {
+            return false;
+        }
+        kill_tree(self.pid);
+        true
+    }
+}
+
+/// A command's place among the running ones, for as long as `run` works on it. Dropped before
+/// `finished` is set, the request was abandoned (its caller hung up), and nobody is left to stop
+/// the command: it ends with its children, which dropping the shell alone would leave running.
+struct Entry<'a> {
+    processes: &'a Processes,
+    id: String,
+    tree: Arc<Tree>,
+    finished: bool,
+}
+
+impl Drop for Entry<'_> {
+    fn drop(&mut self) {
+        self.processes.running.lock().unwrap().remove(&self.id);
+        if !self.finished {
+            self.tree.end();
+        }
+    }
+}
+
 impl Processes {
     pub async fn run(&self, req: ExecRequest, cwd: &Path) -> std::io::Result<ExecResult> {
         let mut cmd = command_for(&req.command);
@@ -371,9 +461,11 @@ impl Processes {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn()?;
-        let pid = child.id().unwrap_or(0);
+        let tree = Arc::new(Tree::of(&child));
         let killed = Arc::new(AtomicBool::new(false));
-        self.running.lock().unwrap().insert(req.id.clone(), Run { pid, killed: Arc::clone(&killed) });
+        self.running.lock().unwrap().insert(req.id.clone(), Run { tree: Arc::clone(&tree), killed: Arc::clone(&killed) });
+        // After `child`, so it's dropped first: the shell must still be there to find its children by.
+        let mut entry = Entry { processes: self, id: req.id.clone(), tree: Arc::clone(&tree), finished: false };
         let stdout_out = Arc::new(Output::default());
         let stderr_out = Arc::new(Output::default());
         let stdout = tokio::spawn(read_capped(child.stdout.take().unwrap(), Arc::clone(&stdout_out)));
@@ -383,12 +475,14 @@ impl Processes {
             Ok(Ok(status)) => (status.code().unwrap_or(-1), false, signalled(&status)),
             Ok(Err(_)) => (-1, false, false),
             Err(_) => {
-                kill_tree(pid);
+                tree.end();
                 let _ = child.kill().await;
                 (-1, true, false)
             }
         };
-        self.running.lock().unwrap().remove(&req.id);
+        // It stays among the running ones until its output ends: what the shell left behind may hold
+        // that open, and can still be stopped.
+        tree.exited.store(true, Ordering::SeqCst);
         // A command that was killed, by this timeout, by a caller's `kill` or by a signal from
         // elsewhere, may have left a grandchild holding its pipes open, so its readers are given
         // only so long to finish. One that exited on its own is read to the end, even when it
@@ -396,6 +490,8 @@ impl Processes {
         let bounded = timed_out || by_signal || killed.load(Ordering::SeqCst);
         let (out, t1) = reader_output(stdout, &stdout_out, bounded).await;
         let (err, t2) = reader_output(stderr, &stderr_out, bounded).await;
+        entry.finished = true;
+        drop(entry);
         let (stdout, stderr) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
         let (stdout, stderr) = if cfg!(windows) { (unwrap_native_errors(&stdout), unwrap_native_errors(&stderr)) } else { (stdout, stderr) };
         Ok(ExecResult {
@@ -408,23 +504,14 @@ impl Processes {
     }
 
     pub fn kill(&self, id: &str) -> bool {
-        let run = {
-            let mut running = self.running.lock().unwrap();
-            let run = running.remove(id);
-            if let Some(run) = &run {
-                // Set under the lock, so `run` cannot see the entry gone and still read the flag
-                // as unset: it takes the same lock after its child is waited for.
-                run.killed.store(true, Ordering::SeqCst);
-            }
-            run
+        let tree = {
+            let running = self.running.lock().unwrap();
+            let Some(run) = running.get(id) else { return false };
+            // Before anything ends, so `run` can't see the command gone and the flag still unset.
+            run.killed.store(true, Ordering::SeqCst);
+            Arc::clone(&run.tree)
         };
-        match run {
-            Some(run) if run.pid != 0 => {
-                kill_tree(run.pid);
-                true
-            }
-            _ => false,
-        }
+        tree.end()
     }
 }
 
@@ -474,6 +561,19 @@ mod tests {
         drop(writer);
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn get_content_reads_utf8_and_still_honours_marks_and_choices() {
+        let file = std::env::temp_dir().join(format!("clanker-exec-utf8-{}", std::process::id()));
+        let at = file.display();
+        std::fs::write(&file, "café · —").unwrap();
+        // As it is, rewritten as UTF-16 by a redirect, and as bytes.
+        let command = format!("Get-Content '{at}'; (Get-Content -Encoding Byte '{at}').Count; $t = gc -Raw '{at}'; $t > '{at}'; Get-Content '{at}'");
+        let r = Processes::default().run(request("utf8", command), &std::env::temp_dir()).await.unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(r.stdout.lines().collect::<Vec<_>>(), ["café · —", "12", "café · —"], "{}", r.stderr);
+    }
+
     #[tokio::test]
     async fn a_stopped_command_returns_with_the_output_it_had() {
         let p = Arc::new(Processes::default());
@@ -506,6 +606,114 @@ mod tests {
         // Not 0: a signal leaves no exit code, and taskkill ends the process with 1.
         assert_ne!(r.exit_code, 0);
         assert_eq!(r.stdout.trim(), "started");
+    }
+
+    /// A shell that starts a program which starts another, whose pid is written to `file`. With
+    /// `leave`, the shell itself exits at once and leaves them running with its output pipes.
+    #[cfg(windows)]
+    fn nested(file: &Path, leave: bool) -> String {
+        // Escaped, or the outer shell would put its own pid there.
+        let inner = format!("Set-Content -Path '{}' -Value `$PID; Start-Sleep -Seconds 60", file.display());
+        if leave {
+            format!("Start-Process -NoNewWindow powershell.exe -ArgumentList '-NoProfile','-Command',\"{inner}\"")
+        } else {
+            format!("cmd /c powershell.exe -NoProfile -Command \"{inner}\"")
+        }
+    }
+
+    #[cfg(windows)]
+    async fn pid_in(file: &Path) -> u32 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(file).ok().and_then(|t| t.trim().parse().ok()) {
+                let _ = std::fs::remove_file(file);
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "the nested program never started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Whether the process goes within three seconds; ends it if not, so a failing test leaves none.
+    #[cfg(windows)]
+    async fn gone(pid: u32) -> bool {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+        let Ok(process) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) }) else {
+            return true;
+        };
+        let mut ended = false;
+        for _ in 0..30 {
+            ended = unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0;
+            if ended {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        unsafe {
+            if !ended {
+                let _ = TerminateProcess(process, 1);
+            }
+            let _ = CloseHandle(process);
+        }
+        ended
+    }
+
+    #[cfg(windows)]
+    fn request(id: &str, command: String) -> ExecRequest {
+        ExecRequest { id: id.into(), command, cwd: String::new(), timeout_ms: 60_000, env: HashMap::new() }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_abandoned_command_takes_its_children_with_it() {
+        // What an aborted request does: the server drops the future that is running the command.
+        let p = Arc::new(Processes::default());
+        let file = std::env::temp_dir().join(format!("clanker-exec-dropped-{}", std::process::id()));
+        let req = request("drop", nested(&file, false));
+        let running = {
+            let p = Arc::clone(&p);
+            tokio::spawn(async move { p.run(req, &std::env::temp_dir()).await })
+        };
+        let pid = pid_in(&file).await;
+        running.abort();
+        let _ = running.await;
+        assert!(gone(pid).await, "a child outlived its abandoned command");
+        assert!(p.running.lock().unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stopping_reaches_children_whose_shell_has_exited() {
+        let p = Arc::new(Processes::default());
+        let file = std::env::temp_dir().join(format!("clanker-exec-left-{}", std::process::id()));
+        let req = request("left", nested(&file, true));
+        let running = {
+            let p = Arc::clone(&p);
+            tokio::spawn(async move { p.run(req, &std::env::temp_dir()).await.unwrap() })
+        };
+        let pid = pid_in(&file).await;
+        // Time for the shell itself to exit.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let stopped = p.kill("left");
+        assert!(gone(pid).await, "a child outlived the stop");
+        assert!(stopped);
+        tokio::time::timeout(Duration::from_secs(5), running).await.expect("a stopped command never returned").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_program_left_open_outlives_a_command_that_finished() {
+        let p = Processes::default();
+        let file = std::env::temp_dir().join(format!("clanker-exec-open-{}", std::process::id()));
+        // A window of its own, so it doesn't hold the command's output.
+        let command = nested(&file, true).replace("-NoNewWindow", "-WindowStyle Hidden");
+        let r = p.run(request("open", command), &std::env::temp_dir()).await.unwrap();
+        assert_eq!(r.exit_code, 0);
+        assert!(!p.kill("open"));
+        let pid = pid_in(&file).await;
+        // Ends it too.
+        assert!(!gone(pid).await, "it went with the command");
     }
 
     #[cfg(target_os = "macos")]

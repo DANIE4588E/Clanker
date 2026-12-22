@@ -88,9 +88,10 @@ export function BrowserTab({ tab, visible, layer }: { tab: WorkbenchTab; visible
         if (show && !opened) {
           opened = true;
           void invoke('browser_open', { label, url: tab.url || 'about:blank', ...box })
-            .then(() => invoke('browser_place', { label, ...box, visible: true }))
-            // A page that can't open (a bad saved address) starts blank rather than trying again each frame.
+            // A page that can't open (a bad saved address) starts blank rather than trying again each
+            // frame. So does one the agent was opening at the same moment: this finds its view.
             .catch(() => invoke('browser_open', { label, url: 'about:blank', ...box }))
+            .then(() => invoke('browser_place', { label, ...box, visible: true }))
             .catch(() => {});
         } else if (opened) {
           void invoke('browser_place', { label, ...box, visible: show }).catch(() => {});

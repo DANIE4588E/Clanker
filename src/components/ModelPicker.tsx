@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -9,11 +9,12 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useShallow } from 'zustand/react/shallow';
 import { isSubscriptionType, PROVIDER_LABELS, type Endpoint } from '@/lib/providers';
 import { BrandIcon, type BrandId } from './BrandIcon';
-import { QuotaLines, usageToneColor } from './SubscriptionUsageCard';
+import { AccountChips } from './AccountChips';
+import { ModelDialog } from './desktop/ModelDialog';
+import { QuotaLines } from './SubscriptionUsageCard';
 import { brandOfBackendKind, brandOfEndpoint, brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { accountsOf, accountUsageKey, primaryDisplayAccount } from '@/lib/subscriptions/router';
-import { sessionWindow } from '@/lib/subscriptions/usage';
-import { useSheetInset } from '@/lib/layout';
+import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { groupByProvider, groupLabel, isModelHidden, modelGroup, modelInGroup, modelProvider } from '@/lib/remote/types';
 import { refreshHostModels } from '@/lib/devices/hosted';
@@ -44,7 +45,30 @@ const EXIT = { duration: 180, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
 /** The share of the screen it opens at, the same whichever backend's models it shows. */
 const SHEET_HEIGHT = 0.6;
 
-type Choice = { key: string; model: string; display: string; detail?: string; brand?: BrandId; selected: boolean; onPress: () => void };
+export type Choice = {
+  key: string;
+  model: string;
+  display: string;
+  detail?: string;
+  brand?: BrandId;
+  selected: boolean;
+  onPress: () => void;
+  /** Puts it where another row of its section is. Unset where the order isn't the user's to change. */
+  moveTo?: (target: Choice) => void;
+};
+
+export type ModelSection = {
+  key: string;
+  title: string;
+  brand?: BrandId;
+  subscriptionEndpoint?: Endpoint;
+  data: Choice[];
+  /** Puts the provider where another one is, by its section's key. */
+  moveTo?: (target: string) => void;
+};
+
+/** Somewhere a new chat can run: this device, a paired one, or a bridge. */
+export type Place = { id: string; name: string; brand?: BrandId; icon: 'smartphone' | 'monitor' | 'server'; on: boolean; off?: boolean; pick: () => void };
 
 /**
  * The models a chat can switch to, in sections by endpoint (or, for a remote chat, by its backend's
@@ -112,10 +136,13 @@ export function useModelSections(conversationId: string | null, query = '', loca
     );
   }, [remote, backend, remoteLocked, chatModel]);
 
-  const sections = useMemo(() => {
+  const sections = useMemo((): ModelSection[] => {
     const q = query.trim().toLowerCase();
     // With friendly names, rows show the brand mark and a tidied name; the raw id still matches search.
     const shown = (m: string, brand?: BrandId) => (friendly ? { display: friendlyModelName(m) || m, brand } : { display: m, brand: undefined as BrandId | undefined });
+    // Only this app's own lists are its to order, and a search leaves gaps that a move could mean
+    // several things across.
+    const orderable = !remote && !runId && !q;
     if (remote) {
       if (!backend || remoteLocked) return [];
       const groups = groupByProvider(remoteModels);
@@ -163,6 +190,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
                 brand: undefined,
                 selected: activeOrchestratorId === pair.id,
                 onPress: () => useSettings.getState().setActiveOrchestrator(pair.id),
+                moveTo: orderable ? (target) => useSettings.getState().moveOrchestrator(pair.id, target.key) : undefined,
               })
             )
           .filter((r) => !q || `${r.display} ${r.model}`.toLowerCase().includes(q))
@@ -178,6 +206,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
         brand: friendly ? brandOfEndpoint(e) : undefined,
         // Another device's accounts and quota are its own business.
         subscriptionEndpoint: !runId && isSubscriptionType(e.type) ? e : undefined,
+        moveTo: orderable ? (target: string) => useSettings.getState().moveEndpoint(e.id, target) : undefined,
         data: e.models
           .filter((m) => !q || m.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (friendly && friendlyModelName(m).toLowerCase().includes(q)))
           .map(
@@ -191,6 +220,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
                 local
                   ? useSettings.getState().setSideModel({ endpointId: e.id, model: m })
                   : (runId ? pick.current : useSettings.getState().setActive)({ endpointId: e.id, model: m }),
+              moveTo: orderable ? (target) => useSettings.getState().moveModel(e.id, m, target.model) : undefined,
             })
           ),
       }))
@@ -227,7 +257,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
 
   return { backendId, backend, run, remote, canSwitch, remoteStarted, remoteLocked, sections: online ? sections : NO_SECTIONS, totalModels, note };
 }
-const NO_SECTIONS: never[] = [];
+const NO_SECTIONS: ModelSection[] = [];
 
 /**
  * What the Orchestrator a chat's next turns run on is doing, for the composer's label and its
@@ -270,43 +300,23 @@ export function orchestratorLabel(status: OrchestratorStatus): { planner?: strin
  * one, or a bridge), from chips above the models; once a chat has started its backend is fixed. A remote chat can still switch to another of
  * its backend's models, and the sheet lists that chat's remote files under them.
  */
-// Keep the sheet's exit animation, but don't subscribe to models or read a chat until first opened.
 export function ModelPicker(props: Props) {
+  const wide = useWideLayout();
+  // Keep the sheet's exit animation, but don't subscribe to models or read a chat until first opened.
   const [opened, setOpened] = useState(props.visible);
   if (!opened && props.visible) setOpened(true);
+  if (wide) return props.visible ? <ModelWindow {...props} /> : null;
   return opened ? <ModelSheet {...props} /> : null;
 }
 
-function ModelSheet({ visible, onClose, conversationId, local }: Props) {
+/** What the sheet and the desktop's dialog both show. Usage and paired devices' models are read again each time it opens. */
+function usePicker({ visible, onClose, conversationId, local }: Props, query: string) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
-  const side = useSheetInset();
-  const { height } = useWindowDimensions();
   const friendly = useSettings((s) => s.friendlyModelNames);
-  const byAccount = useSubscriptionUsage((s) => s.byAccount);
-  const usageLoading = useSubscriptionUsage((s) => s.loading);
   const remotes = useBackends((s) => s.remotes);
   const devices = useDevices((s) => s.devices);
   const reach = useReach();
-  const conversation = useChats(
-    useShallow((s) => {
-      const c = conversationId ? s.conversations[conversationId] : undefined;
-      return c ? { backendId: c.backendId ?? 'local', model: c.model, started: c.messages.length > 0 } : undefined;
-    })
-  );
-  const [query, setQuery] = useState('');
-  // Whether it rests full screen. It only sets how much of the list sits off the bottom, so it
-  // changes once the sheet settles rather than on every frame of a drag.
-  const [expanded, setExpanded] = useState(false);
-  const [footerHeight, setFooterHeight] = useState(0);
-  // Stays mounted through the exit animation; the search clears as it opens rather than as it
-  // closes, so the list doesn't change under the sliding sheet.
-  const [mounted, setMounted] = useState(visible);
-  if (visible && !mounted) {
-    setMounted(true);
-    setQuery('');
-    setExpanded(false);
-  }
+  const chatModel = useChats((s) => (conversationId ? s.conversations[conversationId]?.model : undefined));
 
   useEffect(() => {
     if (!visible) return;
@@ -317,6 +327,148 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
       if (canRunOn(d) && useReach.getState()[d.id]?.online) void refreshHostModels(d.id).catch(() => {});
     }
   }, [visible]);
+
+  const model = useModelSections(conversationId, query, local);
+  const { backendId, backend, run, remote, canSwitch, remoteStarted, remoteLocked, note } = model;
+  const places: Place[] = [
+    {
+      id: 'local',
+      name: devices.length ? 'This device' : 'Clanker',
+      icon: isDesktop() ? 'monitor' : 'smartphone',
+      on: !run && backendId === 'local',
+      pick: () => useBackends.getState().select('local'),
+    },
+    ...devices.filter(canRunOn).map((d) => ({
+      id: d.id,
+      name: d.name,
+      icon: deviceIcon(d),
+      on: run?.id === d.id,
+      off: !reach[d.id]?.online,
+      pick: () => useBackends.getState().selectDevice(d.id),
+    })),
+    ...remotes.map((b) => ({
+      id: b.id,
+      name: b.name,
+      brand: friendly ? brandOfBackendKind(b.kind) : undefined,
+      icon: 'server' as const,
+      on: !run && b.id === backendId,
+      pick: () => useBackends.getState().select(b.id),
+    })),
+  ];
+  const empty =
+    note ??
+    (query.trim()
+      ? 'No models match.'
+      : remote
+        ? 'This backend has no models. Check its model provider on the host, then refresh it in Settings.'
+        : 'No subscriptions or endpoints yet. Add one to start chatting.');
+
+  const files = conversationId ? (
+    <>
+      <Text style={[styles.section, styles.sectionPad, { color: colors.textTertiary }]}>Files on the remote device</Text>
+      <RemoteFiles chatId={conversationId} />
+    </>
+  ) : null;
+
+  /** Instead of the models, for a chat that can't change its own. */
+  const locked: ReactNode = remoteLocked ? (
+    <>
+      <View style={styles.sectionRow}>
+        {friendly && backend && <BrandIcon brand={brandOfBackendKind(backend.kind)} size={14} />}
+        <Text style={[styles.section, { color: colors.textTertiary }]}>
+          {backend ? (friendly ? backend.name : `${backend.name} · ${BACKEND_LABELS[backend.kind]}`) : 'Remote backend'}
+        </Text>
+      </View>
+      <View style={styles.row}>
+        {friendly && chatModel ? (
+          <View style={styles.modelWithBrand}>
+            {brandOfModel(chatModel) && <BrandIcon brand={brandOfModel(chatModel)!} size={18} />}
+            <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>
+              {friendlyModelName(chatModel)}
+            </Text>
+          </View>
+        ) : (
+          <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>
+            {chatModel}
+          </Text>
+        )}
+        <Feather name="lock" size={16} color={colors.textTertiary} />
+      </View>
+        <Text style={[styles.note, { color: colors.textTertiary }]}>
+          This bridge keeps a chat on the model it started with. Update the bridge on the host to switch models
+          within a chat, or start a new chat to use another.
+        </Text>
+      {files}
+    </>
+  ) : undefined;
+
+  /** Under the models, for a chat that has started on a bridge. */
+  const footer: ReactNode =
+    remoteStarted && files ? (
+      <>
+        <Text style={[styles.note, { color: colors.textTertiary }]}>
+          {backend?.modelSwitching === 'any'
+            ? 'A remote chat keeps its backend; a new model applies from the next message. Start a new chat to use another backend.'
+            : 'This bridge keeps a chat on the provider it started with; a new model applies from the next message. Update the bridge on the host to switch providers.'}
+        </Text>
+        {files}
+      </>
+    ) : undefined;
+
+  const manage = {
+    label: run ? 'Manage devices' : remote ? 'Manage backend' : 'Manage models',
+    onPress: () => {
+      onClose();
+      router.push(run ? '/settings/devices' : remote && backend ? { pathname: '/settings/backend', params: { id: backend.id } } : '/settings/providers');
+    },
+  };
+
+  return { ...model, title: remoteLocked ? 'This chat' : 'Models', places: canSwitch ? places : undefined, empty, locked, footer, manage };
+}
+
+/** The models on a desktop: a dialog in the middle of the window, with where to run beside them. */
+function ModelWindow(props: Props) {
+  const [query, setQuery] = useState('');
+  const { title, places, sections, totalModels, empty, locked, footer, manage } = usePicker(props, query);
+  return (
+    <ModelDialog
+      title={title}
+      places={places}
+      sections={sections}
+      query={query}
+      onQuery={totalModels > 8 ? setQuery : undefined}
+      empty={empty}
+      locked={locked}
+      footer={footer}
+      manage={manage}
+      onClose={props.onClose}
+    />
+  );
+}
+
+function ModelSheet(props: Props) {
+  const { visible, onClose } = props;
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const byAccount = useSubscriptionUsage((s) => s.byAccount);
+  const usageLoading = useSubscriptionUsage((s) => s.loading);
+  const [query, setQuery] = useState('');
+  // Whether it rests full screen. It only sets how much of the list sits off the bottom, so it
+  // changes once the sheet settles rather than on every frame of a drag.
+  // Whether the rows show arrows that move them, in place of picking one.
+  const [reordering, setReordering] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [footerHeight, setFooterHeight] = useState(0);
+  // Stays mounted through the exit animation; the search clears as it opens rather than as it
+  // closes, so the list doesn't change under the sliding sheet.
+  const [mounted, setMounted] = useState(visible);
+  if (visible && !mounted) {
+    setMounted(true);
+    setQuery('');
+    setReordering(false);
+    setExpanded(false);
+  }
 
   // The sheet is always full height and only ever moves: resizing it relaid it out every frame.
   // `extent` is how much of it shows. It rests at `mid` or `full`, and dragging below `mid`
@@ -397,32 +549,9 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
   };
   const tap = Gesture.Tap().onEnd(resize);
 
-  const { backendId, backend, run, remote, canSwitch, remoteStarted, remoteLocked, sections, totalModels, note } = useModelSections(conversationId, query, local);
-  const places: { id: string; name: string; brand?: BrandId; icon: 'smartphone' | 'monitor' | 'server'; on: boolean; off?: boolean; pick: () => void }[] = [
-    {
-      id: 'local',
-      name: devices.length ? 'This device' : 'Clanker',
-      icon: isDesktop() ? 'monitor' : 'smartphone',
-      on: !run && backendId === 'local',
-      pick: () => useBackends.getState().select('local'),
-    },
-    ...devices.filter(canRunOn).map((d) => ({
-      id: d.id,
-      name: d.name,
-      icon: deviceIcon(d),
-      on: run?.id === d.id,
-      off: !reach[d.id]?.online,
-      pick: () => useBackends.getState().selectDevice(d.id),
-    })),
-    ...remotes.map((b) => ({
-      id: b.id,
-      name: b.name,
-      brand: friendly ? brandOfBackendKind(b.kind) : undefined,
-      icon: 'server' as const,
-      on: !run && b.id === backendId,
-      pick: () => useBackends.getState().select(b.id),
-    })),
-  ];
+  const { title, places, sections, totalModels, empty, locked, footer, manage } = usePicker(props, query);
+  const movable = sections.filter((s) => s.moveTo);
+  const canReorder = movable.length > 1 || sections.some((s) => s.data.length > 1 && s.data[0].moveTo);
 
   // What of the list sits behind the bottom bar or off the bottom of the screen, so its last rows
   // can still scroll into view.
@@ -439,7 +568,7 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
           pointerEvents={visible ? 'auto' : 'none'}
           style={[
             styles.sheet,
-            { left: side, right: side, height: full, backgroundColor: colors.background, borderColor: colors.border },
+            { height: full, backgroundColor: colors.background, borderColor: colors.border },
             sheetStyle,
           ]}
         >
@@ -449,17 +578,17 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
               style={styles.handle}
               accessible
               accessibilityRole="button"
-              accessibilityLabel={remoteLocked ? 'This chat' : 'Models'}
+              accessibilityLabel={title}
               accessibilityHint="Drag to resize or close"
               accessibilityActions={[{ name: 'activate', label: 'Resize' }, { name: 'escape', label: 'Close' }]}
               onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'escape' ? onClose() : resize())}
             >
               <View style={[styles.grabber, { backgroundColor: colors.border }]} />
-              <Text style={[styles.title, { color: colors.text }]}>{remoteLocked ? 'This chat' : 'Models'}</Text>
+              <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
             </View>
           </GestureDetector>
 
-          {canSwitch && (
+          {places && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.backends} style={styles.backendsRow}>
               {places.map(
                 (b) => {
@@ -469,6 +598,7 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
                       key={b.id}
                       onPress={() => {
                         setQuery('');
+                        setReordering(false);
                         b.pick();
                       }}
                       disabled={b.off && !on}
@@ -494,39 +624,13 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
             </ScrollView>
           )}
 
-          {remoteLocked ? (
+          {locked ? (
             <ScrollView style={styles.list} contentContainerStyle={{ paddingBottom: hiddenBottom }}>
-            <View style={styles.sectionRow}>
-              {friendly && backend && <BrandIcon brand={brandOfBackendKind(backend.kind)} size={14} />}
-              <Text style={[styles.section, { color: colors.textTertiary }]}>
-                {backend ? (friendly ? backend.name : `${backend.name} · ${BACKEND_LABELS[backend.kind]}`) : 'Remote backend'}
-              </Text>
-            </View>
-            <View style={styles.row}>
-              {friendly && conversation?.model ? (
-                <View style={styles.modelWithBrand}>
-                  {brandOfModel(conversation.model) && <BrandIcon brand={brandOfModel(conversation.model)!} size={18} />}
-                  <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>
-                    {friendlyModelName(conversation.model)}
-                  </Text>
-                </View>
-              ) : (
-                <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>
-                  {conversation?.model}
-                </Text>
-              )}
-              <Feather name="lock" size={16} color={colors.textTertiary} />
-            </View>
-              <Text style={[styles.note, { color: colors.textTertiary }]}>
-                This bridge keeps a chat on the model it started with. Update the bridge on the host to switch models
-                within a chat, or start a new chat to use another.
-              </Text>
-              <Text style={[styles.section, styles.sectionPad, { color: colors.textTertiary }]}>Files on the remote device</Text>
-              {conversationId && <RemoteFiles chatId={conversationId} />}
+              {locked}
             </ScrollView>
           ) : (
             <>
-              {totalModels > 8 && (
+              {totalModels > 8 && !reordering && (
                 <View style={[styles.search, { backgroundColor: colors.surface }]}>
                   <Feather name="search" size={16} color={colors.textTertiary} />
                   <TextInput
@@ -556,9 +660,6 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
                   const subLoading = sub
                     ? subAccounts.some((a) => !!usageLoading[accountUsageKey(sub.id, a.id)])
                     : false;
-                  const isManual = sub?.accountMode === 'manual';
-                  const activeAccId = sub?.activeAccountId ?? subAccounts[0]?.id;
-
                   const plan = sub ? (subUsage?.plan ?? sub.subscriptionPlan) : undefined;
 
                   return (
@@ -573,7 +674,7 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
                             <Text style={[styles.planText, { color: colors.textSecondary }]}>{plan}</Text>
                           </View>
                         )}
-                        {sub && (
+                        {sub && !reordering && (
                           <Pressable
                             onPress={() => void useSubscriptionUsage.getState().refresh(sub, { force: true })}
                             disabled={subLoading}
@@ -588,71 +689,28 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
                             )}
                           </Pressable>
                         )}
+                        {reordering && section.moveTo && (
+                          <MoveArrows
+                            name={section.title}
+                            index={movable.indexOf(section)}
+                            count={movable.length}
+                            onMove={(to) => section.moveTo?.(movable[to].key)}
+                          />
+                        )}
                       </View>
-                      {sub && subAccounts.length > 1 && (
-                        <ScrollView
-                          horizontal
-                          showsHorizontalScrollIndicator={false}
-                          contentContainerStyle={styles.accountChips}
-                          style={styles.accountChipsRow}
-                        >
-                          <Pressable
-                            onPress={() => useSettings.getState().upsertEndpoint({ ...sub, accountMode: 'auto' })}
-                            accessibilityRole="radio"
-                            accessibilityState={{ checked: !isManual }}
-                            accessibilityLabel="Auto: use the account with the most usage left"
-                            style={({ pressed }) => [
-                              styles.accountChip,
-                              { backgroundColor: !isManual ? colors.segmentThumb : colors.surface, borderColor: !isManual ? colors.text : 'transparent' },
-                              pressed && { opacity: 0.6 },
-                            ]}
-                          >
-                            <Feather name="shuffle" size={11} color={!isManual ? colors.text : colors.textSecondary} />
-                            <Text style={[styles.accountChipText, { color: !isManual ? colors.text : colors.textSecondary }]}>Auto</Text>
-                          </Pressable>
-                          {subAccounts.map((acc) => {
-                            const pct = sessionWindow(byAccount[accountUsageKey(sub.id, acc.id)])?.remainingPercent;
-                            const selected = isManual && activeAccId === acc.id;
-                            const shortName = (acc.email ?? acc.label).split('@')[0];
-                            return (
-                              <Pressable
-                                key={acc.id}
-                                onPress={() =>
-                                  useSettings.getState().upsertEndpoint({ ...sub, accountMode: 'manual', activeAccountId: acc.id })
-                                }
-                                accessibilityRole="radio"
-                                accessibilityState={{ checked: selected }}
-                                accessibilityLabel={`${shortName}${typeof pct === 'number' ? `, ${pct}% left` : ''}`}
-                                style={({ pressed }) => [
-                                  styles.accountChip,
-                                  { backgroundColor: selected ? colors.segmentThumb : colors.surface, borderColor: selected ? colors.text : 'transparent' },
-                                  pressed && { opacity: 0.6 },
-                                ]}
-                              >
-                                <Text numberOfLines={1} style={[styles.accountChipText, { color: selected ? colors.text : colors.textSecondary }]}>
-                                  {shortName}
-                                </Text>
-                                {typeof pct === 'number' && (
-                                  <Text style={[styles.accountChipPct, { color: pct <= 25 ? usageToneColor(pct, colors) : colors.textTertiary }]}>
-                                    {pct}%
-                                  </Text>
-                                )}
-                              </Pressable>
-                            );
-                          })}
-                        </ScrollView>
-                      )}
+                      {sub && <AccountChips endpoint={sub} />}
                       {sub && <QuotaLines usage={subUsage} loading={subLoading} />}
                     </View>
                   );
                 }}
-                renderItem={({ item }) => (
+                renderItem={({ item, index, section }) => (
                   <Pressable
                     onPress={() => {
                       item.onPress();
                       onClose();
                     }}
-                    style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface }]}
+                    disabled={reordering}
+                    style={({ pressed }) => [styles.row, reordering && styles.rowReordering, pressed && { backgroundColor: colors.surface }]}
                   >
                     {item.detail && <Feather name="repeat" color={colors.link} size={17} />}
                     {item.detail ? (
@@ -672,31 +730,19 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
                         {item.display}
                       </Text>
                     )}
-                    {item.selected && <Feather name="check" size={18} color={colors.text} />}
+                    {reordering
+                      ? item.moveTo && (
+                          <MoveArrows name={item.display} index={index} count={section.data.length} onMove={(to) => item.moveTo?.(section.data[to])} />
+                        )
+                      : item.selected && <Feather name="check" size={18} color={colors.text} />}
                   </Pressable>
                 )}
                 ListEmptyComponent={
                   <Text style={[styles.empty, { color: colors.textSecondary }]}>
-                    {note ?? (query.trim()
-                      ? 'No models match.'
-                      : remote
-                        ? 'This backend has no models. Check its model provider on the host, then refresh it in Settings.'
-                        : 'No subscriptions or endpoints yet. Add one to start chatting.')}
+                    {empty}
                   </Text>
                 }
-                ListFooterComponent={
-                  remoteStarted && conversationId ? (
-                    <>
-                      <Text style={[styles.note, { color: colors.textTertiary }]}>
-                        {backend?.modelSwitching === 'any'
-                          ? 'A remote chat keeps its backend; a new model applies from the next message. Start a new chat to use another backend.'
-                          : 'This bridge keeps a chat on the provider it started with; a new model applies from the next message. Update the bridge on the host to switch providers.'}
-                      </Text>
-                      <Text style={[styles.section, styles.sectionPad, { color: colors.textTertiary }]}>Files on the remote device</Text>
-                      <RemoteFiles chatId={conversationId} />
-                    </>
-                  ) : undefined
-                }
+                ListFooterComponent={<>{footer}</>}
               />
             </>
           )}
@@ -713,19 +759,50 @@ function ModelSheet({ visible, onClose, conversationId, local }: Props) {
             footerStyle,
           ]}
         >
-          <Pressable
-            onPress={() => {
-              onClose();
-              router.push(run ? '/settings/devices' : remote && backend ? { pathname: '/settings/backend', params: { id: backend.id } } : '/settings/providers');
-            }}
-            style={({ pressed }) => [styles.manage, pressed && { opacity: 0.6 }]}
-          >
+          <Pressable onPress={manage.onPress} accessibilityRole="button" style={({ pressed }) => [styles.manage, pressed && { opacity: 0.6 }]}>
             <Feather name="settings" size={18} color={colors.text} />
-            <Text style={[styles.model, { color: colors.text }]}>{run ? 'Manage devices' : remote ? 'Manage backend' : 'Manage models'}</Text>
+            <Text style={[styles.model, { color: colors.text }]}>{manage.label}</Text>
           </Pressable>
+          {(canReorder || reordering) && (
+            <Pressable
+              onPress={() => {
+                setQuery('');
+                setReordering(!reordering);
+              }}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.reorder, pressed && { opacity: 0.6 }]}
+            >
+              <Text style={[styles.model, { color: reordering ? colors.link : colors.textSecondary }]}>{reordering ? 'Done' : 'Reorder'}</Text>
+            </Pressable>
+          )}
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>
+  );
+}
+
+/** Up and down buttons for a row or a provider while the sheet is being reordered. */
+function MoveArrows({ name, index, count, onMove }: { name: string; index: number; count: number; onMove: (to: number) => void }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.arrows}>
+      {([['up', index - 1], ['down', index + 1]] as const).map(([way, to]) => {
+        const off = to < 0 || to >= count;
+        return (
+          <Pressable
+            key={way}
+            onPress={() => onMove(to)}
+            disabled={off}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: off }}
+            accessibilityLabel={`Move ${name} ${way}`}
+            style={({ pressed }) => [styles.arrow, off && { opacity: 0.3 }, pressed && { backgroundColor: colors.surface }]}
+          >
+            <Feather name={`arrow-${way}`} size={18} color={colors.textSecondary} />
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -777,20 +854,6 @@ const styles = StyleSheet.create({
   planText: { fontSize: 11, fontWeight: '600' },
   // Pushed to the row's end; sized so the spinner swapping in doesn't shift the row.
   sectionRefresh: { marginLeft: 'auto', width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
-  accountChipsRow: { flexGrow: 0, flexShrink: 0, marginTop: 4, marginBottom: 6 },
-  accountChips: { gap: 6, paddingHorizontal: 20 },
-  accountChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    maxWidth: 170,
-  },
-  accountChipText: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
-  accountChipPct: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
   modelWithBrand: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1, minWidth: 0 },
   section: { fontSize: 13, fontWeight: '500' },
   // Standalone section labels carry the row's inset themselves.
@@ -803,9 +866,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 13,
   },
+  rowReordering: { paddingVertical: 2, minHeight: 48 },
+  arrows: { flexDirection: 'row', marginLeft: 'auto', marginRight: -10 },
+  arrow: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   model: { fontSize: 16, flexShrink: 1 },
   note: { fontSize: 13, lineHeight: 18, paddingHorizontal: 20 },
   empty: { textAlign: 'center', padding: 24, fontSize: 15 },
-  footer: { position: 'absolute', left: 0, right: 0, bottom: 0, borderTopWidth: StyleSheet.hairlineWidth },
-  manage: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 16 },
+  footer: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth },
+  reorder: { justifyContent: 'center', paddingHorizontal: 20 },
+  manage: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 16 },
 });

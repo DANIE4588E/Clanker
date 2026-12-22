@@ -1,8 +1,8 @@
-import { useMemo } from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import { useMemo, useState } from 'react';
 import { useBackends } from '@/store/backends';
 import { unloadedSummary, useChats, type Conversation } from '@/store/chats';
 import { useSettings } from '@/store/settings';
+import { useUsageLedger, type LedgerChat } from '@/store/usageLedger';
 import { usageBuckets, type UsageBucket } from './chatIndex';
 
 export const DAY = 24 * 60 * 60 * 1000;
@@ -61,19 +61,88 @@ function chatEvents(c: Conversation, provider: string): UsageEvent[] {
   return events;
 }
 
+function ledgerEvents({ chat, model, provider, u }: LedgerChat): UsageEvent[] {
+  return u.map(([at, own, input, output, cached, cacheable, requests]) => ({
+    at,
+    day: startOfDay(at),
+    conversationId: chat,
+    model: own ?? model,
+    provider,
+    input,
+    output,
+    cached,
+    cacheable,
+    requests,
+  }));
+}
+
+const total = (events: UsageEvent[]) => events.reduce((n, e) => n + tokensOf(e), 0);
+
+/** What a chat's usage is listed under: its bridge, or the provider it uses. */
+export function providerNamer(endpoints: { id: string; name: string }[], remotes: { id: string; name: string }[]) {
+  const names = new Map<string, string>([...endpoints, ...remotes].map((e) => [e.id, e.name]));
+  return (c: Conversation) =>
+    c.backendId && c.backendId !== 'local' ? names.get(c.backendId) ?? 'Remote backend' : names.get(c.endpointId) ?? 'Removed provider';
+}
+
 /**
  * The usage of every assistant reply in the saved chats. Replies with per-response numbers
  * (see lib/stats) count them; the rest, such as remote replies, estimate their output from the
  * text they streamed. Each event sums a chat's replies with one model over a quarter of an hour
  * (see lib/chatIndex), which adds up to the same days, models and totals as one per reply.
+ *
+ * `ledger` has what paired devices counted of chats that stay on them (see store/usageLedger). A
+ * chat known both ways counts once, from whichever saw more of it: a copy here may be an old look.
  */
 export function usageEvents(
   conversations: Record<string, Conversation>,
-  providerOf: (c: Conversation) => string
+  providerOf: (c: Conversation) => string,
+  ledger: Record<string, LedgerChat> = {}
 ): UsageEvent[] {
+  const elsewhere = new Map<string, UsageEvent[]>();
+  for (const entry of Object.values(ledger)) {
+    const found = ledgerEvents(entry);
+    const other = elsewhere.get(entry.chat);
+    if (!other || total(found) > total(other)) elsewhere.set(entry.chat, found);
+  }
   const events: UsageEvent[] = [];
-  for (const c of Object.values(conversations)) events.push(...chatEvents(c, providerOf(c)));
+  for (const c of Object.values(conversations)) {
+    const here = chatEvents(c, providerOf(c));
+    const there = elsewhere.get(c.id);
+    elsewhere.delete(c.id);
+    events.push(...(there && total(there) > total(here) ? there : here));
+  }
+  for (const found of elsewhere.values()) events.push(...found);
   return events.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * What of each chat its usage depends on: the same list until some of it changes. A reply streams
+ * into the store many times a second, so an unchanged chat costs one comparison, and nothing is
+ * built unless something did change.
+ */
+export function createUsageSignature() {
+  let before: Record<string, Conversation> | undefined;
+  let result: unknown[] = [];
+  const seen = new WeakMap<Conversation, unknown[]>();
+  const fieldsOf = (c: Conversation) => {
+    const unloaded = unloadedSummary(c);
+    if (unloaded) return [c.id, unloaded];
+    const last = c.messages[c.messages.length - 1];
+    return [c.id, c.messages.length, last?.status, last?.steps?.length ?? 0];
+  };
+  return ({ conversations }: { conversations: Record<string, Conversation> }) => {
+    if (conversations === before) return result;
+    before = conversations;
+    const next: unknown[] = [];
+    for (const c of Object.values(conversations)) {
+      let fields = seen.get(c);
+      if (!fields) seen.set(c, (fields = fieldsOf(c)));
+      for (const f of fields) next.push(f);
+    }
+    if (next.length !== result.length || next.some((v, i) => !Object.is(v, result[i]))) result = next;
+    return result;
+  };
 }
 
 /**
@@ -81,30 +150,16 @@ export function usageEvents(
  * without recounting on every streamed token, nor reading chats that aren't loaded.
  */
 export function useUsageEvents(): UsageEvent[] {
-  const signature = useChats(
-    useShallow((s) =>
-      Object.values(s.conversations).flatMap((c): unknown[] => {
-        const unloaded = unloadedSummary(c);
-        if (unloaded) return [c.id, unloaded];
-        const last = c.messages[c.messages.length - 1];
-        return [c.id, c.messages.length, last?.status, last?.steps?.length ?? 0];
-      })
-    )
-  );
+  const [select] = useState(createUsageSignature);
+  const signature = useChats(select);
   const endpoints = useSettings((s) => s.endpoints);
   const remotes = useBackends((s) => s.remotes);
-  return useMemo(() => {
-    const names = new Map<string, string>([
-      ...endpoints.map((e) => [e.id, e.name] as const),
-      ...remotes.map((b) => [b.id, b.name] as const),
-    ]);
-    return usageEvents(useChats.getState().conversations, (c) =>
-      c.backendId && c.backendId !== 'local'
-        ? names.get(c.backendId) ?? 'Remote backend'
-        : names.get(c.endpointId) ?? 'Removed provider'
-    );
+  const ledger = useUsageLedger((s) => s.chats);
+  return useMemo(
+    () => usageEvents(useChats.getState().conversations, providerNamer(endpoints, remotes), ledger),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, endpoints, remotes]);
+    [signature, endpoints, remotes, ledger]
+  );
 }
 
 export const tokensOf = (e: Pick<UsageEvent, 'input' | 'output'>) => e.input + e.output;

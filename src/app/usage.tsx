@@ -181,8 +181,8 @@ export default function UsageScreen() {
       </View>
 
       <Text style={[styles.footnote, { color: colors.textTertiary }]}>
-        Counted from the chats on this device. Where a provider doesn&apos;t report usage, output is estimated from the
-        reply&apos;s length; deleted chats no longer count.
+        Counted from the chats on this device and, with their last sync, those that stay on your paired devices. Where a
+        provider doesn&apos;t report usage, output is estimated from the reply&apos;s length; deleted chats no longer count.
         {summary.cacheHit != null && ` Cache hit is the share of prompt tokens served from cache (${compactTokens(summary.cached)} ${RANGE_NAMES[range]}).`}
       </Text>
     </ScrollView>

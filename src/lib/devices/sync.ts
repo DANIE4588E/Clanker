@@ -19,6 +19,7 @@ import type { SearchProvider } from '@/store/settings';
 import { DeviceError, RemoteDevice } from './client';
 import { ATTACHMENTS, fileHandlers, listing, pullFile, pushFile, signature, syncsPlace, syncWorkspace, type Call } from './files';
 import { sha256HexText } from './hashing';
+import { keepUsageLedger, publishUsage } from './ledger';
 import { canonical } from './merge';
 import { newerHere, planSync, type Key, type Manifest, type Match } from './plan';
 import { checkAll, isOnline, onReached } from './reach';
@@ -112,7 +113,7 @@ function track(kind: string) {
     changes[key] = nextRev();
     if (kind === 'c') dirty.add(workspaceKeyOf(value as Conversation));
   }
-  for (const key of [...seen.keys()]) {
+  for (const key of seen.keys()) {
     if (kindOf(key) !== kind || idOf(key) in now) continue;
     seen.delete(key);
     changes[key] = null;
@@ -143,6 +144,8 @@ async function beginTracking() {
   await Promise.all([devicesReady(), endpointHeaderSecrets.ready(), pluginSecretsReady()]);
   const { revs } = useSync.getState();
   lastRev = Math.max(lastRev, ...Object.values(revs));
+  // Before the items are looked over, so entries it already has aren't taken for deleted.
+  keepUsageLedger();
   const changes: Record<Key, number | null> = {};
   const present = new Set<Key>();
   for (const [kind, { items, held, changedAt, store }] of Object.entries(SOURCES)) {
@@ -203,6 +206,7 @@ async function finishWorkspace(place: string, skipped: string[] = []): Promise<F
 
 /** Looks at what changes unseen: keys in the keychain, and files. */
 async function lookAround(id: string) {
+  publishUsage();
   const changes: Record<Key, number | null> = {};
   const found: Record<Key, string> = {};
   const print = (key: Key) => useSync.getState().prints[key];

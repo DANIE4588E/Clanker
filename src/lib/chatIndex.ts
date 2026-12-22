@@ -333,11 +333,45 @@ export function libraryRefs(messages: Message[]): LibraryRefs {
 /** What a reply waits on the user for: questions to answer (ask_user), a plan to approve (exit_plan_mode), or a command to allow (Accept edits mode). */
 export type Waiting = 'ask' | 'plan' | 'confirm';
 
-/** A call the reply waits on the user to answer, and what it waits for. */
-export type WaitingCall = { kind: Waiting; part: ToolPart };
+/** A call waiting for permission; `from` names the subagent making it. */
+export type PendingApproval = { part: ToolPart; from?: string };
 
-/** The calls the reply being written waits on, in the order they appear. Only the last message can
- *  wait, and only while it's still being written: what it asks shows where the user can answer it. */
+const findApprovals = (content: ContentPart[], from?: string): PendingApproval[] =>
+  content.flatMap((p): PendingApproval[] => {
+    if (p.type !== 'tool') return [];
+    const own = p.status === 'running' && p.approval ? [{ part: p, from }] : [];
+    const agent = p.agent;
+    return agent && (agent.status === 'running' || agent.status === 'queued') ? [...own, ...findApprovals(agent.content, agent.description)] : own;
+  });
+
+// Parts are replaced rather than changed, and this is asked about every reply as one streams.
+const approvalCache = new WeakMap<ContentPart[], PendingApproval[]>();
+
+/** The calls waiting for permission in a reply's content, its subagents' included. */
+export function approvalsIn(content: ContentPart[]): PendingApproval[] {
+  let found = approvalCache.get(content);
+  if (!found) approvalCache.set(content, (found = findApprovals(content)));
+  return found;
+}
+
+/**
+ * Every call of a chat waiting for permission. Background subagents stay on the reply that started
+ * them after it's finished and another has taken over, so all the replies are looked through; with
+ * nothing being written, none of them is still working.
+ */
+export function pendingApprovals(messages: Message[]): PendingApproval[] {
+  if (messages[messages.length - 1]?.status !== 'streaming') return [];
+  return messages.flatMap((m) => approvalsIn(m.content));
+}
+
+/** A call the reply waits on the user to answer, and what it waits for; `from` names the subagent making it. */
+export type WaitingCall = { kind: Waiting; part: ToolPart; from?: string };
+
+/**
+ * The calls the reply being written waits on: its questions and plans, then every call waiting for
+ * permission, its subagents' included. Only the last message can wait on a question or a plan, and
+ * only while it's still being written: what it asks shows where the user can answer it.
+ */
 export function waitingCalls(messages: Message[]): WaitingCall[] {
   const last = messages[messages.length - 1];
   if (last?.status !== 'streaming') return [];
@@ -346,8 +380,8 @@ export function waitingCalls(messages: Message[]): WaitingCall[] {
     if (p.type !== 'tool' || p.status !== 'running') continue;
     if (p.name === 'ask_user') waiting.push({ kind: 'ask', part: p });
     else if (p.name === 'exit_plan_mode') waiting.push({ kind: 'plan', part: p });
-    else if (p.approval) waiting.push({ kind: 'confirm', part: p });
   }
+  for (const { part, from } of pendingApprovals(messages)) waiting.push({ kind: 'confirm', part, from });
   return waiting;
 }
 

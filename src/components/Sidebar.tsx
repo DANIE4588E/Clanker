@@ -24,6 +24,7 @@ import { usePlaces } from '@/lib/devices/listing';
 import { useSyncing } from '@/lib/devices/sync';
 import { useOpenSection } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
+import { useFlowNotices } from '@/lib/workflows/asks';
 import {
   chatWaiting,
   hydrateChats,
@@ -39,7 +40,7 @@ import type { PairedDevice } from '@/store/devices';
 import { useProjects, type Project } from '@/store/projects';
 import { useSchedules, type Schedule } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
-import { useUI } from '@/store/ui';
+import { mainView, useUI } from '@/store/ui';
 import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag';
 import { deviceIcon, useChatMenu } from './ChatMenu';
 import type { MenuAnchor } from './ContextMenu';
@@ -85,6 +86,30 @@ function lowerText(m: Message) {
   return text;
 }
 
+function openChat(id: string | null) {
+  // A project's chats open over its page, with a back button to it.
+  const projectId = id ? useChats.getState().conversations[id]?.projectId : undefined;
+  if (id && projectId) openProjectChat(projectId, id);
+  // Not `open`: the project screens being dismissed would put back the chat from before them.
+  else useUI.getState().openMain(id);
+}
+
+let opening: number | undefined;
+/**
+ * Runs `fn` two frames from now. Reading and laying out a chat takes long enough to hold up the
+ * drawer's closing if both start together; this way it's already moving. Only the last one asked
+ * for runs.
+ */
+function afterDrawerStarts(fn: () => void) {
+  if (opening !== undefined) cancelAnimationFrame(opening);
+  opening = requestAnimationFrame(() => {
+    opening = requestAnimationFrame(() => {
+      opening = undefined;
+      fn();
+    });
+  });
+}
+
 function groupByDate(conversations: Conversation[]): Section[] {
   const startOfToday = new Date().setHours(0, 0, 0, 0);
   const buckets: { title: string; after: number }[] = [
@@ -113,8 +138,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const insets = desktop ? { top: 0, bottom: 0 } : safeInsets;
   const closeDrawer = useCallback(() => navigation?.closeDrawer(), [navigation]);
   const conversations = useChatList();
-  const currentId = useUI((s) => s.currentId);
-  const openMain = useUI((s) => s.openMain);
+  // A phone's sidebar is the main screen's; a desktop's sits beside whatever is open.
+  const currentId = useUI((s) => (desktop ? s : mainView(s)).currentId);
   const projects = useProjects((s) => s.projects);
   const showArchived = useSettings((s) => s.showArchived);
   const { hostOf, awayOf, listed: hasSomething } = usePlaces();
@@ -235,15 +260,12 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const select = useCallback(
     (id: string | null) => {
       closeDrawer();
+      if (!desktop) return afterDrawerStarts(() => openChat(id));
       // On a desktop the chat may be under a page opened from the sidebar: back to it first.
-      if (desktop) openSection('/', { resetChat: true });
-      // A project's chats open over its page, with a back button to it.
-      const projectId = id ? conversations[id]?.projectId : undefined;
-      if (id && projectId) openProjectChat(projectId, id);
-      // Not `open`: the project screens being dismissed would put back the chat from before them.
-      else openMain(id);
+      openSection('/', { resetChat: true });
+      openChat(id);
     },
-    [closeDrawer, desktop, conversations, openMain, openSection]
+    [closeDrawer, desktop, openSection]
   );
 
   const goTo = useCallback(
@@ -485,6 +507,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
                   ]}>
                   <Feather name={icon} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
                   <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{label}</Text>
+                  {href === '/workflows' && <WorkflowsBadge />}
                 </Pressable>
               ))}
             </>
@@ -524,6 +547,18 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       {projectMenu}
       {chatMenu}
       {drag && <DragCard drag={drag} />}
+    </View>
+  );
+}
+
+/** How many workflow questions and unseen failures wait for the user. */
+function WorkflowsBadge() {
+  const { colors } = useTheme();
+  const count = useFlowNotices().length;
+  if (!count) return null;
+  return (
+    <View accessibilityLabel={`${count} need${count === 1 ? 's' : ''} your attention`} style={[styles.badge, { backgroundColor: colors.accent }]}>
+      <Text style={[styles.badgeText, { color: colors.accentFg }]}>{count}</Text>
     </View>
   );
 }
@@ -1066,6 +1101,8 @@ function PanelButton({
 }
 
 const styles = StyleSheet.create({
+  badge: { minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, marginLeft: 'auto', alignItems: 'center', justifyContent: 'center' },
+  badgeText: { fontSize: 11, fontWeight: '700' },
   container: { flex: 1 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 8 },
   search: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, paddingHorizontal: 12 },

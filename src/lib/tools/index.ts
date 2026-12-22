@@ -34,7 +34,7 @@ import {
   writeSkillFile,
 } from '../skills';
 import { enabledSkills, useSkills } from '@/store/skills';
-import type { ImagePart, Source, ToolCall, ToolSpec } from '../providers';
+import type { ImagePart, Source, ToolCall, ToolPart, ToolSpec } from '../providers';
 import type { ReadGrant } from '../providers/types';
 import { forgetSynced, releaseWorker, runScript, type ScriptResult } from '../runtime';
 import { uid } from '../storage';
@@ -69,6 +69,8 @@ import { SWARM_TOOLS, SWARM_TOOL_NAMES } from './swarm';
 import { forgetObserved, isObserved, markObserved, observeWrites, observerFor, requireObserved, signature } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { COMPUTER_TOOLS } from './computer';
+import { BROWSER_TOOLS } from './browser';
+import { hasNativeBrowser } from '@/platform/tauri';
 import { useComputerSession } from '@/store/computer';
 import { computerToolRefusal } from '@/lib/computer/policy';
 import { computerHostAvailable } from '@/lib/computer/host';
@@ -104,9 +106,13 @@ export type ToolContext = {
    */
   side?: { grants: ReadGrant[] };
   /** A subagent's call (see lib/subagents): `depth` 1 is one the chat's model started. */
-  agent?: { id: string; depth: number };
+  /** `asks`: a workflow step's agent that may ask the user, for the run and workflow named. */
+  agent?: { id: string; depth: number; asks?: { runId: string; workflow: string } };
   /** A /megaswarm worker's call: which run, agent and task the board belongs to. */
   swarm?: { runId: string; agentId: string; taskId: string };
+  /** Permission asks (see lib/permissions): where to show one, or that there is nowhere to. */
+  onApproval?: (approval: ToolPart['approval']) => void;
+  unattended?: boolean;
   /** Whose reads count for read-before-write: the chat's model or the subagent (see ./observe). */
   observer: string;
   /** The folder the chat's file tools work in. */
@@ -619,7 +625,7 @@ const ANDROID_SHELL_DESCRIPTION =
 /** On the desktop app the shell is the PC's own, with whatever is installed there. */
 function desktopShellDescription() {
   const c = desktopConfig()!;
-  const shell = c.shell === 'PowerShell' ? 'Windows PowerShell 5.1 (PowerShell syntax: `;` between commands, `$env:NAME`, Get-ChildItem, ...)' : c.shell;
+  const shell = c.shell === 'PowerShell' ? 'Windows PowerShell 5.1 (PowerShell syntax: `;` between commands, `$env:NAME`, Get-ChildItem, ...; it does not expand wildcards for programs, so use `rg -g "*.ts" text src`, not `rg text src/*.ts`)' : c.shell;
   return (
     `Run a command on this computer (${c.os}) with ${shell}, in the chat's workspace folder. ` +
     (c.os === 'windows' ? 'TEMP and TMP point to Clanker’s shell-tmp cache, not the usual Windows temp directory. ' : '') +
@@ -735,16 +741,22 @@ const jobOutput: Tool = {
   },
 };
 
+/** How long job_kill waits for the job to end. Stopping a command takes well under a second. */
+const STOP_WAIT_MS = 8_000;
+
 const jobKill: Tool = {
   name: 'job_kill',
   description: 'Stop a running background job whose result no longer matters.',
   parameters: { type: 'object', properties: { job_id: { type: 'string' } }, required: ['job_id'] },
-  async run(input, { conversationId }) {
+  async run(input, { conversationId, signal }) {
     const job = getJob(String(input.job_id));
     if (!job || job.conversationId !== conversationId) throw new ToolError(`No job "${input.job_id}" in this chat.`);
     if (!killJob(job.id)) return { output: `${describeJob(job)}; nothing to stop.` };
     job.collected = true;
-    return { output: `Stopped ${job.id}.` };
+    // Until its processes have gone: what comes next may need the port or files they held.
+    await waitForJob(job, STOP_WAIT_MS, signal);
+    if (job.finishedAt != null) return { output: `Stopped ${job.id}.` };
+    return { output: `Told ${job.id} to stop, but it hasn't ended yet: its processes may still be running. Check with job_output.` };
   },
 };
 
@@ -1231,6 +1243,7 @@ const TOOLS: Tool[] = [
   ...SKILL_TOOLS,
   ...PHONE_TOOLS,
   ...COMPUTER_TOOLS,
+  ...BROWSER_TOOLS,
   ...PLUGIN_TOOLS,
   ...WORKFLOW_TOOLS,
   ...SCHEDULE_TOOLS,
@@ -1251,6 +1264,8 @@ export const entryAvailable = (entry: ToolEntry) =>
       ? phoneSupported()
       : entry.names.includes('computer_observe')
         ? computerHostAvailable()
+        : entry.names.includes('browser_navigate')
+        ? hasNativeBrowser()
         : entry.names.includes(checkPageTool.name)
         ? pageCheckSupported()
         : entry.names.some((n) => STUDY_TOOLS.some((t) => t.name === n))
@@ -1266,6 +1281,8 @@ function enabled(tool: Tool, conversationId?: string | null) {
   if (PHONE_TOOLS.includes(tool)) return phoneAvailable();
   // Computer use: the desktop app's host, and on (not switched off in Settings → Computer).
   if (COMPUTER_TOOLS.includes(tool)) return computerHostAvailable() && useSettings.getState().computer.mode !== 'off';
+  // The side panel's browser: the desktop app's own window, and with web access on.
+  if (BROWSER_TOOLS.includes(tool)) return hasNativeBrowser() && webEnabled();
   // Study mode comes with the Study plugin.
   if (STUDY_TOOLS.includes(tool)) return studyAvailable();
   // Connected, granted and turned on under Plugins.
@@ -1314,12 +1331,12 @@ function deferredTools(conversationId?: string | null): DeferredTool[] {
  * Tools offered to the model on this device, in the given chat (null: the chat about to be started).
  * `agentDepth`: for a subagent (1 for one the chat's model started), which gets fewer (see ./agents).
  */
-export function availableTools(conversationId: string | null, opts?: { agentDepth?: number }): ToolSpec[] {
+export function availableTools(conversationId: string | null, opts?: { agentDepth?: number; asks?: boolean }): ToolSpec[] {
   const depth = opts?.agentDepth ?? 0;
   const agent = depth > 0;
   // Subagents can't collect background jobs, so their run tools have no background option.
   const jobs = jobsOn() && !agent;
-  const direct = TOOLS.filter((t) => enabled(t, conversationId) && !(agent && isSubagentExcluded(t.name)) && !SWARM_TOOL_NAMES.includes(t.name)).flatMap(({ name, description, parameters }): ToolSpec[] => {
+  const direct = TOOLS.filter((t) => enabled(t, conversationId) && !(agent && isSubagentExcluded(t.name) && !(opts?.asks && t.name === askUser.name)) && !SWARM_TOOL_NAMES.includes(t.name)).flatMap(({ name, description, parameters }): ToolSpec[] => {
     if (name === SPAWN_AGENT) {
       const spec = spawnAgentSpec(depth);
       return spec ? [spec] : [];
@@ -1376,7 +1393,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
     return { output: `Unknown tool "${call.name}".`, isError: true };
   }
   if (ctx.side && !SIDE_TOOLS.includes(call.name)) return { output: SIDE_REFUSAL, isError: true };
-  if (ctx.agent && isSubagentExcluded(call.name)) return { output: SUBAGENT_REFUSAL, isError: true };
+  if (ctx.agent && isSubagentExcluded(call.name) && !(ctx.agent.asks && call.name === askUser.name)) return { output: SUBAGENT_REFUSAL, isError: true };
   if (SWARM_TOOL_NAMES.includes(call.name) && !ctx.swarm) return { output: 'Not run: swarm_board is only for /megaswarm workers.', isError: true };
   if (call.name === SPAWN_AGENT && !spawnAgentSpec(ctx.agent?.depth ?? 0)) {
     return { output: 'Not run: subagents can’t be nested this deep (see the maximum depth in Settings). Do the work yourself.', isError: true };

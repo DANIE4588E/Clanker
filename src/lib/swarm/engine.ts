@@ -322,6 +322,8 @@ async function runLoop(opts: LoopOptions): Promise<LoopResult> {
         budget,
         agent: { id: opts.observerId, depth: 1 },
         swarm: { runId: run.id, agentId: opts.agentId, taskId: opts.taskId ?? '' },
+        // A worker's calls aren't on screen to be allowed.
+        unattended: true,
       });
       for (const f of outcome.files ?? []) files.add(f);
       settle(call, {

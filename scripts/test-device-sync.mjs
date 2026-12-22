@@ -108,6 +108,35 @@ test('workflow definitions sync without run logs or approval', async () => {
   assert.equal(store(a,'workflows').workflows.release,undefined);
 });
 
+test('a folder project keeps its chats at home, but shares its workflows and token counts', async () => {
+  const [a, b] = await two();
+  const project = { id: 'folder', name: 'Code', instructions: '', memory: 'default', createdAt: 1, updatedAt: 1, folders: { [idOf(a)]: '/code' } };
+  a.use('@/store/projects').useProjects.setState({ projects: { folder: project } });
+  const w = a.use('@/lib/workflows/template').releaseTemplate('release');
+  store(a, 'workflows').put({ ...w, projectId: 'folder', updatedAt: Date.now() });
+  const id = chat(a);
+  store(a, 'chats').moveTo(id, 'folder');
+  store(a, 'chats').addMessage(id, { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(400) }], status: 'done', model: 'm' });
+  await sync(a, b);
+  assert.equal(chats(b)[id], undefined);
+  assert.equal(store(b, 'workflows').workflows.release.projectId, 'folder');
+  const tokens = (d) => {
+    const activity = d.use('@/lib/activity');
+    const ledger = d.use('@/store/usageLedger').useUsageLedger.getState().chats;
+    return activity.usageEvents(chats(d), () => 'p', ledger).reduce((n, e) => n + activity.tokensOf(e), 0);
+  };
+  assert.ok(tokens(a) > 0);
+  assert.equal(tokens(b), tokens(a));
+  // In step: neither side rewrites the other's counts.
+  a.requests.length = 0;
+  await sync(a, b);
+  await sync(b, a);
+  assert.equal(a.requests.filter((r) => r.path.endsWith('sync.put') || r.path.endsWith('sync.get')).length, 0);
+  store(a, 'chats').remove(id);
+  await sync(a, b);
+  assert.equal(tokens(b), 0);
+});
+
 test('a chat, its changes and its deletion go over, either way', async () => {
   const [a, b] = await two();
   const id = chat(a);

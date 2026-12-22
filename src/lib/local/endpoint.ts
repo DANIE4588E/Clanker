@@ -15,7 +15,15 @@ export function syncLocalEndpoint() {
     if (existing) settings.removeEndpoint(LOCAL_ENDPOINT_ID);
     return;
   }
-  const sorted = [...models].sort((a, b) => a.id.localeCompare(b.id));
+  // In the order the user put them; ones just downloaded go last, by name.
+  const place = (id: string) => {
+    const at = existing?.models.indexOf(id) ?? -1;
+    return at < 0 ? Infinity : at;
+  };
+  const sorted = [...models].sort((a, b) => {
+    const [x, y] = [place(a.id), place(b.id)];
+    return x === y ? a.id.localeCompare(b.id) : x - y;
+  });
   const ids = sorted.map((m) => m.id);
   const endpoint: Endpoint = {
     id: LOCAL_ENDPOINT_ID,

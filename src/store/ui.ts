@@ -106,6 +106,9 @@ const viewOf = ({ currentId, newChatMemoryOff, newChatProjectId }: ChatView): Ch
   newChatProjectId,
 });
 
+/** The main chat screen's own view, whatever screens are over it. */
+export const mainView = (s: Pick<UIState, 'layers' | keyof ChatView>): ChatView => (s.layers.length ? s.layers[0].beneath : s);
+
 export const useUI = create<UIState>()((set, get) => ({
   currentId: null,
   visibleChatId: null,

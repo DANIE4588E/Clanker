@@ -47,9 +47,9 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
     title: 'Workflows',
     footer: 'Create reusable graphs of agents, scripts and conditions. Only you can trust a version on this device.',
     tools: [
-      { names: ['workflow_list', 'workflow_inspect', 'workflow_status'], title: 'Read workflows', detail: 'Inspect definitions and progress' },
+      { names: ['workflow_list', 'workflow_inspect', 'workflow_status', 'workflow_read'], title: 'Read workflows', detail: 'Inspect definitions, runs and what each step did' },
       { names: ['workflow_create', 'workflow_update'], title: 'Design workflows', detail: 'Create and edit workflow graphs' },
-      { names: ['workflow_run'], title: 'Run workflows', detail: 'Start a saved workflow in this chat' },
+      { names: ['workflow_run', 'workflow_stop'], title: 'Run workflows', detail: 'Start a saved workflow in this chat, and stop runs' },
     ],
   },
   {
@@ -143,6 +143,18 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
         ],
         title: 'Computer use',
         detail: 'See the screen, click, type, scroll, switch and open apps',
+      },
+    ],
+  },
+  {
+    title: 'Browser',
+    footer:
+      'Desktop app only, with web access on. The model browses in a tab of the side panel, where you can watch and step in. It uses your sign-ins there. In Accept edits mode, clicks that look consequential (Buy, Send, Delete…) ask you first; it never types passwords, one-time codes or card numbers.',
+    tools: [
+      {
+        names: ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_key', 'browser_scroll', 'browser_wait', 'browser_close'],
+        title: 'Browser use',
+        detail: 'Open pages in the side panel, read, click and type',
       },
     ],
   },

@@ -5,7 +5,7 @@ export const WORKFLOW_SKILL = 'workflow-creation';
 const description = 'Use before creating, editing or simplifying a reusable Clanker workflow. Choose the smallest reliable graph, with safe handoffs and explicit failure paths.';
 const body = `# Design for the next run
 
-Start with the outcome, not a box for every instruction. Identify the inputs that change between runs, what success looks like, and what the user actually authorised. Ask about consequential ambiguity while designing: an agent inside a run cannot ask. Inspect project conventions and actual commands on the target platform. Keep project-specific work local to that project.
+Start with the outcome, not a box for every instruction. Identify the inputs that change between runs, what success looks like, and what the user actually authorised. Ask about consequential ambiguity while designing: an agent inside a run cannot ask unless the workflow sets questions:true, and never in a scheduled run. Inspect project conventions and actual commands on the target platform. Keep project-specific work local to that project.
 
 ## Start with a straight line
 
@@ -13,6 +13,7 @@ Start with the outcome, not a box for every instruction. Identify the inputs tha
 - Split only for a concrete benefit: a deterministic check that must pass, independent review, genuinely independent work, or an optional action. Prefer one to three agents for ordinary jobs; this is not a quota. Remove pass-through joins and agents that just restate outputs.
 - Separate roots and fan-outs can run concurrently. Only parallelise independent work with disjoint writes and stable reads. Never build from a tree another branch can edit, switch or rebase. Wait for all required results before consuming them.
 - Use a condition for a real choice. Compare exact values, not words in prose. For optional publishing, require an explicit affirmative input (equals true, not set: even false is nonempty). Keep the action off every other path. A bounded loop is for repeated work with a clear limit, not a blind retry of side effects.
+- Reuse a saved workflow with a workflow step rather than copying its steps. It runs as its own run with the inputs you give it, and its last steps' output comes back. Don't split a small job into several workflows just to nest them.
 
 ## Make each step dependable
 
