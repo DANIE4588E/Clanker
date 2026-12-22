@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import { Pressable, StyleSheet, Text } from 'react-native';
-import Animated, { steps } from 'react-native-reanimated';
+import Animated, { steps, useReducedMotion } from 'react-native-reanimated';
 import { useTheme } from '@/lib/theme';
 
 function thoughtLabel(ms: number) {
@@ -32,6 +32,7 @@ type Props = {
 /** The pulsing "Thinking…" pill. Tapping it shows or hides the model's streamed thoughts. */
 export function ThinkingIndicator({ thinking, expanded, toggleable, thoughtMs, label, onToggle }: Props) {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   return (
     <Pressable
       onPress={onToggle}
@@ -45,7 +46,7 @@ export function ThinkingIndicator({ thinking, expanded, toggleable, thoughtMs, l
         style={[
           styles.dot,
           { backgroundColor: colors.textSecondary },
-          thinking && {
+          thinking && !reduceMotion && {
             animationName: PULSE,
             animationDuration: 650,
             animationIterationCount: 'infinite',

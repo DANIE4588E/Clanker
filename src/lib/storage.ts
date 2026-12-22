@@ -452,6 +452,25 @@ function onDisk(
   return { refs, stamp: read.tailed || changed ? undefined : read.stamp, version: read.version ?? version };
 }
 
+/**
+ * An outdated summary made again from the entry's file. Only the summary: the listing's own fields
+ * may be newer than the file's, since renaming or archiving an entry not loaded changes just those.
+ * The old summary stays when the file can't be read, so the entry isn't lost from the list.
+ */
+function resummarize(split: Split, key: string, item: Partial<Listing>): unknown {
+  const read = readEntryFile(split, key);
+  if (!read) {
+    // Nothing was loaded from it, so its next use may still read it and needn't move it aside.
+    split.unreadable.delete(key);
+    return item.s;
+  }
+  try {
+    return split.lazy!.summarize({ ...read.entry, ...item.e });
+  } catch {
+    return item.s;
+  }
+}
+
 function readLazySplit(split: Split): StorageValue<unknown> | null {
   const lazy = split.lazy!;
   if (split.meta.exists && split.dir.exists) {
@@ -484,10 +503,11 @@ function readLazySplit(split: Split): StorageValue<unknown> | null {
       // An entry listed without a file was deleted just before the app died: it stays deleted.
       if (!names.has(key)) continue;
       const item = meta.index?.[key];
-      if (item && !lazy.outdated?.(item.s)) {
-        record[key] = makeStub(split, key, item.e ?? {}, { summary: item.s, version: item.v ?? meta.version });
+      if (item) {
+        const summary = lazy.outdated?.(item.s) ? resummarize(split, key, item) : item.s;
+        record[key] = makeStub(split, key, item.e ?? {}, { summary, version: item.v ?? meta.version });
         split.files.set(key, null);
-      } else readWhole(key); // From before the listing, or listed in a way no longer wanted.
+      } else readWhole(key); // From before the listing.
     }
     // Written just before the app died, ahead of the meta file that would have listed it.
     for (const key of names) if (!(key in record)) readWhole(key);

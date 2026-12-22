@@ -1,3 +1,21 @@
+# Unreleased
+
+## Chat
+- **Favorite models.** Tap the star beside a model or Orchestrator in the Models window and it's listed under **Favorites** at the top, there and in the message box's model menu. Favorites have an order of their own and follow you to your paired devices.
+
+## Files
+- **Edit text files in the phone's side panel.** Tapping a text, code or Markdown file under **Files** in the right panel now opens it there, where you can change and save it. Markdown shows rendered first, with a pencil to edit it. Long-press a file to open it in another app instead, or to edit a web page.
+- **An Edit button for Markdown and web pages on desktop.** It replaces the `</>` icon. **Preview** goes back, and shows Markdown with your unsaved changes. Long lines in text and Markdown files now wrap.
+
+## Fixes
+- **Saving a file on desktop keeps its Windows line endings.** An edit in the file tab used to change every line ending in the file.
+- **Cleaning up the chat list keeps your changes.** When the app trimmed a chat's oversized file list at launch, a rename, archive, pin or model change made while that chat wasn't open could be undone, and a chat whose file couldn't be read at that moment dropped out of the list. Now only the file list is redone.
+- **More oversized chats are cleaned up.** Any chat with over 100 files listed for one reply is now trimmed, not only the very largest, and none is read again at every launch.
+- **Clanker's temp folder no longer fills the disk.** What agents' commands left there, such as test browser profiles and build output, was never deleted and could reach tens of GB. The desktop app now deletes anything untouched for a day, shortly after it starts and every six hours. Anything still in use is left alone.
+- **The “Thinking…” dot stays still when your system asks for reduced motion.**
+
+---
+
 # Clanker 1.3.0-beta.41
 
 ## Performance

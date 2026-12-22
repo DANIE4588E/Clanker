@@ -66,8 +66,12 @@ const MAX_REPLY_FILES = 100;
 export const deliverablesOf = (content: ContentPart[]) =>
   (presentedIn(content) ?? touchedIn(content).filter((p) => !looksScratch(p))).slice(0, MAX_REPLY_FILES);
 
-/** Whether a stored summary lists so many files that it predates the bound, and is worth redoing. */
-export const oversizedSummary = (summary: unknown) => ((summary as ChatSummary | undefined)?.f?.length ?? 0) > 20 * MAX_REPLY_FILES;
+/** Whether a stored summary lists more files for one reply than the bound allows, so predates it. */
+export function oversizedSummary(summary: unknown): boolean {
+  const perReply = new Map<number, number>();
+  for (const [, at] of (summary as ChatSummary | undefined)?.f ?? []) perReply.set(at, (perReply.get(at) ?? 0) + 1);
+  return [...perReply.values()].some((n) => n > MAX_REPLY_FILES);
+}
 
 // ---- per-chat facts --------------------------------------------------------------------------
 

@@ -11,6 +11,7 @@ import type { Endpoint } from '@/lib/providers';
 import { accountsOf, accountUsageKey, primaryDisplayAccount } from '@/lib/subscriptions/router';
 import { formatResetTime, glanceWindows, shortWindowLabel } from '@/lib/subscriptions/usage';
 import { popupRadius, useTheme } from '@/lib/theme';
+import { useSettings } from '@/store/settings';
 import { useSubscriptionUsage } from '@/store/subscriptionUsage';
 import { DesktopPopup } from './DesktopDialog';
 
@@ -39,7 +40,7 @@ const HEIGHT = 680;
 
 /**
  * Every model a chat can use, as a desktop shows it: a dialog with the places to run down its left
- * side and the models by provider on its right. Rows drag into another order within their provider
+ * side and the models by provider on its right, under the ones starred as favorites. Rows drag into another order within their provider
  * (or move with Alt+Up and Alt+Down), and a provider moves with the arrows in its heading.
  */
 export function ModelDialog({ title, places, sections, query, onQuery, empty, locked, footer, manage, onClose }: Props) {
@@ -383,6 +384,9 @@ function Rows({ items, scroller, onChoose }: { items: Choice[]; scroller: RefObj
     if (target && !drag) items[index].moveTo?.(target);
   };
 
+  // Dragging counts in rows of one height, so a pair among the favorites makes them all as tall.
+  const tall = items.some((item) => item.detail);
+
   return items.map((item, index) => {
     const lifted = drag?.from === index;
     const shift = !drag || lifted ? 0 : index > drag.from && index <= drag.to ? -drag.size : index < drag.from && index >= drag.to ? drag.size : 0;
@@ -404,7 +408,7 @@ function Rows({ items, scroller, onChoose }: { items: Choice[]; scroller: RefObj
           accessibilityState={{ selected: item.selected }}
           style={({ pressed, hovered }: HoverState) => [
             styles.row,
-            !!item.detail && styles.tallRow,
+            tall && styles.tallRow,
             item.selected && { backgroundColor: colors.sidebar },
             (lifted || (!drag && (hovered || pressed))) && { backgroundColor: colors.surface },
           ]}
@@ -426,7 +430,13 @@ function Rows({ items, scroller, onChoose }: { items: Choice[]; scroller: RefObj
                   </Text>
                 )}
               </View>
+              {!!item.from && (
+                <Text numberOfLines={1} style={[styles.from, { color: colors.textTertiary }]}>
+                  {item.from}
+                </Text>
+              )}
               {item.selected && <Feather name="check" size={16} color={colors.text} />}
+              {item.favoriteKey && <View style={styles.starRoom} />}
               {grip && (
                 <View
                   {...({ dataSet: { grip: '' }, title: 'Drag to reorder, or press Alt+Up or Alt+Down' } as object)}
@@ -438,9 +448,41 @@ function Rows({ items, scroller, onChoose }: { items: Choice[]; scroller: RefObj
             </>
           )}
         </Pressable>
+        {/* Over the row rather than in it, as a button can't hold another. */}
+        {item.favoriteKey && (
+          <Star
+            item={item}
+            right={grip ? 34 : 6}
+            onPress={() => {
+              if (!justDragged.current) useSettings.getState().setFavoriteModel(item.favoriteKey!, !item.favorite);
+            }}
+          />
+        )}
       </View>
     );
   });
+}
+
+/** Keeps a model in the Favorites on top of the list, or takes it out. */
+function Star({ item, right, onPress }: { item: Choice; right: number; onPress: () => void }) {
+  const { colors } = useTheme();
+  const label = item.favorite ? 'Remove from Favorites' : 'Add to Favorites';
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}: ${item.display}`}
+      {...({ title: label } as object)}
+      style={({ hovered, pressed }: HoverState) => [
+        styles.iconButton,
+        styles.star,
+        { right, opacity: item.favorite || hovered ? 1 : 0.5 },
+        (hovered || pressed) && { backgroundColor: colors.surfaceHover },
+      ]}
+    >
+      <MaterialCommunityIcons name={item.favorite ? 'star' : 'star-outline'} size={17} color={item.favorite ? colors.text : colors.textTertiary} />
+    </Pressable>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -481,6 +523,9 @@ const styles = StyleSheet.create({
   names: { flex: 1, minWidth: 0 },
   name: { fontSize: 14 },
   detail: { fontSize: 12, marginTop: 1 },
+  from: { fontSize: 12, flexShrink: 0, maxWidth: 140 },
+  star: { position: 'absolute', top: '50%', marginTop: -14, width: 28, height: 28 },
+  starRoom: { width: 24 },
   grip: { width: 24, height: 28, alignItems: 'center', justifyContent: 'center' },
   empty: { textAlign: 'center', padding: 32, fontSize: 14, lineHeight: 20 },
   // The card keeps 10 clear under this, which the padding above the button matches.

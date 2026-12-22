@@ -15,6 +15,7 @@ import { workspaceFilesChanged, workspaceFilesVersion, type Workspace } from '@/
 import { localJson, openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
 import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace, useWorkspace } from './shared';
+import { kindOf } from './textFile';
 
 type Entry = { name: string; uri: string; dir: boolean };
 
@@ -52,9 +53,13 @@ const parentUri = (uri: string) => uri.replace(/\/+$/, '').replace(/\/[^/]*$/, '
 
 const report = (title: string) => (e: unknown) => notify(title, e instanceof Error ? e.message : String(e));
 
-/** Opens a file in the workbench, beside the Files tab when another pane is open. */
-function openFile(uri: string, fromPane: string) {
-  if (Platform.OS !== 'web') {
+/**
+ * Opens a file in the workbench, beside the Files tab when another pane is open. A phone's workbench
+ * shows text, to read and edit; anything else, and web pages unless `edit`, open in another app.
+ */
+function openFile(uri: string, fromPane: string, edit = false) {
+  const kind = kindOf(nameOf(uri));
+  if (Platform.OS !== 'web' && kind !== 'text' && kind !== 'markdown' && !(edit && kind === 'html')) {
     void openFileExternally(new File(uri)).catch(report("Couldn't open the file"));
     return;
   }
@@ -254,7 +259,10 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
     const items: MenuItem[] = [];
     if (entry && !entry.dir) {
       items.push({ label: 'Open', icon: { feather: 'file-text' }, onPress: () => openFile(entry.uri, paneId) });
-      if (Platform.OS === 'web') items.push({ label: 'Open with default app', icon: { feather: 'external-link' }, onPress: () => void openExternal(entry.uri).catch(report("Couldn't open it")) });
+      if (Platform.OS !== 'web') {
+        if (kindOf(entry.name) === 'html') items.push({ label: 'Edit', icon: { feather: 'edit-3' }, onPress: () => openFile(entry.uri, paneId, true) });
+        items.push({ label: 'Open in another app', icon: { feather: 'external-link' }, onPress: () => void openFileExternally(new File(entry.uri)).catch(report("Couldn't open the file")) });
+      } else items.push({ label: 'Open with default app', icon: { feather: 'external-link' }, onPress: () => void openExternal(entry.uri).catch(report("Couldn't open it")) });
     }
     items.push(
       { label: 'New file', icon: { feather: 'file-plus' }, onPress: () => create('file', entry), separated: !!entry && !entry.dir },

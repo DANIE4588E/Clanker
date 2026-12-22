@@ -2,41 +2,16 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { File } from 'expo-file-system';
 import { createElement, useEffect, useState, type KeyboardEvent } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { notify } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
 import { Markdown } from '@/components/Markdown';
 import { useTheme } from '@/lib/theme';
-import { formatSize, workspaceFilesChanged } from '@/lib/workspace';
+import { formatSize } from '@/lib/workspace';
 import { desktopConfig, displayUrl, folderUrl, localFetch, localJson, openExternal } from '@/platform/desktop';
 import { useWorkbench } from '@/store/workbench';
 import { CodeInput } from './CodeInput';
 import { IconButton, SmallButton } from './FilesTab';
 import { displayPath, nameOf, TOOLBAR } from './shared';
-
-const IMAGE = /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i;
-const VIDEO = /\.(mp4|webm|mov|m4v|ogv)$/i;
-const AUDIO = /\.(mp3|wav|ogg|oga|m4a|flac|aac|opus)$/i;
-const PDF = /\.pdf$/i;
-const HTML = /\.x?html?$/i;
-const MARKDOWN = /\.(md|markdown|mdx)$/i;
-/** Formats that are never text, so aren't read to find out. */
-const BINARY =
-  /\.(exe|dll|msi|zip|7z|rar|gz|tgz|tar|bz2|xz|iso|img|bin|dat|db|sqlite3?|docx?|xlsx?|pptx?|odt|ods|odp|psd|ai|sketch|fig|woff2?|ttf|otf|eot|class|jar|o|obj|so|dylib|lib|a|pyc|wasm|gguf|safetensors|onnx|pt|pth|ckpt|mkv|avi|wmv|flv|heic|tiff?|raw|cr2|nef|apk|ipa|dmg|pkg|deb|rpm)$/i;
-/** The largest file opened as text. */
-const MAX_TEXT = 5 * 1024 * 1024;
-
-type Kind = 'image' | 'video' | 'audio' | 'pdf' | 'html' | 'markdown' | 'text' | 'binary';
-
-function kindOf(name: string): Kind {
-  if (IMAGE.test(name)) return 'image';
-  if (VIDEO.test(name)) return 'video';
-  if (AUDIO.test(name)) return 'audio';
-  if (PDF.test(name)) return 'pdf';
-  if (HTML.test(name)) return 'html';
-  if (MARKDOWN.test(name)) return 'markdown';
-  if (BINARY.test(name)) return 'binary';
-  return 'text';
-}
+import { draftOf, isProse, kindOf, useTextFile, type Kind } from './textFile';
 
 // Read only the prefix for format detection. bytesSync().subarray(...) used to transfer
 // the entire file to the UI thread even for binaries larger than the editor's size limit.
@@ -102,8 +77,8 @@ export function FileTab({ tabId, uri, visible }: { tabId: string; uri: string; v
   const [forced, setForced] = useState<Kind | null>(null);
   const detected = kindOf(name);
   const info = useFileInfo(uri, visible, detected === 'text');
-  // Pages and Markdown show rendered, with their source a click away.
-  const [source, setSource] = useState(false);
+  // Pages and Markdown show rendered, with an editor for their source a click away.
+  const [source, setSource] = useState(() => draftOf(uri) !== undefined);
   const [reloads, setReloads] = useState(0);
 
   if (info === undefined) return <View style={styles.flex} />;
@@ -132,7 +107,7 @@ export function FileTab({ tabId, uri, visible }: { tabId: string; uri: string; v
           <Text style={{ color: colors.text, fontWeight: '500' }}>{name}</Text>
         </Text>
         {canSource && (
-          <IconButton icon={source ? 'eye' : 'code'} label={source ? 'Show it rendered' : 'Show the source'} onPress={() => setSource((s) => !s)} />
+          <SmallButton label={source ? 'Preview' : 'Edit'} onPress={() => setSource((s) => !s)} />
         )}
         {kind === 'html' && !source && (
           <IconButton
@@ -245,6 +220,7 @@ function ImageView({ uri, version }: { uri: string; version: string }) {
   );
 }
 
+/** Markdown rendered, with any unsaved edits to it. */
 function MarkdownView({ uri, version }: { uri: string; version: string }) {
   const [text, setText] = useState<string | null>(null);
   useEffect(() => {
@@ -259,27 +235,10 @@ function MarkdownView({ uri, version }: { uri: string; version: string }) {
   }, [uri, version]);
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.markdown}>
-      {text !== null && <Markdown value={text} />}
+      {text !== null && <Markdown value={draftOf(uri) ?? text} />}
     </ScrollView>
   );
 }
-
-/** A text file's contents and when they were read, or why it can't be opened as text. */
-function read(uri: string): { text: string; loadedAt: number } | { error: string } {
-  try {
-    const file = new File(uri);
-    if (file.size > MAX_TEXT) return { error: `${nameOf(uri)} is ${formatSize(file.size)}: too large to open here.` };
-    return { text: file.textSync(), loadedAt: file.modificationTime ?? 0 };
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : String(e) };
-  }
-}
-
-/**
- * Unsaved edits by file, while the app runs: a tab built again (another chat shown, then this one
- * again) keeps them. `base` is when the file was read as the edits began.
- */
-const drafts = new Map<string, { text: string; base: number }>();
 
 /**
  * Text and code: a syntax-highlighted editor. Ctrl+S saves. When the file changes on disk (the agent edited it)
@@ -287,57 +246,7 @@ const drafts = new Map<string, { text: string; base: number }>();
  */
 function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
   const { colors } = useTheme();
-  const [state, setState] = useState(() => read(uri));
-  const [draft, setDraftShown] = useState<string | null>(() => drafts.get(uri)?.text ?? null);
-  // Edits kept from before, on a file that has changed on disk since they began.
-  const [conflict, setConflict] = useState(() => {
-    const kept = drafts.get(uri);
-    return !!kept && 'text' in state && kept.base !== state.loadedAt;
-  });
-
-  const setDraft = (text: string | null) => {
-    if (text === null) drafts.delete(uri);
-    else if ('text' in state) drafts.set(uri, { text, base: drafts.get(uri)?.base ?? state.loadedAt });
-    setDraftShown(text);
-  };
-
-  const load = () => {
-    setState(read(uri));
-    setDraft(null);
-    setConflict(false);
-  };
-
-  // Changed on disk since it was loaded or saved here: taken in when there are no edits here,
-  // otherwise the user picks.
-  const [seen, setSeen] = useState(mtime);
-  if (mtime !== seen) {
-    setSeen(mtime);
-    if ('text' in state && mtime !== state.loadedAt) {
-      if (draft === null) setState(read(uri));
-      else setConflict(true);
-    }
-  }
-
-  const save = () => {
-    if (draft === null) return;
-    try {
-      const file = new File(uri);
-      file.writeSync(draft);
-      setState({ text: draft, loadedAt: file.modificationTime ?? 0 });
-      setDraft(null);
-      setConflict(false);
-      workspaceFilesChanged();
-    } catch (e) {
-      notify(`Couldn't save ${nameOf(uri)}`, e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  // The edits stand against the file as it is now: it isn't asked about again.
-  const keepMine = () => {
-    const kept = drafts.get(uri);
-    if (kept) drafts.set(uri, { ...kept, base: mtime });
-    setConflict(false);
-  };
+  const { state, draft, conflict, edit, save, discard, keepMine } = useTextFile(uri, mtime);
 
   if ('error' in state) {
     return (
@@ -376,7 +285,7 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
           <Text style={[styles.noticeText, { color: colors.text }]}>
             {conflict ? 'The file changed on disk while you were editing it.' : 'Unsaved changes'}
           </Text>
-          {conflict && <SmallButton label="Load theirs" onPress={load} />}
+          {conflict && <SmallButton label="Load theirs" onPress={discard} />}
           <SmallButton
             label={conflict ? 'Keep mine' : `Save (${desktopConfig()?.os === 'macos' ? 'Cmd' : 'Ctrl'}+S)`}
             primary
@@ -387,7 +296,8 @@ function TextEditor({ uri, mtime }: { uri: string; mtime: number }) {
       <CodeInput
         name={nameOf(uri)}
         value={value}
-        onChange={(text) => setDraft(text === state.text ? null : text)}
+        onChange={edit}
+        wrap={isProse(nameOf(uri))}
         onKeyDown={onKeyDown}
       />
     </View>

@@ -525,6 +525,67 @@ test('a split from before the chat list is read whole once, then listed without 
   assert.deepEqual(again.state().conversations.a.messages, old.messages);
 });
 
+/** A chat whose reply made `count` files, then renamed unloaded, with every file in its listing as older apps kept them. */
+function oversized(t, count = 150) {
+  const base = tempBase(t);
+  let app = launch(base);
+  const id = app.state().create('endpoint', 'model');
+  say(app, id, 'user', 'build it');
+  const files = Array.from({ length: count }, (_, i) => `out/f${i}.txt`);
+  app.state().addMessage(id, { role: 'assistant', status: 'done', content: [{ type: 'tool', id: 't', name: 'run_shell', input: {}, status: 'done', files }] });
+  app.flush();
+  app = launch(base);
+  app.state().rename(id, 'My build');
+  app.state().setArchived(id, true);
+  app.flush();
+  const meta = app.read('chats.meta.json');
+  const at = meta.index[id].s.f[0][1];
+  meta.index[id].s.f = files.map((f) => [f, at]);
+  fs.writeFileSync(app.file('chats.meta.json'), JSON.stringify(meta));
+  return { base, id };
+}
+
+test('an oversized summary is made again once, keeping what only the chat list knows', (t) => {
+  const { base, id } = oversized(t);
+  const app = launch(base);
+  const c = app.state().conversations[id];
+  assert.equal(c.title, 'My build');
+  assert.ok(c.archivedAt);
+  assert.equal(app.storage.isStub(c), true);
+  assert.equal(app.storage.stubLoaded(c), false, 'the chat is not kept in memory for it');
+  app.state().setArchived(id, false);
+  app.flush();
+  assert.deepEqual(app.writes, ['data/chats.meta.json']);
+  assert.equal(app.read('chats.meta.json').index[id].s.f.length, 100);
+
+  const again = launch(base);
+  assert.deepEqual(again.reads, ['data/chats.meta.json']);
+  assert.equal(again.state().conversations[id].title, 'My build');
+  assert.equal(again.state().conversations[id].messages[1].content[0].files.length, 150);
+});
+
+test('a chat with an oversized summary whose file fails to read stays listed, and reads later', (t) => {
+  const { base, id } = oversized(t);
+  const file = path.join(base, 'data/chats', `${id}.json`);
+  const real = fs.readFileSync;
+  fs.readFileSync = (f, ...rest) => {
+    if (String(f) === file) throw new Error('locked');
+    return real(f, ...rest);
+  };
+  let app;
+  try {
+    app = launch(base);
+  } finally {
+    fs.readFileSync = real;
+  }
+  assert.equal(app.state().conversations[id].title, 'My build');
+  assert.equal(app.state().conversations[id].messages.length, 2);
+  say(app, id, 'user', 'thanks');
+  app.flush();
+  assert.deepEqual(fs.readdirSync(app.file('chats')), [`${id}.json`], 'the readable file is not moved aside');
+  assert.equal(launch(base).state().conversations[id].messages.length, 3);
+});
+
 test('an unfinished move from the single file still falls back to it', (t) => {
   const base = tempBase(t);
   const old = { id: 'a', title: 'A', titled: true, createdAt: 1, updatedAt: 1, endpointId: 'e', model: 'm', messages: [] };

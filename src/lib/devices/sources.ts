@@ -326,6 +326,7 @@ async function repoint(from: string, to: string) {
     subagentModels: s.subagentModels
       .map(move)
       .filter((r, i, all) => all.findIndex((o) => o.endpointId === r.endpointId && o.model === r.model) === i),
+    favoriteModels: [...new Set(s.favoriteModels.map((k) => (k.startsWith(`${from}/`) ? `${to}${k.slice(from.length)}` : k)))],
     // Both sides of every pair that named it, so a pair keeps working instead of showing as broken.
     orchestrators: s.orchestrators.map((p) => movePair(p, from, to)),
     efforts,
@@ -384,7 +385,7 @@ const SETTINGS = [
   'efforts', 'tools', 'disabledTools', 'maxSteps', 'goalMaxTurns', 'web', 'search', 'compression', 'customInstructions', 'memory',
   'memoryAuto', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'skillModel',
   'suggestionRefresh', 'followUp', 'subagentMaxDepth', 'subagentParallelism', 'subagentModel', 'subagentModels',
-  'voice',
+  'voice', 'favoriteModels',
 ] as const;
 type SettingKey = (typeof SETTINGS)[number];
 

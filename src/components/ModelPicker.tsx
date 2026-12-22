@@ -1,4 +1,5 @@
 import Feather from '@expo/vector-icons/Feather';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
@@ -14,6 +15,7 @@ import { ModelDialog } from './desktop/ModelDialog';
 import { QuotaLines } from './SubscriptionUsageCard';
 import { brandOfBackendKind, brandOfEndpoint, brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { accountsOf, accountUsageKey, primaryDisplayAccount } from '@/lib/subscriptions/router';
+import { favoriteModelKey, favoritePairKey, withFavorites } from '@/lib/favoriteModels';
 import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { groupByProvider, groupLabel, isModelHidden, modelGroup, modelInGroup, modelProvider } from '@/lib/remote/types';
@@ -55,6 +57,11 @@ export type Choice = {
   onPress: () => void;
   /** Puts it where another row of its section is. Unset where the order isn't the user's to change. */
   moveTo?: (target: Choice) => void;
+  /** What it's kept under as a favorite. Unset for a row that can't be one. */
+  favoriteKey?: string;
+  favorite?: boolean;
+  /** Its provider, where its name alone doesn't tell it from another row. */
+  from?: string;
 };
 
 export type ModelSection = {
@@ -136,7 +143,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
     );
   }, [remote, backend, remoteLocked, chatModel]);
 
-  const sections = useMemo((): ModelSection[] => {
+  const listed = useMemo((): ModelSection[] => {
     const q = query.trim().toLowerCase();
     // With friendly names, rows show the brand mark and a tidied name; the raw id still matches search.
     const shown = (m: string, brand?: BrandId) => (friendly ? { display: friendlyModelName(m) || m, brand } : { display: m, brand: undefined as BrandId | undefined });
@@ -160,6 +167,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
             .map(
               (m): Choice => ({
                 key: m,
+                favoriteKey: favoriteModelKey(backend.id, m),
                 model: m,
                 // Under its provider's heading, a raw id drops the provider it repeats.
                 ...(grouped && !friendly && modelGroup(m) ? { display: modelInGroup(m), brand: undefined } : shown(m, brandOfModel(m))),
@@ -183,6 +191,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
           .map(
               (pair): Choice => ({
                 key: pair.id,
+                favoriteKey: favoritePairKey(pair.id),
                 // Both members' ids, so searching for either model finds the pair that runs on it.
                 model: `${pair.planner.model} ${pair.executor.model}`,
                 detail: [pair.planner.model, pair.executor.model].map(m => (friendly && friendlyModelName(m)) || m).join(' → '),
@@ -212,6 +221,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
           .map(
             (m): Choice => ({
               key: `${e.id}-${m}`,
+              favoriteKey: favoriteModelKey(e.id, m),
               model: m,
               // A route like `openrouter/qwen/...` names its own brand; a plain id takes the endpoint's.
               ...shown(m, brandOfModel(m) ?? brandOfEndpoint(e)),
@@ -239,6 +249,11 @@ export function useModelSections(conversationId: string | null, query = '', loca
     };
     return [followSection, ...own];
   }, [remote, backend, remoteLocked, remoteModels, chatModel, conversationId, endpoints, active, query, friendly, runId, local, sideModel, pickedActive, orchestrators, activeOrchestratorId]);
+  const favorites = useSettings((s) => s.favoriteModels);
+  const sections = useMemo(
+    () => withFavorites(listed, favorites, !!query.trim(), (key, target) => useSettings.getState().moveFavoriteModel(key, target)),
+    [listed, favorites, query]
+  );
 
   // Count unfiltered options even when a search matches nothing.
   const pairRows = !local && !remote && !run ? orchestrators.length : 0;
@@ -704,38 +719,59 @@ function ModelSheet(props: Props) {
                   );
                 }}
                 renderItem={({ item, index, section }) => (
-                  <Pressable
-                    onPress={() => {
-                      item.onPress();
-                      onClose();
-                    }}
-                    disabled={reordering}
-                    style={({ pressed }) => [styles.row, reordering && styles.rowReordering, pressed && { backgroundColor: colors.surface }]}
-                  >
-                    {item.detail && <Feather name="repeat" color={colors.link} size={17} />}
-                    {item.detail ? (
-                      <View style={{ flex: 1 }}>
-                        <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16 }}>{item.display}</Text>
-                        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12 }}>{item.detail}</Text>
-                      </View>
-                    ) : item.brand ? (
-                      <View style={styles.modelWithBrand}>
-                        <BrandIcon brand={item.brand} size={18} />
+                  <View style={styles.rowLine}>
+                    <Pressable
+                      onPress={() => {
+                        item.onPress();
+                        onClose();
+                      }}
+                      disabled={reordering}
+                      style={({ pressed }) => [styles.row, styles.fill, reordering ? styles.rowReordering : item.favoriteKey && styles.rowStarred, pressed && { backgroundColor: colors.surface }]}
+                    >
+                      {item.detail && <Feather name="repeat" color={colors.link} size={17} />}
+                      {item.detail ? (
+                        <View style={{ flex: 1 }}>
+                          <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16 }}>{item.display}</Text>
+                          <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12 }}>{item.detail}</Text>
+                        </View>
+                      ) : item.brand ? (
+                        <View style={styles.modelWithBrand}>
+                          <BrandIcon brand={item.brand} size={18} />
+                          <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>
+                            {item.display}
+                          </Text>
+                        </View>
+                      ) : (
                         <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>
                           {item.display}
                         </Text>
-                      </View>
-                    ) : (
-                      <Text numberOfLines={1} style={[styles.model, { color: colors.text }]}>
-                        {item.display}
-                      </Text>
+                      )}
+                      {reordering
+                        ? item.moveTo && (
+                            <MoveArrows name={item.display} index={index} count={section.data.length} onMove={(to) => item.moveTo?.(section.data[to])} />
+                          )
+                        : (
+                            <View style={styles.rowEnd}>
+                              {!!item.from && (
+                                <Text numberOfLines={1} style={[styles.from, { color: colors.textTertiary }]}>
+                                  {item.from}
+                                </Text>
+                              )}
+                              {item.selected && <Feather name="check" size={18} color={colors.text} />}
+                            </View>
+                          )}
+                    </Pressable>
+                    {item.favoriteKey && !reordering && (
+                      <Pressable
+                        onPress={() => useSettings.getState().setFavoriteModel(item.favoriteKey!, !item.favorite)}
+                        accessibilityRole="button"
+                        accessibilityLabel={item.favorite ? `Remove ${item.display} from Favorites` : `Add ${item.display} to Favorites`}
+                        style={({ pressed }) => [styles.star, pressed && { opacity: 0.5 }]}
+                      >
+                        <MaterialCommunityIcons name={item.favorite ? 'star' : 'star-outline'} size={20} color={item.favorite ? colors.text : colors.textTertiary} />
+                      </Pressable>
                     )}
-                    {reordering
-                      ? item.moveTo && (
-                          <MoveArrows name={item.display} index={index} count={section.data.length} onMove={(to) => item.moveTo?.(section.data[to])} />
-                        )
-                      : item.selected && <Feather name="check" size={18} color={colors.text} />}
-                  </Pressable>
+                  </View>
                 )}
                 ListEmptyComponent={
                   <Text style={[styles.empty, { color: colors.textSecondary }]}>
@@ -866,6 +902,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 13,
   },
+  rowEnd: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 'auto', flexShrink: 0 },
+  from: { fontSize: 13, maxWidth: 110 },
+  rowLine: { flexDirection: 'row' },
+  rowStarred: { paddingRight: 4 },
+  star: { width: 52, alignItems: 'center', justifyContent: 'center' },
   rowReordering: { paddingVertical: 2, minHeight: 48 },
   arrows: { flexDirection: 'row', marginLeft: 'auto', marginRight: -10 },
   arrow: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },

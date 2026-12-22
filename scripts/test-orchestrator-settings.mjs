@@ -304,3 +304,41 @@ test('models, providers and pairs go where they are put, and a provider\'s model
   s.moveOrchestrator(y, x);
   assert.deepEqual(pairsOf(a).map((p) => p.id), [y, x]);
 });
+
+test('favorite models keep their order, go with what they name, and sync', async () => {
+  const [a, b] = await two('fav');
+  const id = settings(a).addOrchestrator(example);
+  const keys = ['ep-a/plan', 'ep-b/talk', `orchestrator/${id}`];
+  for (const key of [...keys, keys[0]]) settings(a).setFavoriteModel(key, true);
+  assert.deepEqual([...settings(a).favoriteModels], keys, 'each once, in the order added');
+  settings(a).moveFavoriteModel(keys[2], keys[0]);
+  await syncBoth(a, b);
+  assert.deepEqual([...settings(b).favoriteModels], [keys[2], keys[0], keys[1]]);
+  settings(b).setFavoriteModel(keys[0], false);
+  await syncBoth(b, a);
+  assert.deepEqual([...settings(a).favoriteModels], [keys[2], keys[1]]);
+  settings(a).removeOrchestrator(id);
+  settings(a).removeEndpoint('ep-b');
+  assert.equal(settings(a).favoriteModels.length, 0);
+});
+
+test('favorites are listed on top, except in a search', async () => {
+  const d = await makeDevice('fav-list');
+  const { withFavorites } = d.use('@/lib/favoriteModels');
+  const row = (source, model) => ({ key: `${source}-${model}`, favoriteKey: `${source}/${model}`, model, display: model, selected: false, onPress() {} });
+  const lists = [
+    { key: 'x', title: 'X', data: [row('x', 'one'), row('x', 'two')] },
+    { key: 'y', title: 'Y', data: [row('y', 'one')] },
+  ];
+  const moves = [];
+  const show = (keys, searching = false, sections = lists) => withFavorites(sections, keys, searching, (...m) => moves.push(m));
+  const [top, x] = show(['y/one', 'gone/model', 'x/one']);
+  assert.equal(top.title, 'Favorites');
+  assert.equal(top.data.map((r) => `${r.display} ${r.from}`).join(), 'one Y,one X', 'same names say whose they are; a missing model is left out');
+  assert.equal(x.data.map((r) => r.favorite).join(), 'true,false', 'a favorite stays in its own list, marked');
+  top.data[0].moveTo(top.data[1]);
+  assert.equal(moves.join(), 'y/one,x/one');
+  assert.equal(show(['x/one'], true)[0].key, 'x');
+  assert.equal(show([])[0].key, 'x');
+  assert.equal(show(['x/one'], false, [{ key: 'side-follow', title: 'Side chat', data: [] }, ...lists])[1].key, 'favorites');
+});

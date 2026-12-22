@@ -28,6 +28,7 @@ pub mod openwith;
 pub mod pairing;
 pub mod paths;
 pub mod rpc;
+pub mod scratch;
 pub mod search;
 pub mod secrets;
 pub mod speech;
@@ -190,6 +191,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
             eprintln!("clanker-host: synchronous file API stopped: {e}");
         }
     });
+    scratch::start(&shared.opts.cache_dir);
     restart_lan(&shared).await;
     Ok(Host { shared })
 }

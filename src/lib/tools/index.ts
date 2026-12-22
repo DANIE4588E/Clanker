@@ -628,7 +628,7 @@ function desktopShellDescription() {
   const shell = c.shell === 'PowerShell' ? 'Windows PowerShell 5.1 (PowerShell syntax: `;` between commands, `$env:NAME`, Get-ChildItem, ...; it does not expand wildcards for programs, so use `rg -g "*.ts" text src`, not `rg text src/*.ts`)' : c.shell;
   return (
     `Run a command on this computer (${c.os}) with ${shell}, in the chat's workspace folder. ` +
-    (c.os === 'windows' ? 'TEMP and TMP point to Clanker’s shell-tmp cache, not the usual Windows temp directory. ' : '') +
+    (c.os === 'windows' ? 'TEMP and TMP point to Clanker’s shell-tmp cache, not the usual Windows temp directory; what is left there untouched for a day is deleted. ' : '') +
     "The computer's installed programs are available (for example git, python, node or a package manager, if installed): prefer them to run_python / run_javascript for real builds, tests and tools. " +
     'Commands run as the user, so be careful with anything that changes files outside the workspace.'
   );

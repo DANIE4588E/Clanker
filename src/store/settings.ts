@@ -254,6 +254,8 @@ interface SettingsState {
   subagentModels: ModelRef[];
   /** The model the side chat answers with, or null for the one picked for the chat (see lib/sideChat). */
   sideModel: ModelRef | null;
+  /** Models and pairs listed first in the model selector, in order, by their keys in lib/favoriteModels. */
+  favoriteModels: string[];
   /** Named planner/executor pairs a chat can run on (see resolveOrchestrator). */
   orchestrators: OrchestratorPair[];
   /**
@@ -284,6 +286,9 @@ interface SettingsState {
   moveEndpoint: (id: string, target: string) => void;
   /** Puts a model where another of its provider's is in the lists. The order syncs with the provider. */
   moveModel: (endpointId: string, model: string, target: string) => void;
+  setFavoriteModel: (key: string, on: boolean) => void;
+  /** Puts a favorite where another one is. */
+  moveFavoriteModel: (key: string, target: string) => void;
   setActive: (ref: ModelRef) => void;
   setTheme: (theme: ThemePreference) => void;
   setEffort: (ref: ModelRef, level: string) => void;
@@ -379,6 +384,7 @@ export const useSettings = create<SettingsState>()(
       subagentModel: null,
       subagentModels: [],
       sideModel: null,
+      favoriteModels: [],
       orchestrators: [],
       swarmLeadName: DEFAULT_SWARM_LEAD,
       swarmBoardPlacement: 'side',
@@ -427,6 +433,7 @@ export const useSettings = create<SettingsState>()(
         const subagentModel = get().subagentModel?.endpointId === id ? null : get().subagentModel;
         const subagentModels = get().subagentModels.filter((r) => r.endpointId !== id);
         const sideModel = get().sideModel?.endpointId === id ? null : get().sideModel;
+        const favoriteModels = get().favoriteModels.filter((k) => !k.startsWith(`${id}/`));
         // Swarm roles that used it follow the chat's model again.
         const swarmRoleModels = Object.fromEntries(
           SWARM_ROLES.map((role) => [role, get().swarmRoleModels[role]?.endpointId === id ? null : get().swarmRoleModels[role]]),
@@ -434,7 +441,7 @@ export const useSettings = create<SettingsState>()(
         // Orchestrator pairs keep the models they lost: a pair is something the user named and set up,
         // so it stays on the list showing which side needs a new model, rather than disappearing or
         // being moved to another model behind their back.
-        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel, swarmRoleModels });
+        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel, favoriteModels, swarmRoleModels });
       },
       moveEndpoint: (id, target) => {
         const { endpoints } = get();
@@ -446,6 +453,15 @@ export const useSettings = create<SettingsState>()(
         if (!endpoint) return;
         const models = moved(endpoint.models, endpoint.models.indexOf(model), endpoint.models.indexOf(target));
         if (models !== endpoint.models) set({ endpoints: get().endpoints.map((e) => (e === endpoint ? { ...e, models } : e)) });
+      },
+      setFavoriteModel: (key, on) => {
+        const { favoriteModels } = get();
+        if (favoriteModels.includes(key) !== on) set({ favoriteModels: on ? [...favoriteModels, key] : favoriteModels.filter((k) => k !== key) });
+      },
+      moveFavoriteModel: (key, target) => {
+        const { favoriteModels } = get();
+        const next = moved(favoriteModels, favoriteModels.indexOf(key), favoriteModels.indexOf(target));
+        if (next !== favoriteModels) set({ favoriteModels: next });
       },
       // Picking a model of the user's own leaves the pair mode: the id goes with it, not silently kept.
       setActive: (active) => set({ active, activeOrchestratorId: undefined }),
@@ -528,6 +544,7 @@ export const useSettings = create<SettingsState>()(
         // rather than being moved to another pair they didn't choose.
         set({
           orchestrators: get().orchestrators.filter((p) => p.id !== id),
+          favoriteModels: get().favoriteModels.filter((k) => k !== `orchestrator/${id}`),
           ...(wasActive ? { activeOrchestratorId: undefined } : {}),
         });
       },

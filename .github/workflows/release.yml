@@ -8,7 +8,10 @@
 # secrets (README, "Release signing"). CI builds everything too, which is how a release published
 # any other way still ends up with every platform.
 #
-# Pushing the release tag starts it. build:all also starts it for a tag that is already out:
+# Pushing the release tag starts it. A tag such as v1.3.0-beta.34+build.1 builds newer work under a
+# version that is already out, as a release of its own; what follows a + doesn't count when the app
+# compares versions, so it never outranks a later one.
+# build:all also starts it for a tag that is already out:
 #   gh workflow run release.yml --ref v1.3.0-beta.34
 # Pass upload: false to build without touching the release, which is how to try the builds.
 
@@ -70,6 +73,7 @@ jobs:
           case "$TAG" in
             "v$VERSION") echo "Building $TAG, which matches app.json." ;;
             "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            "v$VERSION+"*) echo "Building $TAG, a later build of v$VERSION." ;;
             v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
             *) echo "$TAG is not a tag, so it is not tied to a version." ;;
           esac
@@ -88,7 +92,7 @@ jobs:
             PRE=""
             case "$VERSION" in *-*) PRE="--prerelease" ;; esac
             # build:all publishes the release before this runs; this makes a bare tag push work too.
-            node scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+            node scripts/release-notes.mjs "$VERSION" "$TAG" > "$RUNNER_TEMP/release-notes.md"
             gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" $PRE \
               || gh release view "$TAG" >/dev/null 2>&1
           fi
@@ -142,6 +146,7 @@ jobs:
           case "$TAG" in
             "v$VERSION") echo "Building $TAG, which matches app.json." ;;
             "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            "v$VERSION+"*) echo "Building $TAG, a later build of v$VERSION." ;;
             v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
             *) echo "$TAG is not a tag, so it is not tied to a version." ;;
           esac
@@ -159,7 +164,7 @@ jobs:
             PRE=""
             case "$VERSION" in *-*) PRE="--prerelease" ;; esac
             # build:all publishes the release before this runs; this makes a bare tag push work too.
-            node scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+            node scripts/release-notes.mjs "$VERSION" "$TAG" > "$RUNNER_TEMP/release-notes.md"
             gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" $PRE \
               || gh release view "$TAG" >/dev/null 2>&1
           fi
@@ -209,6 +214,7 @@ jobs:
           case "$TAG" in
             "v$VERSION") echo "Building $TAG, which matches app.json." ;;
             "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            "v$VERSION+"*) echo "Building $TAG, a later build of v$VERSION." ;;
             v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
             *) echo "$TAG is not a tag, so it is not tied to a version." ;;
           esac
@@ -252,7 +258,7 @@ jobs:
             PRE=""
             case "$VERSION" in *-*) PRE="--prerelease" ;; esac
             # build:all publishes the release before this runs; this makes a bare tag push work too.
-            node scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+            node scripts/release-notes.mjs "$VERSION" "$TAG" > "$RUNNER_TEMP/release-notes.md"
             gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" $PRE \
               || gh release view "$TAG" >/dev/null 2>&1
           fi

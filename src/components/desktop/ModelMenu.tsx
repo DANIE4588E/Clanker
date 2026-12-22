@@ -166,6 +166,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
                   <Text numberOfLines={1} style={[styles.rowText, { color: colors.text }]}>{item.display}</Text>
                   {item.detail && <Text numberOfLines={1} style={{ fontSize: 12, marginTop: 2, color: colors.textSecondary }}>{item.detail}</Text>}
                 </View>
+                {!!item.from && <Text numberOfLines={1} style={{ fontSize: 12, maxWidth: 80, color: colors.textTertiary }}>{item.from}</Text>}
                 {item.selected && <Feather name="check" size={17} color={colors.text} />}
               </Pressable>
             ))}
