@@ -1,3 +1,8 @@
+# Unreleased
+
+## Usage
+- **The activity heatmap is a calendar now.** Days sit in week columns with a weekday per row, Monday first, with Mon/Wed/Fri and the month named beside the grid. The block fills its card at any width instead of floating at a fixed size. Tapping a day still shows its tokens.
+
 # Clanker 1.3.0-beta.38
 
 ## Workflows

@@ -44,11 +44,9 @@ function fromOf(range: Range) {
   return addDays(today, range === 'today' ? 0 : 1 - Number(range));
 }
 
-// The block's shape follows the range: a month in three rows, a quarter in five, a year in seven.
-function heatShape(range: Range) {
-  if (range === 'all') return { span: 365, rows: 7 };
-  const days = range === 'today' ? 1 : Number(range);
-  return days <= 30 ? { span: 30, rows: 3 } : { span: 90, rows: 5 };
+function heatSpan(range: Range) {
+  if (range === 'all') return 365;
+  return range === 'today' ? 1 : Math.max(1, Number(range));
 }
 
 /** Colors by rank in the range, so a share keeps its color across the trend, the bar and the list. */
@@ -89,7 +87,6 @@ export default function UsageScreen() {
   const [breakdown, setBreakdown] = useState<Breakdown>('models');
 
   const heatDays = useMemo(() => dailyTotals(events), [events]);
-  const shape = heatShape(range);
   const summary = useMemo(() => summarize(events, fromOf(range)), [events, range]);
 
   const palette = SERIES[scheme];
@@ -125,7 +122,7 @@ export default function UsageScreen() {
       contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
     >
       <View style={styles.section}>
-        <ActivityHeatmap days={heatDays} title="Activity" span={shape.span} rows={shape.rows} cell={12} />
+        <ActivityHeatmap days={heatDays} title="Activity" span={heatSpan(range)} />
       </View>
 
       <View style={[styles.divider, { backgroundColor: colors.border }]} />
