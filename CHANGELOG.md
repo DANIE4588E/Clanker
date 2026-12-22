@@ -1,3 +1,22 @@
+# Clanker 1.3.0-beta.40
+
+## Agent tools
+- **Agents can sign in for you.** They can fill in a password or one-time code in the browser, on your computer and on your phone, but only one you wrote in that chat, never a guess. Step titles, captions and page snapshots don't show it, the automatic skill review gets a marker instead, and it never lands in your saved memories. It stays in your own message and in the step's details if you open them. Card details, captchas, passkeys and sign-in approvals are still yours to do, and in live mode a password said aloud doesn't count.
+- **Long Orchestrator tasks no longer stop early.** A reply ended after 16 handoffs between the planner and the executor, and routine progress reviews counted, so long work was cut off while going well. Now only 16 handoffs in a row with no work done in between end it.
+- **Commands that worked aren't reported as failed.** On Windows, a command piped with `2>&1` came back with exit code 1 whenever the program wrote notices, even if it had succeeded.
+- **Search several file patterns at once.** File searches and listings take a list separated by commas, such as `src/*.ts,*.md`.
+- **Scripts run while a build is going.** A file deleted just as a Python or JavaScript script started, as builds do, made the whole script fail. It's now left out.
+
+## Chat
+- **Only the images meant for you.** Every image an agent opened while working, such as screenshots it took to check its work, used to show full size in its finished reply. Now they stay with its steps, under "Worked for‚Ä¶", and the reply shows only the images the agent puts in it.
+
+## Performance
+- **Chats open right away.** Picking a chat used to leave the last one on screen until the new one was read and laid out. Now its title and message box show at once, with placeholder messages until the real ones are in. If you pick another chat meanwhile, the first is never loaded. Project chats, and chats on their way from another device, do the same.
+- **Long chats on desktop stay where they open.** A chat with long replies could keep jumping between its end and its first messages after opening, slowing down the whole window. It now opens on its latest messages and adds older ones as you scroll up. Find goes straight to a match, and a fast reply no longer scrolls out of view while you're following it.
+- **Messages appear as soon as you send them.** The send button used to turn into a spinner while the app got the reply ready, and your message only showed after that. Now it goes straight into the chat, and copying attachments, looking up @mentions and preparing tools happen afterwards. Edits, Continue, `/compact` and side chat questions respond the same way.
+
+---
+
 # Clanker 1.3.0-beta.39
 
 ## Usage
@@ -28,7 +47,7 @@
 - **A cleaner collapsed message box on phones.** The permission mode no longer sits over the collapsed box; it appears when the box expands. A narrow desktop window keeps the box expanded, as a wide one does.
 - **A tidier permission mode button.** It is now the same size as the model button across the toolbar.
 - **Permission requests you can see.** A command waiting for your permission now shows as its own card under the reply, styled like questions and plans. It used to sit inside the collapsed steps, leaving the reply spinning with nothing to answer.
-- **Subagents can ask for permission.** A subagentís risky command in Accept edits mode now shows the same card, naming the subagent, instead of waiting on a request that appeared nowhere. Swarm workers and workflow steps, which have no way to ask, are told the command wasnít run rather than left waiting.
+- **Subagents can ask for permission.** A subagent‚Äôs risky command in Accept edits mode now shows the same card, naming the subagent, instead of waiting on a request that appeared nowhere. Swarm workers and workflow steps, which have no way to ask, are told the command wasn‚Äôt run rather than left waiting.
 - **Theme switching works again.** Picking Light, Dark or System in Settings changes the whole app at once, on phones and on desktop. The app now follows the setting itself instead of waiting for the system to report it back, which it often didn't.
 
 ## Performance
@@ -46,7 +65,7 @@
 - **The agent can use a web browser, where you can watch.** In the desktop app, a model can open pages in a tab of the chat's side panel, read them, click, type, scroll and take screenshots. You see each click marked on the page and can step in at any time, for example to sign in. The browser uses your sign-ins: in Accept edits mode, clicks that look consequential (Buy, Send, Delete and so on) ask you first, and it never types passwords, one-time codes or card numbers. Plan mode lets it browse and read only. Turn it off under Settings like any other tool. Screenshots and key presses other than Enter need Windows.
 - **Stopping a command stops all of it.** On Windows, a command stopped by its request being cut off, such as one running on another device, could leave the programs it had started running, holding on to ports and files. They now end with it, as do programs still attached to a command whose own shell had already exited. Programs a finished command leaves open on purpose stay open.
 - **Automatic compression keeps track of the work.** When a long chat outgrows its context, the summary the app puts together now lists the files changed so far with where and why, keeps your requests, and carries over summaries the model wrote itself instead of cutting them to a line or two. Compressing again no longer wears earlier details away, though very long texts and lists are still shortened.
-- **Accents and symbols survive in PowerShell.** On Windows, a command that read a file with `Get-Content` garbled characters like È and ó in most UTF-8 files. They now come through intact. A file in an older Windows encoding needs `-Encoding Default`.
+- **Accents and symbols survive in PowerShell.** On Windows, a command that read a file with `Get-Content` garbled characters like √© and ‚Äî in most UTF-8 files. They now come through intact. A file in an older Windows encoding needs `-Encoding Default`.
 - **`job_kill` waits for the job to end.** It used to say "Stopped" before the processes had gone. Now it answers once they have, or says they may still be running. Stopping a chat is as instant as before.
 
 ## Desktop
@@ -63,7 +82,7 @@
 
 ## Chat
 
-- **What a reply waits on now sits in the message box.** A command awaiting approval, a question from `ask_user`, or a plan to approve shows as a row at the top of the composer, with the command in mono and the answers beside it, instead of a card inside the reply ó where a collapsed activity block in compact view could hide it entirely. Answer it there or on the step in the reply; both are the same ask.
+- **What a reply waits on now sits in the message box.** A command awaiting approval, a question from `ask_user`, or a plan to approve shows as a row at the top of the composer, with the command in mono and the answers beside it, instead of a card inside the reply ‚Äî where a collapsed activity block in compact view could hide it entirely. Answer it there or on the step in the reply; both are the same ask.
 
 ## Usage
 
@@ -76,29 +95,29 @@
 # Clanker 1.3.0-beta.36
 
 ## Permissions
-- **Three permission modes per chat.** Every chat now runs in one of **Accept edits** (the default), **Auto** or **Plan**. Accept edits runs everything but pauses before a shell command that looks hard to undo (deleting, formatting, force-killing, registry and service changes on Windows too), showing a card on the command itself with **Run once**, **Always allow ìrmî in this chat** and **Donít run**; an allowed word stops that command asking again for the rest of the chat. Auto never asks. Plan lets the model read, search and propose, and refuses anything that changes files, shells out, or moves the mouse until its plan is approved.
-- **Shift+Tab switches modes.** The composer shows the current mode beside the attach button; tap it or press Shift+Tab in the message box to cycle Accept edits ? Auto ? Plan, like other coding agents. On the Opening screen the button picks the mode your first chat starts in, so you can open Clanker straight into plan mode.
-- **Plan is a mode now, not a command.** `/plan` is gone; the mode replaces it. Approving a plan hands the chat back to Accept edits and starts a goal to carry the plan out, and chats you left in plan mode keep it after the update. The mode, the allowed commands and pending approvals live on the chat, so they appear the same on your other devices, and a chat waiting on an approval is marked in the sidebar so it canít hide there.
+- **Three permission modes per chat.** Every chat now runs in one of **Accept edits** (the default), **Auto** or **Plan**. Accept edits runs everything but pauses before a shell command that looks hard to undo (deleting, formatting, force-killing, registry and service changes on Windows too), showing a card on the command itself with **Run once**, **Always allow ‚Äúrm‚Äù in this chat** and **Don‚Äôt run**; an allowed word stops that command asking again for the rest of the chat. Auto never asks. Plan lets the model read, search and propose, and refuses anything that changes files, shells out, or moves the mouse until its plan is approved.
+- **Shift+Tab switches modes.** The composer shows the current mode beside the attach button; tap it or press Shift+Tab in the message box to cycle Accept edits ‚Üí Auto ‚Üí Plan, like other coding agents. On the Opening screen the button picks the mode your first chat starts in, so you can open Clanker straight into plan mode.
+- **Plan is a mode now, not a command.** `/plan` is gone; the mode replaces it. Approving a plan hands the chat back to Accept edits and starts a goal to carry the plan out, and chats you left in plan mode keep it after the update. The mode, the allowed commands and pending approvals live on the chat, so they appear the same on your other devices, and a chat waiting on an approval is marked in the sidebar so it can‚Äôt hide there.
 
 ## Builds and releases
-- **Android builds get room for long paths on Windows.** React Nativeís C++ modules canít compile under a deep project folder (like a OneDrive path) because Androidís ninja on Windows refuses object paths over 260 characters. The release plugin now passes `CMAKE_OBJECT_PATH_MAX` into every moduleís CMake build, which hashes the leading directories of object paths that would be too long, so `npm run build:all` on a normal Windows checkout finishes its APKs.
+- **Android builds get room for long paths on Windows.** React Native‚Äôs C++ modules can‚Äôt compile under a deep project folder (like a OneDrive path) because Android‚Äôs ninja on Windows refuses object paths over 260 characters. The release plugin now passes `CMAKE_OBJECT_PATH_MAX` into every module‚Äôs CMake build, which hashes the leading directories of object paths that would be too long, so `npm run build:all` on a normal Windows checkout finishes its APKs.
 
 # Clanker 1.3.0-beta.35
 
 ## Orchestrators
-- **Two models, one chat.** Create named planner and executor pairs in Settings and pick them like regular models in main chats. Choose each modelís thinking level separately. Both providers can receive the conversation and tool results.
+- **Two models, one chat.** Create named planner and executor pairs in Settings and pick them like regular models in main chats. Choose each model‚Äôs thinking level separately. Both providers can receive the conversation and tool results.
 - **Automatic review.** The planner answers simple questions directly or hands a plan to the executor. It checks progress, revisits blockers and reviews the result. Follow role changes in the work view and see usage under each model. `/plan` still waits for approval.
 - **A simpler pair editor.** Search models by name or provider, swap roles, and set thinking levels inline. Select or edit a saved pair from one list.
-- **Pairs follow you between devices.** Saved pairs sync to your other devices, arriving after the providers they name so they are usable straight away, and a chat keeps its pair when a provider is merged into another or removed instead of showing as broken. Which pair a device has picked stays that deviceís own, like the model it picked.
+- **Pairs follow you between devices.** Saved pairs sync to your other devices, arriving after the providers they name so they are usable straight away, and a chat keeps its pair when a provider is merged into another or removed instead of showing as broken. Which pair a device has picked stays that device‚Äôs own, like the model it picked.
 
 ## Chat
 - **Return to the same chat.** Switching to Schedules, Library, Settings or another page and back keeps the chat you had open, including project chats. Starting a new chat or selecting a different one still switches normally.
 - **Quieter message footers.** On desktop, hover over a message to reveal its copy/edit or reply controls, model and speed/cache details, and memory/skill update lines. Both user messages and finished replies show a local date and time beside their controls (for example, `Dec 10, 8:15 PM`). Keyboard focus also reveals the footer, touch devices keep it visible, and hovering never shifts the messages.
 
 ## Desktop
-- **Working back-to-chat buttons.** Settings, Library and Customize now return to the open chat correctly through Expoís nested navigator.
-- **A way back from a Settings tab.** A Settings tab opened in the desktop window gets a back button of its own that goes to the Settings list, since the stackís button would leave Settings for whichever page the panel replaced.
-- **Confirmations you can actually see.** A message the app raises as a system alert on the web and desktop build ó deleting a provider or a subscription, a file action, a failed send ó now opens the appís own dialog instead of vanishing silently.
+- **Working back-to-chat buttons.** Settings, Library and Customize now return to the open chat correctly through Expo‚Äôs nested navigator.
+- **A way back from a Settings tab.** A Settings tab opened in the desktop window gets a back button of its own that goes to the Settings list, since the stack‚Äôs button would leave Settings for whichever page the panel replaced.
+- **Confirmations you can actually see.** A message the app raises as a system alert on the web and desktop build ‚Äî deleting a provider or a subscription, a file action, a failed send ‚Äî now opens the app‚Äôs own dialog instead of vanishing silently.
 - **More responsive when switching windows and pasting images.** Pasted screenshots are saved asynchronously. File operations no longer queue behind streaming replies, and switching windows no longer forces an extra save and device sync.
 
 ## Desktop workbench
@@ -120,13 +139,13 @@
 - **Run from chat, the side panel or a schedule.** Save a global or project workflow, then type its slash command or fill in the inputs. Open **View run** to follow progress, stop execution or retry after a failure.
 - **Review once per device and workspace.** Definitions sync, but trust and detailed logs stay local. Changes to executable steps require review before schedules can run again.
 - **A cleaner Workflows page.** The library lists each workflow as one row with its slash command, step count and a **Run** button, with recent runs below, each with a status mark, how long it took and when. A workflow's page puts its inputs in one form above a step outline, and a run shows its status, workspace, model and device up top, a live **Now running** card with **Stop**, its inputs as a table instead of raw JSON, and a step log whose long output folds away. Reviewing a run lays out each step's full command or prompt in order before **Trust and run**.
-- **A visual workflow editor.** Editing a workflow now opens a full-screen canvas. Drag blocks (Agent, Shell, Python, JavaScript, Condition, Join, Loop) in from the palette on the left, or tap one to drop it in the middle. A new block isn't wired to anything, Start included: it's marked **not connected** and won't run until you wire it in, and a block whose last incoming wire you remove goes back to not connected rather than starting with the workflow. A workflow with nothing wired from Start won't save. Each block holds its own fields ó an agent's prompt and a model dropdown, a script, a condition's check ó and the Start block holds the workflow's inputs, each with its default, a **\*** toggle for required and a delete button. The chevron in a block's header folds it down to a one-line summary. Inputs are now always plain text: the version and branch formats (and their checks, such as turning `beta34` into a version) are gone, and agent steps work out shorthand like that themselves. Pull a wire out of a block's right-hand handle and drop it on another block to connect them, or on empty canvas to open a picker: it has the keyboard straight away, so typing filters it, ?/? and Enter pick, and it can also connect to an existing step. To undo or move a wire, drag its end off the block it leads into: let go on another block to move it there, or on empty canvas to remove it. Conditions have separate **If true** / **If false** handles, loops open their inner steps on the same canvas with a breadcrumb back, and a **{ } value** button on each field inserts inputs and earlier steps' results. The name and slash command sit in the top bar (click to edit) beside a **Global / project** dropdown and **Save**. Left-drag on empty canvas draws a selection box: drag any selected block to move them all together, or press Delete to remove them. Pan by right-dragging (or middle-dragging) the background or by scrolling (Shift + scroll pans sideways), and zoom with Ctrl+scroll, pinch or the controls; on touch screens a one-finger drag on the background pans. On phones the palette becomes a strip along the bottom. Workflows without a saved layout (such as ones an agent wrote) and ones laid out by the old editor are arranged when opened, and **? ? Tidy up layout** rearranges any workflow the same way: the longest chain of steps runs in one straight lane, parallel branches get lanes of their own above or below it with room between them, the order within each column is chosen to keep wires from crossing, and a wire that would pass under blocks is routed along a clear lane around them, with long, soft bends out of its port and into its target rather than tight corners.
-- **The slash command fills itself in.** A new workflow's command is made from its name as you type (`Nightly checks` ? `/nightly-checks`) and keeps following it until you type your own; clear it to follow the name again. Saved workflows keep their command when renamed. Editing a new workflow's inputs or steps no longer stops the command following the name, and saving a workflow you'd changed the inputs or steps of no longer fails with *"This workflow changed. Reopen it before saving."*
+- **A visual workflow editor.** Editing a workflow now opens a full-screen canvas. Drag blocks (Agent, Shell, Python, JavaScript, Condition, Join, Loop) in from the palette on the left, or tap one to drop it in the middle. A new block isn't wired to anything, Start included: it's marked **not connected** and won't run until you wire it in, and a block whose last incoming wire you remove goes back to not connected rather than starting with the workflow. A workflow with nothing wired from Start won't save. Each block holds its own fields ‚Äî an agent's prompt and a model dropdown, a script, a condition's check ‚Äî and the Start block holds the workflow's inputs, each with its default, a **\*** toggle for required and a delete button. The chevron in a block's header folds it down to a one-line summary. Inputs are now always plain text: the version and branch formats (and their checks, such as turning `beta34` into a version) are gone, and agent steps work out shorthand like that themselves. Pull a wire out of a block's right-hand handle and drop it on another block to connect them, or on empty canvas to open a picker: it has the keyboard straight away, so typing filters it, ‚Üë/‚Üì and Enter pick, and it can also connect to an existing step. To undo or move a wire, drag its end off the block it leads into: let go on another block to move it there, or on empty canvas to remove it. Conditions have separate **If true** / **If false** handles, loops open their inner steps on the same canvas with a breadcrumb back, and a **{ } value** button on each field inserts inputs and earlier steps' results. The name and slash command sit in the top bar (click to edit) beside a **Global / project** dropdown and **Save**. Left-drag on empty canvas draws a selection box: drag any selected block to move them all together, or press Delete to remove them. Pan by right-dragging (or middle-dragging) the background or by scrolling (Shift + scroll pans sideways), and zoom with Ctrl+scroll, pinch or the controls; on touch screens a one-finger drag on the background pans. On phones the palette becomes a strip along the bottom. Workflows without a saved layout (such as ones an agent wrote) and ones laid out by the old editor are arranged when opened, and **‚ãØ ‚Üí Tidy up layout** rearranges any workflow the same way: the longest chain of steps runs in one straight lane, parallel branches get lanes of their own above or below it with room between them, the order within each column is chosen to keep wires from crossing, and a wire that would pass under blocks is routed along a clear lane around them, with long, soft bends out of its port and into its target rather than tight corners.
+- **The slash command fills itself in.** A new workflow's command is made from its name as you type (`Nightly checks` ‚Üí `/nightly-checks`) and keeps following it until you type your own; clear it to follow the name again. Saved workflows keep their command when renamed. Editing a new workflow's inputs or steps no longer stops the command following the name, and saving a workflow you'd changed the inputs or steps of no longer fails with *"This workflow changed. Reopen it before saving."*
 
 ## Builds and releases
-- **One command puts every platform on the release.** `npm run build:all` builds what its own computer can ó the APKs and the desktop app for the system it runs on ó uploads the result to the GitHub release named by app.json (publishing that release from the top section of this changelog when it isnít out yet), and starts CI for the desktop app of the other system, since a desktop app only builds on its own OS. It waits for that run and prints what the release holds, naming any platform still missing. Ask for one target with `--target macos`, `windows` or `android`.
-- **Pushing a tag is the release.** A `v<version>` tag publishes the release and builds every platform on GitHubís runners: Windows, macOS, the Linux cross-build of the Windows installer, and the signed APKs, whose signing key now comes from a secret so no laptop is involved. A suffixed tag like `v1.3.0-beta.34-ci1` tries a build out without touching the release, and a tag whose version doesnít match app.json is refused instead of dropping its files on the wrong release.
-- **The APK build gets room to package.** Packaging the four per-ABI APKs and the universal one in one Gradle run outgrew the Gradle daemonís 2 GB heap and died in `:app:packageRelease`, so `expo prebuild` now writes `-Xmx4g` into `android/gradle.properties`. The APK job allows an hour instead of 45 minutes, prints the disk and memory it has, and fails with Gradleís `--stacktrace`, so a failed task names its cause instead of only its own name. `node scripts/build-apk.mjs --gradle-arg <arg>` passes extra flags to Gradle.
+- **One command puts every platform on the release.** `npm run build:all` builds what its own computer can ‚Äî the APKs and the desktop app for the system it runs on ‚Äî uploads the result to the GitHub release named by app.json (publishing that release from the top section of this changelog when it isn‚Äôt out yet), and starts CI for the desktop app of the other system, since a desktop app only builds on its own OS. It waits for that run and prints what the release holds, naming any platform still missing. Ask for one target with `--target macos`, `windows` or `android`.
+- **Pushing a tag is the release.** A `v<version>` tag publishes the release and builds every platform on GitHub‚Äôs runners: Windows, macOS, the Linux cross-build of the Windows installer, and the signed APKs, whose signing key now comes from a secret so no laptop is involved. A suffixed tag like `v1.3.0-beta.34-ci1` tries a build out without touching the release, and a tag whose version doesn‚Äôt match app.json is refused instead of dropping its files on the wrong release.
+- **The APK build gets room to package.** Packaging the four per-ABI APKs and the universal one in one Gradle run outgrew the Gradle daemon‚Äôs 2 GB heap and died in `:app:packageRelease`, so `expo prebuild` now writes `-Xmx4g` into `android/gradle.properties`. The APK job allows an hour instead of 45 minutes, prints the disk and memory it has, and fails with Gradle‚Äôs `--stacktrace`, so a failed task names its cause instead of only its own name. `node scripts/build-apk.mjs --gradle-arg <arg>` passes extra flags to Gradle.
 
 ## Performance
 - **More responsive `/` and `@` menus.** Desktop filtering follows the caret as you type or paste, so picking a result replaces the full query. Slash commands skip file listings, and mention filtering reuses the list instead of probing the disk for every partial name.
@@ -143,9 +162,9 @@
 - **Two-way messages during work.** Subagents can share occasional progress or pause to ask their parent a question. Parents can answer directly or escalate decisions up to the main chat, which can ask you. Nested agents now work in the background and return reports to their immediate parent. Waiting releases worker slots, even with parallelism set to one. A blocked agent that gets no answer is reminded once and then carries on with an explicit *"no decision received"* rather than assuming approval, and messages from below appear on the agent's card beside the ones from above.
 
 ## Megaswarm
-- **Each role its own model and level.** The planner, the workers and the verifier now resolve a model and reasoning effort of their own ó set them in the sheet before a run, or under **Settings ? Agent ? Megaswarm**, and they're kept for the next one. A team can plan and verify on a strong model while its workers run a fast, cheap one.
+- **Each role its own model and level.** The planner, the workers and the verifier now resolve a model and reasoning effort of their own ‚Äî set them in the sheet before a run, or under **Settings ‚Üí Agent ‚Üí Megaswarm**, and they're kept for the next one. A team can plan and verify on a strong model while its workers run a fast, cheap one.
 - **The board sits beside the chat.** On web and desktop, **Open board** docks the swarm board as a column next to the chat instead of covering it, so tasks, findings and each agent's token use stay visible while you read the run. Drag it wider or narrower and it remembers; a window too narrow for two columns falls back to the popup.
-- **One flatter, denser design.** Setup, settings and the board share a single layout ó label on the left, control on the right, hairline rows instead of cards, no uppercase section headings or owner pills ó and colour now carries one meaning: accent is live, grey is done or waiting, red needs you. The setup sheet shows the team roster before the run starts, and the settings screen lost its three paragraphs of explanation. Rows stay 44px on desktop and full-size to the touch.
+- **One flatter, denser design.** Setup, settings and the board share a single layout ‚Äî label on the left, control on the right, hairline rows instead of cards, no uppercase section headings or owner pills ‚Äî and colour now carries one meaning: accent is live, grey is done or waiting, red needs you. The setup sheet shows the team roster before the run starts, and the settings screen lost its three paragraphs of explanation. Rows stay 44px on desktop and full-size to the touch.
 
 ## Performance
 - **Lower memory use in long replies.** The renderer keeps one reusable snapshot per reply for each of its segment and source lists instead of keeping every earlier version. The context meter reuses finished messages and skips indexing when nothing is compressed.
@@ -155,9 +174,9 @@
 - **Less background work.** The sidebar groups project chats in one pass, task cards update when their chat status changes rather than on every token, and the project instruction cache has a size limit.
 
 ## Models
-- **Fetched models bring their real details from llama-swap.** Fetching models from a llama-swap server (and other OpenAI-compatible servers that list the same fields, such as OpenRouter) now reads the reasoning levels the server reports (its `reasoning_efforts`, with **off** added when thinking can be turned off) instead of guessing them from the model name, so a model like Muse Glimmer gets low ? xhigh rather than a lone "off". Each model's **input types** come from its listed input modalities: a deployment without vision is set to text only, one that takes video gets **Videos** ticked. A `maxTokens` in the model's llama-swap metadata becomes its **Max output tokens**, and levels from a `thinkingLevelMap` carry their template values.
+- **Fetched models bring their real details from llama-swap.** Fetching models from a llama-swap server (and other OpenAI-compatible servers that list the same fields, such as OpenRouter) now reads the reasoning levels the server reports (its `reasoning_efforts`, with **off** added when thinking can be turned off) instead of guessing them from the model name, so a model like Muse Glimmer gets low ‚Üí xhigh rather than a lone "off". Each model's **input types** come from its listed input modalities: a deployment without vision is set to text only, one that takes video gets **Videos** ticked. A `maxTokens` in the model's llama-swap metadata becomes its **Max output tokens**, and levels from a `thinkingLevelMap` carry their template values.
 - **Update models already added.** When a fetch finds new details for models you already have (context window, reasoning levels, input types), the **Select models** dialog offers **Update** to apply them; budgets you set and levels guessed from names are left alone. Before, a fetch only ever filled in models being added for the first time.
-- **Meta mark for Muse and Llama.** Meta's Muse models (`muse-glimmer-Ö`, `muse15`) and Llama models (`meta-llama/Ö`, `llama-4-Ö`) now show Meta's blue infinity mark beside their name, like Qwen and the other brands. Server names such as `llama-swap` and `llama.cpp` still don't count as Llama.
+- **Meta mark for Muse and Llama.** Meta's Muse models (`muse-glimmer-‚Ä¶`, `muse15`) and Llama models (`meta-llama/‚Ä¶`, `llama-4-‚Ä¶`) now show Meta's blue infinity mark beside their name, like Qwen and the other brands. Server names such as `llama-swap` and `llama.cpp` still don't count as Llama.
 - **Context budget defaults to the full context window.** A model whose server reports its context window now gets that whole window as its context budget, shown as e.g. `1048576 (context window)`, instead of three quarters of it. Compression still keeps room in the window for the reply, and counts the system prompt and tools as part of each request, so the old quarter held back was being held back twice. Models with no reported window keep the old fallback, and a budget you type in still wins. Megaswarm workers follow the same rule.
 
 ---
@@ -173,21 +192,21 @@
 
 ## Appearance
 - **Max effort reads better.** On a phone, the effort picker at its highest level no longer floods the screen in deep purple or hides the keyboard: the night sky stays faint over the chat, the veil behind the slider keeps the same shape as at lower levels (no more box around it) in a deep indigo, and the keys show through beneath it as they do at other levels. On a desktop, the fade behind the composer spans the whole chat pane instead of stopping at the reading column, and over the max-effort glow the chat fades itself out under the header and composer rather than being painted over, so the glow's own gradients stay visible at the top and bottom.
-- **Special effects switch.** **Settings ? Appearance ? Special effects** turns off the starry backgrounds at max effort ó the glow behind the chat, the picker's night sky and the desktop effort card's ó leaving the slider's own sparkles. It's on by default and set per device.
+- **Special effects switch.** **Settings ‚Üí Appearance ‚Üí Special effects** turns off the starry backgrounds at max effort ‚Äî the glow behind the chat, the picker's night sky and the desktop effort card's ‚Äî leaving the slider's own sparkles. It's on by default and set per device.
 
 ---
 
 # Clanker 1.3.0-beta.30
 
 ## Chat
-- **/btw asks beside the run.** Type `/btw what does this line do?` while Clanker is working and the question goes to the chat's side thread instead of into the chat: the run is not interrupted, nothing is added to it, and the answer is filed under the reply it belongs to. A bare `/btw` just opens the panel. The side thread can think at a level of its own ó harder or cheaper than the chat's ó and keeps that choice while the thread lasts, without touching the chat's own reasoning effort.
-- **/megaswarm runs a named team.** `/megaswarm <goal>` has a lead plan the work into tasks, hand them to a team that runs at the same time in the chat's workspace, then verify and fix what came back. A sheet before it starts takes the goal, the **team size** (2ñ20 agents including the lead, 5 by default), the reasoning level, and whether to verify. The lead is named **Atlas** and renameable under **Settings ? Agent ? Megaswarm**. The run sits in a **Megaswarm** card in the chat with its status, how many tasks are done, **Open board** and **Stop**; the board shows every task, who holds it, what the agents have posted, what is blocking them, and each agent's token use beside its name. It opens as a popup, or as a workbench tab when **Swarm board** is set to **Side board** (web). Workers coordinate through a `swarm_board` tool ó post a finding, or record a blocker and end the turn ó and reading it returns only what changed since that agent last looked, so checking the board costs a few hundred tokens. Swarms run in chats on this computer.
+- **/btw asks beside the run.** Type `/btw what does this line do?` while Clanker is working and the question goes to the chat's side thread instead of into the chat: the run is not interrupted, nothing is added to it, and the answer is filed under the reply it belongs to. A bare `/btw` just opens the panel. The side thread can think at a level of its own ‚Äî harder or cheaper than the chat's ‚Äî and keeps that choice while the thread lasts, without touching the chat's own reasoning effort.
+- **/megaswarm runs a named team.** `/megaswarm <goal>` has a lead plan the work into tasks, hand them to a team that runs at the same time in the chat's workspace, then verify and fix what came back. A sheet before it starts takes the goal, the **team size** (2‚Äì20 agents including the lead, 5 by default), the reasoning level, and whether to verify. The lead is named **Atlas** and renameable under **Settings ‚Üí Agent ‚Üí Megaswarm**. The run sits in a **Megaswarm** card in the chat with its status, how many tasks are done, **Open board** and **Stop**; the board shows every task, who holds it, what the agents have posted, what is blocking them, and each agent's token use beside its name. It opens as a popup, or as a workbench tab when **Swarm board** is set to **Side board** (web). Workers coordinate through a `swarm_board` tool ‚Äî post a finding, or record a blocker and end the turn ‚Äî and reading it returns only what changed since that agent last looked, so checking the board costs a few hundred tokens. Swarms run in chats on this computer.
 
 ## Models
-- **The hardest level a model offers is its ceiling.** A model whose range stops at **high** now gets the biggest thinking budget Clanker asks for at that top stop ó 30 000 tokens on 4.5-era Claude, the top budget on Gemini 2.x ó instead of the budget the word "high" happens to carry, so the top of the slider means the same on the wire as it looks on screen. Levels below the ceiling still cost what their names say. Where a provider takes the level's name, the name goes out unchanged: that range is what the model reported, and asking for a harder one it never advertised fails the request outright.
+- **The hardest level a model offers is its ceiling.** A model whose range stops at **high** now gets the biggest thinking budget Clanker asks for at that top stop ‚Äî 30 000 tokens on 4.5-era Claude, the top budget on Gemini 2.x ‚Äî instead of the budget the word "high" happens to carry, so the top of the slider means the same on the wire as it looks on screen. Levels below the ceiling still cost what their names say. Where a provider takes the level's name, the name goes out unchanged: that range is what the model reported, and asking for a harder one it never advertised fails the request outright.
 
 ## Attachments
-- **Linked folders keep their files.** In a chat linked to a folder, sending or editing a message with an image, document or other attachment no longer drops a copy into that folder. The upload stays in chat storage and the agent reads it in place ó the message names the path to `read_file` it at, including for a PDF or video a model can't take natively ó and an edit no longer keeps a workspace path that has since gone. A chat with its own managed workspace still gets a working copy, reused when its message is edited.
+- **Linked folders keep their files.** In a chat linked to a folder, sending or editing a message with an image, document or other attachment no longer drops a copy into that folder. The upload stays in chat storage and the agent reads it in place ‚Äî the message names the path to `read_file` it at, including for a PDF or video a model can't take natively ‚Äî and an edit no longer keeps a workspace path that has since gone. A chat with its own managed workspace still gets a working copy, reused when its message is edited.
 
 ---
 
@@ -195,10 +214,10 @@
 
 ## Agent tools and development
 - **Multiline edits** match across mixed Windows and Unix line endings and detect duplicates across both styles. Search accepts a leading `(?i)` for case-insensitive matches.
-- **File search** understands character classes and folder alternatives such as `{src/lib/**,src/components/**}/*.ts`, including files directly in either folder, and `**/` now stands for no folder at all, so `src/**/index.ts` covers `src/index.ts` as well. A `[` or `{` that never closes is matched as the plain text it is instead of failing the search, and a glob that no file can satisfy says so ("No searchable files matched the glob Ö") rather than reporting a search of nothing. The desktop host matches globs the same way, so searching a paired computer's files answers the same as everywhere else.
+- **File search** understands character classes and folder alternatives such as `{src/lib/**,src/components/**}/*.ts`, including files directly in either folder, and `**/` now stands for no folder at all, so `src/**/index.ts` covers `src/index.ts` as well. A `[` or `{` that never closes is matched as the plain text it is instead of failing the search, and a glob that no file can satisfy says so ("No searchable files matched the glob ‚Ä¶") rather than reporting a search of nothing. The desktop host matches globs the same way, so searching a paired computer's files answers the same as everywhere else.
 - **Two chats, one project, no lost work.** An edit checks the file again the moment before writing, so a file another chat changed in between is refused rather than quietly overwritten, and a read that finished after the file had changed no longer grants permission to edit it. A shell's file list, a moved file and a background job's results replayed later count as reads only when the agent actually wrote the file itself. The context note says when another chat in the project is working, so the agent rechecks before editing.
 - **Script cleanup** reports failed file deletions and warns when hidden files saved to a project will be excluded from later snapshots.
-- **Python** checks whether a missing input exists on disk and explains snapshot exclusions ó oversized and skipped files are named, with a pointer to the shell tool when one is available ó and puts the error above the output instead of under it. The Windows shell description identifies its private temporary folder.
+- **Python** checks whether a missing input exists on disk and explains snapshot exclusions ‚Äî oversized and skipped files are named, with a pointer to the shell tool when one is available ‚Äî and puts the error above the output instead of under it. The Windows shell description identifies its private temporary folder.
 - **Developer checks:** `npm run typecheck` refreshes Expo Router's route types before checking (`npm run typegen` does that alone), so a new screen no longer fails on stale route declarations. The background polls, watchdogs and sync retries that held a Node process open are unref'd, so `npm run test:sync` ends without `--test-force-exit`, and a regression test catches timers that would hold it again.
 
 ---
@@ -206,12 +225,12 @@
 # Clanker 1.3.0-beta.28
 
 ## Models
-- **Pick the model for each task.** A Kanban card's editor has a model button: **Default model** starts the task on whichever model is picked when it starts, or choose any model you've set up and its chat always runs on that one ó whether you press **Start**, auto-start picks it up, or an agent delegates it. Cards with their own model show it under their notes, in red when it isn't set up on this device (that task then won't start here until you pick another). Agents can set a card's model too (`board_add` / `board_update`), or start a task on another model (`board_start`) when you ask them to.
+- **Pick the model for each task.** A Kanban card's editor has a model button: **Default model** starts the task on whichever model is picked when it starts, or choose any model you've set up and its chat always runs on that one ‚Äî whether you press **Start**, auto-start picks it up, or an agent delegates it. Cards with their own model show it under their notes, in red when it isn't set up on this device (that task then won't start here until you pick another). Agents can set a card's model too (`board_add` / `board_update`), or start a task on another model (`board_start`) when you ask them to.
 - **The side chat can use its own model.** The side chat's model menu now sets its own model, so you can ask a quick, cheap model about a chat that runs on a big one, or the other way round. **Same as the chat** at the top of the list goes back to following the chat's model, which is still the default and the cheapest, since it reuses the chat's prompt cache.
 
 ## Chat
 - **Retry the step, not the whole run.** Temporary API and connection errors retry the latest model request after **5, 10 and 20 seconds**, leaving completed steps and tool calls alone. Subscription requests switch to an available signed-in account first, then wait for quota to reset when all accounts are exhausted (or the selected account in manual mode). Reset times from error responses and usage windows are kept in full, including weekly limits; if none is reported, Clanker checks usage and falls back to a five-minute cooldown. Stop cancels a pending retry immediately. Invalid credentials and bad requests do not loop, and a response that has already streamed is not replayed.
-- **Reply detail controls both folds.** Under Settings ? Appearance, **Compact** keeps the work collapsed with the current step shown while running, **Normal** opens the work with summaries collapsed, **Detailed** opens the current summary and collapses the previous one when the next summary starts, and **Verbose** opens the work and every summary while keeping each summary header visible, so you can collapse or reopen individual groups. Once the reply finishes, Compact, Normal and Detailed collapse the work; Verbose keeps the work open but folds its summaries. Steps opened by hand during the reply reset when it finishes, and everything can still be reopened afterwards. Expanded progress notes use the same readable text colour and paragraph formatting as the answer, rather than looking greyed out; tool and thought summaries stay muted. Steps inside expanded summaries are indented to the right at every detail level.
+- **Reply detail controls both folds.** Under Settings ‚Üí Appearance, **Compact** keeps the work collapsed with the current step shown while running, **Normal** opens the work with summaries collapsed, **Detailed** opens the current summary and collapses the previous one when the next summary starts, and **Verbose** opens the work and every summary while keeping each summary header visible, so you can collapse or reopen individual groups. Once the reply finishes, Compact, Normal and Detailed collapse the work; Verbose keeps the work open but folds its summaries. Steps opened by hand during the reply reset when it finishes, and everything can still be reopened afterwards. Expanded progress notes use the same readable text colour and paragraph formatting as the answer, rather than looking greyed out; tool and thought summaries stay muted. Steps inside expanded summaries are indented to the right at every detail level.
 - **Ask in side chat on the phone.** Hold chat text to select it and the toolbar now has **Ask in side chat** next to **Ask Clanker**, as on the desktop: the workbench slides in on the side chat with the text quoted in its box. Text picked in the side chat's own thread reads **Ask again here**, and text selected in a widget gets the same option. It shows once the chat has started, and needs the new Android build.
 
 ## Devices
@@ -220,12 +239,12 @@
 
 ## Schedules
 - **Pick the device that runs it.** Each schedule now runs on one device, and only there: **Runs on** in its form and on its page, set to the device you make it on unless you pick another of your paired devices. Its chats still sync everywhere, and **Run now** on any device asks the one it's set to (which needs full access there). Agents pick one with `device` in `schedule_create` / `schedule_update` (this device by default), and `schedule_list` shows it. Schedules from before keep running where they last ran (or on your computer if they never ran), and that device fills in **Runs on** the next time it opens.
-- **Automatic, now experimental.** The old way ó whichever device is online when it's due, computers first ó stays as **Automatic (experimental)** in the same picker.
+- **Automatic, now experimental.** The old way ‚Äî whichever device is online when it's due, computers first ‚Äî stays as **Automatic (experimental)** in the same picker.
 - **No more runs on two devices at once.** A device that had just opened or woken could catch up a run before syncing had told it another device already made it, and a device that couldn't be asked whether it had run it counted as agreeing. A schedule set to one device can't have either problem, and any other device's claim on it is now refused, including from devices on older versions. Automatic schedules now wait 30 seconds after the device wakes before running, need every device online to agree, and catch up a missed run only once every device that could have made it has said it didn't.
 
 ## macOS
 - **Clanker on Apple Silicon Macs.** The desktop app now runs on macOS 13 or newer. `npm run desktop:build` on a Mac writes `Clanker.app`, a dmg and the updater archive, and the workbench, terminals, the web version, dictation and live voice work as on Windows with **Cmd** in place of **Ctrl**. Build steps and permissions are in `desktop/README.md`.
-- **Computer use on macOS.** Screen capture, window listing and focus, clicks, typing and the accessibility tree are implemented natively, behind Screen Recording and Accessibility permissions that **Settings ? Computer** lists with buttons to their panes. The orb, live mode, the Esc Esc stop and the safety rules work as on Windows.
+- **Computer use on macOS.** Screen capture, window listing and focus, clicks, typing and the accessibility tree are implemented natively, behind Screen Recording and Accessibility permissions that **Settings ‚Üí Computer** lists with buttons to their panes. The orb, live mode, the Esc Esc stop and the safety rules work as on Windows.
 - **Notifications and updates.** A reply that finishes while Clanker is hidden or in the background posts a banner; clicking it brings Clanker back and opens the chat. Updates download the `_aarch64.app.tar.gz` release asset, check it against the SHA-256 GitHub lists, swap `Clanker.app` for the new version and reopen.
 
 ---
@@ -233,34 +252,34 @@
 # Clanker 1.3.0-beta.27
 
 ## Voice dictation
-- **Talk instead of type.** The composer's microphone button starts dictation and the words go in wherever the cursor is. It all happens on the device. **Parakeet TDT 0.6B v3** covers English and 24 European languages, keeps the punctuation and paragraphs, and runs several times faster than you speak; **Whisper large-v3-turbo** covers 99 languages and accepts a hint of words to listen for. **Nemotron Labs Unified 0.6B** is NVIDIA's newer Parakeet-family model: English and 24 European languages, punctuation and capitals kept, about 370 MB on disk, and it works out which language you're speaking on its own ó the other model offered on the computer next to Parakeet, since Whisper needs the phone. **Settings ? Voice** picks the model (each one downloads once and shows what it costs on disk), the language, and the **Words it should know** that a model would otherwise mishear. Under **Accuracy** you choose whether it learns names from the chat as you go, puts words on the screen while you speak, and tidies the transcript afterwards.
+- **Talk instead of type.** The composer's microphone button starts dictation and the words go in wherever the cursor is. It all happens on the device. **Parakeet TDT 0.6B v3** covers English and 24 European languages, keeps the punctuation and paragraphs, and runs several times faster than you speak; **Whisper large-v3-turbo** covers 99 languages and accepts a hint of words to listen for. **Nemotron Labs Unified 0.6B** is NVIDIA's newer Parakeet-family model: English and 24 European languages, punctuation and capitals kept, about 370 MB on disk, and it works out which language you're speaking on its own ‚Äî the other model offered on the computer next to Parakeet, since Whisper needs the phone. **Settings ‚Üí Voice** picks the model (each one downloads once and shows what it costs on disk), the language, and the **Words it should know** that a model would otherwise mishear. Under **Accuracy** you choose whether it learns names from the chat as you go, puts words on the screen while you speak, and tidies the transcript afterwards.
 - **The composer becomes the recorder.** While you dictate, its bottom row turns into one pill: **Cancel**, the microphone's level running right to left across the middle, then **Stop** to keep the words in your draft or **Send** to finish and send them straight away. Enter does the same as **Send**. What's left above the text is only what needs reading: a part that couldn't be heard, the polished transcript with **Undo** to bring your own words back, and errors.
 
 ## Computer use (desktop)
-- **Clanker can drive the computer.** **/computeruse**, or just ask: it looks at the screen, moves the mouse and types, and reads the buttons and fields apps publish. **Settings ? Computer** sets what it may do ó **Observe only** (look and point, never touch), **Ask first** (clicks on Send, Delete, Pay, Submit and the like ask you first) or **Automatic** ó along with a **Session limit** and the list of things that are **Always blocked**. Clanker gets out of the way while it works, and an orb on the screen says what it's doing, with **Stop** and **Esc Esc** ready the whole time.
-- **The orb replaces the strip.** A small orb sits at the top left while Clanker works ó drag it anywhere and it stays where you left it. Its label runs through **Listening**, **Hearing you**, **Speaking**, **Working**, **Using the computer** and **Needs your OK**, and the bar beside it shows what you said and what Clanker is doing. A click opens its menu: **Resume**, **Mute microphone**, **Open Clanker** and **Stop**. It leaves itself out of the screenshots the model sees, so it never turns up inside what it's looking at.
-- **Answer it there.** When a task needs your OK or an answer, the question opens in the orb with its buttons ó allow it or refuse it without hunting for the chat ó and the bar closes once it's answered.
-- **Nothing is painted over your screen.** The live preview of your desktop and the ring over each click are gone: a picture of a screen the model was about to change mostly distracted it, and the ring hid the thing being clicked. Only the marks from **Computer: show me** are drawn now, and that layer appears just while the marks last. In their place is **Think before each step** ó off (the default) has the model answer at its lowest effort for every step, which makes a long task considerably faster; on when a harder task needs the extra thinking.
-- **Your mouse stays yours.** Moving the mouse or typing alongside Clanker no longer pauses the session ó only the lock screen and a security prompt do. The **Esc Esc** escape also ignores Clanker's own clicks and **Alt+Esc**, so it doesn't trip on what it typed itself.
-- **Say it instead of typing it.** The computer button in the chat box starts a session whenever computer use is on: the orb listens with the same on-device dictation as the composer, and your chat's own model does the work. **Live mode** is the optional extra on top ó with a realtime model picked, it hears you, watches the screen and talks back as it goes, and **Speak the steps** has it say what it's doing out loud. That needs an OpenAI or Gemini API key under Providers, since OpenAI-compatible servers and subscription logins have no realtime API; without one, the settings screen says so and the button still works with dictation.
+- **Clanker can drive the computer.** **/computeruse**, or just ask: it looks at the screen, moves the mouse and types, and reads the buttons and fields apps publish. **Settings ‚Üí Computer** sets what it may do ‚Äî **Observe only** (look and point, never touch), **Ask first** (clicks on Send, Delete, Pay, Submit and the like ask you first) or **Automatic** ‚Äî along with a **Session limit** and the list of things that are **Always blocked**. Clanker gets out of the way while it works, and an orb on the screen says what it's doing, with **Stop** and **Esc Esc** ready the whole time.
+- **The orb replaces the strip.** A small orb sits at the top left while Clanker works ‚Äî drag it anywhere and it stays where you left it. Its label runs through **Listening**, **Hearing you**, **Speaking**, **Working**, **Using the computer** and **Needs your OK**, and the bar beside it shows what you said and what Clanker is doing. A click opens its menu: **Resume**, **Mute microphone**, **Open Clanker** and **Stop**. It leaves itself out of the screenshots the model sees, so it never turns up inside what it's looking at.
+- **Answer it there.** When a task needs your OK or an answer, the question opens in the orb with its buttons ‚Äî allow it or refuse it without hunting for the chat ‚Äî and the bar closes once it's answered.
+- **Nothing is painted over your screen.** The live preview of your desktop and the ring over each click are gone: a picture of a screen the model was about to change mostly distracted it, and the ring hid the thing being clicked. Only the marks from **Computer: show me** are drawn now, and that layer appears just while the marks last. In their place is **Think before each step** ‚Äî off (the default) has the model answer at its lowest effort for every step, which makes a long task considerably faster; on when a harder task needs the extra thinking.
+- **Your mouse stays yours.** Moving the mouse or typing alongside Clanker no longer pauses the session ‚Äî only the lock screen and a security prompt do. The **Esc Esc** escape also ignores Clanker's own clicks and **Alt+Esc**, so it doesn't trip on what it typed itself.
+- **Say it instead of typing it.** The computer button in the chat box starts a session whenever computer use is on: the orb listens with the same on-device dictation as the composer, and your chat's own model does the work. **Live mode** is the optional extra on top ‚Äî with a realtime model picked, it hears you, watches the screen and talks back as it goes, and **Speak the steps** has it say what it's doing out loud. That needs an OpenAI or Gemini API key under Providers, since OpenAI-compatible servers and subscription logins have no realtime API; without one, the settings screen says so and the button still works with dictation.
 - **Ask it to stop.** 'Stop controlling the computer' now ends the session from inside the chat (**Computer: stop**), plan mode included. While a session runs, Clanker won't also run shell commands or send subagents off to poke the same desktop, and another chat can't take the mouse until it ends.
 - **Fewer stumbles.** Opening an app that's already open brings its window forward instead of starting a second copy, and it says so when it couldn't confirm the window came to the front. Clicks and keys go to the app being driven rather than landing in Clanker's own window when that one had focus. A busy window's list of buttons and fields gives up after a few seconds instead of hanging every step after it, an action that arrives in the middle of another is refused rather than cutting in, a session that was interrupted resumes against what's on screen now, and PowerShell no longer flashes a console window.
-- **Hiding Clanker covers everything.** **Hide Clanker while working** now applies to plain chat and dictation as well as computer use, and it only minimises the main window ó the orb stays on top either way, so a session you started from a hidden window is still yours to stop.
+- **Hiding Clanker covers everything.** **Hide Clanker while working** now applies to plain chat and dictation as well as computer use, and it only minimises the main window ‚Äî the orb stays on top either way, so a session you started from a hidden window is still yours to stop.
 
 ## The workbench on phones
-- **The side panel now fits a phone.** Open it with the button at the right of the chat's top bar (**Ctrl+Alt+B** on the desktop) and it fills the screen, sliding in from the same side it occupies on a desktop: **Files**, **Side chat**, **Subagents**, **Kanban**, **Browser** and **Terminal**. **+** adds or switches a tab, **◊** closes one, and back returns to your chat with the tabs intact. A new workbench starts empty rather than with a Files tab nobody asked for, and it isn't saved until you open something in it.
-- **Browser and commands on the go.** **Browser** opens a page inside Clanker with an address bar and back. **Terminal** runs a command in the chat's workspace on the phone ó one at a time, up to 60 seconds, in the Android build with shell support (iOS has no local shell). On the desktop and in the web client the same tab is the interactive terminal, and opened files come with it.
-- **The board and subagents are everywhere.** A chat's **?** menu opens its Kanban board and its subagents in the workbench on every device, not just on a wide desktop window. The board's stages swipe sideways to reach the rest, and Subagents counts **All** and **Running**.
+- **The side panel now fits a phone.** Open it with the button at the right of the chat's top bar (**Ctrl+Alt+B** on the desktop) and it fills the screen, sliding in from the same side it occupies on a desktop: **Files**, **Side chat**, **Subagents**, **Kanban**, **Browser** and **Terminal**. **+** adds or switches a tab, **√ó** closes one, and back returns to your chat with the tabs intact. A new workbench starts empty rather than with a Files tab nobody asked for, and it isn't saved until you open something in it.
+- **Browser and commands on the go.** **Browser** opens a page inside Clanker with an address bar and back. **Terminal** runs a command in the chat's workspace on the phone ‚Äî one at a time, up to 60 seconds, in the Android build with shell support (iOS has no local shell). On the desktop and in the web client the same tab is the interactive terminal, and opened files come with it.
+- **The board and subagents are everywhere.** A chat's **‚ãØ** menu opens its Kanban board and its subagents in the workbench on every device, not just on a wide desktop window. The board's stages swipe sideways to reach the rest, and Subagents counts **All** and **Running**.
 - **Swipes stop fighting.** Swiping a wide table, a code block or a widget sideways no longer drags the sidebar or the workbench along with it, and a swipe is for closing whichever panel is already open.
 
 ## Attachments
-- **Videos.** Pick a video from your library, paste one copied on the phone, or choose one on the desktop, and it goes to the model whole ó up to 50 MB, and to any model you've turned video input on for. Its size in the context meter is worked out from how long it is (about 300 tokens a second) rather than its weight in bytes. The camera button still takes photos.
-- **Drop files on the window.** Drag anything onto the desktop app and the composer shows **Drop to attach**: images, videos, documents, code ó any type, several at a time. Folders in a drop are left out, since they have no bytes to send.
+- **Videos.** Pick a video from your library, paste one copied on the phone, or choose one on the desktop, and it goes to the model whole ‚Äî up to 50 MB, and to any model you've turned video input on for. Its size in the context meter is worked out from how long it is (about 300 tokens a second) rather than its weight in bytes. The camera button still takes photos.
+- **Drop files on the window.** Drag anything onto the desktop app and the composer shows **Drop to attach**: images, videos, documents, code ‚Äî any type, several at a time. Folders in a drop are left out, since they have no bytes to send.
 - **Paste files copied in Explorer.** Ctrl+V in the desktop app now attaches the files you copied in the file manager, which the window's paste event never carried. It waits for the clipboard when another app is still holding it, and works out an image's or video's type from its name when the copy doesn't say.
 
 ## Chat
 - **The top bar reads as three shapes, not four.** The chat's menu and the workbench's button share one capsule at the right, the side the panel slides in from, and the model's pill sits beside the sidebar button and takes the width the buttons leave, so long model names aren't cut short.
-- **Fewer interruptions.** What used to come up as a system dialog ó a file too large, a paste that failed, `/goal` with nothing after it, `/compact` with nothing to summarise, live mode failing to start ó now shows as a card inside the app.
+- **Fewer interruptions.** What used to come up as a system dialog ‚Äî a file too large, a paste that failed, `/goal` with nothing after it, `/compact` with nothing to summarise, live mode failing to start ‚Äî now shows as a card inside the app.
 - **The panel follows the screen you're on.** Each chat and each project keeps its own workbench, so opening a chat from a project page shows that project's files and board, and a chat that hasn't started yet gets one ready for its new files.
 
 ## Desktop
@@ -273,10 +292,10 @@
 # Clanker 1.3.0-beta.26
 
 ## Context
-- **The meter shows what the model really saw.** Clanker estimates token sizes from characters, which comes out low for code, numbers and images, and leaves out what it doesn't count. Now each request's count from the server is kept next to its estimate, and later estimates are read against it, so the context meter, the usage figures and the note the agent sees show the size as the server counts it ó context notes included.
-- **Compression happens before the window runs out.** The trigger and target in Settings ? Chat are now applied to the whole request in real tokens, not just the history, and the trigger also leaves room in the model's context window for the reply. Long chats stop dying at the end of the window and compress on the way there instead.
+- **The meter shows what the model really saw.** Clanker estimates token sizes from characters, which comes out low for code, numbers and images, and leaves out what it doesn't count. Now each request's count from the server is kept next to its estimate, and later estimates are read against it, so the context meter, the usage figures and the note the agent sees show the size as the server counts it ‚Äî context notes included.
+- **Compression happens before the window runs out.** The trigger and target in Settings ‚Üí Chat are now applied to the whole request in real tokens, not just the history, and the trigger also leaves room in the model's context window for the reply. Long chats stop dying at the end of the window and compress on the way there instead.
 - **A full window says so.** When a reply is cut off by the end of the context window, the chat throws away the truncated half and asks again with less history, up to three times. When there's no room left to make, it stops and says **The context window is full. Compact the chat with /compact, or start a new one.** Subagents stop with **Stopped: its context window is full**, and the side chat says the same.
-- **Cut off at the output limit.** A reply that stops at the cap on output tokens now says **Cut off at the output token limit** instead of ending as if it had finished. A tool call whose arguments were cut off partway isn't run ó the step shows why. Works on Anthropic, OpenAI and ChatGPT subscriptions, Gemini and Antigravity, Ollama, and models on your phone; where a server doesn't say which limit it hit, Clanker works it out from the window size and the token counts.
+- **Cut off at the output limit.** A reply that stops at the cap on output tokens now says **Cut off at the output token limit** instead of ending as if it had finished. A tool call whose arguments were cut off partway isn't run ‚Äî the step shows why. Works on Anthropic, OpenAI and ChatGPT subscriptions, Gemini and Antigravity, Ollama, and models on your phone; where a server doesn't say which limit it hit, Clanker works it out from the window size and the token counts.
 - **Slightly smaller requests.** Background jobs whose result the chat has already read drop out of the context note, which otherwise goes with every step. `job_output` still lists them all.
 
 ---
@@ -294,35 +313,35 @@
 - **Paste images into tasks.** While adding or editing a task, paste an image anywhere in it, or add some with the image button. Cards show them small; click one to see it full size. **Start** gives the chat that works on the task its own copy of the images, along with the task. Images sync with the board. Deleting a task, or taking an image off one, deletes the image. When auto-start picks up a task whose images are still coming from another device, it waits up to two minutes for them.
 
 ## Subagents
-- **Picking a default subagent model no longer blanks the screen.** After you chose a model under Settings ? Agent ? Subagents ? **Default subagent model**, the Subagents screen went black and stayed that way. It now shows the model you chose.
+- **Picking a default subagent model no longer blanks the screen.** After you chose a model under Settings ‚Üí Agent ‚Üí Subagents ‚Üí **Default subagent model**, the Subagents screen went black and stayed that way. It now shows the model you chose.
 
 ---
 
 # Clanker 1.3.0-beta.24
 
 ## Task board
-- **A Kanban board in the side panel.** On the desktop, open **Board** from the right side panel's tab launcher or a chat's **?** menu ? **Task board**. It has five columns: **Backlog**, **Ready**, **In progress**, **Review** and **Done**. All the chats in a project share the project's board, and a chat outside a project has a board of its own. Add tasks with **+**, edit one by double-clicking it, and drag cards between columns or up and down. Right-click a card, or use its **?** button, to move, edit, start or delete it.
+- **A Kanban board in the side panel.** On the desktop, open **Board** from the right side panel's tab launcher or a chat's **‚ãØ** menu ‚Üí **Task board**. It has five columns: **Backlog**, **Ready**, **In progress**, **Review** and **Done**. All the chats in a project share the project's board, and a chat outside a project has a board of its own. Add tasks with **+**, edit one by double-clicking it, and drag cards between columns or up and down. Right-click a card, or use its **‚ãØ** button, to move, edit, start or delete it.
 - **Hand tasks to agents.** **Start** on a card opens a new chat that works on that task, with the task as its goal, so it keeps going until the task is done. You can watch it or carry on with something else. The card moves to **In progress** and shows a link to its chat, with a green dot while the chat is working. When the chat finishes, the card moves to **Review** with the chat's report on it. If the chat can't finish the task, the card goes back to **Backlog** with the reason in its notes.
 - **Auto-start.** Turn on **Auto-start** in the board's toolbar and Ready tasks start on their own, top first, each in its own chat. Choose how many run at once (2 to start with). Only the device that turned it on starts tasks, so two devices never start the same one. For a project in a folder on one computer, that computer starts them.
-- **Chats can manage the board.** Agents can read the board, add tasks (alone or many at once), edit and move them, delete them, and start a task in a new chat when you ask them to delegate. The context note tells them when the board changes. Subagents can read and add tasks but can't start or delete them. You can turn these tools off in Settings ? Agent ? **Task board**.
+- **Chats can manage the board.** Agents can read the board, add tasks (alone or many at once), edit and move them, delete them, and start a task in a new chat when you ask them to delegate. The context note tells them when the board changes. Subagents can read and add tasks but can't start or delete them. You can turn these tools off in Settings ‚Üí Agent ‚Üí **Task board**.
 - **Boards sync.** Boards sync with your paired devices, and changes made on two devices at once are combined task by task. The board of a temporary chat, or a chat with sync off, stays on its device. Deleting a project deletes its board too. Deleting a chat that was working on a card puts the card back in **Ready**.
 
 ## Schedules
 - **Have tasks run on their own.** Ask in any chat for something to happen regularly or later, for example "every weekday at 8am, summarise the news" or "remind me on Friday at 5pm to send the report". The chat sets up a schedule and tells you when it runs next. Ask again to change, pause or delete it. Each run sends the schedule's prompt as a new message, marked **Sent by a schedule**, and you get a notification when the reply is done. A scheduled run doesn't stop to ask you questions: it makes its best guess and says what it assumed.
 - **Runs on whichever device is online.** Schedules sync to all your paired devices. When one is due, a device with Clanker open runs it, computers first, and only one device runs each time. A phone counts while it's open or has **Stay reachable** on. Schedules in a project that lives in a folder on one computer run on that computer. Update all your devices: older versions don't get schedules and don't run them.
 - **Choose what each run does.** Each schedule can start a new chat every time, or add every run to the same chat so it can build on the ones before. You also choose what happens when no device was online at the time: **Catch up once** runs it when a device comes back within 24 hours, however many times it was due. **Skip it** leaves it until the next time.
-- **Schedules in the sidebar.** On phones, **Schedules** in the menu lists them with when each runs next and a switch to pause it. On the desktop, the chat panel has a **Schedules** section you can fold away. Open a schedule to see its prompt and next run times, change its settings, open the chats its runs made, **Run now**, or delete it. You can turn the schedule tools off in **Settings ? Agent ? Files & code**.
+- **Schedules in the sidebar.** On phones, **Schedules** in the menu lists them with when each runs next and a switch to pause it. On the desktop, the chat panel has a **Schedules** section you can fold away. Open a schedule to see its prompt and next run times, change its settings, open the chats its runs made, **Run now**, or delete it. You can turn the schedule tools off in **Settings ‚Üí Agent ‚Üí Files & code**.
 
 ## Devices
-- **Connect from any network is back on Android.** The 1.3.0-beta.22 APKs were built without the library that connects devices on different networks, so Settings ? Devices had no **Experimental** section and no **Connect from any network** toggle. The APK build now stops when that library is missing, unless you pass `--no-p2p`. It also warns about any CPU types whose APKs won't have it. For now only the 64-bit ARM APK (arm64-v8a, most phones) and the universal APK include it.
+- **Connect from any network is back on Android.** The 1.3.0-beta.22 APKs were built without the library that connects devices on different networks, so Settings ‚Üí Devices had no **Experimental** section and no **Connect from any network** toggle. The APK build now stops when that library is missing, unless you pass `--no-p2p`. It also warns about any CPU types whose APKs won't have it. For now only the 64-bit ARM APK (arm64-v8a, most phones) and the universal APK include it.
 
 ## Subagents
 - **Chats can hand work to subagents.** On phones and the desktop, a chat can start subagents: helper agents that each take one task with a short brief, work through it with their own tools, and report back. Several can run side by side, and a subagent can start subagents of its own if you allow it. They're on by default; set the **Subagent parallelism limit** to 0 to turn them off.
 - **Chats ask before using subagents.** A chat does the work itself unless you ask for subagents. When a task is big enough that subagents would clearly help, it asks you first and says what it would hand off and why. Subagents likewise start their own only when their brief allows it. To change this, say so in your custom instructions or in a project's AGENTS.md or CLAUDE.md, for example "Use subagents whenever they help" or "Never use subagents".
-- **Subagent settings.** Settings ? Agent ? **Subagents** sets the **Subagent parallelism limit** (how many run at once across the app, 5 to start with, 0 for off) and the **Maximum recursion depth** (how many levels of subagents can start more subagents, 1 to start with). Type either number or step it with **-** and **+**; neither has an upper limit. The screen also sets the **Default subagent model** (the chat's own model unless you pick one) and the **Models agents may choose** from when they start a subagent. These settings sync between your devices.
-- **Subagents work in the background.** A chat that hands work to subagents gets on with the reply at once instead of waiting for each one. It's told to leave most of the work to them: usually it ends its turn and the reply shows **Waiting for N subagents to report**. Each report comes back to it as soon as that subagent finishes, so it can review the work and act on it while the others carry on, then wait again for the rest. Reports that come in while it's still working reach it between steps, and reports that arrive together come in one message. They show in the chat as a folded **Report from Ö** line you can open. Steering the reply, **Answer now** and **Stop** still work while it waits; stopping the reply stops its subagents.
+- **Subagent settings.** Settings ‚Üí Agent ‚Üí **Subagents** sets the **Subagent parallelism limit** (how many run at once across the app, 5 to start with, 0 for off) and the **Maximum recursion depth** (how many levels of subagents can start more subagents, 1 to start with). Type either number or step it with **‚àí** and **+**; neither has an upper limit. The screen also sets the **Default subagent model** (the chat's own model unless you pick one) and the **Models agents may choose** from when they start a subagent. These settings sync between your devices.
+- **Subagents work in the background.** A chat that hands work to subagents gets on with the reply at once instead of waiting for each one. It's told to leave most of the work to them: usually it ends its turn and the reply shows **Waiting for N subagents to report**. Each report comes back to it as soon as that subagent finishes, so it can review the work and act on it while the others carry on, then wait again for the rest. Reports that come in while it's still working reach it between steps, and reports that arrive together come in one message. They show in the chat as a folded **Report from ‚Ä¶** line you can open. Steering the reply, **Answer now** and **Stop** still work while it waits; stopping the reply stops its subagents.
 - **Chats can redirect a subagent mid-task.** A chat can send a working subagent a message, which it reads before its next step, for example when you change what you want. Chats are told not to micromanage: no status checks or step-by-step directions, only messages when a task has to change. The subagent's view shows each message where it came in.
-- **Watch subagents work.** Each subagent shows as a row in the reply with its model, steps and time; tap it to see its brief, every step and its report. On the desktop, the **Subagents** tab in the right side panel lists every subagent in the chat on screen, nested under the one that started it, with **Stop** and **Report now** buttons. On phones, open it from the chat's **?** menu ? **Subagents**.
+- **Watch subagents work.** Each subagent shows as a row in the reply with its model, steps and time; tap it to see its brief, every step and its report. On the desktop, the **Subagents** tab in the right side panel lists every subagent in the chat on screen, nested under the one that started it, with **Stop** and **Report now** buttons. On phones, open it from the chat's **‚ãØ** menu ‚Üí **Subagents**.
 - **Subagents stay in their lane.** They can't ask you questions, keep todo lists, set goals, save memories, change skills, present files, run background jobs or control your phone, and they have to read a file themselves before they change it. Stopping a reply stops its subagents too, and their usage counts in Usage under the model each one used.
 
 ## Usage
@@ -337,7 +356,7 @@
 - **Stopping one subagent stops only that one.** **Stop** on a subagent ends it and the subagents it started, along with the commands they're running, at once. The reply and its other subagents carry on. A stopped subagent no longer holds a subagent slot while its last command finishes, so subagents waiting in other chats start straight away. **Stop** and **Report now** on a subagent also work in chats that run on another of your devices. Before, they did nothing there. Update Clanker on both devices for this.
 
 ## Files
-- **Open a file in another app.** The file cards under a reply now have a button on the right for opening the file in another app. On the desktop it's a split button, as in Explorer. The left side shows the icon of the app it opens in and opens the file there. The arrow lists the apps Windows suggests for that type of file, with the default marked, plus **Choose another appÖ** (Windows' own Open with dialog) and **Show file location**, which opens Explorer with the file selected. Clanker remembers the app you last used for each type of file, so a .html file opens in the browser you picked last time. Until you pick one, the button uses Windows' default app. On Android the button gives the file to the system, which opens your default app or asks which app to use.
+- **Open a file in another app.** The file cards under a reply now have a button on the right for opening the file in another app. On the desktop it's a split button, as in Explorer. The left side shows the icon of the app it opens in and opens the file there. The arrow lists the apps Windows suggests for that type of file, with the default marked, plus **Choose another app‚Ä¶** (Windows' own Open with dialog) and **Show file location**, which opens Explorer with the file selected. Clanker remembers the app you last used for each type of file, so a .html file opens in the browser you picked last time. Until you pick one, the button uses Windows' default app. On Android the button gives the file to the system, which opens your default app or asks which app to use.
 - **Files open beside the chat on the desktop.** Tapping a file card, a file named in a reply or a file from a remote chat now opens it in the right side panel, next to the chat. Before, web pages covered the chat with a full-window preview, and other files opened in another app. In a window too narrow for the side panel, files open as before.
 
 ## Composer
@@ -385,7 +404,7 @@
 - **Command output isn't dressed up as errors.** In Windows PowerShell, progress and notices that git, npm and similar programs print no longer come back as red `NativeCommandError` blocks. Commands that worked look like they worked.
 
 ## Study
-- **Study mode turns itself on when you are learning.** When you ask to be taught a topic, revise for a test, or get help understanding homework rather than the answer, the model can now switch the chat into study mode by itself and tells you it did. The study bar shows it was turned on for you; tap **◊** or send **/study off** to leave. When you ask for straight answers again, it switches back off. Once study mode is off in a chat, only you turn it back on with **/study**. Turn this off under **Settings ? Tools ? Study**. It needs the Study plugin.
+- **Study mode turns itself on when you are learning.** When you ask to be taught a topic, revise for a test, or get help understanding homework rather than the answer, the model can now switch the chat into study mode by itself and tells you it did. The study bar shows it was turned on for you; tap **√ó** or send **/study off** to leave. When you ask for straight answers again, it switches back off. Once study mode is off in a chat, only you turn it back on with **/study**. Turn this off under **Settings ‚Üí Tools ‚Üí Study**. It needs the Study plugin.
 
 ---
 
@@ -408,7 +427,7 @@
 # Clanker 1.3.0-beta.17
 
 ## Desktop
-- **Clanker updates itself on Windows.** It looks for a new version when it starts, or once a day, and offers it as the phone app does. **Update** downloads the installer, checks it against GitHub's checksum, then closes Clanker, installs it and opens it again; a reply being written at that moment stops. **Settings ? Updates** has the same options as on the phone. Versions before this one can't update themselves, so install this one by hand.
+- **Clanker updates itself on Windows.** It looks for a new version when it starts, or once a day, and offers it as the phone app does. **Update** downloads the installer, checks it against GitHub's checksum, then closes Clanker, installs it and opens it again; a reply being written at that moment stops. **Settings ‚Üí Updates** has the same options as on the phone. Versions before this one can't update themselves, so install this one by hand.
 
 ## Updates
 - **A beta offers the next beta.** On a new install of a pre-release, **Include pre-releases** starts on, instead of saying you're up to date until a stable release comes out. A choice you've already saved stays.
@@ -418,65 +437,65 @@
 # Clanker 1.3.0-beta.16
 
 ## Chat
-- **Paste images into a message.** Copy an image or take a screenshot, then press **Ctrl+V** in the message box on desktop, or tap **+ ? Paste image** on a phone.
+- **Paste images into a message.** Copy an image or take a screenshot, then press **Ctrl+V** in the message box on desktop, or tap **+ ‚Üí Paste image** on a phone.
 - **Bold words in diagrams.** Models write **bold** in flowchart labels, where Mermaid used to show the asterisks; such labels now render the bold, and lists or headings starting a label stay as written.
-- **Codex chats hit their prompt cache.** Requests from a chat now carry its chat as a cache key, so the ChatGPT server holding the conversation's cached prompt is found instead of missed ó later turns answer faster and cost less.
+- **Codex chats hit their prompt cache.** Requests from a chat now carry its chat as a cache key, so the ChatGPT server holding the conversation's cached prompt is found instead of missed ‚Äî later turns answer faster and cost less.
 
 ## Devices
-- **Connect from any network** (experimental, off by default): **Settings ? Devices ? Experimental** connects your devices without a VPN or the same Wi-Fi. Turn it on on both while they can reach each other. They find each other through public servers of the iroh library, which see when and from where they connect but not what they send.
+- **Connect from any network** (experimental, off by default): **Settings ‚Üí Devices ‚Üí Experimental** connects your devices without a VPN or the same Wi-Fi. Turn it on on both while they can reach each other. They find each other through public servers of the iroh library, which see when and from where they connect but not what they send.
 - **Syncing over a VPN such as Tailscale works both ways.** A device now keeps the address a paired one calls from, so a computer reaches a phone that can't tell its own address, and an address isn't forgotten because the VPN was off for a moment.
 - **A lost connection doesn't hold up syncing.** When a device goes silent mid-sync, as when a phone leaves Wi-Fi, the sync ends and is tried again instead of waiting forever. A device that can only call, and not be called, no longer flickers between online and offline.
-- **Syncs that hit trouble finish the job.** A file transfer that fails ó a write error, a device that went away mid-copy ó now says **Sync incomplete** on both devices and stays eligible, so the next pass retries it instead of quietly treating it as done; a chat that arrived without its attachments gets just the missing files next time.
+- **Syncs that hit trouble finish the job.** A file transfer that fails ‚Äî a write error, a device that went away mid-copy ‚Äî now says **Sync incomplete** on both devices and stays eligible, so the next pass retries it instead of quietly treating it as done; a chat that arrived without its attachments gets just the missing files next time.
 - **Nothing is lost mid-sync.** An edit made while a sync is on its way is no longer marked as already sent, and requests that arrive during a sync share one fresh pass, so late edits always go over.
 - **File changes sync on their own.** Writing or deleting files in a workspace wakes auto sync the same way editing a chat does, and syncing one folder no longer rescans every workspace after each transfer.
-- **It retries itself.** A sync that fails for a transient reason tries again after a short, growing wait, and bringing Clanker back to the foreground syncs with peers that stayed online ó no new edit needed to kick it off.
+- **It retries itself.** A sync that fails for a transient reason tries again after a short, growing wait, and bringing Clanker back to the foreground syncs with peers that stayed online ‚Äî no new edit needed to kick it off.
 
 ---
 
 # Clanker 1.3.0-beta.15
 
 ## Chat
-- **Steering folds the work.** When you steer a running reply, the work above your message folds away ó even in Verbose. Tap **Worked forÖ** to read it again.
-- **Runs of tool steps sit under one line.** The steps between stretches of text tuck under a line saying what they did ó "Ran commands, read a file, searched the web" ó with a spinner while they run and a count when any failed; tap it to open them. The "Searched N websites" chips start folded too.
-- **Exports keep the work.** A chat's Markdown export now carries the tool calls with what was passed and what came back, sources, background jobs, and the thinking, quoted apart from the reply ó not just what was said.
-- **A too-tall image is described, not fatal.** Some APIs reject any image over 200◊ longer than it is wide (a sprite strip, a collapsed screenshot) and fail the whole request. Such an image is now named to the model instead, and the reply goes on.
+- **Steering folds the work.** When you steer a running reply, the work above your message folds away ‚Äî even in Verbose. Tap **Worked for‚Ä¶** to read it again.
+- **Runs of tool steps sit under one line.** The steps between stretches of text tuck under a line saying what they did ‚Äî "Ran commands, read a file, searched the web" ‚Äî with a spinner while they run and a count when any failed; tap it to open them. The "Searched N websites" chips start folded too.
+- **Exports keep the work.** A chat's Markdown export now carries the tool calls with what was passed and what came back, sources, background jobs, and the thinking, quoted apart from the reply ‚Äî not just what was said.
+- **A too-tall image is described, not fatal.** Some APIs reject any image over 200√ó longer than it is wide (a sprite strip, a collapsed screenshot) and fail the whole request. Such an image is now named to the model instead, and the reply goes on.
 - Opening a chat from the sidebar while a project is open no longer restores the chat that was behind the project.
 
 ## Desktop
-- **Close it without stopping it.** **Settings ? Desktop** sets what closing the window does: **Minimize to tray** puts only the window away while replies, background jobs and sync carry on, or **Exit** quits.
+- **Close it without stopping it.** **Settings ‚Üí Desktop** sets what closing the window does: **Minimize to tray** puts only the window away while replies, background jobs and sync carry on, or **Exit** quits.
 - **Start in the background.** Clanker can start with just its icon in the taskbar's hidden icons. Click the icon, or start Clanker again, to open the window.
-- **A web version on the same backend.** Open Clanker in your browser from **Settings ? Desktop ? Open web version** or the tray icon's menu: the same chats, settings and running replies, live in both, even while the window is put away. It's only reachable from this computer.
-- **Workbench panes become windows.** Float a pane out of the sidebar ó its title-bar button or a tab's **Move to a floating window** ó and it floats over the app: draggable by its title bar, resizable, placed wherever you like. Drop it on a sidebar pane to dock it there, dock it back from its title bar, or send a single tab home with **Move to the sidebar**. A browser tab steps aside, with a note, while a floating window covers it.
-- **Side chat.** The workbench's **Side chat** tab asks the chat's model about the conversation on screen without adding anything to it: the answers come from the chat as it stands, and an answer can look things up with the read-only tools ó files, search and the web ó leaving the chat and its files untouched. Each chat keeps its own side thread.
-- **Selecting text in a chat raises a toolbar** ó Copy, Select all, **Ask Clanker** to quote it in the chat's box, and **Ask in side chat** ó as on the phone.
-- **Windows notifications.** A reply that finishes, or stops to ask something, while Clanker's window isn't in front ó in the tray, minimised, behind another app ó raises a Windows notification; clicking it opens the chat.
-- **The workbench's top bar is quieter.** The Files, browser, side chat and terminal buttons are gone from above the tabs ó the split and sidebar buttons stay. The same things open from a pane's **+** and its launch list, and **Ctrl+\`** still jumps to a terminal or starts one.
+- **A web version on the same backend.** Open Clanker in your browser from **Settings ‚Üí Desktop ‚Üí Open web version** or the tray icon's menu: the same chats, settings and running replies, live in both, even while the window is put away. It's only reachable from this computer.
+- **Workbench panes become windows.** Float a pane out of the sidebar ‚Äî its title-bar button or a tab's **Move to a floating window** ‚Äî and it floats over the app: draggable by its title bar, resizable, placed wherever you like. Drop it on a sidebar pane to dock it there, dock it back from its title bar, or send a single tab home with **Move to the sidebar**. A browser tab steps aside, with a note, while a floating window covers it.
+- **Side chat.** The workbench's **Side chat** tab asks the chat's model about the conversation on screen without adding anything to it: the answers come from the chat as it stands, and an answer can look things up with the read-only tools ‚Äî files, search and the web ‚Äî leaving the chat and its files untouched. Each chat keeps its own side thread.
+- **Selecting text in a chat raises a toolbar** ‚Äî Copy, Select all, **Ask Clanker** to quote it in the chat's box, and **Ask in side chat** ‚Äî as on the phone.
+- **Windows notifications.** A reply that finishes, or stops to ask something, while Clanker's window isn't in front ‚Äî in the tray, minimised, behind another app ‚Äî raises a Windows notification; clicking it opens the chat.
+- **The workbench's top bar is quieter.** The Files, browser, side chat and terminal buttons are gone from above the tabs ‚Äî the split and sidebar buttons stay. The same things open from a pane's **+** and its launch list, and **Ctrl+\`** still jumps to a terminal or starts one.
 - **A short chat starts at the top.** When a chat is shorter than the window, its first message now sits just under the header with the free space below the last reply, instead of the whole chat hanging off the bottom of the window.
-- **Context meter on by default on desktop.** The composer's context ring shows from the start on a computer ó **Settings ? Appearance ? Context meter** still turns it off; on a phone it stays off by default.
+- **Context meter on by default on desktop.** The composer's context ring shows from the start on a computer ‚Äî **Settings ‚Üí Appearance ‚Üí Context meter** still turns it off; on a phone it stays off by default.
 - **Drag tabs around the workbench.** Grab a tab and drag it to a new place among its pane's tabs, into a half of a split, into another window's tabs, onto the sidebar to dock it there, or onto nothing to open it as a floating window of its own. The place it would land is shown while you drag; letting go early is just a click.
 - **Tabs make room for themselves.** Titles fade out behind the pin and close buttons instead of shifting them, tabs narrow so more fit in a strip, and the strip scrolls to show the open tab when a chat's workbench changes.
 - **A Files tab with no folder can be pinned too.** A pinned explorer without a workspace of its own follows whichever chat or project is on screen.
 
 ## Devices
-- **Pairing works both ways.** **Settings ? Devices ? Add a device** shows a QR code and a link on any device. Scan or open it on the other, and the two are paired with each other, phone to phone included. Pick **Full access** or **Sync only** as you make the code, and change it later on either side. Devices already paired stay paired.
+- **Pairing works both ways.** **Settings ‚Üí Devices ‚Üí Add a device** shows a QR code and a link on any device. Scan or open it on the other, and the two are paired with each other, phone to phone included. Pick **Full access** or **Sync only** as you make the code, and change it later on either side. Devices already paired stay paired.
 - **Everything syncs, not just chats.** Chats and projects now bring their files, and providers with their API keys, memories, skills, plugins, custom instructions and agent settings sync too. Subscriptions and plugin accounts are still signed in on each device. An icon turns while something is syncing.
 - **No more duplicate chats.** When a chat got messages on two devices while they were apart, they become versions you switch between with the arrows: of the message if you wrote different ones, of the reply if you wrote the same one.
-- **Stop syncing one chat** from its menu, and start again whenever you like. Both copies are joined. **Settings ? Devices** has **Sync now** for everything at once, and **Sync automatically** whenever the devices can reach each other.
+- **Stop syncing one chat** from its menu, and start again whenever you like. Both copies are joined. **Settings ‚Üí Devices** has **Sync now** for everything at once, and **Sync automatically** whenever the devices can reach each other.
 - **Paired devices are backends.** Choose a device in the model picker, with its own models, and the chat runs there from whichever device you write on. Questions and plans can be answered from either.
 - **A project's folder is optional on a computer.** Leave it to Clanker and the project syncs, as on the phone. Pick a folder and the project stays on that computer: other devices use it there while they can reach it, and otherwise see its chats greyed out and read-only, as they last were.
-- **Shared folders.** Under **Settings ? Devices ? Advanced**, a computer shares the folders paired devices may work in: from a chat running on that computer, the agent reads, writes and runs commands in them. Chats on the computer itself need no sharing.
+- **Shared folders.** Under **Settings ‚Üí Devices ‚Üí Advanced**, a computer shares the folders paired devices may work in: from a chat running on that computer, the agent reads, writes and runs commands in them. Chats on the computer itself need no sharing.
 - **Stay reachable in background** (off by default) lets other devices sync with a phone and use it while Clanker is closed.
 
 ## Notifications
-- **Settings ? General ? Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.
+- **Settings ‚Üí General ‚Üí Notifications** turns reply announcements off everywhere: the phone's notifications and the desktop app's Windows notifications alike.
 
 ## Scripts
-- **Scripts name their inputs.** `run_python` and `run_javascript` take `input_files` ó just the workspace files the script reads, or `[]` for none ó instead of copying the whole workspace in. Sequential background JavaScript jobs reuse the files that haven't changed, and a run's timeout now covers the worker starting up too.
+- **Scripts name their inputs.** `run_python` and `run_javascript` take `input_files` ‚Äî just the workspace files the script reads, or `[]` for none ‚Äî instead of copying the whole workspace in. Sequential background JavaScript jobs reuse the files that haven't changed, and a run's timeout now covers the worker starting up too.
 - **Canvas frames save directly**: `await fs.writeCanvas("frame.png", canvas)` encodes an OffscreenCanvas as a PNG in the workspace instead of moving raw pixels out.
 - **Python imports find their packages across files**: a package imported by a workspace `.py` your script loads installs itself, and a missing package now says to pass it in `packages`.
-- **check_page takes a size** (default 400 ◊ 760), so a page is tested at the shape it will actually be seen in.
+- **check_page takes a size** (default 400 √ó 760), so a page is tested at the shape it will actually be seen in.
 - **search_files accepts a file**, searching that one file alone.
-- The script runtime restarts itself when Android stops its WebView ó usually for memory ó instead of failing every script run until restart.
+- The script runtime restarts itself when Android stops its WebView ‚Äî usually for memory ‚Äî instead of failing every script run until restart.
 
 ---
 
@@ -484,14 +503,14 @@
 
 ## A workbench per chat
 - **Every chat keeps its own workbench.** Which tabs are open, how they're sized and whether the panel is showing belong to the chat you're in, and come back exactly as you left them. The panel hides itself when no chat or project is open, and each pane's **+** opens an empty tab to choose from.
-- **Pin a tab to every chat.** A pinned tab follows you into all chats, keeps its size and place, and remembers the chat it came from ó unpin it in another chat and it goes home. Another chat's Files tab can be pinned, so two chats' folders can sit side by side. Unsaved edits in a file tab survive switching chats, and attaching to a running terminal no longer types a stray code into the shell (PowerShell used to beep).
+- **Pin a tab to every chat.** A pinned tab follows you into all chats, keeps its size and place, and remembers the chat it came from ‚Äî unpin it in another chat and it goes home. Another chat's Files tab can be pinned, so two chats' folders can sit side by side. Unsaved edits in a file tab survive switching chats, and attaching to a running terminal no longer types a stray code into the shell (PowerShell used to beep).
 
 ## Mention files from other chats
-- **@ now reaches other chats and the Library.** Mention a file or folder in another chat's workspace as **@chat-name/path**, or one the Library saved as **@library/chat-name/path** ó the Library's files are listed grouped by the chat they came from. The **Mention** button on a Files row drops the path in for you, and Tab or a row's arrow walks into folders, chats and the Library.
+- **@ now reaches other chats and the Library.** Mention a file or folder in another chat's workspace as **@chat-name/path**, or one the Library saved as **@library/chat-name/path** ‚Äî the Library's files are listed grouped by the chat they came from. The **Mention** button on a Files row drops the path in for you, and Tab or a row's arrow walks into folders, chats and the Library.
 - **Files from elsewhere are read-only.** A chat can read, list and search anything you mention from another chat, but writes and shell commands stay inside its own workspace.
 
 ## Desktop
-- **The mouse wheel works the normal way in desktop chats.** The chat no longer scrolls upside down: the wheel, the scrollbar and two-finger swipes move the way the page looks, and pages embedded in a chat ó widgets, previews, cards ó scroll themselves first and hand the rest to the chat.
+- **The mouse wheel works the normal way in desktop chats.** The chat no longer scrolls upside down: the wheel, the scrollbar and two-finger swipes move the way the page looks, and pages embedded in a chat ‚Äî widgets, previews, cards ‚Äî scroll themselves first and hand the rest to the chat.
 - **Pick the model before the chat starts.** On a project screen, the composer shows a model pill naming the model that will answer, and opens the picker, just like in a chat.
 - **Bold and italic written as HTML tags** (`<b>`, `<strong>`, `<i>`, `<em>`) in a reply now render as bold and italic instead of showing the tags.
 - Widgets sit better in the wider desktop window: cards get more room to breathe, and a single card no longer doubles its margins.
@@ -502,37 +521,37 @@
 
 ## Clanker on Windows
 - **There's a desktop app now.** The same Clanker on your PC: the same chats, models and settings in a real window, with an icon rail for Chats, Library, Plugins & skills, Usage and Settings. New chats open with the composer mid-window and a couple of starter prompts; chats sit in a sidebar under Projects, Pinned and Recents; replies stay in a comfortable reading column. Closing the window keeps Clanker in the tray so paired devices can still reach the computer. It needs the WebView2 runtime, which Windows 11 already has. Local (on-device) models and push notifications aren't on desktop yet.
-- **A workbench beside the chat** (**Ctrl+Alt+B**): **Files** for the folder of what's on screen, with text editing, conflict notices and live HTML preview; **Browser** ó any site, signed in as you, so links and pages from the chat open right there; **Terminal** ó real PowerShell, cmd or bash tabs that start in the chat's folder and keep running while you hide them (**Ctrl+\`** for a new one).
+- **A workbench beside the chat** (**Ctrl+Alt+B**): **Files** for the folder of what's on screen, with text editing, conflict notices and live HTML preview; **Browser** ‚Äî any site, signed in as you, so links and pages from the chat open right there; **Terminal** ‚Äî real PowerShell, cmd or bash tabs that start in the chat's folder and keep running while you hide them (**Ctrl+\`** for a new one).
 - **Projects are real folders.** Starting a project picks a folder; the chats' files move into it, shell commands start in it, and Files shows it. Deleting a project never deletes your folder.
 - **It behaves like a desktop app**: dialogs open as centred cards instead of full-screen sheets, the composer's model pill opens models and reasoning effort in one card, the @-menu works with the arrow keys, and the mouse wheel scrolls the chat the right way (and tables and code sideways) again.
 
 ## Paired computers
-- **Settings ? Devices** pairs your phone and computers. A computer opts in ("Let paired devices use this computer"), shares the folders you pick, and hands out a one-use QR code or link that's valid for 30 minutes. Each paired device gets a permission: **Read only**, **Ask first** or **Full access**.
+- **Settings ‚Üí Devices** pairs your phone and computers. A computer opts in ("Let paired devices use this computer"), shares the folders you pick, and hands out a one-use QR code or link that's valid for 30 minutes. Each paired device gets a permission: **Read only**, **Ask first** or **Full access**.
 - **The agent works across your computers.** Paths written `pc:C:/notes.txt` work in the file tools, shell commands can run on a paired machine, and a new **transfer_file** tool copies between any two places. Read-only devices refuse writes; "Ask first" asks you before each change, with an option to allow the rest of the chat.
-- **Sync chats** (opt-in per device): chats, attachments and projects move between paired devices peer-to-peer ó no cloud. A conflict keeps both copies; a deletion propagates unless you edited that chat meanwhile.
-- **Run replies on another computer**: a chat menu's **Run onÖ** hands the reply to a paired computer, which writes it with its own models, keys, files and tools while this device shows it arriving live. Works from the phone.
+- **Sync chats** (opt-in per device): chats, attachments and projects move between paired devices peer-to-peer ‚Äî no cloud. A conflict keeps both copies; a deletion propagates unless you edited that chat meanwhile.
+- **Run replies on another computer**: a chat menu's **Run on‚Ä¶** hands the reply to a paired computer, which writes it with its own models, keys, files and tools while this device shows it arriving live. Works from the phone.
 
 ## Better replies
-- **Working notes.** Step-by-step chatter ("let me check the config firstÖ") is wrapped in notes that fold away with the tool steps and show dimmed only when you expand them ó the reply itself is just the answer. Notification previews skip the notes.
-- **The model can test its own pages** with the new **check_page** tool (on the phone, with the Script runtime on): it runs its HTML page or game in a hidden phone-sized web view, taps and types in it, and reads back errors, console output and screenshots ó so interactive things arrive working.
-- **@ now covers plugins and skills**, which used to live under **/**. **/** is for commands only, and picking a command always puts it at the start of the message. Messages that still use the old `/skillname` or `/pluginname` form no longer resolve ó mention them with `@name` instead.
+- **Working notes.** Step-by-step chatter ("let me check the config first‚Ä¶") is wrapped in notes that fold away with the tool steps and show dimmed only when you expand them ‚Äî the reply itself is just the answer. Notification previews skip the notes.
+- **The model can test its own pages** with the new **check_page** tool (on the phone, with the Script runtime on): it runs its HTML page or game in a hidden phone-sized web view, taps and types in it, and reads back errors, console output and screenshots ‚Äî so interactive things arrive working.
+- **@ now covers plugins and skills**, which used to live under **/**. **/** is for commands only, and picking a command always puts it at the start of the message. Messages that still use the old `/skillname` or `/pluginname` form no longer resolve ‚Äî mention them with `@name` instead.
 - Multi-step replies keep their thinking between tool calls on OpenAI-compatible and Ollama endpoints, so each step no longer starts its reasoning from scratch.
 
 ---
 
 # Clanker 1.3.0-beta.12
 
-- **Interactive widgets in replies.** A model can now build a small live page right in the chat: a mock-exam answer sheet whose **Submit for marking** button sends your answers back for marking, a revision checklist that remembers what you ticked, a concept you can manipulate ó a threshold slider, a confusion matrix, a draggable diagram. Widgets match the app's colours and theme, typeset maths, and keep their state across restarts. They're sandboxed: they load scripts only from well-known CDNs, and can send a message or copy text only right after you tap something in them.
+- **Interactive widgets in replies.** A model can now build a small live page right in the chat: a mock-exam answer sheet whose **Submit for marking** button sends your answers back for marking, a revision checklist that remembers what you ticked, a concept you can manipulate ‚Äî a threshold slider, a confusion matrix, a draggable diagram. Widgets match the app's colours and theme, typeset maths, and keep their state across restarts. They're sandboxed: they load scripts only from well-known CDNs, and can send a message or copy text only right after you tap something in them.
 - **Quizzes are built for what you ask.** Instead of one fixed quiz card, the model designs each quiz as a widget: a quick practice round that marks each answer as you pick it, or a full mock exam with sections, marks per question, a progress bar, page tabs and a review page showing what's still unanswered before you **Submit for marking**. The marked paper comes back with your score, a breakdown by section and a model solution for every mark you lost. Quizzes already in your chats still work.
 - **Connected apps stop crowding the chat.** A connected app's MCP tools are no longer sent with every message: the model looks them up in a catalog and loads only the ones it needs, so an app with dozens of tools no longer eats tens of thousands of tokens before you've typed a word. The tool rows show the tool that actually ran.
-- **Text selection is on by default** now (Settings ? Appearance still turns it off). And after a hold selects a word, the selection follows your finger only once you clearly drag: a finger that slips while holding keeps just the word. Scrolling the chat no longer selects the text your finger started on.
+- **Text selection is on by default** now (Settings ‚Üí Appearance still turns it off). And after a hold selects a word, the selection follows your finger only once you clearly drag: a finger that slips while holding keeps just the word. Scrolling the chat no longer selects the text your finger started on.
 - **Send and Continue show a spinner** the moment you tap, so the app never looks stuck while a reply starts.
 
 ---
 
 # Clanker 1.3.0-beta.11
 
-- **Settings ? Appearance** has a **Text selection** toggle (off by default). Off, holding a message copies it whole, as before. On, holding selects chat text across paragraphs, code and lists, with **Ask Clanker** beside Copy.
+- **Settings ‚Üí Appearance** has a **Text selection** toggle (off by default). Off, holding a message copies it whole, as before. On, holding selects chat text across paragraphs, code and lists, with **Ask Clanker** beside Copy.
 - Sideways scrolling finally beats the drawer: while a finger is on a code block, a table or the composer's attachments, a horizontal swipe scrolls the content instead of opening the sidebar.
 
 ---
@@ -540,16 +559,16 @@
 # Clanker 1.3.0-beta.10
 
 - **Fetch models** opens a picker with all new models selected. Choose individual models or toggle the whole list before adding them. Existing models keep their settings.
-- Expand any model in **Settings ? Providers** to edit its context budget, maximum output tokens, input types, and reasoning levels. Reasoning levels can each send a custom API value.
-- **Settings ? General ? Custom instructions** lets you set defaults for how models respond. Edits apply to the next reply in Clanker chats. Remote chats keep the instructions they start with.
+- Expand any model in **Settings ‚Üí Providers** to edit its context budget, maximum output tokens, input types, and reasoning levels. Reasoning levels can each send a custom API value.
+- **Settings ‚Üí General ‚Üí Custom instructions** lets you set defaults for how models respond. Edits apply to the next reply in Clanker chats. Remote chats keep the instructions they start with.
 - A blue dot in the sidebar marks chats where a reply finished while you were away. It clears when you return to the chat.
 
 ---
 
 # Clanker 1.3.0-beta.9
 
-- Study quizzes can include open-ended questions. Tap **Submit** to have the chatís Clanker model mark a written answer and suggest an answer if itís incorrect. **See results** appears once every question has been answered and graded.
-- Reply text and inline visuals now **stay visible when "Worked forÖ" is collapsed**: only the tool steps tuck away. If the agent reads a workspace image without embedding it in the reply, a preview shows where it read it, and files the agent hands over open from below the reply.
+- Study quizzes can include open-ended questions. Tap **Submit** to have the chat‚Äôs Clanker model mark a written answer and suggest an answer if it‚Äôs incorrect. **See results** appears once every question has been answered and graded.
+- Reply text and inline visuals now **stay visible when "Worked for‚Ä¶" is collapsed**: only the tool steps tuck away. If the agent reads a workspace image without embedding it in the reply, a preview shows where it read it, and files the agent hands over open from below the reply.
 - The composer **slides out of the way** instead of vanishing when Find in Chat, a dialog or any other text field takes the keyboard, and the conversation expands into the space it gives up. Expanding and collapsing the box is snappier.
 
 ---
@@ -590,13 +609,13 @@
 # Clanker 1.3.0-beta.7
 
 ## Plan mode, the way Claude Code does it
-- **/plan** now puts the chat in **plan mode** and keeps it there: replies research only (read, search, browse, ask you questions), anything that changes files, runs code, acts in apps or saves memories is refused, and a **Plan mode** chip above the box says so. `/plan <task>` starts planning that task; `/plan exit` or the chip's ? leaves.
+- **/plan** now puts the chat in **plan mode** and keeps it there: replies research only (read, search, browse, ask you questions), anything that changes files, runs code, acts in apps or saves memories is refused, and a **Plan mode** chip above the box says so. `/plan <task>` starts planning that task; `/plan exit` or the chip's ‚úï leaves.
 - When the model has a plan it submits it with a new **exit_plan_mode** tool, which shows the plan in a card with two buttons: **Accept plan** or **Keep planning** (with a box for what to change, or just type a message). Accepting ends plan mode and **turns the plan into a goal**, so the work starts and keeps going; asking for changes sends your feedback back and the model submits a revised plan.
 
 ## Goals, developed
-- Goals show above the box as a chip with the turns used (`3/20`), an **edit** button, a **pause/resume** button and a ?. Tap it for a goal sheet showing the goal, turns used, who set it and the approved plan behind it, where you can edit, pause, resume or clear it. `/goal pause`, `/goal resume` and `/goal clear` do the same, and `/goal` alone shows how it's going.
-- A goal **pauses itself** (and says why) when it reaches its limit of automatic turns, after replies with no tool calls in a row (the model is likely done or waiting on you), or when you stop a reply; your next message picks it back up. Set the **turn limit** in Settings ? Tools.
-- **Models can manage goals themselves**: new tools to start, edit, delete and finish goals, each with its own switch in Settings ? Tools ? Goals. Goals started by a model, by a plan or by you are told apart.
+- Goals show above the box as a chip with the turns used (`3/20`), an **edit** button, a **pause/resume** button and a ‚úï. Tap it for a goal sheet showing the goal, turns used, who set it and the approved plan behind it, where you can edit, pause, resume or clear it. `/goal pause`, `/goal resume` and `/goal clear` do the same, and `/goal` alone shows how it's going.
+- A goal **pauses itself** (and says why) when it reaches its limit of automatic turns, after replies with no tool calls in a row (the model is likely done or waiting on you), or when you stop a reply; your next message picks it back up. Set the **turn limit** in Settings ‚Üí Tools.
+- **Models can manage goals themselves**: new tools to start, edit, delete and finish goals, each with its own switch in Settings ‚Üí Tools ‚Üí Goals. Goals started by a model, by a plan or by you are told apart.
 
 ## Todo lists
 - A new **todo_write** tool lets models keep a checklist for longer tasks. It shows above the box as a `2/5` chip with the current step; tap it for the full list, with done items struck through. Models are told the list's state through context notes, so prompts still cache.
@@ -614,16 +633,16 @@
 
 ## /compact
 - **/compact** has the chat's model write a detailed summary of the conversation so far, which then **takes the place of that history** for the model, freeing up context while keeping what matters: your requests and instructions, files touched, decisions, errors and where the work stands. `/compact <focus>` tells it what to keep in most detail.
-- A **Compacting** chip above the box shows while it works (? cancels it); messages you send meanwhile wait and go out once it's done. Your messages stay on screen, and a **Compacted ∑ 48K ? 2.1K tokens** line marks the spot; tap it to read the summary. Models can still search and restore the original messages.
+- A **Compacting** chip above the box shows while it works (‚úï cancels it); messages you send meanwhile wait and go out once it's done. Your messages stay on screen, and a **Compacted ¬∑ 48K ‚Üí 2.1K tokens** line marks the spot; tap it to read the summary. Models can still search and restore the original messages.
 
 ## Study: quizzes, flashcards, slides, diagrams and circuits
-- A new built-in **Study** plugin (Plugins ? Learning, no account needed). Once added, **every chat** can draw interactive study material and diagrams right in replies:
+- A new built-in **Study** plugin (Plugins ‚Üí Learning, no account needed). Once added, **every chat** can draw interactive study material and diagrams right in replies:
   - **Quizzes**, one question at a time: pick an answer and it turns green or red with an explanation for each option, with a **hint** button, copy, and a final score. **Review mistakes** sends your wrong answers back to the chat to go through, or ask for a harder quiz.
   - **Flashcards**: tap to flip, sort into **Got it** and **Still learning**, shuffle, then practise the ones you missed or get quizzed on them.
   - **Slides**: a deck you page through in the chat, with speaker notes, and a button to turn it into a PowerPoint file.
   - **Diagrams**: flowcharts, sequence, state, class and ER diagrams, mind maps, timelines and more, drawn with Mermaid. Tap one to open it full screen and pinch to zoom.
   - **Circuits**: electrical schematics (resistors, capacitors, inductors, sources, diodes and LEDs, switches, lamps, meters, ground) and **logic-gate** diagrams, drawn by the app so they work offline.
-- **/study** turns on **study mode** for a chat, shown by a chip above the box; `/study off` or the chip's ? ends it. It only changes how the model teaches: it guides you to answers instead of handing them over, teaches step by step, tests you one question at a time, helps you find your own mistakes and adapts to how you are doing. Diagrams and the rest work without it.
+- **/study** turns on **study mode** for a chat, shown by a chip above the box; `/study off` or the chip's ‚úï ends it. It only changes how the model teaches: it guides you to answers instead of handing them over, teaches step by step, tests you one question at a time, helps you find your own mistakes and adapts to how you are doing. Diagrams and the rest work without it.
 
 ## Under the hood
 - Plan mode, goals and todo lists are reported to the model in the per-step context note only when they change, and the system prompt only names the tools that are turned on.
@@ -633,22 +652,22 @@
 # Clanker 1.3.0-beta.6
 
 ## Plugins: connect your apps and services
-- A new **Plugins** page in the sidebar lists **40 apps** ó Google Drive, Docs, Sheets, Gmail, Calendar, Microsoft 365, Notion, Linear, GitHub and more ó with an Installed strip, Popular and New sections, search, categories, and a detail page with example prompts and a **Try in chat** button.
+- A new **Plugins** page in the sidebar lists **40 apps** ‚Äî Google Drive, Docs, Sheets, Gmail, Calendar, Microsoft 365, Notion, Linear, GitHub and more ‚Äî with an Installed strip, Popular and New sections, search, categories, and a detail page with example prompts and a **Try in chat** button.
 - Signing in happens in your real browser. Most apps connect through their MCP servers with **one tap**: Clanker discovers the server's sign-in, registers itself, and turns its tools into agent tools. Google, Microsoft, Dropbox and Spotify use OAuth, GitHub uses the device flow, and a few take a pasted token.
 - Tools that **change** things stay off until you turn on **Allow changes** for that plugin.
 
 ## Skills, including self-improving ones
 - A **Skills** tab lists your skills with switches to offer them to models, a page per skill (instructions, files, source, delete, update from source) and an editor for writing or changing one.
 - Install skills in the SKILL.md format from a **GitHub repository or folder** (pick from collections like anthropics/skills), a link to a `.zip`, `.skill` or `SKILL.md`, or a file on your phone. Chats with tools list their skills and load one on demand with **skill_view**; the list is fixed per chat, so prompts still cache.
-- **Self-improving skills**, after Hermes Agent: models get a skill tool to create, patch and extend skills as they work, and after a heavy reply a background review saves or fixes a skill when the task taught something reusable ó noted under the reply. Can be turned off, and given its own model, in Settings ? Agent.
+- **Self-improving skills**, after Hermes Agent: models get a skill tool to create, patch and extend skills as they work, and after a heavy reply a background review saves or fixes a skill when the task taught something reusable ‚Äî noted under the reply. Can be turned off, and given its own model, in Settings ‚Üí Agent.
 
 ## A Library of your files
 - A **Library** in the sidebar lists every file you've attached and every file an agent made for you, across chats: grid or list, **Suggested / Favorites / All** tabs, search, type and ownership filters, multi-select, and a **Deleted** view to restore or purge.
-- Tapping a file opens a preview ó images, pages, code, Markdown, documents ó with a box to ask about it in a new chat; holding one offers save, chat about it, share, favorite and delete.
-- Agents hand finished files over with a new **present_files** tool, so helper scripts and checks stay out of your Library, and **web pages render live and usable** in chats ó under the reply, where it embeds them, and as small live thumbnails in the Library.
+- Tapping a file opens a preview ‚Äî images, pages, code, Markdown, documents ‚Äî with a box to ask about it in a new chat; holding one offers save, chat about it, share, favorite and delete.
+- Agents hand finished files over with a new **present_files** tool, so helper scripts and checks stay out of your Library, and **web pages render live and usable** in chats ‚Äî under the reply, where it embeds them, and as small live thumbnails in the Library.
 
 ## Google Antigravity as a subscription
-- Sign in with your **Google account** in Settings ? Subscriptions to chat with **Antigravity's Gemini models** through your subscription ó in-app and on remote backends.
+- Sign in with your **Google account** in Settings ‚Üí Subscriptions to chat with **Antigravity's Gemini models** through your subscription ‚Äî in-app and on remote backends.
 - Per-effort model variants collapse into **one model with effort levels**, and the model's **thoughts stream** live as it works.
 
 ## Edit messages and branch chats
@@ -673,16 +692,16 @@
 # Clanker 1.3.0-beta.5
 
 ## Run models on your phone (experimental)
-- A new **Local** provider in **Settings ? Providers** runs **GGUF models on the phone itself** through llama.cpp ó no server, no API key, and it keeps working offline.
+- A new **Local** provider in **Settings ‚Üí Providers** runs **GGUF models on the phone itself** through llama.cpp ‚Äî no server, no API key, and it keeps working offline.
 - **Browse Hugging Face from the app**: search repos, filter and sort them, and pick a quantization. Split models are grouped into one, auxiliary files are skipped, and a **vision projector** can be downloaded alongside image-capable models.
-- Clanker **checks free storage before downloading** and warns when a model plus its cache would be larger than ó or uncomfortably close to ó your phone's RAM. Downloads show progress and can be **paused and resumed, even across restarts**; an optional Hugging Face token unlocks gated repos.
-- On-device models stream their replies and support **thinking, images and tool calls** (tools are off by default ó the tool prompt is slow on a phone). Each model gets a **context length** slider and a **KV cache type** (F16/Q8_0/Q4_0) with a memory estimate read from the model file; one model loads at a time and requests queue behind it.
-- Chats show **Loading modelÖ N%** and **Reading prompt** while a local model warms up.
+- Clanker **checks free storage before downloading** and warns when a model plus its cache would be larger than ‚Äî or uncomfortably close to ‚Äî your phone's RAM. Downloads show progress and can be **paused and resumed, even across restarts**; an optional Hugging Face token unlocks gated repos.
+- On-device models stream their replies and support **thinking, images and tool calls** (tools are off by default ‚Äî the tool prompt is slow on a phone). Each model gets a **context length** slider and a **KV cache type** (F16/Q8_0/Q4_0) with a memory estimate read from the model file; one model loads at a time and requests queue behind it.
+- Chats show **Loading model‚Ä¶ N%** and **Reading prompt** while a local model warms up.
 
 ## See what you've been spending
 - A new **Usage** page in the sidebar: a **year of daily activity** as a heatmap, **token totals** with the input/output split, and stats for **chats, requests, active days and cache-hit rate** over Today / 7D / 30D / 90D / All.
-- A **Daily tokens** trend stacked per model ó tap a day for its breakdown ó and a **Breakdown by models or providers** shown as a share bar and list.
-- A compact **activity calendar** now greets you on the new chat screen and opens Usage when tapped; turn it off in Settings ? Appearance.
+- A **Daily tokens** trend stacked per model ‚Äî tap a day for its breakdown ‚Äî and a **Breakdown by models or providers** shown as a share bar and list.
+- A compact **activity calendar** now greets you on the new chat screen and opens Usage when tapped; turn it off in Settings ‚Üí Appearance.
 
 ## Fixes
 - The effort slider's glow is no longer cut off along its bottom edge while the keyboard is open.
@@ -692,18 +711,18 @@
 # Clanker 1.3.0-beta.4
 
 ## Subscription usage at a glance
-- The usage badge left the chat header ó a **5-hour usage bar** now sits beside the attach button while the composer is expanded; tap it for a card with every limit, its reset times and a refresh button.
+- The usage badge left the chat header ‚Äî a **5-hour usage bar** now sits beside the attach button while the composer is expanded; tap it for a card with every limit, its reset times and a refresh button.
 - The model picker shows each subscription's **plan badge** and a refresh button beside its name, **compact usage bars** instead of usage chips, and account chips carrying their 5-hour usage.
 - The context meter moved left of the effort gauge, and toolbar icons are evenly spaced.
 
 ## Pick a model for background tasks
-- **Generate titles** and **Suggested prompts** open their own screen in Settings where you can **assign a dedicated model** to each ó a small, fast model is usually plenty ó instead of always borrowing the chat's model.
+- **Generate titles** and **Suggested prompts** open their own screen in Settings where you can **assign a dedicated model** to each ‚Äî a small, fast model is usually plenty ‚Äî instead of always borrowing the chat's model.
 
 ## Reply detail
-- A new **Reply detail** control in Settings ? Appearance sets how much of the model's work shows: **Compact** ó just "Working forÖ", tap for the steps; **Normal** ó that plus the current step; **Detailed** ó every step, folded away once the answer comes; **Verbose** ó every step and thought, open until you fold it. Defaults to Normal.
+- A new **Reply detail** control in Settings ‚Üí Appearance sets how much of the model's work shows: **Compact** ‚Äî just "Working for‚Ä¶", tap for the steps; **Normal** ‚Äî that plus the current step; **Detailed** ‚Äî every step, folded away once the answer comes; **Verbose** ‚Äî every step and thought, open until you fold it. Defaults to Normal.
 
 ## Settings, reorganized
-- Settings is now one row per category ó General, Appearance, Agent, Providers, Updates ó each opening its own screen, with the row telling you what's currently set (theme, tools on, connected providers, update status).
+- Settings is now one row per category ‚Äî General, Appearance, Agent, Providers, Updates ‚Äî each opening its own screen, with the row telling you what's currently set (theme, tools on, connected providers, update status).
 
 ## Smoother streaming and a livelier effort slider
 - Replies **fade in token by token**, and the chat **glides upward as lines wrap** instead of jumping a frame at a time while streaming.
@@ -730,16 +749,16 @@
 # Clanker 1.3.0-beta.1
 
 ## Use your ChatGPT or Claude subscription
-- Connect a **ChatGPT (Codex ó Plus, Pro or Team)** or **Claude (Pro or Max)** subscription in **Settings ? Subscriptions** without an API key ó sign in directly or import an existing `~/.codex/auth.json` or `~/.claude/.credentials.json` login. Tokens stay in the device keychain and refresh automatically.
+- Connect a **ChatGPT (Codex ‚Äî Plus, Pro or Team)** or **Claude (Pro or Max)** subscription in **Settings ‚Üí Subscriptions** without an API key ‚Äî sign in directly or import an existing `~/.codex/auth.json` or `~/.claude/.credentials.json` login. Tokens stay in the device keychain and refresh automatically.
 - Add **multiple accounts** to a subscription and pick between **Auto balance** (routes to the account with the most remaining rolling-window quota, spreads traffic evenly and cools down rate-limited accounts) and **Manual** selection.
 - Live **usage cards** show remaining rolling-window capacity per account in Settings.
 
 ## Highlight and ask Clanker
 - Select text smoothly **across paragraphs, lists and code blocks** in one stretch with native handles (Android; adds the `clanker-selection` native module, so it needs a new app build).
-- Tap **Ask Clanker** beside Copy in the selection menu to attach the excerpt above the composer ó it sends as a markdown quote with your next message, including queued and steered follow-ups.
+- Tap **Ask Clanker** beside Copy in the selection menu to attach the excerpt above the composer ‚Äî it sends as a markdown quote with your next message, including queued and steered follow-ups.
 
 ## Clarification questions
-- The built-in agent can pause mid-turn with an inline **question card** when a request needs a decision or clarification ó single-choice, multi-select or open-ended. Tap an option, type your own answer in the card or straight in the composer, or skip; Clanker sends a notification if it's waiting on you while in the background.
+- The built-in agent can pause mid-turn with an inline **question card** when a request needs a decision or clarification ‚Äî single-choice, multi-select or open-ended. Tap an option, type your own answer in the card or straight in the composer, or skip; Clanker sends a notification if it's waiting on you while in the background.
 
 ## Continue interrupted replies
 - When a reply is stopped manually, hits the tool-call round limit or fails with an error, the empty composer shows a **Continue** button (play icon) that resumes the reply in place without adding a filler user message or losing prior thoughts, tool calls and text.
@@ -755,26 +774,26 @@
 Everything from the four 1.2.0 betas, now stable.
 
 ## Chat with the agent on your computer
-- Add a **Hermes** or **DeepSeek Harness** running on another computer as a named **remote backend**, picked before the first message and locked to that chat: the agent works there while the phone follows ó progress, approvals, its questions, cancellation ó and follow-ups queue. Remote chats use the agent's own memory and history, so regeneration and local helper requests are off.
+- Add a **Hermes** or **DeepSeek Harness** running on another computer as a named **remote backend**, picked before the first message and locked to that chat: the agent works there while the phone follows ‚Äî progress, approvals, its questions, cancellation ‚Äî and follow-ups queue. Remote chats use the agent's own memory and history, so regeneration and local helper requests are off.
 - **Pair by QR code**: a bridge writes a private `pairing.html` whose code carries its addresses, token and identity, and **Scan QR code** in the backend editor fills it all in and tests the connection; rescanning a paired bridge's code updates that backend, keeping its chats, efforts and hidden models. Install the [hermes-clanker-bridge](https://github.com/danielyongzx1/hermes-clanker-bridge) plugin from Hermes's Plugins or the standalone [dsh-clanker-bridge](https://github.com/danielyongzx1/dsh-clanker-bridge) on Harness Desktop, and the pairing code shows itself. Pairing uses `expo-camera`, so it needs a new app build.
 - **Switch a remote chat's model** from the chat title any time after it starts; the change applies from the next message. The eye button in the backend editor hides models from the picker, and the full model catalogue is searchable.
-- Per-chat **reasoning effort** for both Hermes and Harness, and the existing meters ó context usage, generation speed, cache hits ó work on remote chats too.
+- Per-chat **reasoning effort** for both Hermes and Harness, and the existing meters ‚Äî context usage, generation speed, cache hits ‚Äî work on remote chats too.
 - **Send your documents** to the remote agent and **download what it makes**, versioned, up to 20 MB per file; an open remote chat's title lists its remote files.
-- Remote backends can carry several **LAN/VPN/HTTPS addresses**, probed with authenticated identity checks and safe failover; pick the backend from chips at the top of the model sheet, and manage them in their own Settings section with a dedicated editor ó setup steps, a test button with a status card, a searchable default-model list.
+- Remote backends can carry several **LAN/VPN/HTTPS addresses**, probed with authenticated identity checks and safe failover; pick the backend from chips at the top of the model sheet, and manage them in their own Settings section with a dedicated editor ‚Äî setup steps, a test button with a status card, a searchable default-model list.
 
 ## A new chat that starts itself
-- A new chat's starter prompts are now **generated by your model**, not a fixed list, drawing on titles and excerpts from your five most recent chats ó temporary and archived chats stay out of it, and project chats get starters about the project
+- A new chat's starter prompts are now **generated by your model**, not a fixed list, drawing on titles and excerpts from your five most recent chats ‚Äî temporary and archived chats stay out of it, and project chats get starters about the project
 - Tapping one drops the full prompt into the composer so you can edit before sending; the generation is a separate tool-free request to your own endpoint, and a failed or slow one just shows a retry row
 
 ## Math that renders
-- TeX written as `$Ö$`, `$$Ö$$`, `\(Ö\)` or `\[Ö\]` is typeset instead of shown as source: display formulas set centered on their own line and scroll sideways when wider than the reply, inline ones sit on the sentence's baseline ó rendered by MathJax, loaded the first time a reply contains math. A formula that can't be drawn shows its TeX, and one still streaming reads *Writing mathÖ* rather than half-finished source.
+- TeX written as `$‚Ä¶$`, `$$‚Ä¶$$`, `\(‚Ä¶\)` or `\[‚Ä¶\]` is typeset instead of shown as source: display formulas set centered on their own line and scroll sideways when wider than the reply, inline ones sit on the sentence's baseline ‚Äî rendered by MathJax, loaded the first time a reply contains math. A formula that can't be drawn shows its TeX, and one still streaming reads *Writing math‚Ä¶* rather than half-finished source.
 
 ## Files you can tap and recognize
-- File names and paths a reply mentions ó in prose, code spans or markdown links ó resolve against the chat's workspace and **open with a tap**; a bare name given without its folder matches the newest file of that name.
-- Chips and lists carry an **icon of the file's kind in its colour** ó Word blue, Excel green, PowerPoint orange, PDF red, language logos for code ó and images show a **thumbnail** of the picture itself instead of a paperclip.
+- File names and paths a reply mentions ‚Äî in prose, code spans or markdown links ‚Äî resolve against the chat's workspace and **open with a tap**; a bare name given without its folder matches the newest file of that name.
+- Chips and lists carry an **icon of the file's kind in its colour** ‚Äî Word blue, Excel green, PowerPoint orange, PDF red, language logos for code ‚Äî and images show a **thumbnail** of the picture itself instead of a paperclip.
 
 ## Models by name, not id
-- A new **User-friendly model names** toggle in Settings, on by default, replaces provider labels and raw model ids with brand marks and tidy names ó `llama-swap/qwen3.8-flash-next-mxfp4` reads as Qwen3.8 Flash Next MXFP4 under a Qwen mark ó on the chat title, in the model sheet's rows and backend chips, under replies, and in the endpoints and backends lists; search still matches the raw id.
+- A new **User-friendly model names** toggle in Settings, on by default, replaces provider labels and raw model ids with brand marks and tidy names ‚Äî `llama-swap/qwen3.8-flash-next-mxfp4` reads as Qwen3.8 Flash Next MXFP4 under a Qwen mark ‚Äî on the chat title, in the model sheet's rows and backend chips, under replies, and in the endpoints and backends lists; search still matches the raw id.
 - The chat title's model selector is a single pill carrying the mark and name; a long name truncates with an ellipsis when a backend or memory icon makes it too wide.
 
 ## Smaller things and fixes
@@ -788,7 +807,7 @@ Everything from the four 1.2.0 betas, now stable.
 # Clanker 1.1.2
 
 ## Updates, your way
-- New **Include pre-releases** toggle in Settings ? Updates: Clanker can offer beta builds, not just stable releases. Versions are now compared in proper semver order, so `1.2.0-beta.1` < `1.2.0-beta.2` < `1.2.0`
+- New **Include pre-releases** toggle in Settings ‚Üí Updates: Clanker can offer beta builds, not just stable releases. Versions are now compared in proper semver order, so `1.2.0-beta.1` < `1.2.0-beta.2` < `1.2.0`
 - New **Check on launch** toggle: turn off the once-a-day update probe if you'd rather only check by hand
 - Flipping the pre-release toggle re-checks right away, so you're not waiting out the day for what it changes
 
@@ -799,27 +818,27 @@ Everything from the four 1.2.0 betas, now stable.
 ## Fixes
 - **Phone control now works while Clanker is in the background**: Android pauses the app's timers when you switch away, which stalled the agent mid-task in another app. It now keeps a background task alive for as long as a reply is using the phone, so the Stop overlay, waits and saves run to the end
 - Phone screenshots are downsized to what the model can actually use, so looking at the screen is faster and cheaper
-- **Scrolling inside replies is fixed**: dragging through a thought or tool output no longer sends the chat flying backwards at its edges ó past the end, the drag now carries on into the chat the way you'd expect
+- **Scrolling inside replies is fixed**: dragging through a thought or tool output no longer sends the chat flying backwards at its edges ‚Äî past the end, the drag now carries on into the chat the way you'd expect
 
 ---
 
 # Clanker 1.1.0
 
 ## Clanker can use your phone
-- New **phone tools**: Clanker opens apps, reads what's on screen, and taps, types, scrolls and swipes for you ó filling a form or walking through another app while you watch
-- Driven through an Android **accessibility service**: turn on Clanker phone control in Android's settings, then enable the tools in Settings ? Tools
-- The model works in small steps ó open, look, act, check ó and a **Stop** button stays on screen the whole time, so you can take the phone back at any moment
+- New **phone tools**: Clanker opens apps, reads what's on screen, and taps, types, scrolls and swipes for you ‚Äî filling a form or walking through another app while you watch
+- Driven through an Android **accessibility service**: turn on Clanker phone control in Android's settings, then enable the tools in Settings ‚Üí Tools
+- The model works in small steps ‚Äî open, look, act, check ‚Äî and a **Stop** button stays on screen the whole time, so you can take the phone back at any moment
 
 ## Know when replies finish
-- Clanker now **sends a notification when a reply finishes** while it's in the background ó long agent tasks and phone control keep going after you switch away
+- Clanker now **sends a notification when a reply finishes** while it's in the background ‚Äî long agent tasks and phone control keep going after you switch away
 - Tapping the notification opens that chat, even from another app or a cold start; failures are announced too, so nothing dies quietly while you're away
 - Permission is asked for the first time a reply finishes, only if you've never answered, and one notification per chat replaces the last
 
 ## Updates without the browser
-- Clanker checks GitHub once a day and offers to **download and install** new versions in-app (Android); watch progress in Settings ? Updates, or trigger a check yourself
+- Clanker checks GitHub once a day and offers to **download and install** new versions in-app (Android); watch progress in Settings ‚Üí Updates, or trigger a check yourself
 
 ## Connecting
-- Endpoints can list **alternative base URLs**: Clanker probes them and talks through whichever answers first ó a LAN address at home, a public one elsewhere
+- Endpoints can list **alternative base URLs**: Clanker probes them and talks through whichever answers first ‚Äî a LAN address at home, a public one elsewhere
 
 ## Smaller things
 - Optional **decode speed** and **cache hit** stats under replies, averaged over the last 10 responses
@@ -861,7 +880,7 @@ The first release of Clanker: a chat app for Android that talks to your own AI e
 - Automatic compression when a chat nears its context budget, adjustable in Settings
 
 ## Memory and projects
-- Clanker remembers facts about you across chats; view and edit them in Settings ? Memory
+- Clanker remembers facts about you across chats; view and edit them in Settings ‚Üí Memory
 - Temporary chats that don't use or save memories
 - Projects group chats with a shared workspace, source files, instructions and optional project-only memory
 
