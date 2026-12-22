@@ -24,8 +24,9 @@ import {
   pickFiles,
   pickMedia,
 } from '@/lib/attachments';
-import { canCompact } from '@/lib/chat';
+import { canCompact, cycleChatMode } from '@/lib/chat';
 import { compactCommand, goalCommand } from '@/lib/commands';
+import { DEFAULT_MODE, MODE_LABEL, nextMode } from '@/lib/permissions';
 import { attachmentFor, type LibraryItem } from '@/lib/library';
 import {
   atScope,
@@ -213,6 +214,38 @@ type Props = {
    */
   side?: boolean;
 };
+
+/**
+ * The chat's permission mode, cycled by tapping it or by Shift+Tab in the box (see lib/permissions):
+ * Accept edits, the default, asks before shell commands that look hard to undo; Auto runs everything;
+ * Plan changes nothing until the user approves a plan.
+ */
+function ModeChip({ conversationId }: { conversationId?: string | null }) {
+  const { colors } = useTheme();
+  const setMode = useChats((s) => (conversationId ? s.conversations[conversationId]?.mode : undefined));
+  const pending = useSettings((s) => s.newChatMode);
+  const setPending = useSettings((s) => s.setNewChatMode);
+  // On the Opening screen the button sets the mode the first chat will start in; in a chat, it's the chat's.
+  const mode = setMode ?? (conversationId ? DEFAULT_MODE : pending);
+  const cycle = () => (conversationId ? cycleChatMode(conversationId) : setPending(nextMode(pending)));
+  const tint = mode === DEFAULT_MODE ? colors.textSecondary : colors.accentText;
+  return (
+    <Pressable
+      onPress={cycle}
+      hitSlop={6}
+      accessibilityRole="button"
+      accessibilityLabel={`Permission mode: ${MODE_LABEL[mode]}`}
+      accessibilityHint="Tap to switch: Accept edits, Auto, Plan"
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        styles.modeChip,
+        (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+      ]}
+    >
+      <Feather name={mode === 'plan' ? 'map' : mode === 'auto' ? 'zap' : 'edit-3'} size={13} color={tint} />
+      <Text style={[styles.modeText, { color: tint }]}>{MODE_LABEL[mode]}</Text>
+    </Pressable>
+  );
+}
 
 export function Composer({
   text,
@@ -1104,6 +1137,17 @@ export function Composer({
           // line, as in other chat apps. On a phone the return key keeps adding lines.
           onKeyPress={Platform.OS === 'web' ? (e) => {
             const key = e.nativeEvent as unknown as KeyboardEvent;
+            // Shift+Tab cycles the chat's permission mode, as in other coding agents; on the
+            // Opening screen it sets the mode the first chat will start in.
+            if (key.key === 'Tab' && key.shiftKey) {
+              e.preventDefault();
+              if (conversationId) cycleChatMode(conversationId);
+              else {
+                const st = useSettings.getState();
+                st.setNewChatMode(nextMode(st.newChatMode));
+              }
+              return;
+            }
             if (key.key !== 'Enter' || key.shiftKey || key.ctrlKey || key.altKey || key.metaKey || key.isComposing) return;
             if (mentionOpen) return;
             e.preventDefault();
@@ -1165,6 +1209,7 @@ export function Composer({
               </Pressable>
             </Animated.View>
           )}
+          {!side && <ModeChip conversationId={conversationId} />}
         </View>
 
         <View style={styles.trailing}>
@@ -1453,6 +1498,15 @@ const styles = StyleSheet.create({
   },
   leading: { flexDirection: 'row', alignItems: 'center' },
   trailing: { flexDirection: 'row', alignItems: 'center', gap: TOOLBAR_GAP },
+  modeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 12,
+  },
+  modeText: { fontSize: 12, fontWeight: '500' },
   meterSlot: { height: BUTTON, overflow: 'hidden' },
   // Width and side padding are set inline from the neighbours; the glyph sits between the paddings.
   meterButton: { height: BUTTON, alignItems: 'center', justifyContent: 'center' },

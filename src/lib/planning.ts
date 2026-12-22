@@ -75,8 +75,6 @@ export function goalNudgeContext(goal: Goal, todos: Todo[] | undefined, max: num
 
 // ---- plan mode ---------------------------------------------------------------------------------
 
-export const isPlanning = (conversationId: string) => !!useChats.getState().conversations[conversationId]?.plan;
-
 export const PLAN_RULES = [
   'Plan mode is ON. The user wants a plan they approve before anything is done.',
   '- Research only: read files, search, browse and ask the user questions (ask_user). Anything that writes files, runs code, acts in apps, saves memories or sets goals is refused until the plan is approved.',

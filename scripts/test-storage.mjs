@@ -512,7 +512,7 @@ test('a split from before the chat list is read whole once, then listed without 
   const old = { id: 'a', title: 'A', titled: true, createdAt: 1, updatedAt: 1, endpointId: 'e', model: 'm', backendId: 'local', messages: [{ id: 'm', role: 'user', status: 'done', createdAt: 1, content: [{ type: 'text', text: 'hi' }] }] };
   fs.mkdirSync(path.join(base, 'data/chats'), { recursive: true });
   fs.writeFileSync(path.join(base, 'data/chats/a.json'), JSON.stringify(old));
-  fs.writeFileSync(path.join(base, 'data/chats.meta.json'), JSON.stringify({ version: 2, state: {}, keys: ['a'] }));
+  fs.writeFileSync(path.join(base, 'data/chats.meta.json'), JSON.stringify({ version: 3, state: {}, keys: ['a'] }));
   const app = launch(base);
   assert.deepEqual(plain(app.state().conversations.a), old);
   app.state().rename('a', 'Renamed');
@@ -686,7 +686,7 @@ test('migrations reach chats that are loaded later', (t) => {
   assert.equal(c.workspace, 'shared');
   assert.equal(c.messages.length, 2);
   app.flush();
-  assert.equal(app.read('chats.meta.json').version, 2);
+  assert.equal(app.read('chats.meta.json').version, 3);
   // The chat's own file is left alone; the list carries the change.
   assert.equal(app.writes.includes(`data/chats/${b}.json`), false);
   assert.equal(launch(base).state().conversations[b].workspace, 'shared');

@@ -6,6 +6,7 @@ import { compressedKeys, formatTokens, historyTokens, historyUnits } from '../co
 import { describeJob, jobsOf } from '../jobs';
 import { currentMemories, memoriesFor, memoryDiff, memoryOn, memorySection } from '../memory';
 import { PLAN_RULES, todoText } from '../planning';
+import { MODE_LABEL, chatMode } from '../permissions';
 import { boardNote } from '../board';
 import { projectSection, workspaceFor } from '../projects';
 import { skillsDiff, skillsFor, skillsSection } from '../skills';
@@ -202,7 +203,7 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>)
   const planSection = lines(
     '# Planning and tracking work',
     planning &&
-      '- The user can put a chat into plan mode (/plan). While it is on, the context note says so and gives the rules: research only, then submit the plan with exit_plan_mode and let the user approve it. When they approve, the plan becomes the goal and you carry it out.',
+      '- The chat\'s permission mode decides what you may do without asking (the user cycles it with Shift+Tab or the mode button by the message box): Auto runs everything; Accept edits, the default, runs everything but waits for the user\'s approval before a shell command that looks hard to undo; Plan researches only until they approve a plan. While plan mode is on the context note says so and gives the rules: research only, then submit the plan with exit_plan_mode and let the user approve it. When they approve, the plan becomes the goal and you carry it out.',
     todos &&
       '- For work with three or more steps, or several things asked at once, keep a todo list with todo_write: write it before you start, keep one item in_progress, and mark items completed as you finish them. Skip it for quick, single-step requests. The user sees the list live; the context note shows its current state.',
     goalDone &&
@@ -460,7 +461,7 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
 
   // Plan mode, the goal and the todo list likewise show when they changed since a note that still reaches the model.
   const state = {
-    plan: conversation.plan ? PLAN_RULES : '',
+    plan: chatMode(opts.conversationId) === 'plan' ? PLAN_RULES : '',
     goal: conversation.goal ? goalLine(conversation.goal) : '',
     todos: conversation.todos?.length ? todoText(conversation.todos) : '',
     study: isStudying(opts.conversationId) ? STUDY_RULES : '',
@@ -497,7 +498,7 @@ ${skills}`
             : 'The skills are back to how they were when this chat began.',
         ]
       : []),
-    ...(planNew ? [state.plan || 'Plan mode is now off: every tool works again.'] : []),
+    ...(planNew ? [state.plan || `Plan mode is off; the chat is in ${MODE_LABEL[chatMode(opts.conversationId)]} mode now.`] : []),
     ...(studyNew ? [state.study || 'Study mode is now off: answer normally again.'] : []),
     ...(goalNew ? [state.goal || 'No goal is set now.'] : []),
     ...(todosNew

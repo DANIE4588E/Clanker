@@ -950,7 +950,7 @@ test('a message to the other device queues only behind a reply, or when it didnâ
   send(twice, 'two');
   assert.equal(outgoingOf(chats(a)[twice])?.text, 'one');
   const command = start();
-  send(command, '/plan');
+  send(command, '/goal pause');
   assert.equal(outgoingOf(chats(a)[command]), undefined);
   // Cut off on the way: it waits in the queue, to send again.
   const lost = start();

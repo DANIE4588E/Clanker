@@ -31,7 +31,8 @@ function load(file, stubs) {
 const state = {
   conversations: { c: { id: 'c' } },
   setGoal: (id, goal) => (state.conversations[id] = { ...state.conversations[id], goal }),
-  setPlan: (id, plan) => (state.conversations[id] = { ...state.conversations[id], plan }),
+  setMode: (id, mode) => (state.conversations[id] = { ...state.conversations[id], mode }),
+  grantTool: (id, key) => (state.conversations[id] = { ...state.conversations[id], grants: [...(state.conversations[id].grants ?? []), key] }),
   setTodos: (id, todos) => (state.conversations[id] = { ...state.conversations[id], todos: todos?.length ? todos : undefined }),
 };
 const settings = { disabledTools: [], goalMaxTurns: 20 };
@@ -42,7 +43,12 @@ const stubs = {
   '@/store/settings': { useSettings: { getState: () => settings } },
 };
 const planning = load('planning.ts', stubs);
-const plan = load('tools/plan.ts', { ...stubs, '../notifications': { notifyQuestion: async () => {} }, '../planning': planning });
+const plan = load('tools/plan.ts', {
+  ...stubs,
+  '../notifications': { notifyQuestion: async () => {} },
+  '../planning': planning,
+  '../permissions': { chatMode: () => state.conversations.c.mode, DEFAULT_MODE: 'accept', MODE_LABEL: { accept: 'Accept edits', auto: 'Auto', plan: 'Plan' } },
+});
 
 const chat = () => state.conversations.c;
 const ctx = (callId = 'call1') => ({ conversationId: 'c', callId, signal: new AbortController().signal });
@@ -60,13 +66,13 @@ test('a plan can only be submitted in plan mode', async () => {
 
 test('accepting a plan ends plan mode and makes it the goal', async () => {
   reset();
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   const waiting = plan.exitPlanMode.run({ title: 'Move files', plan: '1. Move them' }, ctx());
   plan.approvePlan('call1');
   const { output } = await waiting;
   assert.match(output, /^The user approved the plan\./);
   assert.equal(plan.planOutcome(output), 'approved');
-  assert.equal(chat().plan, undefined);
+  assert.equal(chat().mode, 'accept');
   assert.equal(chat().goal.text, 'Move files');
   assert.equal(chat().goal.by, 'plan');
   assert.equal(chat().goal.plan, '1. Move them');
@@ -76,29 +82,29 @@ test('accepting a plan ends plan mode and makes it the goal', async () => {
 test('without a way to finish goals, accepting just ends plan mode', async () => {
   reset();
   settings.disabledTools = ['goal_done'];
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   const waiting = plan.exitPlanMode.run({ title: 'Move files', plan: '1. Move them' }, ctx());
   plan.approvePlan('call1');
   await waiting;
-  assert.equal(chat().plan, undefined);
+  assert.equal(chat().mode, 'accept');
   assert.equal(chat().goal, undefined);
 });
 
 test('asking for changes keeps plan mode on and passes the feedback on', async () => {
   reset();
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   const waiting = plan.exitPlanMode.run({ title: 'T', plan: 'P' }, ctx());
   plan.revisePlan('call1', '  Skip step 2  ');
   const { output } = await waiting;
   assert.equal(plan.planOutcome(output), 'revise');
   assert.match(output, /Skip step 2/);
-  assert.ok(chat().plan);
+  assert.equal(chat().mode, 'plan');
   assert.equal(chat().goal, undefined);
 });
 
 test('a message typed while the plan waits is feedback on it', async () => {
   reset();
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   const waiting = plan.exitPlanMode.run({ title: 'T', plan: 'P' }, ctx());
   assert.equal(plan.answerPlanInWords('other', 'hi'), false);
   assert.equal(plan.answerPlanInWords('c', 'Use fewer steps'), true);
@@ -107,7 +113,7 @@ test('a message typed while the plan waits is feedback on it', async () => {
 
 test('leaving plan mode releases a waiting plan', async () => {
   reset();
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   const waiting = plan.exitPlanMode.run({ title: 'T', plan: 'P' }, ctx());
   plan.cancelWaitingPlan('c');
   const { output } = await waiting;
@@ -116,7 +122,7 @@ test('leaving plan mode releases a waiting plan', async () => {
 
 test('stopping the reply rejects a waiting plan', async () => {
   reset();
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   const controller = new AbortController();
   const waiting = plan.exitPlanMode.run({ title: 'T', plan: 'P' }, { conversationId: 'c', callId: 'call9', signal: controller.signal });
   controller.abort();
@@ -125,7 +131,7 @@ test('stopping the reply rejects a waiting plan', async () => {
 
 test('a decision made before the call starts is kept for it', async () => {
   reset();
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   plan.approvePlan('early1');
   const { output } = await plan.exitPlanMode.run({ title: 'T', plan: 'P' }, ctx('early1'));
   assert.equal(plan.planOutcome(output), 'approved');
@@ -133,7 +139,7 @@ test('a decision made before the call starts is kept for it', async () => {
 
 test('a plan without a title is named from its first line', async () => {
   reset();
-  state.setPlan('c', { startedAt: 1 });
+  state.setMode('c', 'plan');
   const waiting = plan.exitPlanMode.run({ plan: '## Reorganise the reports folder\n\n1. Go' }, ctx());
   plan.approvePlan('call1');
   await waiting;

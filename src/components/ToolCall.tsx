@@ -8,6 +8,7 @@ import type { ToolPart } from '@/lib/providers';
 import { HANDOFF, handoffSummary, handoffText, type Phase } from '@/lib/orchestrationView';
 import { fonts, useTheme } from '@/lib/theme';
 import { callTool, describeCall, lineChanges } from '@/lib/tools';
+import { approveToolCall, denyToolCall } from '@/lib/permissions';
 import { questionsOf } from '@/lib/tools/ask';
 import { todosOf } from '@/lib/tools/plan';
 import { todoText } from '@/lib/planning';
@@ -258,6 +259,8 @@ function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages
   const [open, setOpen] = useState(false);
   const job = part.background;
   const writing = part.status === 'writing';
+  // A command the chat must let run first (Accept edits mode, see lib/permissions).
+  const approval = part.status === 'running' ? part.approval : undefined;
   // A background job's row tracks the job, not the call that started it.
   const running = writing || part.status === 'running' || job?.status === 'running';
   const failed = part.status === 'error' || job?.status === 'error';
@@ -274,7 +277,7 @@ function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages
         onPress={() => setOpen(!open)}
         hitSlop={4}
         accessibilityRole="button"
-        accessibilityLabel={`${label}, ${writing ? 'writing' : running ? 'running' : failed ? 'failed' : 'done'}`}
+        accessibilityLabel={`${label}, ${writing ? 'writing' : approval ? 'waiting for your approval' : running ? 'running' : failed ? 'failed' : 'done'}`}
         style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
       >
         <Feather name={toolIcon(part.name, part.input)} size={14} color={failed ? colors.danger : colors.textSecondary} />
@@ -299,6 +302,42 @@ function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages
           style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
         />
       </Pressable>
+
+      {approval && (
+        <View style={[styles.approval, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+          {typeof part.input.command === 'string' && (
+            <Text numberOfLines={3} selectable={selectable} style={[styles.mono, { color: colors.text }]}>
+              {part.input.command}
+            </Text>
+          )}
+          <Text style={[styles.approvalWhy, { color: colors.textSecondary }]}>
+            {approval.reason} The reply waits until you answer.
+          </Text>
+          <View style={styles.approvalRow}>
+            <Pressable
+              onPress={() => approveToolCall(part.id, 'once')}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.approvalButton, { borderColor: colors.border }, pressed && { backgroundColor: colors.surfaceHover }]}
+            >
+              <Text style={[styles.approvalButtonText, { color: colors.accentText }]}>Run once</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => approveToolCall(part.id, 'always')}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.approvalButton, { borderColor: colors.border }, pressed && { backgroundColor: colors.surfaceHover }]}
+            >
+              <Text style={[styles.approvalButtonText, { color: colors.text }]}>Always allow “{approval.key}” in this chat</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => denyToolCall(part.id)}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.approvalButton, { borderColor: colors.border }, pressed && { backgroundColor: colors.surfaceHover }]}
+            >
+              <Text style={[styles.approvalButtonText, { color: colors.danger }]}>Don’t run</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
 
       {open && (
         <SelectionArea style={[styles.details, { borderLeftColor: colors.border }]}>
@@ -353,6 +392,11 @@ const styles = StyleSheet.create({
   outputContent: { padding: 10 },
   mono: { fontFamily: fonts.mono, fontSize: 12.5, lineHeight: 18 },
   summary: { fontSize: 14, lineHeight: 20 },
+  approval: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 10, gap: 8, marginVertical: 4, maxWidth: 560 },
+  approvalWhy: { fontSize: 13.5, lineHeight: 19 },
+  approvalRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  approvalButton: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
+  approvalButtonText: { fontSize: 13, fontWeight: '600' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4, marginBottom: 4 },
   chip: {
     flexDirection: 'row',

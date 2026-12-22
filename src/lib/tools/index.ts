@@ -11,9 +11,9 @@ import { importAsset } from '../attachments';
 import { grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, searchContext } from '../context';
 import { describeJob, getJob, jobsOf, killJob, startJob, waitForJob } from '../jobs';
-import { changesThings, PLAN_REFUSAL, SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
+import { SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
 import { memoryInPool, memoryOn, readChat, searchChats } from '../memory';
-import { isPlanning } from '../planning';
+import { gateToolCall } from '../permissions';
 import { pluginToolOn } from '../plugins/catalog';
 import { studyAvailable } from '../study';
 import { memoryPool, workspaceFor } from '../projects';
@@ -1384,7 +1384,13 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
   if (call.name === MESSAGE_AGENT && !messageAgentSpec(ctx.agent?.depth ?? 0)) {
     return { output: 'Not run: there are no subagents working in the background to message here.', isError: true };
   }
-  if (isPlanning(ctx.conversationId) && changesThings(call.name)) return { output: PLAN_REFUSAL, isError: true };
+  // Permission modes (see lib/permissions): plan mode refuses anything that changes something,
+  // and Accept edits waits for the user on a shell command that looks hard to undo.
+  const gated = await gateToolCall(call, ctx).catch((e) => ({
+    output: e instanceof Error ? e.message : String(e),
+    isError: true as const,
+  }));
+  if (gated) return gated;
   if ('_raw' in call.input) {
     return { output: `The arguments were not valid JSON: ${String(call.input._raw).slice(0, 500)}`, isError: true };
   }

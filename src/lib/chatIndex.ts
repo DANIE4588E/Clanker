@@ -330,20 +330,22 @@ export function libraryRefs(messages: Message[]): LibraryRefs {
   return out;
 }
 
-/** What a reply waits on the user for: questions to answer (ask_user) or a plan to approve (exit_plan_mode). */
-export type Waiting = 'ask' | 'plan';
+/** What a reply waits on the user for: questions to answer (ask_user), a plan to approve (exit_plan_mode), or a command to allow (Accept edits mode). */
+export type Waiting = 'ask' | 'plan' | 'confirm';
 
 /** What the reply being written is waiting on the user for, if anything. Only the last message can be. */
 export function waitingOn(messages: Message[]): Waiting | undefined {
   const last = messages[messages.length - 1];
   if (last?.status !== 'streaming') return undefined;
   let plan = false;
+  let confirm = false;
   for (const p of last.content) {
     if (p.type !== 'tool' || p.status !== 'running') continue;
     if (p.name === 'ask_user') return 'ask';
     if (p.name === 'exit_plan_mode') plan = true;
+    if (p.approval) confirm = true;
   }
-  return plan ? 'plan' : undefined;
+  return plan ? 'plan' : confirm ? 'confirm' : undefined;
 }
 
 /** The first line of a message's text, cached: lists ask for it again on every save. */

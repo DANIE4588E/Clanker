@@ -8,7 +8,7 @@ type Tell = (kind: 'chat' | 'project', id: string, action: string, args: unknown
 let tell: Tell = () => {};
 export const setTelling = (fn: Tell) => void (tell = fn);
 
-export const CHAT_ACTIONS = ['rename', 'remove', 'setModel', 'setRemoteModel', 'setPinned', 'setArchived', 'setGoal', 'setPlan', 'setStudy', 'setTodos', 'switchVersion'] as const;
+export const CHAT_ACTIONS = ['rename', 'remove', 'setModel', 'setRemoteModel', 'setPinned', 'setArchived', 'setGoal', 'setMode', 'grantTool', 'setStudy', 'setTodos', 'switchVersion'] as const;
 export const PROJECT_ACTIONS = ['update', 'setPinned', 'remove'] as const;
 
 /** Has a store's actions, which take the id first, tell the device it belongs to too. Before anything else uses the store. */

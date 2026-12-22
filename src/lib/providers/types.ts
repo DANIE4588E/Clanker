@@ -86,6 +86,11 @@ export type ToolPart = {
     status: 'running' | 'done' | 'error' | 'killed' | 'lost';
     output?: string;
   };
+  /**
+   * Set while the call waits for the user to allow it in Accept edits mode (see lib/permissions):
+   * why it stopped, and the word an "always allow" answer grants for the chat.
+   */
+  approval?: { reason: string; key: string };
   /** Identifies the model response that made this call; calls from one response replay together. */
   step?: string;
   /** Gemini's thought signature for this call; must be sent back with it. */

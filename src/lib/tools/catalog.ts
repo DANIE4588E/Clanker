@@ -14,7 +14,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
   },
   {
     title: 'Plans & todo lists',
-    footer: 'Plan mode (/plan) has models research first and submit a plan for you to accept or refine. Accepting turns the plan into a goal.',
+    footer: 'Plan mode (cycle to it with Shift+Tab or the mode button by the message box) has models research first and submit a plan for you to accept or refine. Accepting turns the plan into a goal.',
     tools: [
       { names: ['exit_plan_mode'], title: 'Submit plans', detail: 'In plan mode, propose a plan for your approval' },
       { names: ['todo_write'], title: 'Todo lists', detail: 'Track the steps of a longer task in a checklist you can see' },

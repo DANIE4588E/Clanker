@@ -34,7 +34,7 @@ function assertWorkspace(r: FlowRun) {
   const chat = useChats.getState().conversations[r.chatId];
   if (!chat || runOf(chat) || chat.remote || chat.projectId !== r.projectId || target(r.projectId) !== r.workspace)
     throw Error('Workflow workspace changed or unavailable.');
-  if (chat.plan) throw Error('Exit plan mode before running a workflow.');
+  if (chat.mode === 'plan') throw Error('Exit plan mode before running a workflow.');
   if (chat.endpointId !== r.endpointId || chat.model !== r.model) throw Error('Chat model changed. Start a new run.');
 }
 async function start(r: FlowRun, previous?: StepLog[]): Promise<string | undefined> {
@@ -89,7 +89,7 @@ export function launchWorkflow(opts: LaunchOptions, retry?: FlowRun, linkMessage
   const chats = useChats.getState();
   const chat = opts.chatId ? chats.conversations[opts.chatId] : undefined;
   if (opts.chatId && (!chat || runOf(chat) || chat.remote)) throw Error('Choose a local chat.');
-  if (chat?.plan) throw Error('Exit plan mode before running a workflow.');
+  if (chat?.mode === 'plan') throw Error('Exit plan mode before running a workflow.');
   const projectId = chat ? chat.projectId : (opts.projectId ?? w.projectId);
   if ((opts.projectId && opts.projectId !== projectId) || (w.projectId && w.projectId !== projectId))
     throw Error('This workflow belongs to a different project.');

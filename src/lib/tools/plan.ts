@@ -5,6 +5,7 @@ import { useSettings } from '@/store/settings';
 import { taskGoalDone } from '../board';
 import { notifyQuestion } from '../notifications';
 import { clearGoal, goalMaxTurns, startGoal, todoSummary } from '../planning';
+import { chatMode, DEFAULT_MODE, MODE_LABEL } from '../permissions';
 import type { Tool } from './index';
 
 // Not toolOn from ./index, which imports this file: these are only the user's switches in Settings.
@@ -103,7 +104,7 @@ export const exitPlanMode: Tool = {
     required: ['title', 'plan'],
   },
   async run(input, { conversationId, callId, signal }) {
-    if (!useChats.getState().conversations[conversationId]?.plan) {
+    if (chatMode(conversationId) !== 'plan') {
       throw new Error(
         'Plan mode is not on, so there is no plan to submit. Carry on with the work, or ask the user first if something is unclear.'
       );
@@ -148,14 +149,15 @@ export const exitPlanMode: Tool = {
       };
     }
 
-    useChats.getState().setPlan(conversationId, undefined);
+    // Back to the default mode: the plan is approved, work is what it is for now.
+    useChats.getState().setMode(conversationId, DEFAULT_MODE);
     // The plan becomes the goal, so the work goes on turn after turn until it is done. Without a way
     // to finish a goal there is nothing to keep going on, so the plan is just carried out.
     const goal = !off('goal_done');
     if (goal) startGoal(conversationId, title, 'plan', plan);
     return {
       output:
-        `${PLAN_APPROVED} Plan mode is off, so every tool works again. ` +
+        `${PLAN_APPROVED} You are back in ${MODE_LABEL[DEFAULT_MODE]} mode: tools that change things run, and ones that look hard to undo ask first. ` +
         (goal ? `The goal is now "${title}": the app keeps the work going turn after turn until you call goal_done. ` : '') +
         (!off('todo_write') ? "First write the plan's steps as a todo list with todo_write, then " : 'Now ') +
         'carry the plan out step by step, keeping to what was approved; if something turns out to need a different approach, tell the user and ask before changing course.' +

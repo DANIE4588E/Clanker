@@ -710,7 +710,8 @@ const ChatRow = memo(function ChatRow({
   const working = isWorking(c) && !away;
   // A reply paused on questions or a plan shows that instead of a spinner: it's waiting on you.
   const waiting = working ? chatWaiting(c) : undefined;
-  const waitingLabel = waiting === 'ask' ? 'Has a question for you' : waiting === 'plan' ? 'Plan waiting for approval' : undefined;
+  const waitingLabel =
+    waiting === 'ask' ? 'Has a question for you' : waiting === 'plan' ? 'Plan waiting for approval' : waiting === 'confirm' ? 'Command waiting for approval' : undefined;
   const showUnread = !working && c.unread;
   const pinned = !!c.pinnedAt;
   return (

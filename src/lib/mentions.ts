@@ -2,7 +2,7 @@ import type Feather from '@expo/vector-icons/Feather';
 import { messageCount, useChats, type Conversation } from '@/store/chats';
 import { useLibrary } from '@/store/library';
 import { useSkills } from '@/store/skills';
-import { availableCommands, computerUseCommand, goalCommand, planCommand, studyCommand } from './commands';
+import { availableCommands, computerUseCommand, goalCommand, studyCommand } from './commands';
 import { KIND_LABEL, libraryItems, type LibraryItem } from './library';
 import { readChat } from './memory';
 import { PLUGINS, pluginReady, type PluginId } from './plugins/catalog';
@@ -848,13 +848,6 @@ export function resolveMentions(
     if (lines.length) notes.push(`[What the user's @mentions in this message refer to:\n${lines.join('\n')}]`);
   }
 
-  const plan = commands ? planCommand(text) : null;
-  const planning = !!plan && 'start' in plan;
-  if (planning) {
-    notes.push(
-      "[/plan: Plan mode is on for this chat: the user wants a plan they approve before anything is done. Look into whatever you need to (read files, search, look things up), but change nothing: tools that write files, run code, act in apps or otherwise change things are refused. When you have a concrete plan (the steps, what each one touches, anything the user needs to decide), submit it with exit_plan_mode so they can approve it or ask for changes. If you have no such tool, reply with the plan and ask whether to go ahead.]"
-    );
-  }
   const study = commands ? studyCommand(text) : null;
   const studying = !!study && 'start' in study;
   if (studying) {
@@ -876,7 +869,7 @@ export function resolveMentions(
     );
   }
   // The command too, as written at the start of the message's own text.
-  const command = /^\/(plan|goal|study|computeruse)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
-  if (command && (planning || studying || computing || (goal && 'goal' in goal))) mentions.push(command);
+  const command = /^\/(goal|study|computeruse)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
+  if (command && (studying || computing || (goal && 'goal' in goal))) mentions.push(command);
   return { context: notes.length ? notes.join('\n\n') : undefined, mentions, grants };
 }

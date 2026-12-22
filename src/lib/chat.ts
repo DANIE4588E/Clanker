@@ -19,12 +19,13 @@ import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, his
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
-import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, planCommand, planControl, studyCommand, studyControl, type GoalCommand } from './commands';
+import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, studyCommand, studyControl, type GoalCommand } from './commands';
 import { openBtw } from './btwBridge';
 import { useComputerSession } from '@/store/computer';
 import { resolveMentions } from './mentions';
 import { enterStudyMode, leaveStudyMode } from './study';
-import { clearGoal, GOAL_IDLE_LIMIT, GOAL_NUDGE, goalActive, goalMaxTurns, goalNudgeContext, isPlanning, pauseGoal, resumeGoal, startGoal } from './planning';
+import { clearGoal, GOAL_IDLE_LIMIT, GOAL_NUDGE, goalActive, goalMaxTurns, goalNudgeContext, pauseGoal, resumeGoal, startGoal } from './planning';
+import { chatMode, DEFAULT_MODE, nextMode, type PermissionMode } from './permissions';
 import { askToNotify, notifyReplyFinished } from './notifications';
 import { workspaceFor, workspaceOf } from './projects';
 import { parsePartialJson } from './partialJson';
@@ -138,27 +139,22 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
     parts.flatMap((p) => (p.type === 'file' && p.path && p.text != null && !p.file ? [p.path] : []))
   );
 
-  // /goal and /plan change the chat's mode as they are sent; anything else the user sends starts
-  // the count of automatic turns over and picks up a goal the app paused.
+  // /goal and permission modes change the chat's setup as they are sent; anything else the user
+  // sends starts the count of automatic turns over and picks up a goal the app paused.
   const chats = useChats.getState();
   // Subagents' reports and swarm goals are the app's, not commands, whatever they say.
   const commands = auto !== 'agents' && auto !== 'task' && auto !== 'swarm';
   const goalCmd = commands ? goalCommand(text) : null;
-  const planCmd = commands ? planCommand(text) : null;
   if (goalCmd) {
     applyGoalCommand(id, goalCmd);
     // Setting a goal means getting on with it, which plan mode would refuse.
-    if ('goal' in goalCmd) leavePlanMode(id);
+    if ('goal' in goalCmd) leavePlanIfNeeded(id);
   } else if (!auto) {
     const goal = chats.conversations[id]?.goal;
     if (goal && (goal.turns || goal.idle || (goal.paused && !goal.paused.manual))) {
       const { idle: _, ...rest } = goal;
       chats.setGoal(id, goal.paused?.manual ? { ...goal, turns: 0, idle: 0 } : { ...rest, turns: 0, paused: undefined });
     }
-  }
-  if (planCmd) {
-    if ('exit' in planCmd) leavePlanMode(id);
-    else enterPlanMode(id);
   }
   const studyCmd = commands ? studyCommand(text) : null;
   if (studyCmd) {
@@ -169,7 +165,7 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   const computerCmd = commands ? computerUseCommand(text) : null;
   if (computerCmd && 'task' in computerCmd) {
     enableComputerUse();
-    leavePlanMode(id);
+    leavePlanIfNeeded(id);
   }
   const goal = useChats.getState().conversations[id]?.goal;
 
@@ -248,16 +244,24 @@ function applyGoalCommand(id: string, command: GoalCommand) {
   else if ('resume' in command) resumeGoal(id);
 }
 
-/** Puts the chat in plan mode: replies research and propose a plan, and nothing changes until it is approved. */
-export const enterPlanMode = engineSync('enterPlanMode', (id: string) => {
-  if (!useChats.getState().conversations[id]?.plan) useChats.getState().setPlan(id, { startedAt: Date.now() });
-});
+/** Sets the chat's permission mode (see lib/permissions); a plan waiting for approval goes unanswered when it leaves plan mode. */
+function applyMode(id: string, mode: PermissionMode | undefined) {
+  if (useChats.getState().conversations[id]?.mode !== mode) useChats.getState().setMode(id, mode);
+  if (mode !== 'plan') cancelWaitingPlan(id);
+}
 
-/** Takes the chat out of plan mode; a plan waiting for approval goes unanswered. */
-export const leavePlanMode = engineSync('leavePlanMode', (id: string) => {
-  if (useChats.getState().conversations[id]?.plan) useChats.getState().setPlan(id, undefined);
-  cancelWaitingPlan(id);
-});
+export const setChatMode = engineSync('setChatMode', applyMode);
+
+/** The composer's Shift+Tab and mode button: Accept edits → Auto → Plan → Accept edits. */
+export const cycleChatMode = engineSync('cycleChatMode', (id: string) => applyMode(id, nextMode(chatMode(id))));
+
+/** Ends plan mode without approving a plan, when a message asks for work plan mode would refuse. */
+function leavePlanIfNeeded(id: string) {
+  if (useChats.getState().conversations[id]?.mode === 'plan') applyMode(id, DEFAULT_MODE);
+}
+
+/** The mode picked on the Opening screen, for a chat being started by its first message. */
+const heroMode = () => useSettings.getState().newChatMode;
 
 /** Starts a new conversation (when `conversationId` is null) or continues one, and streams the reply. */
 export const sendMessage = engineSync('sendMessage', (conversationId: string | null, text: string, attachments: AttachmentPart[], auto?: 'goal'): string => {
@@ -271,6 +275,7 @@ export const sendMessage = engineSync('sendMessage', (conversationId: string | n
     chats.create(active.endpointId, active.model, {
       ...(view.memoryOff ? { memory: false as const } : {}),
       ...(view.projectId ? { projectId: view.projectId } : {}),
+      mode: heroMode(),
     });
 
   chats.setModel(id, active.endpointId, active.model, view.activeOrchestratorId);
@@ -295,7 +300,7 @@ export function startScheduledRun(s: Schedule): { chatId: string; done: Promise<
   const destination = destinationChat(s);
   const reuse = destination?.id;
   if (destination && runOf(destination)) throw new Error('The destination chat runs on another device. Set the schedule to run there.');
-  if (destination?.plan) throw new Error('Exit plan mode in the destination chat before running this schedule.');
+  if (destination?.mode === 'plan') throw new Error('Exit plan mode in the destination chat before running this schedule.');
   if (reuse && (controllers.has(reuse) || isWorking(destination!))) throw new Error('Its destination chat is busy. Wait for its reply to finish.');
   const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   const id = reuse ?? chats.create(s.endpointId, s.model, { ...(project ? { projectId: project.id } : {}), scheduleId: s.id });
@@ -724,30 +729,19 @@ function submitHere(conversationId: string | null, text: string, attachments: At
     useChats.getState().setQueue(conversationId, [...(chat.queue ?? []), { id: uid(), text, attachments, remoteEffort: remoteEffortForChat(conversationId) }]);
     return conversationId;
   }
-  // "/goal clear", "/goal pause" and the like, and "/plan" on its own or "/plan exit", act at once,
-  // even mid-reply, and send nothing. (The composer explains /goal itself when there is no goal.)
+  // "/goal clear", "/goal pause" and the like act at once, even mid-reply, and send nothing.
+  // (The composer explains /goal itself when there is no goal.)
   if (!attachments.length) {
     const goalCmd = goalCommand(text);
     if (goalCmd && goalControl(text) && conversationId) {
       applyGoalCommand(conversationId, goalCmd);
       return conversationId;
     }
-    const planCmd = planCommand(text);
-    if (planCmd && planControl(text)) {
-      const { active } = currentView();
-      // Plan mode on a chat yet to start needs the chat, so an empty one is made for it.
-      const id = conversationId ?? (active && 'start' in planCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined }) : null);
-      if (id) {
-        if ('start' in planCmd) enterPlanMode(id);
-        else leavePlanMode(id);
-        return id;
-      }
-    }
     // "/computeruse" on its own turns computer use on, and "/computeruse off" ends it, without sending anything.
     const computerCmd = computerUseCommand(text);
     if (computerCmd && !('task' in computerCmd)) {
       const { active } = currentView();
-      const id = conversationId ?? (active && 'on' in computerCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined }) : null);
+      const id = conversationId ?? (active && 'on' in computerCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined, mode: heroMode() }) : null);
       if (id) {
         if ('on' in computerCmd) enableComputerUse();
         else disableComputerUse();
@@ -758,7 +752,7 @@ function submitHere(conversationId: string | null, text: string, attachments: At
     const studyCmd = studyCommand(text);
     if (studyCmd && studyControl(text)) {
       const { active } = currentView();
-      const id = conversationId ?? (active && 'start' in studyCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined }) : null);
+      const id = conversationId ?? (active && 'start' in studyCmd ? useChats.getState().create(active.endpointId, active.model, { orchestratorId: currentView().activeOrchestratorId ?? undefined, mode: heroMode() }) : null);
       if (id) {
         if ('start' in studyCmd) enterStudyMode(id);
         else leaveStudyMode(id);
@@ -1137,8 +1131,8 @@ async function runCompletion(
   const offered = toolsOn ? availableTools(id) : [];
   const enabled = offered.length ? offered : undefined;
   if ((orchestration && (!enabled || (executor.endpoint.type === 'local' && !localToolsOn(executor.model)))) ||
-      (pair && conversation.plan && !(enabled && toolOn('exit_plan_mode', id)))) {
-    chats.updateMessage(id, replyId, { status: 'error', error: 'Orchestration needs tools enabled for both models, including plan approval in /plan. Check Settings or pick a single model.' });
+      (pair && conversation.mode === 'plan' && !(enabled && toolOn('exit_plan_mode', id)))) {
+    chats.updateMessage(id, replyId, { status: 'error', error: 'Orchestration needs tools enabled for both models, including plan approval in plan mode. Check Settings or pick a single model.' });
     controllers.delete(id);
     wrapUps.delete(id);
     return;
@@ -1248,7 +1242,7 @@ async function runCompletion(
 
   // In plan mode a reply may only look into the task, and tools that change things are refused (see
   // executeTool). Without tools there is no way to submit a plan, so the chat leaves plan mode.
-  if (conversation.plan && !(enabled && toolOn('exit_plan_mode', id))) leavePlanMode(id);
+  if (conversation.mode === 'plan' && !(enabled && toolOn('exit_plan_mode', id))) applyMode(id, DEFAULT_MODE);
 
   // Without a measure from this session (after a restart), the last one an earlier reply recorded.
   for (const { model, measureKey } of configs) {
@@ -1500,7 +1494,7 @@ async function runCompletion(
         const started = Date.now();
         const request = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'user');
         const outcome: ToolOutcome = orchestration && call.name === HANDOFF
-          ? orchestration.handoff(call.input.summary, !!isPlanning(id), calls.length === 1)
+          ? orchestration.handoff(call.input.summary, chatMode(id) === 'plan', calls.length === 1)
           : role === 'planner' && !tools.some(t => t.name === call.name)
             ? { isError: true, output: 'Planner is read-only. Send the plan to the executor with orchestrator_handoff.' }
             : await executeTool(call, {
@@ -1637,7 +1631,7 @@ function keepGoalGoing(id: string, worked: boolean) {
   const chats = useChats.getState();
   const goal = chats.conversations[id]?.goal;
   // Plan mode holds a goal still: the plan, once approved, takes its place.
-  if (!goalActive(goal) || isPlanning(id)) return;
+  if (!goalActive(goal) || chatMode(id) === 'plan') return;
   const idle = worked ? 0 : (goal.idle ?? 0) + 1;
   if (idle >= GOAL_IDLE_LIMIT) {
     chats.setGoal(id, { ...goal, idle, paused: { reason: 'The model stopped making progress and may be waiting for you. Reply to carry on.' } });

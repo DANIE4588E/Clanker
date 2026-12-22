@@ -2,7 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn, type SharedValue } from 'react-native-reanimated';
-import { leavePlanMode, stopStreaming } from '@/lib/chat';
+import { setChatMode, stopStreaming } from '@/lib/chat';
 import { setCompaction, useCompaction } from '@/lib/compact';
 import * as Haptics from '@/lib/haptics';
 import { clearGoal, pauseGoal, resumeGoal, todoSummary } from '@/lib/planning';
@@ -111,7 +111,7 @@ function Row({
  */
 export function ChatStatus({ conversationId, progress }: { conversationId: string; progress: SharedValue<number> }) {
   const { colors } = useTheme();
-  const plan = useChats((s) => s.conversations[conversationId]?.plan);
+  const planning = useChats((s) => s.conversations[conversationId]?.mode === 'plan');
   // Study mode counts only while the Study plugin is added.
   const studyOn = useChats((s) => !!s.conversations[conversationId]?.study);
   const studyByModel = useChats((s) => s.conversations[conversationId]?.study?.by === 'agent');
@@ -124,7 +124,7 @@ export function ChatStatus({ conversationId, progress }: { conversationId: strin
   const [listOpen, setListOpen] = useState(false);
   const cardStyle = useComposerMargins(progress, INSET);
 
-  if (!plan && !study && !goal && !todos?.length && !compaction) return null;
+  if (!planning && !study && !goal && !todos?.length && !compaction) return null;
   const tally = todos?.length ? todoSummary(todos) : null;
   const allDone = !!tally && tally.done === tally.total;
   const divider = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.chromeBorder };
@@ -168,14 +168,14 @@ export function ChatStatus({ conversationId, progress }: { conversationId: strin
       </Row>
     );
   }
-  if (plan) {
+  if (planning) {
     rows.push(
       <Row
         key="plan"
         icon="map"
         tint={colors.accentText}
         label="Plan mode: replies only research and propose a plan"
-        actions={<Action icon="x" label="Leave plan mode" onPress={() => leavePlanMode(conversationId)} />}
+        actions={<Action icon="x" label="Exit plan mode" onPress={() => setChatMode(conversationId, undefined)} />}
       >
         <Text style={[styles.title, { color: colors.text }]}>Plan mode</Text>
         <Text numberOfLines={1} style={[styles.detail, styles.fill, { color: colors.textTertiary }]}>

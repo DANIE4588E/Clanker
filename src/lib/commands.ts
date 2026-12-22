@@ -8,13 +8,12 @@ import { studyAvailable } from './study';
  * Slash commands: typed at the start of a message, they change how the chat handles it rather
  * than pointing the model at something (that is "@", in lib/mentions).
  */
-export type CommandName = 'goal' | 'plan' | 'study' | 'computeruse' | 'compact' | 'btw' | 'megaswarm';
+export type CommandName = 'goal' | 'study' | 'computeruse' | 'compact' | 'btw' | 'megaswarm';
 
 export type Command = { name: CommandName; description: string; icon: keyof typeof Feather.glyphMap };
 
 export const COMMANDS: Command[] = [
   { name: 'goal', description: 'Set a goal and keep working on it until it’s done', icon: 'target' },
-  { name: 'plan', description: 'Research first, then propose a plan for you to approve', icon: 'map' },
   { name: 'study', description: 'Learn step by step: guided answers, quizzes and flashcards', icon: 'book-open' },
   { name: 'computeruse', description: 'Do this on my computer: see the screen, click, type and open apps', icon: 'mouse-pointer' },
   { name: 'compact', description: 'Summarise the chat so far to free up context', icon: 'minimize-2' },
@@ -55,28 +54,6 @@ export function goalCommand(text: string): GoalCommand | null {
 export const goalControl = (text: string) => {
   const command = goalCommand(text);
   return !!command && !('goal' in command);
-};
-
-const END_PLAN = /^(exit|off|cancel|stop|done|end|clear|none|reset)$/i;
-
-/**
- * What a message starting with /plan asks for: plan mode on, with the task to plan if there is one
- * (an empty string when there isn't), or, with "exit", "off" and the like, plan mode ended.
- */
-export function planCommand(text: string): { start: string } | { exit: true } | null {
-  const m = /^\/plan(?=\s|$)([\s\S]*)$/i.exec(body(text));
-  if (!m) return null;
-  const task = m[1].trim();
-  return END_PLAN.test(task) ? { exit: true } : { start: task };
-}
-
-/** Whether the message starts with /plan. */
-export const isPlanRequest = (text: string) => /^\/plan(?=\s|$)/i.test(body(text));
-
-/** Whether the message only switches plan mode on or off, with nothing to send to the model. */
-export const planControl = (text: string) => {
-  const command = planCommand(text);
-  return !!command && ('exit' in command || !command.start);
 };
 
 const END_STUDY = /^(exit|off|cancel|stop|done|end|clear|none|reset|quit)$/i;
@@ -190,6 +167,3 @@ export function changesThings(name: string) {
 export const SIDE_TOOLS = ['list_files', 'read_file', 'search_files', 'web_search', 'web_fetch', 'search_context', 'search_chats', 'read_chat'];
 
 export const SIDE_REFUSAL = `Not run: in a side chat only these tools work: ${SIDE_TOOLS.join(', ')}. Answer from the conversation and what you can look up.`;
-
-export const PLAN_REFUSAL =
-  'Not run: plan mode is on, so you may only look into the task (read, search, browse, ask the user), not change anything. Put this step in your plan and submit it with exit_plan_mode; it can be carried out once the user approves.';

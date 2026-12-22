@@ -221,12 +221,12 @@ test('a command picked anywhere goes to the front, the cursor staying where the 
 });
 
 test('"/" offers commands; plugins and skills come with "@"', () => {
-  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/plan', '/compact', '/btw', '/megaswarm']);
+  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/compact', '/btw', '/megaswarm']);
   assert.deepEqual(mentions.slashSections(false), []);
   assert.deepEqual(titles(mentions.filterSections(mentions.slashSections(true), 'G')), ['/goal']);
   assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'gm')), ['Gmail']);
   assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'pdf')), ['pdf-tools']);
-  assert.deepEqual(titles(mentions.browseSections()), ['Gmail', 'pdf-tools', '/goal', '/plan', '/compact', '/btw', '/megaswarm']);
+  assert.deepEqual(titles(mentions.browseSections()), ['Gmail', 'pdf-tools', '/goal', '/compact', '/btw', '/megaswarm']);
   assert.equal(mentions.atStart('  /plan', 2), true);
   assert.equal(mentions.atStart('do /plan', 3), false);
 });
@@ -272,8 +272,8 @@ test('leaves messages without mentions alone', () => {
 
 test('lists the mentions as written, for coloring', () => {
   assert.deepEqual(
-    mentions.resolveMentions('current', '/plan merge @reports/ and @notes.md with @PDF-tools').mentions,
-    ['@reports/', '@notes.md', '@PDF-tools', '/plan']
+    mentions.resolveMentions('current', '/compact merge @reports/ and @notes.md with @PDF-tools').mentions,
+    ['@reports/', '@notes.md', '@PDF-tools']
   );
   assert.deepEqual(mentions.resolveMentions('current', '/goal Ship it').mentions, ['/goal']);
   assert.deepEqual(mentions.resolveMentions('current', 'nothing here').mentions, []);
@@ -286,12 +286,12 @@ test('lists the mentions as written, for coloring', () => {
 test('cuts text into plain runs and mentions', () => {
   const labels = mentions.mentionLabels('current', false);
   const spans = (text) => mentions.mentionSpans(text, labels).map((s) => (s.mention ? `[${s.text}]` : s.text)).join('');
-  assert.equal(spans('/plan sort @reports/Morning brief.pdf, then @gmail it'), '[/plan] sort [@reports/Morning brief.pdf], then [@gmail] it');
+  assert.equal(spans('/goal sort @reports/Morning brief.pdf, then @gmail it'), '[/goal] sort [@reports/Morning brief.pdf], then [@gmail] it');
   assert.equal(spans('then /gmail it'), 'then /gmail it');
   assert.equal(spans('see @Morning standup.'), 'see [@Morning standup].');
   assert.equal(spans('see @reports and @reports/'), 'see [@reports] and [@reports/]');
   // Commands only count at the start; unknown names and emails stay plain.
-  assert.equal(spans('do /plan now'), 'do /plan now');
+  assert.equal(spans('do /goal now'), 'do /goal now');
   assert.equal(spans('@nobody mail a@b.com'), '@nobody mail a@b.com');
   // A sent message colors what it was found to have.
   assert.equal(
@@ -379,8 +379,8 @@ test('a path the "@" list leaves out still counts when it is there on disk', () 
   assert.match(sent.context, /the file "doom\/\.dev\/run config\.json" in the workspace/);
 });
 
-test('adds the /plan and /goal instructions', () => {
-  assert.match(mentions.resolveMentions('current', '/plan rename the files').context, /^\[\/plan: Plan mode is on for this chat/);
+test('adds the /goal instructions (/plan became a permission mode)', () => {
+  assert.equal(mentions.resolveMentions('current', '/plan rename the files').context, undefined);
   assert.match(mentions.resolveMentions('current', '/goal Get every test passing').context, /The user set a goal for this chat: "Get every test passing"/);
 });
 
@@ -431,29 +431,7 @@ test('reads /goal', () => {
   assert.deepEqual(commands.goalCommand('> some reply\n\n/goal Fix it'), { goal: 'Fix it' });
 });
 
-test('reads /plan', () => {
-  assert.equal(commands.isPlanRequest('/plan the move'), true);
-  assert.equal(commands.isPlanRequest('/PLAN'), true);
-  assert.equal(commands.isPlanRequest('/planet'), false);
-  assert.equal(commands.isPlanRequest('make a /plan'), false);
-});
-
-test('reads /plan as plan mode being switched', () => {
-  assert.deepEqual(commands.planCommand('/plan move the files'), { start: 'move the files' });
-  assert.deepEqual(commands.planCommand('/plan'), { start: '' });
-  assert.deepEqual(commands.planCommand('/PLAN exit'), { exit: true });
-  assert.deepEqual(commands.planCommand('/plan off'), { exit: true });
-  assert.equal(commands.planCommand('/planet'), null);
-  assert.equal(commands.planCommand('make a /plan'), null);
-  // On its own, or leaving, it sends nothing; with a task it goes to the model.
-  assert.equal(commands.planControl('/plan'), true);
-  assert.equal(commands.planControl('/plan exit'), true);
-  assert.equal(commands.planControl('/plan move the files'), false);
-  assert.equal(commands.planControl('hello'), false);
-  assert.deepEqual(commands.planCommand('> an earlier reply\n\n/plan fix it'), { start: 'fix it' });
-});
-
-test('plan mode tells looking from changing', () => {
+test('plan mode tells looking from changing', { skip: false }, () => {
   for (const name of ['write_file', 'edit_file', 'delete_path', 'run_python', 'run_shell', 'phone_tap', 'gmail_send', 'skill_manage', 'goal_start', 'goal_edit', 'goal_delete', 'goal_done']) {
     assert.equal(commands.changesThings(name), true, name);
   }

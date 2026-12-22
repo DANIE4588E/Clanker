@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
-import { compactCommand, goalControl, planControl, studyControl } from '@/lib/commands';
+import { compactCommand, goalControl, studyControl } from '@/lib/commands';
 import { useCompaction } from '@/lib/compact';
 import { mirror } from '@/lib/mirror';
 import { isWorking, useChats, type Conversation, type Message, type QueuedMessage } from '@/store/chats';
@@ -25,7 +25,7 @@ export const outgoingOf = (c: Pick<Conversation, 'id' | 'queue'> | undefined) =>
 /** Whether a message sent now would start a turn, rather than wait for one or only change the chat's mode. */
 export function startsTurn(c: Conversation, text: string, attachments: unknown[]) {
   if (isWorking(c) || useCompaction.getState()[c.id]?.status === 'running' || outgoingOf(c)) return false;
-  return attachments.length > 0 || !(goalControl(text) || planControl(text) || studyControl(text) || compactCommand(text));
+  return attachments.length > 0 || !(goalControl(text) || studyControl(text) || compactCommand(text));
 }
 
 export const setSending = (chatId: string, id: string) => useSending.setState({ [chatId]: { id, at: Date.now() } });

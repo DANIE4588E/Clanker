@@ -240,8 +240,13 @@ export interface Conversation {
   snapshot?: number;
   /** What the chat is working toward, until the model marks it done or it is cleared. */
   goal?: Goal;
-  /** Set while the chat is in plan mode: replies only look into the task, then propose a plan. */
-  plan?: PlanMode;
+  /**
+   * What the model may do without asking (see lib/permissions): accept edits (unset, the default),
+   * auto, or plan. Cycled in the composer with Shift+Tab.
+   */
+  mode?: PermissionMode;
+  /** Command words the user allowed for the whole chat, so Accept edits stops asking about them. */
+  grants?: string[];
   /** Set while the chat is in study mode: replies tutor and guide rather than hand over answers (see lib/study). */
   study?: StudyMode;
   /**
@@ -276,10 +281,11 @@ export interface Goal {
   idle?: number;
 }
 
-/** Plan mode (see lib/chat and lib/tools/planning): the chat researches and proposes before anything changes. */
-export interface PlanMode {
-  startedAt: number;
-}
+/**
+ * A chat's permission mode (see lib/permissions): accept edits runs everything but asks before a
+ * risky shell command, auto runs everything without asking, plan only lets the model look around.
+ */
+export type PermissionMode = 'accept' | 'auto' | 'plan';
 
 /** Study mode (see lib/study): the chat teaches step by step and tests understanding. */
 export interface StudyMode {
@@ -297,7 +303,7 @@ export interface Todo {
 
 interface ChatsState {
   conversations: Record<string, Conversation>;
-  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession; scheduleId?: string; task?: Conversation['task']; orchestratorId?: string }) => string;
+  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession; scheduleId?: string; task?: Conversation['task']; orchestratorId?: string; mode?: PermissionMode }) => string;
   setRemote: (id: string, patch: Partial<RemoteSession>) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string, titled?: boolean) => void;
@@ -349,8 +355,10 @@ interface ChatsState {
   setSkillBase: (id: string, skills: SkillRef[]) => void;
   /** Sets the chat's goal, or with undefined, clears it. */
   setGoal: (id: string, goal: Goal | undefined) => void;
-  /** Puts the chat in plan mode, or with undefined, takes it out. */
-  setPlan: (id: string, plan: PlanMode | undefined) => void;
+  /** Sets the chat's permission mode; undefined goes back to the default. */
+  setMode: (id: string, mode: PermissionMode | undefined) => void;
+  /** Remembers a command word the user allowed, so the chat stops being asked about it. */
+  grantTool: (id: string, key: string) => void;
   /** Puts the chat in study mode, or with undefined, takes it out. */
   setStudy: (id: string, study: StudyMode | undefined) => void;
   /** Replaces the chat's todo list; undefined or an empty list clears it. */
@@ -559,6 +567,8 @@ export const useChats = create<ChatsState>()(
                 ...(opts?.scheduleId ? { scheduleId: opts.scheduleId } : {}),
                 ...(opts?.task ? { task: opts.task } : {}),
                 ...(opts?.orchestratorId ? { orchestratorId: opts.orchestratorId } : {}),
+                // A new chat can start in a permission mode picked before it existed (the Opening screen).
+                ...(opts?.mode && opts.mode !== 'accept' ? { mode: opts.mode } : {}),
               },
             },
           }));
@@ -653,7 +663,8 @@ export const useChats = create<ChatsState>()(
         setMemoryBase: (id, memoryBase) => patchConversation(id, () => ({ memoryBase })),
         setSkillBase: (id, skillBase) => patchConversation(id, () => ({ skillBase })),
         setGoal: (id, goal) => patchConversation(id, () => ({ goal })),
-        setPlan: (id, plan) => patchConversation(id, () => ({ plan })),
+        setMode: (id, mode) => patchConversation(id, () => ({ mode })),
+        grantTool: (id, key) => patchConversation(id, (c) => ((c.grants ?? []).includes(key) ? {} : { grants: [...(c.grants ?? []), key] })),
         // Ending study mode remembers it was ended, so the model leaves it off until the user turns it on.
   setStudy: (id, study) => patchConversation(id, () => ({ study, studyOff: study ? undefined : true })),
         setTodos: (id, todos) => patchConversation(id, () => ({ todos: todos?.length ? todos : undefined })),
@@ -724,12 +735,19 @@ export const useChats = create<ChatsState>()(
         tail: { field: 'messages', live: (m: Message) => m.status === 'streaming' },
       }),
       partialize: (s) => ({ conversations: s.conversations }),
-      version: 2,
+      version: 3,
       // v0 chats all worked in one shared workspace; they keep it, while new chats get their own.
       migrate: (persisted, version) => {
         const state = persisted as Pick<ChatsState, 'conversations'>;
         if (version < 1) for (const c of Object.values(state?.conversations ?? {})) c.workspace = 'shared';
         if (version < 2) for (const c of Object.values(state?.conversations ?? {})) c.backendId = 'local';
+        // v2 chats kept plan mode in `plan`; it became one field with the other permission modes.
+        if (version < 3)
+          for (const c of Object.values(state?.conversations ?? {})) {
+            const legacy = c as Conversation & { plan?: unknown };
+            if (legacy.plan) c.mode = 'plan';
+            delete legacy.plan;
+          }
         return state;
       },
       // A reply, tool call or background job that was running when the app was killed can never finish,
@@ -738,6 +756,12 @@ export const useChats = create<ChatsState>()(
         const conversations = (persisted as Pick<ChatsState, 'conversations'>)?.conversations ?? {};
         for (const c of Object.values(conversations)) {
           c.backendId ??= 'local';
+          // A chat file saved before permission modes: plan mode lived in `plan`.
+          const legacy = c as Conversation & { plan?: unknown };
+          if (legacy.plan) {
+            c.mode ??= 'plan';
+            delete legacy.plan;
+          }
           if (c.queue?.some((q) => 'steer' in q)) c.queue = c.queue.map(({ steer: _, ...q }) => q);
           // A reply cut off at the end of the chat is picked up again once the app is up, unless it
           // was already being picked up: the reply itself may be what keeps getting the app killed.

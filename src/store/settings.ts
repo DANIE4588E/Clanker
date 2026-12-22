@@ -9,6 +9,7 @@ import { endpointHeaderSecrets, persistedEndpoint } from '@/lib/secrets';
 import { apiKeys, jsonFileStorage } from '@/lib/storage';
 import { subscriptionAuth } from '@/lib/subscriptions/credentials';
 import { useSubscriptionUsage } from './subscriptionUsage';
+import type { PermissionMode } from './chats';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
@@ -190,6 +191,8 @@ interface SettingsState {
   maxSteps: number | null;
   /** Turns in a row the app sends by itself to keep a goal going before it waits for the user. */
   goalMaxTurns: number;
+  /** The permission mode new chats start in; the Opening screen's mode button cycles it (see lib/permissions). */
+  newChatMode: PermissionMode;
   /** Whether the composer shows a context usage meter while typing. */
   contextUsage: boolean;
   /** Whether replies show the model's decode speed over the chat's last 10 responses. */
@@ -275,6 +278,7 @@ interface SettingsState {
   setToolsEnabled: (names: string[], on: boolean) => void;
   setMaxSteps: (steps: number | null) => void;
   setGoalMaxTurns: (turns: number) => void;
+  setNewChatMode: (mode: PermissionMode) => void;
   setContextUsage: (on: boolean) => void;
   setDecodeSpeed: (on: boolean) => void;
   setCacheHits: (on: boolean) => void;
@@ -332,6 +336,7 @@ export const useSettings = create<SettingsState>()(
       disabledTools: [],
       maxSteps: null,
       goalMaxTurns: 20,
+      newChatMode: 'accept',
       // The context ring takes little room in a desktop composer, so it shows by default there; on a phone it stays off.
       contextUsage: isDesktop(),
       decodeSpeed: false,
@@ -427,6 +432,7 @@ export const useSettings = create<SettingsState>()(
       },
       setMaxSteps: (maxSteps) => set({ maxSteps }),
       setGoalMaxTurns: (goalMaxTurns) => set({ goalMaxTurns }),
+      setNewChatMode: (newChatMode) => set({ newChatMode }),
       setContextUsage: (contextUsage) => set({ contextUsage }),
       setDecodeSpeed: (decodeSpeed) => set({ decodeSpeed }),
       setCacheHits: (cacheHits) => set({ cacheHits }),

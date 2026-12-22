@@ -1,0 +1,169 @@
+import { whereCallRuns } from '@/lib/devices/runs';
+import { engineSync } from '@/platform/link';
+import { useChats, type PermissionMode } from '@/store/chats';
+import { changesThings } from './commands';
+import { notifyQuestion } from './notifications';
+
+export type { PermissionMode };
+
+/**
+ * Permission modes: what the chat's model may do without asking. One per chat, cycled in the
+ * composer with Shift+Tab (see MODES); plan mode used to be the /plan command.
+ * - accept: file edits and scripts run, but a shell command that looks destructive asks first (the default);
+ * - auto: every tool runs without asking;
+ * - plan: nothing that changes anything runs; the model researches and proposes a plan to approve.
+ */
+export const MODES: PermissionMode[] = ['accept', 'auto', 'plan'];
+export const DEFAULT_MODE: PermissionMode = 'accept';
+
+export const MODE_LABEL: Record<PermissionMode, string> = { accept: 'Accept edits', auto: 'Auto', plan: 'Plan' };
+
+/** The mode after `mode` in the composer's Shift+Tab cycle. */
+export function nextMode(mode: PermissionMode): PermissionMode {
+  return MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+}
+
+/** The chat's permission mode: what it set, or the default. */
+export function chatMode(conversationId: string): PermissionMode {
+  return useChats.getState().conversations[conversationId]?.mode ?? DEFAULT_MODE;
+}
+
+export const PLAN_REFUSAL =
+  'Not run: plan mode is on, so you may only look into the task (read, search, browse, ask the user), not change anything. Put this step in your plan and submit it with exit_plan_mode; it can be carried out once the user approves.';
+
+const DENIED =
+  'Not run: the user didn’t approve this command. Try a safer way, or ask them how they want it handled.';
+
+// ---- risky commands ------------------------------------------------------------------------------
+
+/** First words of a command that delete, kill or change the machine itself. */
+const RISKY_FIRST = new Set([
+  'sudo', 'doas', 'rm', 'rmdir', 'del', 'erase', 'rd', 'ri', 'rimraf',
+  'kill', 'pkill', 'killall', 'taskkill', 'stop-process',
+  'reg', 'sc', 'schtasks', 'net', 'vssadmin', 'wevtutil',
+  'format', 'format-volume', 'diskpart', 'dd', 'mkfs', 'clear-disk',
+  'shutdown', 'reboot', 'restart-computer', 'stop-computer',
+  'chmod', 'chown', 'set-mpreference', 'set-executionpolicy', 'set-mcuacpolicy', 'set-service', 'new-service',
+]);
+
+/** What a permission ask carries: why it stopped, and the word "always allow this chat" grants. */
+export type ApprovalAsk = { reason: string; key: string };
+
+/** The risky word in a command line, or null when it looks safe. Checked per statement, quoted parts included. */
+export function riskyCommand(text: string): string | null {
+  const statements = text.split(/&&|\|\||[;\n|]/);
+  const parts: string[] = [];
+  for (const s of statements) {
+    parts.push(s);
+    // A shell run with an inline command: `powershell -Command "Remove-Item x"` hides its verb.
+    for (const q of s.match(/(["'])([\s\S]*?)\1/g) ?? []) parts.push(q.slice(1, -1));
+  }
+  for (const part of parts) {
+    let line = part.trim().replace(/^['"]+|['"]+$/g, '').trim();
+    // `sudo` and environment assignments come before the program; `npx` runs the one after it.
+    while (/^(sudo|doas|\w+=\S+)\s/.test(line)) line = line.replace(/^(sudo|doas|\w+=\S+)\s+/, '');
+    while (/^(npx|command)\s+\S/.test(line)) line = line.replace(/^(npx|command)\s+/, '');
+    const first = (line.split(/\s+/)[0] ?? '').toLowerCase().replace(/\.exe$|\.ps1$|\.bat$|\.cmd$/, '');
+    const bare = first.split(/[\\/]/).pop() ?? first;
+    if (bare && RISKY_FIRST.has(bare)) return bare;
+    if (/^remove-[a-z][\w-]*$/.test(bare)) return bare;
+  }
+  return null;
+}
+
+/**
+ * What the mode says about one tool call: run it, refuse it (plan mode), or ask the user first.
+ * Pure, so the tests can run every case; the asking itself is gateToolCall below.
+ */
+export function decideToolPermission(
+  name: string,
+  input: Record<string, unknown>,
+  mode: PermissionMode,
+  grants: string[]
+): 'allow' | { block: string } | { ask: ApprovalAsk } {
+  if (mode === 'plan' && changesThings(name)) return { block: PLAN_REFUSAL };
+  if (mode === 'accept' && name === 'run_shell' && typeof input.command === 'string') {
+    const key = riskyCommand(input.command);
+    if (key && !grants.includes(key)) return { ask: { reason: `This command looks hard to undo (${key}).`, key } };
+  }
+  return 'allow';
+}
+
+// ---- asking --------------------------------------------------------------------------------------
+
+type Choice = 'once' | 'always' | 'deny';
+
+// Calls waiting for the user, by call id. The reply is paused on them; nothing survives a restart,
+// where the store marks the call interrupted like any other that was running.
+const waiting = new Map<string, { conversationId: string; decide: (c: Choice) => void }>();
+// Choices for calls that show already but haven't started: earlier calls of their step still run.
+const early = new Map<string, Choice>();
+
+function decide(callId: string, choice: Choice) {
+  const call = waiting.get(callId);
+  if (call) call.decide(choice);
+  else early.set(callId, choice);
+}
+
+/** Runs the call once, or always (the chat stops being asked about that command). */
+export const approveToolCall = engineSync(
+  'approveToolCall',
+  whereCallRuns('approveToolCall', (callId: string, choice: 'once' | 'always') => decide(callId, choice))
+);
+
+export const denyToolCall = engineSync('denyToolCall', whereCallRuns('denyToolCall', (callId: string) => decide(callId, 'deny')));
+
+const markApproval = (conversationId: string, messageId: string | undefined, callId: string, approval: ApprovalAsk | undefined) => {
+  if (messageId) useChats.getState().patchTool(conversationId, messageId, callId, { approval });
+};
+
+/**
+ * The permission gate every tool call passes through (see executeTool): plan mode refuses anything
+ * that changes something, Accept edits waits for the user on a risky shell command, and everything
+ * else runs. Returns the refusal outcome, or undefined to let the call go on.
+ */
+export async function gateToolCall(
+  call: { id: string; name: string; input: Record<string, unknown> },
+  ctx: { conversationId: string; messageId?: string; signal: AbortSignal }
+): Promise<{ output: string; isError: true } | undefined> {
+  const chat = useChats.getState().conversations[ctx.conversationId];
+  const asked = decideToolPermission(call.name, call.input, chat?.mode ?? DEFAULT_MODE, chat?.grants ?? []);
+  if (asked === 'allow') return undefined;
+  if ('block' in asked) return { output: asked.block, isError: true };
+
+  const command = typeof call.input.command === 'string' ? call.input.command : call.name;
+  markApproval(ctx.conversationId, ctx.messageId, call.id, asked.ask);
+  void notifyQuestion(ctx.conversationId, `Run this command? ${command.split('\n')[0].slice(0, 120)}`);
+  let choice: Choice;
+  try {
+    choice =
+      early.get(call.id) ??
+      (await new Promise<Choice>((resolve, reject) => {
+        const onAbort = () => {
+          waiting.delete(call.id);
+          reject(new Error('Stopped before the user approved the command.'));
+        };
+        ctx.signal.addEventListener('abort', onAbort, { once: true });
+        waiting.set(call.id, {
+          conversationId: ctx.conversationId,
+          decide: (c) => {
+            ctx.signal.removeEventListener('abort', onAbort);
+            waiting.delete(call.id);
+            resolve(c);
+          },
+        });
+      }));
+  } catch (e) {
+    markApproval(ctx.conversationId, ctx.messageId, call.id, undefined);
+    throw e;
+  } finally {
+    early.delete(call.id);
+  }
+  markApproval(ctx.conversationId, ctx.messageId, call.id, undefined);
+  if (choice === 'always') {
+    useChats.getState().grantTool(ctx.conversationId, asked.ask.key);
+    return undefined;
+  }
+  if (choice === 'once') return undefined;
+  return { output: DENIED, isError: true };
+}
