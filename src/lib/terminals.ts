@@ -38,8 +38,13 @@ export function terminalShells() {
 export const shellName = (id: string | undefined) =>
   ({ powershell: 'PowerShell', cmd: 'Command Prompt', bash: 'Bash', zsh: 'zsh', sh: 'sh' })[id ?? ''] ?? 'Terminal';
 
-export async function openTerminal(shell: string, cwd: string, cols: number, rows: number) {
-  return localJson<TerminalSession>('/local/term/open', { shell, cwd, cols, rows, owner: terminalOwner() });
+/**
+ * Starts a shell. `remember` is the chat or project it belongs to: the host starts it in the folder
+ * that one's terminals were last working in (falling back to `cwd`) and remembers where it moves to.
+ * The reply says which folder it ended up in.
+ */
+export async function openTerminal(shell: string, cwd: string, cols: number, rows: number, remember?: string) {
+  return localJson<TerminalSession>('/local/term/open', { shell, cwd, cols, rows, owner: terminalOwner(), remember: remember ?? '' });
 }
 
 export async function terminalSessions() {
@@ -84,6 +89,14 @@ export function terminalInput(id: string) {
 
 export function resizeTerminal(id: string, cols: number, rows: number) {
   return localJson(`/local/term/${id}/resize`, { cols, rows }).catch(() => {});
+}
+
+/**
+ * Where the shell is working now: `cd` moves it, and the tab is named after it. Asking is also what
+ * keeps it as the folder this chat or project's next terminal starts in.
+ */
+export async function terminalCwd(id: string) {
+  return (await localJson<{ cwd: string }>(`/local/term/${id}/cwd`, undefined, 'GET')).cwd;
 }
 
 export function closeTerminal(id: string) {

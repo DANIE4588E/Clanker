@@ -49,20 +49,27 @@ const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min)
 /** The modifier the user's system calls Ctrl in shortcut hints: Cmd on macOS. */
 const modKey = () => (desktopConfig()?.os === 'macos' ? 'Cmd' : 'Ctrl');
 
-/** The folder new terminals start in: the screen's workspace, or the home folder without one. */
-function useTerminalCwd() {
+/**
+ * Where a new terminal starts and whose folder memory it feeds: the screen's workspace folder, which
+ * the host trades for the folder this chat or project's terminals were last working in, if any.
+ */
+function useTerminalStart() {
   const screen = useScreenWorkspace();
+  const remember = useWorkbench((s) => s.key);
   return useCallback(() => {
     try {
-      return screen && screen.workspace.dir.exists ? screen.workspace.dir.uri : '';
+      return { cwd: screen && screen.workspace.dir.exists ? screen.workspace.dir.uri : '', remember };
     } catch {
-      return '';
+      // A workspace folder that has gone: the host starts the shell wherever it starts things.
+      return { cwd: '', remember };
     }
-  }, [screen]);
+  }, [screen, remember]);
 }
 
-function newTerminal(shell: string, cwd: string, pane?: string) {
-  useWorkbench.getState().openTab({ kind: 'terminal', shell, cwd }, pane);
+type TerminalStart = ReturnType<ReturnType<typeof useTerminalStart>>;
+
+function newTerminal(shell: string, at: TerminalStart, pane?: string) {
+  useWorkbench.getState().openTab({ kind: 'terminal', shell, cwd: at.cwd, remember: at.remember }, pane);
 }
 
 function newBrowser(pane?: string) {
@@ -90,9 +97,9 @@ export function Workbench({ max }: { max: number }) {
   if (open && !mounted) setMounted(true);
   const [resizing, setResizing] = useState(false);
   const slide = !resizing && !reduceMotion();
-  const cwd = useTerminalCwd();
+  const start = useTerminalStart();
 
-  useWorkbenchShortcuts(cwd);
+  useWorkbenchShortcuts(start);
   useCleanup();
 
   // The same element while only the width changes (`max` moves with every frame of a sidebar
@@ -158,7 +165,7 @@ function useBesideChat(path: string) {
  * none; on macOS both are Cmd combos. At a Mac, Option+B puts '∫' in e.key, so the toggle goes by
  * e.code too.
  */
-function useWorkbenchShortcuts(cwd: () => string) {
+function useWorkbenchShortcuts(start: () => TerminalStart) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKey = (e: KeyboardEvent) => {
@@ -174,13 +181,13 @@ function useWorkbenchShortcuts(cwd: () => string) {
         if (found) {
           wb.setOpen(true);
           wb.activate(found.p.id, found.t.id);
-        } else void defaultShell().then((shell) => newTerminal(shell, cwd()));
+        } else void defaultShell().then((shell) => newTerminal(shell, start()));
       }
     };
     // Captured on the way down: react-native-web's text inputs stop keydown from bubbling past them.
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [cwd]);
+  }, [start]);
 }
 
 /**
@@ -551,7 +558,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
   // More than one pane on screen: the focused one shows it.
   const many = useWorkbench((s) => s.root.type === 'split' || s.floats.length > 0);
   const covered = useCovered();
-  const cwd = useTerminalCwd();
+  const start = useTerminalStart();
   // With where a window taken out of the pane would open, as it was when the menu opened.
   const [tabMenu, setTabMenu] = useState<{ anchor: MenuAnchor; tab: WorkbenchTab; spot: FloatRect } | null>(null);
   useCover(!!tabMenu);
@@ -592,7 +599,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
     swarm: openOnce('swarm'),
     workflows: openOnce('workflows'),
     browser: () => newBrowser(pane.id),
-    terminal: () => void defaultShell().then((s) => newTerminal(s, cwd(), pane.id)),
+    terminal: () => void defaultShell().then((s) => newTerminal(s, start(), pane.id)),
   };
 
   // Where a window taken out of this pane opens.

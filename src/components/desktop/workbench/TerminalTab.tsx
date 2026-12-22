@@ -4,7 +4,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View, type HostInstance } from 'react-native';
 import { useTheme } from '@/lib/theme';
-import { openTerminal, resizeTerminal, streamTerminal, terminalInput } from '@/lib/terminals';
+import { openTerminal, resizeTerminal, streamTerminal, terminalCwd, terminalInput } from '@/lib/terminals';
 import { desktopConfig } from '@/platform/desktop';
 import { useWorkbench, type WorkbenchTab } from '@/store/workbench';
 
@@ -62,10 +62,11 @@ function windowsBuild() {
 }
 
 /**
- * A terminal in the workbench: cmd, PowerShell or bash running in the desktop host, started in the
- * folder of the chat or project it was opened from. The shell keeps running while the tab is
- * hidden; a tab that comes back reattaches and replays what it missed. After the shell exits, a key
- * starts a new one in the same folder.
+ * A terminal in the workbench: cmd, PowerShell or bash running in the desktop host. It starts in the
+ * folder this chat or project's last terminal was working in (its own workspace folder with none), and
+ * is named after the folder it ends up working in, which following it with `cd` updates. The shell
+ * keeps running while the tab is hidden; a tab that comes back reattaches and replays what it missed.
+ * After the shell exits, a key starts a new one in the same folder.
  */
 export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: boolean }) {
   const { scheme } = useTheme();
@@ -155,9 +156,10 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
       const reattached = !!session;
       if (!session) {
         try {
-          const opened = await openTerminal(tab.shell ?? 'powershell', tab.cwd ?? '', t.cols, t.rows);
+          const opened = await openTerminal(tab.shell ?? 'powershell', tab.cwd ?? '', t.cols, t.rows, tab.remember);
           session = opened.id;
-          useWorkbench.getState().updateTab(tab.id, { session });
+          // The folder it actually got: the remembered one, when the host had one to give.
+          useWorkbench.getState().updateTab(tab.id, { session, cwd: opened.cwd });
         } catch (e) {
           t.write(`\x1b[31mCouldn't start the terminal: ${e instanceof Error ? e.message : String(e)}\x1b[0m\r\n`);
           return;
@@ -219,6 +221,33 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
     // A session saved by this effect itself doesn't restart it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, generation]);
+
+  // The folder the shell is working in, asked for while the tab is shown: its prompt moves there with
+  // `cd`, and the tab is named after it.
+  useEffect(() => {
+    const session = tab.session;
+    if (!session || !visible) return;
+    // What the tab says already, so the name is only rewritten when the shell has moved.
+    let last = tab.cwd ?? '';
+    let stop = false;
+    const ask = async () => {
+      try {
+        const where = await terminalCwd(session);
+        if (stop || !where || where === last) return;
+        last = where;
+        useWorkbench.getState().updateTab(tab.id, { cwd: where });
+      } catch {
+        // The host no longer has the shell: the tab keeps the folder it last had.
+      }
+    };
+    void ask();
+    const timer = setInterval(() => void ask(), 2000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.session, visible]);
 
   useEffect(() => {
     if (!visible) return;

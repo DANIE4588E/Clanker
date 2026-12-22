@@ -106,8 +106,8 @@ function Row({
 
 /**
  * What the chat is in the middle of, as a tab on top of the message box: a /compact under way (or
- * failed), plan mode, the goal it is working toward, and the agent's todo list, one line each,
- * with ways to change or end them.
+ * failed), plan mode, the goal it is working toward, and the agent's todo list, one line each, with
+ * ways to change or end them. What a reply waits on the user for is answered in the composer instead.
  */
 export function ChatStatus({ conversationId, progress }: { conversationId: string; progress: SharedValue<number> }) {
   const { colors } = useTheme();

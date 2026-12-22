@@ -151,7 +151,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         state: RwLock::new(state),
         replay: Mutex::new(auth::ReplayCache::default()),
         exec: exec::Processes::default(),
-        terminals: terminal::Terminals::default(),
+        terminals: terminal::Terminals::new(&opts.data_dir),
         speech: speech::Speech::new(&opts.data_dir),
         computer: computer::Computer::new(),
         rpc: rpc::Rpc::default(),

@@ -13,8 +13,8 @@ import { useSettings } from '@/store/settings';
 
 const SUGGESTION_COLORS = ['#4C8DF6', '#EA4335', '#34A853', '#F4B400'];
 
-// About three months: one column per week.
-const HEATMAP_WEEKS = 13;
+// About three months, in seven rows of thirteen days.
+const HEATMAP_DAYS = 91;
 
 /** Spare room a fitted block wants around it before it shows. */
 const FIT_SLACK = 72;
@@ -114,7 +114,7 @@ function RecentActivity({ hideWithKeyboard }: { hideWithKeyboard?: boolean }) {
   const days = useMemo(() => dailyTotals(events), [events]);
   return (
     <Fitted style={styles.activity} hideWithKeyboard={hideWithKeyboard} fitFadeOutDuration={FIT_FADE_IN_DURATION}>
-      <ActivityHeatmap days={days} weeks={HEATMAP_WEEKS} cell={16} caption onPress={() => router.push('/usage')} />
+      <ActivityHeatmap days={days} span={HEATMAP_DAYS} rows={7} cell={16} caption onPress={() => router.push('/usage')} />
     </Fitted>
   );
 }

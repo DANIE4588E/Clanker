@@ -61,6 +61,7 @@ import { ModelMenu } from '@/components/desktop/ModelMenu';
 import { FileIcon } from '@/components/FileIcon';
 import { HorizontalScroll } from '@/components/HorizontalScroll';
 import { measureInOverlay } from '@/components/OverlayHost';
+import { NeedsYouStrip } from '@/components/NeedsYou';
 import { QUOTA_METER_WIDTH, QuotaMeter, QuotaPopover, quotaMeterLabel } from '@/components/QuotaUsage';
 import type { AttachmentPart, FilePart, ImagePart } from '@/lib/providers';
 import type { EffortTier } from '@/lib/effortTheme';
@@ -1021,6 +1022,8 @@ export function Composer({
         onLayout={typedOpen ? () => measureBox() : undefined}
         style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle, tray && styles.overTray]}
       >
+        {/* What the reply waits on the user for, answered without leaving the input. */}
+        <NeedsYouStrip conversationId={conversationId} />
         {dragging && (
           <View
             pointerEvents="none"

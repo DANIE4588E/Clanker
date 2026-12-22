@@ -49,6 +49,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/term/{id}/stream", get(term_stream))
         .route("/local/term/{id}/input", post(term_input))
         .route("/local/term/{id}/resize", post(term_resize))
+        .route("/local/term/{id}/cwd", get(term_cwd))
         .route("/local/term/{id}/close", post(term_close))
         .route("/local/speech/status", get(speech_status))
         .route("/local/speech/models/install", post(speech_install))
@@ -404,7 +405,15 @@ async fn term_open(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body
     let term = tokio::task::spawn_blocking(move || shared.terminals.open(&o.req, &cwd))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))??;
-    Ok(Json(json!({ "id": term.id, "shell": term.shell, "cwd": crate::paths::display(&term.cwd) })))
+    Ok(Json(json!({ "id": term.id, "shell": term.shell, "cwd": crate::paths::display(&term.folder()) })))
+}
+
+/// Where a terminal's shell is working now: its own view, which `cd` moves and which the tab is
+/// named after. Asking is also what keeps it noted as this chat or project's last folder.
+async fn term_cwd(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let term = s.terminals.get(&id)?;
+    Ok(Json(json!({ "cwd": crate::paths::display(&term.locate()) })))
 }
 
 /// The terminal's output so far, then live until it exits, as one streamed response.

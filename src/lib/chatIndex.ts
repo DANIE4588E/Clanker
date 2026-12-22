@@ -1,5 +1,5 @@
 import type { Message } from '@/store/chats';
-import type { AgentRun, AttachmentPart, ContentPart } from './providers';
+import type { AgentRun, AttachmentPart, ContentPart, ToolPart } from './providers';
 
 /**
  * What the chat list keeps of each chat without its messages (see store/chats and lib/storage):
@@ -333,19 +333,28 @@ export function libraryRefs(messages: Message[]): LibraryRefs {
 /** What a reply waits on the user for: questions to answer (ask_user), a plan to approve (exit_plan_mode), or a command to allow (Accept edits mode). */
 export type Waiting = 'ask' | 'plan' | 'confirm';
 
-/** What the reply being written is waiting on the user for, if anything. Only the last message can be. */
-export function waitingOn(messages: Message[]): Waiting | undefined {
+/** A call the reply waits on the user to answer, and what it waits for. */
+export type WaitingCall = { kind: Waiting; part: ToolPart };
+
+/** The calls the reply being written waits on, in the order they appear. Only the last message can
+ *  wait, and only while it's still being written: what it asks shows where the user can answer it. */
+export function waitingCalls(messages: Message[]): WaitingCall[] {
   const last = messages[messages.length - 1];
-  if (last?.status !== 'streaming') return undefined;
-  let plan = false;
-  let confirm = false;
+  if (last?.status !== 'streaming') return [];
+  const waiting: WaitingCall[] = [];
   for (const p of last.content) {
     if (p.type !== 'tool' || p.status !== 'running') continue;
-    if (p.name === 'ask_user') return 'ask';
-    if (p.name === 'exit_plan_mode') plan = true;
-    if (p.approval) confirm = true;
+    if (p.name === 'ask_user') waiting.push({ kind: 'ask', part: p });
+    else if (p.name === 'exit_plan_mode') waiting.push({ kind: 'plan', part: p });
+    else if (p.approval) waiting.push({ kind: 'confirm', part: p });
   }
-  return plan ? 'plan' : confirm ? 'confirm' : undefined;
+  return waiting;
+}
+
+/** What the reply being written is waiting on the user for, if anything. The one to name in a list. */
+export function waitingOn(messages: Message[]): Waiting | undefined {
+  const kinds = new Set(waitingCalls(messages).map((w) => w.kind));
+  return kinds.has('ask') ? 'ask' : kinds.has('plan') ? 'plan' : kinds.has('confirm') ? 'confirm' : undefined;
 }
 
 /** The first line of a message's text, cached: lists ask for it again on every save. */

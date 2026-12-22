@@ -43,6 +43,8 @@ export type WorkbenchTab = {
   shell?: string;
   cwd?: string;
   session?: string;
+  /** terminal: the chat or project whose "last folder" this shell's moves feed (see the host's terminals). */
+  remember?: string;
   /** What the tab says, when not derived from the rest (a page's title, say). */
   title?: string;
   /** Shown in every chat's workbench, at the front of its pane. */

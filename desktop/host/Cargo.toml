@@ -82,6 +82,8 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
   "Win32_System_Com",
   "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel",
   "Win32_System_StationsAndDesktops",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
@@ -89,6 +91,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
+  "Wdk_System_Threading",
 ] }
 # UI Automation 0.26 talks to its own windows 0.101 build; the same version here lets handles cross over.
 windows_uia = { package = "windows", version = "0.101", features = ["Win32_Foundation"] }

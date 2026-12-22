@@ -173,7 +173,7 @@ function Panel({ open, drawer }: { open: boolean; drawer?: boolean }) {
               if (kind === 'terminal' && isDesktop()) {
                 const shell = await defaultShell();
                 if (wb.key !== useWorkbench.getState().key || !useWorkbench.getState().open) return;
-                wb.openTab({ kind, shell, cwd: screen?.workspace.dir.exists ? screen.workspace.dir.uri : '' });
+                wb.openTab({ kind, shell, cwd: screen?.workspace.dir.exists ? screen.workspace.dir.uri : '', remember: wb.key });
               } else {
                 wb.openTab({ kind });
               }

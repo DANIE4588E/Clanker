@@ -8,9 +8,6 @@ import { useTheme } from '@/lib/theme';
 
 const GAP = 3;
 const LEVELS = 5;
-/** Room on the left for the weekday labels. */
-const GUTTER = 28;
-const MONTH_ROW = 18;
 
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -34,14 +31,16 @@ type Props = {
   /** Tokens per local-midnight day. */
   days: Map<number, number>;
   title?: string;
-  /** Weeks to show, ending with this one. */
-  weeks?: number;
+  /** Days to show, ending today. Rows wrap them into a block, so the columns follow from this. */
+  span?: number;
+  /** Rows in the block: 3 for a month, 5 for a quarter, 7 for a year. */
+  rows?: number;
   /**
    * Smallest cell size. Cells grow to fill the width (up to half again this size); when even
-   * this size doesn't fit, the grid scrolls sideways, opening on the latest week.
+   * this size doesn't fit, the grid scrolls sideways, opening on the latest days.
    */
   cell?: number;
-  /** Shows the total over the weeks shown under the grid. */
+  /** Shows the total over the days shown under the grid. */
   caption?: boolean;
   /** Makes the whole card a button; otherwise each day can be tapped for its numbers. */
   onPress?: () => void;
@@ -49,11 +48,12 @@ type Props = {
 
 type Cell = { col: number; row: number; day: number; tokens: number };
 
-/** A week-per-column calendar of daily token use, ending today, Sunday on top. */
+/** The last `span` days as a block of `rows` rows, oldest first, today last. */
 export const ActivityHeatmap = memo(function ActivityHeatmap({
   days,
   title = 'Activity',
-  weeks = 53,
+  span = 365,
+  rows = 7,
   cell = 12,
   caption,
   onPress,
@@ -64,17 +64,17 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
   const [selected, setSelected] = useState<Cell | null>(null);
   const scroller = useRef<ScrollViewInstance>(null);
 
-  const room = Math.max(0, width - GUTTER);
-  // Whole weeks that fit at the smallest size: when that's all of them, cells grow to fill the
-  // width; otherwise they're sized so the view opens on whole weeks, not a sliced first column.
-  const visible = Math.max(1, Math.floor((room + GAP) / (cell + GAP)));
-  const fit = (room - GAP * (Math.min(visible, weeks) - 1)) / Math.min(visible, weeks);
-  const size = visible >= weeks ? Math.min(fit, cell * 1.5) : fit;
-  const gridWidth = weeks * size + (weeks - 1) * GAP;
-  const gridHeight = 7 * size + 6 * GAP;
+  const cols = Math.max(1, Math.ceil(span / rows));
+  const room = Math.max(0, width);
+  // Cells grow with the room, up to half again the base size, so a short block stays a block
+  // rather than a row of dots across the page. Below the base size the grid scrolls instead.
+  const fit = (room - GAP * (cols - 1)) / cols;
+  const size = fit >= cell ? Math.min(fit, cell * 1.5) : cell;
+  const gridWidth = cols * size + (cols - 1) * GAP;
+  const gridHeight = rows * size + (rows - 1) * GAP;
   const scrolls = gridWidth > room + 0.5;
 
-  const grid = useMemo(() => layout(days, weeks), [days, weeks]);
+  const grid = useMemo(() => layout(days, span, rows), [days, span, rows]);
 
   const colorOf = (tokens: number) => {
     if (!tokens || !grid.max) return heat.empty;
@@ -93,54 +93,35 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
   };
 
   const radius = Math.min(3, size / 4);
-  const svg = (
-    <Svg width={gridWidth} height={gridHeight}>
-      {grid.cells.map((c) => (
-        <Rect
-          key={c.day}
-          x={c.col * (size + GAP)}
-          y={c.row * (size + GAP)}
-          width={size}
-          height={size}
-          rx={radius}
-          fill={colorOf(c.tokens)}
-        />
-      ))}
-      {selected && (
-        <Rect
-          x={selected.col * (size + GAP) + 0.75}
-          y={selected.row * (size + GAP) + 0.75}
-          width={size - 1.5}
-          height={size - 1.5}
-          rx={Math.max(0, radius - 0.75)}
-          fill="none"
-          stroke={colors.text}
-          strokeWidth={1.5}
-        />
-      )}
-    </Svg>
-  );
-
   const calendar = (
     <View style={{ width: gridWidth }}>
-      <View style={{ height: MONTH_ROW }}>
-        {grid.months.map((m) => (
-          <Text
-            key={m.col}
-            numberOfLines={1}
-            style={[styles.axis, styles.month, { left: m.col * (size + GAP), color: colors.textTertiary }]}
-          >
-            {m.label}
-          </Text>
-        ))}
-      </View>
-      {onPress ? (
-        svg
-      ) : (
-        <Pressable onPress={(e) => pick(e.nativeEvent.locationX, e.nativeEvent.locationY)} accessible={false}>
-          {svg}
-        </Pressable>
-      )}
+      <Pressable onPress={(e) => pick(e.nativeEvent.locationX, e.nativeEvent.locationY)} accessible={false}>
+        <Svg width={gridWidth} height={gridHeight}>
+          {grid.cells.map((c) => (
+            <Rect
+              key={c.day}
+              x={c.col * (size + GAP)}
+              y={c.row * (size + GAP)}
+              width={size}
+              height={size}
+              rx={radius}
+              fill={colorOf(c.tokens)}
+            />
+          ))}
+          {selected && (
+            <Rect
+              x={selected.col * (size + GAP) + 0.75}
+              y={selected.row * (size + GAP) + 0.75}
+              width={size - 1.5}
+              height={size - 1.5}
+              rx={Math.max(0, radius - 0.75)}
+              fill="none"
+              stroke={colors.text}
+              strokeWidth={1.5}
+            />
+          )}
+        </Svg>
+      </Pressable>
     </View>
   );
 
@@ -170,37 +151,24 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
 
       <View
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-        style={[styles.body, { height: MONTH_ROW + gridHeight }]}
+        style={[styles.body, { height: gridHeight }, !scrolls && styles.centerRow]}
         accessible
-        accessibilityLabel={`${title}: ${summary} over the last ${weeks} weeks`}
+        accessibilityLabel={`${title}: ${summary} over the last ${span} days`}
       >
-        {width > 0 && (
-          <>
-            <View style={{ width: GUTTER, paddingTop: MONTH_ROW }}>
-              {[1, 3, 5].map((row) => (
-                <Text
-                  key={row}
-                  style={[styles.axis, styles.weekday, { top: MONTH_ROW + row * (size + GAP) + size / 2 - 7, color: colors.textTertiary }]}
-                >
-                  {WEEKDAYS[row]}
-                </Text>
-              ))}
-            </View>
-            {scrolls ? (
-              <ScrollView
-                ref={scroller}
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                onContentSizeChange={() => scroller.current?.scrollToEnd({ animated: false })}
-                style={styles.grow}
-              >
-                {calendar}
-              </ScrollView>
-            ) : (
-              <View style={[styles.grow, styles.center]}>{calendar}</View>
-            )}
-          </>
-        )}
+        {width > 0 &&
+          (scrolls ? (
+            <ScrollView
+              ref={scroller}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              onContentSizeChange={() => scroller.current?.scrollToEnd({ animated: false })}
+              style={styles.grow}
+            >
+              {calendar}
+            </ScrollView>
+          ) : (
+            <View style={{ width: gridWidth }}>{calendar}</View>
+          ))}
       </View>
 
       <View style={styles.footer}>
@@ -231,39 +199,34 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
   );
 });
 
-/** The calendar's cells, month labels and totals for `weeks` weeks ending this one. */
-function layout(days: Map<number, number>, weeks: number) {
+/** The block's cells and totals for the `span` days ending today, wrapped into `rows` rows. */
+function layout(days: Map<number, number>, span: number, rows: number) {
   const today = startOfDay(Date.now());
-  // The last column is this week; the first starts on the Sunday `weeks - 1` weeks before it.
-  const first = addDays(today, -new Date(today).getDay() - 7 * (weeks - 1));
+  const cols = Math.max(1, Math.ceil(span / rows));
+  const slots = cols * rows;
+  // The days fill from the second row down, so the last cell is today and a part-filled first
+  // row carries the gap.
+  const blanks = slots - span;
+  const first = addDays(today, -(span - 1));
   const cells: Cell[] = [];
-  const months: { col: number; label: string }[] = [];
   let max = 0;
   let total = 0;
   let active = 0;
   let run = 0;
   let longest = 0;
-  for (let col = 0; col < weeks; col++) {
-    const sunday = addDays(first, col * 7);
-    const month = new Date(sunday).getMonth();
-    if (col === 0 || month !== new Date(addDays(sunday, -7)).getMonth()) months.push({ col, label: MONTHS[month] });
-    for (let row = 0; row < 7; row++) {
-      const day = addDays(first, col * 7 + row);
-      if (day > today) break;
-      const tokens = days.get(day) ?? 0;
-      max = Math.max(max, tokens);
-      total += tokens;
-      if (tokens) active++;
-      run = tokens ? run + 1 : 0;
-      longest = Math.max(longest, run);
-      cells.push({ col, row, day, tokens });
-    }
+  for (let i = blanks; i < slots; i++) {
+    const day = addDays(first, i - blanks);
+    const tokens = days.get(day) ?? 0;
+    max = Math.max(max, tokens);
+    total += tokens;
+    if (tokens) active++;
+    run = tokens ? run + 1 : 0;
+    longest = Math.max(longest, run);
+    cells.push({ col: i % cols, row: Math.floor(i / cols), day, tokens });
   }
-  // A label crowding the next one (the partial first month, usually) is dropped.
-  if (months.length > 1 && months[1].col - months[0].col < 3) months.shift();
   // Today without use yet doesn't break the streak; it just hasn't added to it.
   const streak = run || (cells.length > 1 && !cells[cells.length - 1].tokens ? countBack(cells, cells.length - 2) : 0);
-  return { cells, months, max, total, active, longest, streak };
+  return { cells, max, total, active, longest, streak };
 }
 
 function countBack(cells: Cell[], from: number) {
@@ -272,7 +235,7 @@ function countBack(cells: Cell[], from: number) {
   return n;
 }
 
-function Streak({ label, value }: { label: string; value: number }) {
+function Streak({ label, value }: { label: string; value: string | number }) {
   const { colors } = useTheme();
   return (
     <View style={styles.streak}>
@@ -296,11 +259,8 @@ const styles = StyleSheet.create({
   streakUnit: { fontSize: 12, fontWeight: '400' },
   streakLabel: { fontSize: 11, marginTop: 1 },
   body: { flexDirection: 'row' },
+  centerRow: { justifyContent: 'center' },
   grow: { flex: 1 },
-  center: { alignItems: 'center' },
-  axis: { position: 'absolute', fontSize: 10 },
-  month: { top: 0 },
-  weekday: { left: 0 },
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   caption: { fontSize: 13, flexShrink: 1, fontVariant: ['tabular-nums'] },
   legend: { flexDirection: 'row', alignItems: 'center', gap: 3 },
