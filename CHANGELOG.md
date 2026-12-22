@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.41
 
 ## Performance
 - **A working reply uses far less CPU, GPU and memory on desktop.** The pulsing “Thinking…” dot took a third of a processor core and about 260 MB while it showed, and spinners were drawn at the display’s full refresh rate, up to 240 times a second. Both now cost a fraction of that.
