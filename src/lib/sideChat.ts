@@ -133,12 +133,13 @@ function mentionsIn(chatId: string, text: string, attachments: AttachmentPart[])
   };
 }
 
-/** Asks the last question again, in place of the answer that failed or was stopped. */
+/** Carries a failed answer on from the response that failed; any other answer is asked for again. */
 export const retrySide = engineSync('retrySide', (chatId: string) => {
   if (controllers.has(chatId)) return;
   const messages = useSideChats.getState().chats[chatId]?.messages ?? [];
   const last = messages[messages.length - 1];
   if (last?.role !== 'assistant') return;
+  if (last.status === 'error') return void answer(chatId, undefined, last);
   useSideChats.getState().truncate(chatId, last.id);
   void answer(chatId);
 });
@@ -166,16 +167,21 @@ export const clearSide = engineSync('clearSide', (chatId: string) => {
   useSideChats.getState().clear(chatId);
 });
 
-/** Answers the side chat's last question. `complete` finishes that question first, once it's on screen. */
-async function answer(chatId: string, complete?: () => void) {
+/**
+ * Answers the side chat's last question. `complete` finishes that question first, once it's on
+ * screen. `failed` is an answer that ran into an error, to carry on with in place.
+ */
+async function answer(chatId: string, complete?: () => void, failed?: SideMessage) {
   const sides = useSideChats.getState();
   const picked = modelFor(chatId);
-  const replyId = sides.add(chatId, { role: 'assistant', content: [], status: 'streaming', model: picked?.model });
+  const replyId = failed?.id ?? sides.add(chatId, { role: 'assistant', content: [], status: 'streaming', model: picked?.model });
   const update = (patch: Partial<SideMessage>) => useSideChats.getState().update(chatId, replyId, patch);
 
   // The answer so far, shown a few times a second as it streams. Calls the model is still writing
   // are kept by stream index, with the id their part has in the answer.
-  let content: ContentPart[] = [];
+  let content: ContentPart[] = failed ? failed.content.slice(0, failed.failedAt) : [];
+  // Where the response being asked for begins, until it has arrived (see Message.failedAt).
+  let failedAt: number | undefined;
   const drafts = new Map<number, { draft: ToolCallDraft; partId: string }>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const show = () => {
@@ -198,6 +204,8 @@ async function answer(chatId: string, complete?: () => void) {
     update({ content: interruptContent(withInlineThoughts(content)), answerNow: undefined, ...patch });
     useSideChats.getState().save();
   };
+
+  if (failed) update({ content, status: 'streaming', error: undefined, failedAt: undefined, model: picked?.model });
 
   const chat = useChats.getState().conversations[chatId];
   if (!chat) return finish({ status: 'error', error: 'This chat no longer exists.' });
@@ -266,7 +274,7 @@ async function answer(chatId: string, complete?: () => void) {
     // Other chats' files its questions mentioned, for it alone to read.
     const grants = thread.flatMap((m) => m.content.flatMap((p) => (p.type === 'text' ? (p.grants ?? []) : [])));
 
-    let steps: NonNullable<SideMessage['steps']> = [];
+    let steps: NonNullable<SideMessage['steps']> = failed?.steps ?? [];
     let answered = false;
     let interrupted: string | undefined;
     for (let step = 1; ; step++) {
@@ -275,6 +283,7 @@ async function answer(chatId: string, complete?: () => void) {
       if (controller.signal.aborted) throw new Error('Stopped');
       const signal = stepController.signal;
       const before = content.length;
+      failedAt = before;
       const reply: SideMessage = { id: replyId, role: 'assistant', content: withInlineThoughts(content), createdAt: 0, status: 'streaming' };
       const messages = joined(history, await buildWire(unitsOf([...thread, reply]), [], { ...wire, tagged: false }), request);
       const taken = new Set(content.flatMap((p) => (p.type === 'tool' ? [p.id] : [])));
@@ -324,6 +333,7 @@ async function answer(chatId: string, complete?: () => void) {
         if (final || !wrapUp || controller.signal.aborted) throw e;
       }
       if (controller.signal.aborted) throw new Error('Stopped');
+      failedAt = undefined;
       thoughtDone();
       // A finished call keeps its draft's id, so its row stays as it was (opened or not).
       const drafted = new Map([...drafts.values()].map((d) => [d.draft.id, d.partId]));
@@ -412,7 +422,7 @@ async function answer(chatId: string, complete?: () => void) {
   } catch (e) {
     thoughtDone();
     if (controller.signal.aborted) finish({ status: 'done', interrupted: 'Stopped by user' });
-    else finish({ status: 'error', error: e instanceof Error ? e.message : String(e) });
+    else finish({ status: 'error', error: e instanceof Error ? e.message : String(e), failedAt });
   } finally {
     controllers.delete(chatId);
     wrapUps.delete(chatId);

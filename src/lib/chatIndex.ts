@@ -58,8 +58,16 @@ const SCRATCH_NAME =
 /** Whether a path looks like a helper an agent wrote for its own use: a check, a test, a temp file. */
 export const looksScratch = (path: string) => SCRATCH_DIR.test(path) || SCRATCH_NAME.test(path.split('/').pop() ?? path);
 
+// A reply can touch thousands of files (a build, an install). The chat list keeps each reply's files
+// and is rewritten as chats change, so what is listed is bounded.
+const MAX_REPLY_FILES = 100;
+
 /** The files a reply made for the user (see presentedIn), for the Library. */
-export const deliverablesOf = (content: ContentPart[]) => presentedIn(content) ?? touchedIn(content).filter((p) => !looksScratch(p));
+export const deliverablesOf = (content: ContentPart[]) =>
+  (presentedIn(content) ?? touchedIn(content).filter((p) => !looksScratch(p))).slice(0, MAX_REPLY_FILES);
+
+/** Whether a stored summary lists so many files that it predates the bound, and is worth redoing. */
+export const oversizedSummary = (summary: unknown) => ((summary as ChatSummary | undefined)?.f?.length ?? 0) > 20 * MAX_REPLY_FILES;
 
 // ---- per-chat facts --------------------------------------------------------------------------
 

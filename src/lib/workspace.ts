@@ -228,6 +228,18 @@ export class Workspace {
     return out;
   }
 
+  /**
+   * On the desktop: the files and folders under `path`, listed by the host without holding up the
+   * window, a level at a time, so `limit` cuts off only what is deepest.
+   */
+  async tree(path = '', limit = 5000): Promise<{ path: string; folder: boolean }[]> {
+    const root = this.normalizePath(path);
+    const dir = this.dirAt(root);
+    if (!dir.exists) return [];
+    const { entries } = await localJson<{ entries: { path: string; folder: boolean }[] }>('/local/fs/tree', { path: dir.uri, limit });
+    return root ? entries.map((e) => ({ ...e, path: `${root}/${e.path}` })) : entries;
+  }
+
   /** A workspace path for `name` that doesn't clash with an existing file: "a.pdf", "a (1).pdf", ... */
   freePath(name: string, dir = '') {
     const base = dir ? `${this.normalizePath(dir)}/` : '';

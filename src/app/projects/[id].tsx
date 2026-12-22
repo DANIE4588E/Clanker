@@ -28,6 +28,7 @@ import { useChatLayer } from '@/lib/useChatLayer';
 import { projectWorkspace } from '@/lib/workspace';
 import { chatPreview, useChatList, type Conversation } from '@/store/chats';
 import { useProjects } from '@/store/projects';
+import { chatBox, useBox, useDrafts } from '@/store/drafts';
 import { useSettings } from '@/store/settings';
 
 type Tab = 'chats' | 'sources' | 'files';
@@ -69,7 +70,9 @@ function ProjectContent({ id }: { id: string }) {
   const workspace = useMemo(() => projectWorkspace(id), [id]);
   const showUsage = useSettings((s) => s.contextUsage);
   const usage = useContextUsage(null, showUsage);
-  const [draft, setDraft] = useState('');
+  // The same box as a new chat in this project on the chat screen.
+  const box = chatBox(null, id);
+  const { text: draft, setText: setDraft, attachments, setAttachments } = useBox(box);
   const [composerBase, setComposerBase] = useState(0);
   const composerProgress = useSharedValue(0);
   // The keyboard's height, negative while it's up.
@@ -94,13 +97,13 @@ function ProjectContent({ id }: { id: string }) {
     (text: string, attachments: AttachmentPart[]) => {
       try {
         const chatId = submitMessage(null, text, attachments);
-        setDraft('');
+        useDrafts.getState().update(box, (b) => ({ ...b, text: '' }));
         openProjectChat(id, chatId, true);
       } catch (e) {
         reportSendError(e);
       }
     },
-    [id]
+    [box, id]
   );
 
   // Pinned chats first and archived ones (when shown at all) last, the latest first within each.
@@ -248,6 +251,8 @@ function ProjectContent({ id }: { id: string }) {
           <ComposerDock
             draft={draft}
             onChangeDraft={setDraft}
+            attachments={attachments}
+            onChangeAttachments={setAttachments}
             streaming={false}
             onSend={send}
             onStop={() => {}}

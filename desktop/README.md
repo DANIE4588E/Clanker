@@ -104,6 +104,21 @@ The build isn't signed with a Developer ID or notarized. An app built on this Ma
 
 For macOS auto-update to find a release, attach the `.app.tar.gz` to it, under the name the build gives it (and the dmg for new installs): `npm run build:all` uploads the ones built here, and its [.github/workflows/release.yml](../.github/workflows/release.yml) run (or pushing the tag) uploads the ones built on a runner. The app installs its updates from the archive, and looks for the Apple Silicon `Clanker_<version>_aarch64.app.tar.gz` or the universal `Clanker_<version>_universal.app.tar.gz`, so a release with only an Intel (`_x64.app.tar.gz`) build isn't offered as an update.
 
+## Plugin sign-ins
+
+A plugin that signs in on its provider's own page opens that page in the default browser and waits for the browser to bring its code back (the flow itself is in [../README.md](../README.md)):
+
+| Piece | What it does |
+| --- | --- |
+| `../src/platform/web/expo-web-browser.ts` | Stands in for `expo-web-browser` in the web build. `openAuthSessionAsync` posts the authorize URL, its return address and its `state` to `POST /local/oauth/begin`, then holds `POST /local/oauth/wait` open until the redirect arrives, the person gives up, or ten minutes pass. |
+| `host/src/oauth.rs` | Holds the sign-in open: points the system's handler for the return scheme at this app, opens the browser, matches the redirect to the sign-in it started (same return address, same `state`), and hands the whole URL back to the page. Nothing about the sign-in is written to the log. |
+| `app/src/main.rs` | Brings the link in. On Windows and Linux the redirect starts a second process with the link among its arguments, and the single-instance plugin passes them to the app already running; on macOS the running app is handed an event. The schemes come from the Expo config, which `../scripts/desktop.mjs` writes into the Tauri config. |
+| `../src/lib/plugins/browserSignIn.ts` | Keeps which page is waiting. Only the one that started the sign-in takes the link — the window's page, or one page of the web version — so its row offers **Cancel**. The page then checks the state again and redeems the code with its own PKCE verifier (`../src/lib/plugins/auth.ts`), exactly as on a phone. |
+
+Windows and Linux let a running app claim a URL scheme, so the app can take the redirect back for a client ID typed into it, Google's included, with no rebuild — and the claim is kept: whichever of Clanker and Clanker Dev signed in last is the one the browser returns to afterwards. macOS settles that when an app is installed, so a Mac build only takes back the schemes it was built with, and says so instead of opening a browser it could never hear back from.
+
+The hand-off was checked on Windows with a stand-in sign-in page rather than a provider's own, and the link was handed over by Windows (the same path a browser's redirect takes) rather than by clicking through a real sign-in. macOS and Linux, and a real provider sign-in end to end, weren't run.
+
 ## Updates
 
 The installed app looks for new versions on GitHub releases, like the phone app (Settings → Updates, `../src/lib/updates.ts`). A release reaches it only if the build for its system is attached under the name the build gives it: `Clanker_<version>_x64-setup.exe` on Windows, `Clanker_<version>_aarch64.app.tar.gz` or `Clanker_<version>_universal.app.tar.gz` on macOS. The window's page downloads it, and `app/src/update.rs` checks it against the SHA-256 GitHub lists, then on Windows runs the installer and quits (the installer opens the new version), or on macOS extracts the `.app.tar.gz`, swaps `Clanker.app` for the new one and relaunches. Neither the installer nor the macOS app is signed with a Developer ID (the Mac app is only ad-hoc signed), so the checksum catches a bad download but not a release someone else put on the repo. Development builds check, but refuse to install. On macOS Clanker updates only a copy in a writable folder such as Applications: one running from a read-only quarantine copy (opened from where it was downloaded) says to move it to Applications and update again, and an app in a read-only folder says to download the new version from GitHub.
@@ -146,5 +161,5 @@ The desktop sidebar puts Schedules, Library, Skills, Plugins and Usage below Sea
 - iPhones can't be reached by other devices (`modules/clanker-host` is Android only).
 - A folder project's files and sources can't be browsed from another device, and chats can't be moved into or out of one from there.
 - The agent's file and shell calls on other devices (`handle:path`) are signed, but not encrypted.
-- Sign-ins that use the system browser (OAuth subscriptions, Google plugins) aren't supported in the desktop app yet. API keys work.
+- Antigravity's in-app sign-in needs a WebView that can catch its redirect to a loopback address, and the desktop's WebView is an iframe that can't see one. Import its CLI credentials instead. Plugin sign-ins do work here (see "Plugin sign-ins").
 - The desktop app has no on-device models (llama.rn) or haptics.

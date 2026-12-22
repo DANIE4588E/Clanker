@@ -31,6 +31,7 @@ import { attachmentFor, type LibraryItem } from '@/lib/library';
 import {
   atScope,
   atSections,
+  loadMentions,
   browseSections,
   filterSections,
   mentionFor,
@@ -74,6 +75,7 @@ import type { ContextUsage } from '@/lib/usage';
 import { useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useUI } from '@/store/ui';
+import { chatBox, useDrafts } from '@/store/drafts';
 import type { SubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { DictationBar } from '@/components/DictationBar';
 import { DictationPill } from '@/components/DictationPill';
@@ -599,13 +601,15 @@ export function Composer({
   // must never enumerate a workspace or the Library. Refresh for each new @ token.
   const chosenProjectId = useUI((s) => s.newChatProjectId);
   const atCount = text.match(/(?:^|\s)@/g)?.length ?? 0;
+  // On the desktop, files are listed in the background; this changes when that finds something new.
+  const [listed, setListed] = useState(0);
   const atPool = useMemo(() => {
     if (!atCount) return [];
     const all = atSections(conversationId, remote);
     return side ? all.filter((s) => !s.data.some((o) => o.kind === 'plugin' || o.kind === 'skill')) : all;
     // A new draft can switch project without changing conversationId.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atCount, conversationId, chosenProjectId, remote, side]);
+  }, [atCount, conversationId, chosenProjectId, remote, side, listed]);
   const slashOpen = triggerChar === '/';
   const workflows = useWorkflows(s => s.workflows);
   const workflowProject = useChats(s => conversationId ? s.conversations[conversationId]?.projectId : chosenProjectId);
@@ -630,8 +634,19 @@ export function Composer({
     () => (triggerChar === '@' && scope ? atScope(conversationId, remote, scope) : null),
     // Keyed by the trigger's position too, as the pool is.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [triggerChar, triggerStart, scope, conversationId, remote, chosenProjectId]
+    [triggerChar, triggerStart, scope, conversationId, remote, chosenProjectId, listed]
   );
+  // Listed as the box is focused, so it's there by the time "@" is typed, and again for each "@"
+  // and each folder gone into.
+  const listing = keyboardVisible && !hidden && screenFocused;
+  useEffect(() => {
+    if (!listing) return;
+    let gone = false;
+    void loadMentions(conversationId, remote, scope).then((version) => !gone && setListed(version));
+    return () => {
+      gone = true;
+    };
+  }, [listing, conversationId, chosenProjectId, remote, scope, triggerStart]);
   const sections = useMemo(
     () =>
       browsing
@@ -830,21 +845,27 @@ export function Composer({
   const [projectMenu, setProjectMenu] = useState<MenuAnchor | null>(null);
   // The chat about to start goes in this project (on the main screen, without leaving it).
   const chosenProject = chosenProjectId ? projects[chosenProjectId] : undefined;
+  // What's in the box goes along to the chat's new place.
+  const startIn = (projectId: string | null) => {
+    useDrafts.getState().move(chatBox(null, chosenProjectId), chatBox(null, projectId));
+    if (projectId) useUI.getState().openNewInProject(projectId);
+    else useUI.getState().open(null);
+  };
   const projectItems = [
     ...projectList.map((p) => ({
       label: p.name,
       selected: p.id === chosenProjectId,
       icon: { feather: 'folder' as const },
-      onPress: () => useUI.getState().openNewInProject(p.id),
+      onPress: () => startIn(p.id),
     })),
     {
       label: 'New project',
       icon: { feather: 'folder-plus' as const },
       separated: projectList.length > 0,
-      onPress: () => promptNewProject((id) => useUI.getState().openNewInProject(id)),
+      onPress: () => promptNewProject(startIn),
     },
     ...(chosenProject
-      ? [{ label: 'No project', icon: { feather: 'x-circle' as const }, onPress: () => useUI.getState().open(null) }]
+      ? [{ label: 'No project', icon: { feather: 'x-circle' as const }, onPress: () => startIn(null) }]
       : []),
   ];
   const mentionFile = () => {

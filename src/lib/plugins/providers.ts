@@ -95,7 +95,7 @@ export type ProviderDef = {
   /** Built-in OAuth client, from .env.local. */
   builtInClient?: { id: string };
   /** For the setup screen when people bring their own OAuth client. */
-  setup?: { consoleUrl: string; steps: string[] };
+  setup?: { consoleUrl: string; steps: string[]; /** When a computer receives the redirect differently (see connect.tsx). */ desktopSteps?: string[] };
   /** Where people manage or remove the access they gave. */
   manageUrl?: string;
 };
@@ -126,6 +126,13 @@ export const PROVIDERS: Record<ProviderId, ProviderDef> = {
         'Set up the OAuth consent screen and add your Google account as a test user.',
         'Create an OAuth client of type “iOS” (it works for Android too) with the bundle ID com.danie4588e.Clanker.',
         'Google returns to the app on a scheme made from the client ID, which must be built in: put the ID in .env.local as EXPO_PUBLIC_GOOGLE_PLUGIN_CLIENT_ID and make a new build.',
+      ],
+      // Windows and Linux let an app claim a link scheme while it runs, so no rebuild is involved.
+      desktopSteps: [
+        'In Google Cloud Console, enable the Gmail, Calendar, Drive, Docs, Sheets, Slides and Tasks APIs.',
+        'Set up the OAuth consent screen and add your Google account as a test user.',
+        'Create an OAuth client of type “iOS” (it works everywhere) with the bundle ID com.danie4588e.Clanker.',
+        'Copy the Client ID and paste it below. Clanker claims the return link Google sends it on this computer when a sign-in starts, so nothing has to be rebuilt.',
       ],
     },
     manageUrl: 'https://myaccount.google.com/connections',

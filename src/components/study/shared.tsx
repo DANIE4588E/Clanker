@@ -1,7 +1,8 @@
 import Feather from '@expo/vector-icons/Feather';
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { submitMessage } from '@/lib/chat';
+import { useSavedInput } from '@/lib/savedInput';
 import * as Haptics from '@/lib/haptics';
 import { fonts, useTheme } from '@/lib/theme';
 import { InlineMath } from '../MathView';
@@ -34,25 +35,10 @@ export function useFollowUp() {
   return conversationId ? send : null;
 }
 
-// A card's progress outlives its view: long chats unmount rows that scroll away, and streamed text
-// after a card re-renders it. Keyed by the block's text, which only changes when the card does.
-const sticky = new Map<string, unknown>();
-const STICKY_MAX = 200;
-
+// A card's progress outlives its view (long chats unmount rows that scroll away) and the app, and
+// syncs with its chat. Keyed by the block's text, which only changes when the card does.
 export function useSticky<T>(key: string, initial: () => T): [T, (next: T | ((prev: T) => T)) => void] {
-  const [value, setValue] = useState<T>(() => (sticky.has(key) ? (sticky.get(key) as T) : initial()));
-  const set = useCallback(
-    (next: T | ((prev: T) => T)) => {
-      setValue((prev) => {
-        const v = typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
-        sticky.delete(key);
-        sticky.set(key, v);
-        if (sticky.size > STICKY_MAX) sticky.delete(sticky.keys().next().value!);
-        return v;
-      });
-    },
-    [key]
-  );
+  const [value, set] = useSavedInput<T>(key, useStudyReply()?.conversationId, initial);
   return [value, set];
 }
 

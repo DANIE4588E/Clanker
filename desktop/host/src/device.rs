@@ -194,6 +194,12 @@ pub async fn fs_dispatch(access: &Access, op: &str, body: &[u8]) -> ApiResult<Va
             let out = tokio::task::spawn_blocking(move || search::glob(&root, &r)).await.map_err(|e| ApiError::internal(e.to_string()))??;
             Ok(json!(out))
         }
+        "tree" => {
+            let r: search::GlobRequest = parse(body)?;
+            let root = search::root_of(access.resolve(&r.path)?)?;
+            let out = tokio::task::spawn_blocking(move || search::tree(&root, &r)).await.map_err(|e| ApiError::internal(e.to_string()))??;
+            Ok(json!(out))
+        }
         "resolve" => {
             // Where a path lands, for the client to name it in results.
             let p: P = parse(body)?;

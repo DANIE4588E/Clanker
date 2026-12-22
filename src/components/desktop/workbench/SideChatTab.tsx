@@ -11,7 +11,6 @@ import { MessageBubble } from '@/components/MessageBubble';
 import { SideChatSelection } from '@/components/SelectionArea';
 import { ModelPicker } from '@/components/ModelPicker';
 import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
-import type { AttachmentPart } from '@/lib/providers';
 import { defaultEffort } from '@/lib/providers/effort';
 import { withQuotes } from '@/lib/quotes';
 import { isRemoteChat } from '@/lib/remote/chat';
@@ -20,6 +19,7 @@ import { useTheme } from '@/lib/theme';
 import { useContextUsage } from '@/lib/usage';
 import { useSubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { messageCount, useChats } from '@/store/chats';
+import { sideBox, useBox } from '@/store/drafts';
 import { resolveEffort, sideModelRef, useSettings } from '@/store/settings';
 import { sideChatOf, useSideChatId, useSideChats } from '@/store/sideChats';
 import { IconButton } from './FilesTab';
@@ -133,22 +133,12 @@ function Empty({ icon, title, detail }: { icon: keyof typeof Feather.glyphMap; t
   );
 }
 
-/** What the box holds for a chat, until it's sent. */
-type Draft = { text: string; attachments: AttachmentPart[] };
-const NO_DRAFT: Draft = { text: '', attachments: [] };
-
 /** The chat's own composer, asking the side chat: the same box, models and gauges. */
 function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy: boolean; visible: boolean; onSend: () => void }) {
   const quotes = useSideChats((s) => sideChatOf(s, chatId).quotes);
   // Each chat's thread keeps its own unsent question.
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const { text, attachments, setText, setAttachments } = useBox(sideBox(chatId));
   const wide = useWideLayout();
-  const draft = drafts[chatId] ?? NO_DRAFT;
-  const change = (fn: (d: Draft) => Partial<Draft>) =>
-    setDrafts((all) => {
-      const d = all[chatId] ?? NO_DRAFT;
-      return { ...all, [chatId]: { ...d, ...fn(d) } };
-    });
   const input = useRef<TextInputInstance>(null);
   const progress = useSharedValue(1);
 
@@ -179,19 +169,19 @@ function SideComposer({ chatId, busy, visible, onSend }: { chatId: string; busy:
       <Composer
         side
         desktop={wide}
-        text={draft.text}
-        onChangeText={(text) => change(() => ({ text }))}
+        text={text}
+        onChangeText={setText}
         quotes={quotes}
         onRemoveQuote={(index) => useSideChats.getState().setQuotes(chatId, quotes.filter((_, i) => i !== index))}
-        attachments={draft.attachments}
-        onChangeAttachments={(next) => change((d) => ({ attachments: typeof next === 'function' ? next(d.attachments) : next }))}
+        attachments={attachments}
+        onChangeAttachments={setAttachments}
         placeholder="Ask about this chat"
         inputRef={input}
         streaming={busy}
         onSend={(text, attachments) => {
           askSide(chatId, withQuotes(quotes, text), attachments);
           useSideChats.getState().setQuotes(chatId, []);
-          change(() => ({ text: '' }));
+          setText('');
           onSend();
         }}
         onStop={() => stopSide(chatId)}

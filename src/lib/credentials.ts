@@ -1,5 +1,5 @@
 import { messageText, useChats } from '@/store/chats';
-import { questionsOf } from './tools/questions';
+import { answersOf } from './tools/questions';
 
 /**
  * Passwords and one-time codes the agent types on the user's behalf, in the browser tab or on the
@@ -22,43 +22,15 @@ function appears(hay: string, want: string) {
   return false;
 }
 
-const IN_WORDS = 'The user replied in their own words:\n\n';
-const ANSWERED = 'The user answered:\n\n';
-
-/** How report() in lib/tools/ask.ts opens one question's line: its number when there are several. */
-const heading = (questions: { question: string }[], i: number) => `${questions.length > 1 ? `${i + 1}. ` : ''}${questions[i].question}\nAnswer: `;
-
 /**
  * The user's own words from an ask_user call's report — only their words, never the question the
- * model wrote, or a guess it slipped into one is taken as something it was given. So the exact shape
- * report() makes is required: it must start with one of its two openings, and each answer starts
- * just after the question's own heading. Anything else (a rewritten or truncated report) counts as
- * nothing. Blank lines inside an answer stay part of it, since the cut is at the next heading.
+ * model wrote, or a guess it slipped into one is taken as something it was given. A report not in
+ * the exact shape the app writes counts as nothing (see answersOf).
  */
 function answered(output: string, input: Record<string, unknown> | undefined): string {
-  if (output.startsWith(IN_WORDS)) return output.slice(IN_WORDS.length);
-  if (!output.startsWith(ANSWERED)) return '';
-  const questions = questionsOf(input ?? {});
-  if (!questions.length) return '';
-  let rest = output.slice(ANSWERED.length);
-  const given: string[] = [];
-  for (let i = 0; i < questions.length; i++) {
-    const head = heading(questions, i);
-    // Every question's own line has to be there in order, or the report isn't one we can cut answers
-    // out of: taking the remainder instead would hand back the model's later questions as answers.
-    if (!rest.startsWith(head)) return '';
-    rest = rest.slice(head.length);
-    const next = i + 1 < questions.length ? `\n\n${heading(questions, i + 1)}` : '';
-    if (!next) {
-      given.push(rest);
-      break;
-    }
-    const end = rest.indexOf(next);
-    if (end < 0) return '';
-    given.push(rest.slice(0, end));
-    rest = rest.slice(end + 2);
-  }
-  return given.join('\n');
+  const given = answersOf(output, input);
+  if (!given) return '';
+  return 'words' in given ? given.words : given.answers.join('\n');
 }
 
 /** The texts the user themselves wrote in this chat: their messages, and the answers to questions. */

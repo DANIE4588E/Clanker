@@ -549,7 +549,7 @@ function RunView({
             title={`${stepAt(runs[a.runId] ?? r, a.key)?.title || 'A step'} is asking`}
             right={<Btn label="See its work" icon="maximize-2" tone="ghost" small onPress={() => onStep(a.runId, a.key)} />}
           />
-          <QuestionCard part={a.part} />
+          <QuestionCard part={a.part} chat={r.chatId} />
         </View>
       ))}
 

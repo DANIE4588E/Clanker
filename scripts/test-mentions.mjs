@@ -76,6 +76,7 @@ const study = { studyAvailable: () => studyAdded };
 const computer = { computerHostAvailable: () => false };
 const commands = load('commands.ts', { './plugins/catalog': catalog, './quotes': quotes, './study': study, './computer/host': computer });
 const mentions = load('mentions.ts', {
+  '@/platform/desktop': { desktopConfig: () => null },
   '@/store/chats': { useChats: { getState: () => ({ conversations }) }, messageCount: (c) => c.messages.length },
   '@/store/library': { useLibrary: { getState: () => ({ deleted: {}, purged: {} }) } },
   '@/store/skills': {

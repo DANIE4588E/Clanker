@@ -14,7 +14,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
+# A second launch hands its work to the window that is already open, instead of starting a second
+# host that would fight the first over the port and the state file.
 tauri-plugin-single-instance = "2"
+# The app's URL schemes: pointing one at this executable when a sign-in starts, on the two systems
+# that keep that record per user. See `desktop/host/src/oauth.rs`.
+tauri-plugin-deep-link = "2"
 tokio = { version = "1", features = ["full"] }
 
 [target.'cfg(windows)'.dependencies]

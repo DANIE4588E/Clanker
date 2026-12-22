@@ -1,4 +1,5 @@
 import { WorkflowLink } from './WorkflowLink';
+import { AnswerBubble } from './AnswerBubble';
 import { ApprovalCard } from './ApprovalCard';
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -29,6 +30,7 @@ import { useDisclosure } from '@/lib/useDisclosure';
 import { messageText, useChats, type Message } from '@/store/chats';
 import { LOCAL_ENDPOINT_ID } from '@/store/localModels';
 import { describeCall, summarizeCalls } from '@/lib/tools/describe';
+import { answersOf, type Given } from '@/lib/tools/questions';
 import { useSettings } from '@/store/settings';
 import { BrandIcon } from './BrandIcon';
 import { CompactionMarker } from './CompactionMarker';
@@ -541,11 +543,18 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
       tagged: assistant && streamedTagged(segments),
       // Questions waiting on the user show under the work rather than in it, where folding could hide them.
       asking: tools.filter((p) => p.name === 'ask_user' && p.status === 'running'),
+      // Once answered, the answer shows where it was given, as a message from the user would.
+      given: new Map(
+        tools.flatMap((p): [ToolPart, Given][] => {
+          const given = p.name === 'ask_user' && p.status === 'done' ? answersOf(p.output, p.input) : null;
+          return given ? [[p, given]] : [];
+        })
+      ),
       // A plan being written or waiting for approval shows there too; once decided it folds into the work.
       planning: tools.filter((p) => p.name === 'exit_plan_mode' && (p.status === 'writing' || p.status === 'running')),
     };
   }, [content, reasoning, thoughtMs, assistant, streamingReply]);
-  const { text, images, files, segments, tagged, asking, planning } = parts;
+  const { text, images, files, segments, tagged, asking, given, planning } = parts;
   // Commands waiting for permission show under the reply being written, their own rows staying with
   // the work. It asks for the whole chat: a subagent may still be on an earlier reply.
   const approving = useChats(
@@ -720,13 +729,17 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   const guessedNote = (i: number) => !tagged && !!split && !workOpen && i < split.end && i !== leadIn;
 
   // The reply in order: a stretch of text by its index, or the steps between two stretches as a
-  // list of theirs. Blank text doesn't split steps, and questions and plans shown under the work
+  // list of theirs. An answer from the user stands on its own, never folded with the steps. Blank
+  // text doesn't split steps, and questions and plans shown under the work
   // aren't among them.
   const blocks: (number | number[])[] = [];
   let run: number[] | null = null;
   segments.forEach((seg, i) => {
     if (seg.kind === 'text') {
       if (!seg.text.trim()) return;
+      run = null;
+      blocks.push(i);
+    } else if (seg.kind === 'tool' && given.has(seg.part)) {
       run = null;
       blocks.push(i);
     } else if (seg.kind !== 'tool' || !(asking.includes(seg.part) || planning.includes(seg.part))) {
@@ -764,6 +777,8 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
 
     const part = seg.part;
     if (asking.includes(part) || planning.includes(part)) return null;
+    const answer = given.get(part);
+    if (answer) return <AnswerBubble key={part.id} part={part} given={answer} />;
     if (part.name === 'exit_plan_mode') return steps && <PlanCard key={part.id} part={part} />;
     return steps && (
       <ToolCall key={`tool-${part.id}`} part={part} phase={phaseAfter(phases, part)} conversationId={side ? undefined : conversationId} agentBase={side ? undefined : message.id} />

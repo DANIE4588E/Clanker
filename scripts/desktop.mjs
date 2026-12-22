@@ -37,7 +37,32 @@ function run(command, args, cwd) {
 
 // Merged over tauri.conf.json. A file, since JSON on a Windows command line needs fragile quoting.
 const config = join(tmpdir(), 'clanker-tauri-version.json');
-writeFileSync(config, JSON.stringify({ version }));
+
+// The URL schemes the app answers to, which is how a plugin sign-in comes back from the browser. The
+// Expo config is what names them — app.json's scheme, plus the reversed Google client ID that
+// app.config.js adds when .env.local has one — so the phone and the desktop app answer to the same
+// list, from one place.
+async function deepLinkSchemes() {
+  const { load } = await import('@expo/env');
+  load(root, { silent: true });
+  const { getConfig } = await import('@expo/config');
+  return [getConfig(root, { skipPlugins: true }).exp.scheme].flat().filter(Boolean);
+}
+
+// The app's own schemes only: the deep-link plugin needs them, and the host claims them when a
+// sign-in starts (desktop/host/src/oauth.rs).
+const schemes = mode === 'dev' || mode === 'build' ? await deepLinkSchemes().catch((e) => {
+  console.error(`Couldn't read the app's URL schemes from the Expo config: ${e instanceof Error ? e.message : e}`);
+  process.exit(1);
+}) : [];
+if (mode === 'dev' || mode === 'build') {
+  if (!schemes.length) {
+    console.error('The Expo config names no scheme, so a plugin sign-in would have nowhere to come back to.');
+    process.exit(1);
+  }
+  console.log(`deep-link schemes: ${schemes.join(', ')}`);
+}
+writeFileSync(config, JSON.stringify({ version, plugins: { 'deep-link': { desktop: { schemes } } } }));
 // cmd.exe is the only shell here, and it needs the quotes; anywhere else they'd be part of the path.
 const configArg = windows ? `"${config}"` : config;
 

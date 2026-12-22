@@ -190,6 +190,7 @@ const named = {
   '@/lib/local/useActivityLabel': { useActivityLabel: () => '' },
   '@/lib/stats': { formatStats: () => '' },
   '@/lib/streamParts': streamParts,
+  '@/lib/tools/questions': load('src/lib/tools/questions.ts'),
   '@/lib/orchestrationView': view,
   '@/lib/tools/describe': { ...describe, toolIcon: () => 'file' },
   '@/lib/messageList': { liveMessage: (row) => row },
@@ -278,6 +279,22 @@ test('a finished reply keeps the run as history, and a plain reply adds nothing'
 test('a run that never changed hands says nothing once it is over', () => {
   const done = render(reply([tool('a'), text('Done')], { orchestration: { role: 'planner', model: 'strong', reason: 'Planning', name: 'Demo Duo' }, steps: [step('planner', 'strong', 'Planning')] }));
   assert.ok(!texts(done).some((t) => /Planner/.test(t)), texts(done).join('\n'));
+});
+
+test('an answered question shows as the user\'s bubble, in order, even with the work folded', () => {
+  const input = { questions: [{ question: 'Which topic?', options: [{ label: 'Pandas' }] }] };
+  const ask = (output, status = 'done') => ({ ...tool('q', 'ask_user', input), status, output });
+  const shown = (part, mode, status) => render(reply([tool('a'), part, tool('b'), text('Here it is')], { status }), mode)
+    .filter((n) => ['AnswerBubble', 'ToolCall', 'Markdown', 'QuestionCard'].includes(n?.type));
+  const answered = ask('The user answered:\n\nWhich topic?\nAnswer: Pandas');
+  const folded = shown(answered, 'compact');
+  assert.deepEqual(folded.map((n) => n.type), ['AnswerBubble', 'Markdown']);
+  assert.deepEqual(folded[0].props.given, { answers: ['Pandas'] });
+  assert.deepEqual(shown(answered, 'verbose', 'streaming').map((n) => n.type), ['ToolCall', 'AnswerBubble', 'ToolCall', 'Markdown']);
+  const typed = shown(ask('The user replied in their own words:\n\nSurprise me'), 'compact');
+  assert.deepEqual(typed[0].props.given, { words: 'Surprise me' });
+  assert.deepEqual(shown(ask('The user skipped the question without answering.'), 'compact').map((n) => n.type), ['Markdown']);
+  assert.ok(shown(ask(undefined, 'running'), 'compact', 'streaming').some((n) => n.type === 'QuestionCard'));
 });
 
 test('the handoff call gets the phase it started and no other call does', () => {

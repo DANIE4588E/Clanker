@@ -130,6 +130,8 @@ function setup(server, { browserResult } = {}) {
       },
     },
     '@/lib/net': { fetch: server.fetch },
+    // auth.ts asks the desktop app whether a sign-in can come back to it; here it isn't one.
+    '@/platform/desktop': { desktopConfig: () => null, isDesktop: () => false, isWebClient: () => false },
     '@/store/plugins': { usePlugins, pluginSecretsReady: async () => {} },
     '../subscriptions/credentials': {
       subscriptionAuth: { get: async (s) => keychain.get(s) ?? null, set: async (s, c) => void keychain.set(s, c), remove: async (s) => void keychain.delete(s) },

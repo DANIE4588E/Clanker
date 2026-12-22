@@ -390,16 +390,21 @@ setTaskStarter(startTask);
 
 /**
  * Asks the model again for the reply `messageId`, as a new version of the chat from there on; the
- * reply and what followed it stay behind as the version before. A failed reply is replaced instead.
+ * reply and what followed it stay behind as the version before. A failed reply at the end of the
+ * chat carries on in place from the response that failed, keeping the steps before it; one further
+ * back is replaced.
  */
 export const regenerate = engineSync('regenerate', whereItRuns('regenerate', (conversationId: string, messageId: string) => {
   if (isRemoteChat(conversationId) || controllers.has(conversationId)) return;
   const { active } = currentView();
   const chats = useChats.getState();
-  const message = chats.conversations[conversationId]?.messages.find((m) => m.id === messageId);
+  const messages = chats.conversations[conversationId]?.messages ?? [];
+  const message = messages.find((m) => m.id === messageId);
   if (!message || message.role !== 'assistant') return;
   if (active) chats.setModel(conversationId, active.endpointId, active.model, currentView().activeOrchestratorId);
-  void runCompletion(conversationId, { branchFrom: { messageId, replace: message.status === 'error' } });
+  const failed = message.status === 'error';
+  if (failed && message === messages[messages.length - 1]) void runCompletion(conversationId, { resumeMessageId: messageId });
+  else void runCompletion(conversationId, { branchFrom: { messageId, replace: failed } });
 }, 'tell'));
 
 /**
@@ -1042,7 +1047,10 @@ async function runCompletion(
   let replyId: string;
   if (opts?.resumeMessageId) {
     replyId = opts.resumeMessageId;
+    const failed = conversation.messages.find((m) => m.id === replyId);
     useChats.getState().updateMessage(id, replyId, {
+      // What the failed response got through is taken back, so it's asked for again whole.
+      ...(failed?.failedAt != null ? { content: failed.content.slice(0, failed.failedAt), failedAt: undefined } : {}),
       status: 'streaming',
       error: undefined,
       interrupted: undefined,
@@ -1292,6 +1300,8 @@ async function runCompletion(
   const keys = new Map<string, string | undefined>();
   const usedEndpoints = new Set<Endpoint>();
   let interrupted: string | undefined;
+  // Where the response being asked for begins in the reply, until it has arrived (see Message.failedAt).
+  let failedAt: number | undefined;
   try {
     for (let step = 1; ; step++) {
       if (controller.signal.aborted) throw new Error('Stopped');
@@ -1336,6 +1346,7 @@ async function runCompletion(
       const stepSignal = final ? controller.signal : stepController.signal;
       // Where this step's parts begin, so a step cut short can take back its half-written text.
       const partsBefore = reply()?.content.length ?? 0;
+      failedAt = partsBefore;
       let answered = false;
       let streamed = false;
       // For timing the response's decode where the server doesn't: from its first chunk to its end.
@@ -1431,6 +1442,7 @@ async function runCompletion(
           if (!retry) throw e;
         }
       }
+      failedAt = undefined;
       flush(true);
       markThoughtDone();
       if (!result) {
@@ -1590,6 +1602,7 @@ async function runCompletion(
         error,
         interrupted: undefined,
         content,
+        failedAt,
         answerNow: undefined,
       });
       void notifyReplyFinished(id, replyId);

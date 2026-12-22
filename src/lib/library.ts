@@ -3,6 +3,7 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import { unloadedSummary, type Conversation } from '@/store/chats';
 import { useLibrary } from '@/store/library';
+import { localJson } from '@/platform/desktop';
 import { attachmentUri, duplicateAttachment, importFile } from './attachments';
 import { shareFile, uploadFile, type Upload } from './chatExport';
 import { libraryRefs, type FileRef, type UploadRef } from './chatIndex';
@@ -81,8 +82,9 @@ function photoName(at: number) {
  * Every file in the Library, newest first: what the user attached in any chat, and what agents
  * handed over in replies and is still in their workspace. Remote chats' files live on the remote
  * machine, so only their uploads are listed. Deleted and favorite state is applied by the caller.
+ * With `cachedOnly`, the disk isn't touched: it goes by what was last checked (see loadLibraryStats).
  */
-export function libraryItems(conversations: Record<string, Conversation>): LibraryItem[] {
+export function libraryItems(conversations: Record<string, Conversation>, cachedOnly = false): LibraryItem[] {
   const items = new Map<string, LibraryItem>();
   // Uploads with inlined text, for the check below; a chat-list part has its text in the chat file.
   const inlined = new Set<LibraryItem>();
@@ -118,7 +120,7 @@ export function libraryItems(conversations: Record<string, Conversation>): Libra
     if (item.source === 'agent') {
       const ref = `${item.workspace}:${item.path}`;
       let stat = statCache.get(ref);
-      if (!stat || now - stat.checked > STAT_TTL) {
+      if (!cachedOnly && (!stat || now - stat.checked > STAT_TTL)) {
         stat = { checked: now, exists: false };
         try {
           let ws = workspaces.get(item.workspace!);
@@ -131,7 +133,7 @@ export function libraryItems(conversations: Record<string, Conversation>): Libra
         statCache.set(ref, stat);
       }
       // Deleted or moved away since.
-      if (!stat.exists) continue;
+      if (!stat?.exists) continue;
       item.size = stat.size;
       item.at = stat.modified || item.at;
     } else {
@@ -141,8 +143,9 @@ export function libraryItems(conversations: Record<string, Conversation>): Libra
       if (part.file) {
         const ref = `upload:${part.file}`;
         let stat = statCache.get(ref);
-        if (!stat || now - stat.checked > STAT_TTL) statCache.set(ref, (stat = { checked: now, exists: new File(attachmentUri(part.file)).exists }));
-        stored = stat.exists;
+        if (!cachedOnly && (!stat || now - stat.checked > STAT_TTL)) statCache.set(ref, (stat = { checked: now, exists: new File(attachmentUri(part.file)).exists }));
+        // Not checked yet: taken to be there, as almost all are.
+        stored = stat?.exists ?? true;
       }
       if (!stored && !inlined.has(item)) continue;
     }
@@ -161,6 +164,56 @@ const STAT_TTL = 2000;
 /** Checks every file afresh the next time the Library is listed (after deleting some, say). */
 export function forgetLibraryStats() {
   statCache.clear();
+}
+
+/** Whether a workspace file was there when last checked; undefined when it hasn't been. */
+export const cachedFileExists = (workspace: string, path: string) => statCache.get(`${workspace}:${path}`)?.exists;
+
+const LOAD_TTL = 5000;
+let loadingStats: Promise<boolean> | null = null;
+
+/**
+ * On the desktop: checks the Library's files without holding up the window, for a `cachedOnly`
+ * listing. Resolves to whether any turned out to have come or gone.
+ */
+export function loadLibraryStats(conversations: Record<string, Conversation>): Promise<boolean> {
+  loadingStats ??= checkFiles(conversations).finally(() => (loadingStats = null));
+  return loadingStats;
+}
+
+async function checkFiles(conversations: Record<string, Conversation>) {
+  const wanted = new Map<string, () => string>();
+  for (const c of Object.values(conversations)) {
+    const { uploads, files } = refsOf(c);
+    const local = !c.backendId || c.backendId === 'local';
+    const workspace = workspaceKeyOf(c);
+    const inWorkspace = (path: string) => wanted.set(`${workspace}:${path}`, () => new Workspace(workspace).fileAt(path).uri);
+    for (const { part } of uploads) {
+      if (part.file) wanted.set(`upload:${part.file}`, () => attachmentUri(part.file!));
+      if (local && part.type === 'file' && part.path) inWorkspace(part.path);
+    }
+    if (local) for (const [path] of files) inWorkspace(path);
+  }
+  const now = Date.now();
+  const due = [...wanted].filter(([ref]) => now - (statCache.get(ref)?.checked ?? 0) > LOAD_TTL);
+  let changed = false;
+  let next = 0;
+  const work = async () => {
+    while (next < due.length) {
+      const [ref, uri] = due[next++];
+      let found: { exists: boolean; dir: boolean; size: number; mtime: number } | undefined;
+      try {
+        found = await localJson('/local/fs/stat', { path: uri() });
+      } catch {
+        // Unreadable: left out, as if gone.
+      }
+      const exists = !!found?.exists && !found.dir;
+      if (statCache.get(ref)?.exists !== exists) changed = true;
+      statCache.set(ref, { checked: Date.now(), exists, size: found?.size, modified: found?.mtime });
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, work));
+  return changed;
 }
 
 /** What a chat adds to the Library: from the chat list for a chat not loaded, so its file isn't read. */

@@ -62,7 +62,7 @@ function fakeStore(initial = {}) {
  * auth.ts with a fake browser, network, keychain and store. `schemes` are the URL schemes the
  * "build" registers; `responses` answers fetches by URL prefix.
  */
-function setup({ schemes = ['clanker'], clients = {}, browser, responses = {}, lock = (_slot, fn) => fn() } = {}) {
+function setup({ schemes = ['clanker'], clients = {}, browser, desktop = null, responses = {}, lock = (_slot, fn) => fn() } = {}) {
   const usePlugins = fakeStore({ clients });
   const keychain = new Map();
   const requests = [];
@@ -87,6 +87,8 @@ function setup({ schemes = ['clanker'], clients = {}, browser, responses = {}, l
       openBrowserAsync: async () => ({ type: 'opened' }),
     },
     '@/lib/net': { fetch },
+    // The Google rule depends on whether the desktop app next door can claim a scheme at run time.
+    '@/platform/desktop': { desktopConfig: () => desktop, isDesktop: () => !!desktop, isWebClient: () => false },
     '@/store/plugins': { usePlugins, pluginSecretsReady: async () => {} },
     '../subscriptions/credentials': {
       subscriptionAuth: {
@@ -124,6 +126,30 @@ test('a Google client counts as set up only when this build registers its scheme
   assert.equal(setup().auth.needsClientSetup('microsoft'), true);
   // Token providers never need a client.
   assert.equal(setup().auth.needsClientSetup('notion'), false);
+});
+
+test('a computer that claims links while it runs takes any well-formed Google client ID', () => {
+  const windows = { os: 'windows' };
+  const linux = { os: 'linux' };
+  const mac = { os: 'macos' };
+  // Windows and Linux: the desktop app registers the reversed client ID when the sign-in starts, so
+  // the ID doesn't have to be in the build.
+  assert.equal(setup({ desktop: windows, clients: { google: { id: GOOGLE_ID } } }).auth.needsClientSetup('google'), false);
+  assert.equal(setup({ desktop: linux, clients: { google: { id: GOOGLE_ID } } }).auth.needsClientSetup('google'), false);
+  // The web version asks the desktop app beside it, which is the one handed the link.
+  assert.equal(setup({ desktop: { os: 'windows', client: true }, clients: { google: { id: GOOGLE_ID } } }).auth.needsClientSetup('google'), false);
+  // A Mac builds its schemes in, like a phone: the same client needs it there.
+  assert.equal(setup({ desktop: mac, clients: { google: { id: GOOGLE_ID } } }).auth.needsClientSetup('google'), true);
+  assert.equal(setup({ desktop: mac, schemes: ['clanker', GOOGLE_SCHEME], clients: { google: { id: GOOGLE_ID } } }).auth.needsClientSetup('google'), false);
+  // A client ID the app couldn't claim a link for is refused everywhere, including on Windows.
+  for (const desktop of [windows, linux, mac, null]) {
+    assert.equal(setup({ desktop }).auth.redirectRegistered('google', 'not an id!'), false, `space (${desktop?.os ?? 'phone'})`);
+    assert.equal(setup({ desktop }).auth.redirectRegistered('google', ''), false, `empty (${desktop?.os ?? 'phone'})`);
+    assert.equal(setup({ desktop }).auth.redirectRegistered('google', `${'x'.repeat(130)}-abc`), false, `long (${desktop?.os ?? 'phone'})`);
+  }
+  assert.equal(setup({ desktop: windows }).auth.redirectRegistered('google', '123-abc_0'), true);
+  // Non-Google providers redirect to the app's own scheme, which every build has.
+  assert.equal(setup({ desktop: windows }).auth.redirectRegistered('microsoft', 'anything'), true);
 });
 
 test('signs in through the system browser and saves the account', async () => {

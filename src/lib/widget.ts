@@ -221,6 +221,75 @@ export const BRIDGE = `
     resize:measure
   };
   window.clanker=api;
+  // What the user types, ticks and picks in the page's own fields is kept whether or not the widget
+  // saves it, and put back when the page is made again: after scrolling away, restarting the app, or
+  // on another device. A field is only filled while it holds its default, and only before the user
+  // has touched the new page, so what the widget restores or resets itself wins.
+  var fields=boot.fields&&typeof boot.fields==='object'?boot.fields:{},used=false,fieldTimer=null,fills={};
+  var sentFields=JSON.stringify(fields);
+  function textOf(el){return (el&&el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,80)}
+  // What comes before a field (its question, usually) tells apart fields that look the same.
+  function context(el,root){
+    var own=el.labels&&el.labels[0]?textOf(el.labels[0]):'';
+    for(var n=el;n&&n!==root;n=n.parentNode){
+      for(var s=n.previousSibling;s;s=s.previousSibling){var t=textOf(s);if(t)return own+'>'+t}
+    }
+    return own;
+  }
+  function listFields(){
+    var root=document.getElementById('root');
+    if(!root||!root.querySelectorAll)return [];
+    var out=[],seen={},all=root.querySelectorAll('input,textarea,select');
+    for(var i=0;i<all.length&&i<500;i++){
+      var el=all[i],type=el.type||'';
+      if(/^(password|file|button|submit|reset|image|hidden)$/.test(type))continue;
+      var key=[el.tagName,type,el.id||el.name||'',type==='radio'||type==='checkbox'?el.getAttribute('value')||'':'',
+        el.getAttribute('aria-label')||el.getAttribute('placeholder')||'',context(el,root)].join('|');
+      seen[key]=(seen[key]||0)+1;
+      out.push([key+'#'+seen[key],el]);
+    }
+    return out;
+  }
+  function atDefault(el){
+    if(el.type==='checkbox'||el.type==='radio')return el.checked===el.defaultChecked;
+    if(el.tagName==='SELECT'){
+      var o=Array.prototype.slice.call(el.options);
+      if(o.some(function(x){return x.defaultSelected}))return o.every(function(x){return x.selected===x.defaultSelected});
+      return el.multiple?!o.some(function(x){return x.selected}):el.selectedIndex<=0;
+    }
+    if(el.type==='range'&&!el.hasAttribute('value')){
+      var min=el.min===''?0:Number(el.min),max=el.max===''?100:Number(el.max);
+      return Number(el.value)===(min+max)/2;
+    }
+    return el.value===el.defaultValue;
+  }
+  function collect(){
+    fieldTimer=null;
+    listFields().forEach(function(f){
+      var key=f[0],el=f[1];
+      if(atDefault(el))delete fields[key];
+      else if(el.type==='checkbox'||el.type==='radio')fields[key]=el.checked;
+      else if(el.tagName==='SELECT'&&el.multiple)fields[key]=Array.prototype.filter.call(el.options,function(x){return x.selected}).map(function(x){return x.value});
+      else fields[key]=el.value;
+    });
+    var json=JSON.stringify(fields);
+    if(json!==sentFields){sentFields=json;post({type:'fields',json:json})}
+  }
+  function queueFields(){if(used){clearTimeout(fieldTimer);fieldTimer=setTimeout(collect,150)}}
+  function fill(){
+    if(used)return;
+    listFields().forEach(function(f){
+      var key=f[0],el=f[1],v=fields[key];
+      // A few times at most: a widget that draws itself again on change mustn't loop.
+      if(v===undefined||!atDefault(el)||(fills[key]||0)>2)return;
+      if(el.type==='checkbox'||el.type==='radio'){if(el.checked===!!v)return;el.checked=!!v}
+      else if(el.tagName==='SELECT'&&el.multiple)Array.prototype.forEach.call(el.options,function(x){x.selected=v.indexOf(x.value)>=0});
+      else el.value=v;
+      fills[key]=(fills[key]||0)+1;
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+  }
   window.addEventListener('error',function(e){
     if(e.message)post({type:'error',message:String(e.message)+(e.lineno?' (line '+e.lineno+')':'')});
   });
@@ -287,6 +356,7 @@ export const BRIDGE = `
     if(el.value!==before)el.dispatchEvent(new Event('input',{bubbles:true}));
   }
   api.__touch=function(phase,x,y){
+    used=true;
     if(phase==='start'){
       var el=document.elementFromPoint(x,y);
       if(!el){drag=null;return}
@@ -326,11 +396,15 @@ export const BRIDGE = `
     var r=document.getElementById('root');
     if(window.ResizeObserver)new ResizeObserver(function(){measure();queueZones()}).observe(r);
     new MutationObserver(queueZones).observe(r,{subtree:true,childList:true,attributes:true,characterData:true});
+    // After the widget's own DOMContentLoaded handlers have drawn it, and as it draws more.
+    setTimeout(function(){fill();new MutationObserver(function(){setTimeout(fill,0)}).observe(r,{subtree:true,childList:true})},0);
     measure();
     queueZones();
     if(boot.math)api.renderMath();
   });
   window.addEventListener('load',function(){measure();queueZones()});
+  ['pointerdown','keydown','touchstart'].forEach(function(n){document.addEventListener(n,function(){used=true},true)});
+  ['input','change','click'].forEach(function(n){document.addEventListener(n,queueFields,true)});
 })();
 `;
 
@@ -353,15 +427,16 @@ export function splitWidget(source: string): { head: string; body: string } {
 }
 
 /** The whole page for a widget's source, in the app's theme, starting from its saved state. */
-export function widgetPage(source: string, opts: { dark: boolean; state: string | null }) {
+export function widgetPage(source: string, opts: { dark: boolean; state: string | null; fields?: string | null }) {
   const { head, body } = splitWidget(source);
-  let state: unknown = null;
-  try {
-    state = opts.state ? JSON.parse(opts.state) : null;
-  } catch {
-    state = null;
-  }
-  const boot = { dark: opts.dark, state, math: HAS_MATH.test(body) };
+  const parse = (json: string | null | undefined): unknown => {
+    try {
+      return json ? JSON.parse(json) : null;
+    } catch {
+      return null;
+    }
+  };
+  const boot = { dark: opts.dark, state: parse(opts.state), fields: parse(opts.fields), math: HAS_MATH.test(body) };
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${CSP}">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">

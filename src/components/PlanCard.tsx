@@ -3,11 +3,13 @@ import { memo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from '@/lib/haptics';
 import type { ToolPart } from '@/lib/providers';
+import { useSavedInput } from '@/lib/savedInput';
 import { useTheme } from '@/lib/theme';
 import { approvePlan, planOutcome, revisePlan } from '@/lib/tools/plan';
 import { useSettings } from '@/store/settings';
 import { Markdown } from './Markdown';
 import { NestedScroll } from './NestedScroll';
+import { useStudyReply } from './study/shared';
 
 // How tall the plan shows before it scrolls, until expanded.
 const PREVIEW = 260;
@@ -27,8 +29,10 @@ function PlanCardInner({ part }: { part: ToolPart }) {
   const outcome = part.status === 'done' ? planOutcome(part.output) : undefined;
 
   const [open, setOpen] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
-  const [feedback, setFeedback] = useState('');
+  // The feedback being written is kept until it's sent; with some, the box is open for it.
+  const [feedback, setFeedback, clearFeedback] = useSavedInput(`plan:${part.id}`, useStudyReply()?.conversationId, () => '');
+  const [asked, setReviewing] = useState<boolean | null>(null);
+  const reviewing = asked ?? !!feedback;
   const [sent, setSent] = useState(false);
   // Long plans show in a scrolling preview; expanded, the whole plan is in the chat.
   const [full, setFull] = useState(false);
@@ -51,12 +55,14 @@ function PlanCardInner({ part }: { part: ToolPart }) {
     if (sent) return;
     setSent(true);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    clearFeedback();
     approvePlan(part.id);
   };
   const sendBack = () => {
     if (sent) return;
     setSent(true);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    clearFeedback();
     revisePlan(part.id, feedback);
   };
 
@@ -128,7 +134,7 @@ function PlanCardInner({ part }: { part: ToolPart }) {
                 onChangeText={setFeedback}
                 editable={!sent}
                 multiline
-                autoFocus
+                autoFocus={asked === true}
                 placeholder="What should change? (optional)"
                 placeholderTextColor={colors.textTertiary}
                 accessibilityLabel="Feedback on the plan"

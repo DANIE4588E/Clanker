@@ -1,7 +1,7 @@
 import { useWorkbench } from '@/store/workbench';
 import { router, useFocusEffect, useIsFocused } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import { Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -33,6 +33,7 @@ import { useContextUsage } from '@/lib/usage';
 import { useChatReady } from '@/lib/useChatReady';
 import { isWorking, messageCount, messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
+import { chatBox, useBox, useDrafts, type Box } from '@/store/drafts';
 import { useSettings, findOrchestrator, type ModelRef, type OrchestratorPair } from '@/store/settings';
 import { mainView, useUI } from '@/store/ui';
 import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
@@ -184,18 +185,12 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const projectId = conversation ? conversation.projectId : newChatProjectId;
   const projectName = useProjects((s) => (projectId ? s.projects[projectId]?.name : undefined));
 
-  const [draft, setDraft] = useState('');
-  // Text picked from the chat with "Ask Clanker", sent as quotes ahead of the next message.
-  const [quotes, setQuotes] = useState<string[]>([]);
-  const [attachments, setAttachments] = useState<AttachmentPart[]>([]);
-  // A message being edited in the box. What the box held before waits in `stash`, put back when
-  // the edit is sent or cancelled.
-  const [editing, setEditing] = useState<{
-    chatId: string;
-    messageId: string;
-    stash: { draft: string; quotes: string[]; attachments: AttachmentPart[] };
-  } | null>(null);
-  const addQuote = useCallback((text: string) => setQuotes((prev) => (prev.includes(text) ? prev : [...prev, text])), []);
+  // What the box holds is kept per chat (store/drafts), so leaving and coming back doesn't empty it.
+  // It includes text picked from the chat with "Ask Clanker", sent as quotes ahead of the next
+  // message, and a message being edited, which sits over the draft until it's sent or cancelled.
+  const boxKey = chatBox(currentId, newChatProjectId);
+  const { text: draft, quotes, attachments, edit, setText: setDraft, setQuotes, setAttachments } = useBox(boxKey);
+  const addQuote = useCallback((text: string) => setQuotes((prev) => (prev.includes(text) ? prev : [...prev, text])), [setQuotes]);
   // Only the screen in front takes them, with a project chat open over the main one.
   useFocusEffect(useCallback(() => onAsk(addQuote), [addQuote]));
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -271,30 +266,18 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
 
   const endEdit = useCallback(
     (sent: boolean) => {
-      if (!editing) return;
       // The edit's attachments are copies of the message's (see attachmentsForEdit); unsent, they go.
-      if (!sent) for (const a of attachments) if (a.file) deleteAttachment(a.file);
-      setDraft(editing.stash.draft);
-      setQuotes(editing.stash.quotes);
-      setAttachments(editing.stash.attachments);
-      setEditing(null);
+      if (!sent) for (const a of useDrafts.getState().boxes[boxKey]?.edit?.attachments ?? []) if (a.file) deleteAttachment(a.file);
+      useDrafts.getState().update(boxKey, ({ edit: _, ...box }) => box);
     },
-    [attachments, editing]
+    [boxKey]
   );
-
-  // Leaving the chat drops an edit of one of its messages.
-  useEffect(() => {
-    if (!editing) return;
-    return useUI.subscribe((s) => {
-      if (viewOf(s).currentId !== editing.chatId) endEdit(false);
-    });
-  }, [editing, endEdit, viewOf]);
 
   const send = useCallback(
     (text: string, sent: AttachmentPart[]) => {
-      if (editing && editing.chatId === currentId) {
+      if (edit && currentId) {
         try {
-          editMessage(editing.chatId, editing.messageId, withQuotes(quotes, text), sent);
+          editMessage(currentId, edit.messageId, withQuotes(quotes, text), sent);
           endEdit(true);
         } catch (e) {
           Alert.alert('Could not edit the message', e instanceof Error ? e.message : String(e));
@@ -306,14 +289,13 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       try {
         // While a reply runs, this queues the message or steers the reply with it.
         const id = submitMessage(currentId, withQuotes(quotes, text), sent);
+        useDrafts.getState().update(boxKey, (box) => ({ ...box, text: '', quotes: [] }));
         if (id !== currentId) open(id);
-        setDraft('');
-        setQuotes([]);
       } catch (e) {
         reportSendError(e);
       }
     },
-    [currentId, editing, endEdit, open, quotes]
+    [boxKey, currentId, edit, endEdit, open, quotes, setAttachments]
   );
 
   // A new chat started from another screen (the Library's "Chat about this"), on the main screen
@@ -324,47 +306,36 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       const seed = s.seed;
       if (!seed || seed === prev.seed) return;
       useUI.setState({ seed: null });
-      // After the other listeners: leaving a chat puts back the box an edit set aside.
+      // The plain new chat's box, which the seed opened.
+      const fill = (fn: (box: Box) => Box) => useDrafts.getState().update(chatBox(null), fn);
       setTimeout(() => {
         if (seed.send) {
           try {
             useUI.getState().open(submitMessage(null, seed.text ?? '', seed.attachments));
           } catch (e) {
-            setAttachments((prev) => [...prev, ...seed.attachments]);
+            fill((box) => ({ ...box, attachments: [...box.attachments, ...seed.attachments] }));
             reportSendError(e);
           }
           return;
         }
-        setAttachments((prev) => [...prev, ...seed.attachments]);
-        if (seed.text) setDraft(seed.text);
+        fill((box) => ({ ...box, text: seed.text || box.text, attachments: [...box.attachments, ...seed.attachments] }));
         setComposerFocus((n) => n + 1);
       }, 0);
     });
   }, [onBack]);
-
-  // What the box holds, for the message actions below: read when they run rather than closed over,
-  // so typing doesn't make new callbacks and re-render every message in the list.
-  const box = useRef({ draft, quotes, attachments, editing });
-  useLayoutEffect(() => {
-    box.current = { draft, quotes, attachments, editing };
-  });
 
   const onEdit = useCallback(
     (messageId: string) => {
       if (!currentId || streaming) return;
       const message = useChats.getState().conversations[currentId]?.messages.find((m) => m.id === messageId);
       if (!message) return;
-      const { draft, quotes, attachments, editing } = box.current;
-      // Switching to another message's edit keeps what the box held before the first one.
-      if (editing) for (const a of attachments) if (a.file) deleteAttachment(a.file);
-      const stash = editing?.stash ?? { draft, quotes, attachments };
+      // Switching to another message's edit leaves the draft under it as it was.
+      endEdit(false);
       const parts = splitQuotes(messageText(message));
-      setEditing({ chatId: currentId, messageId, stash });
-      setDraft(parts.text);
-      setQuotes(parts.quotes);
-      setAttachments(attachmentsForEdit(currentId, messageId));
+      const edit = { messageId, text: parts.text, quotes: parts.quotes, attachments: attachmentsForEdit(currentId, messageId) };
+      useDrafts.getState().update(chatBox(currentId), (box) => ({ ...box, edit }));
     },
-    [currentId, streaming]
+    [currentId, endEdit, streaming]
   );
 
   const onBranch = useCallback(
@@ -372,23 +343,19 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
       if (!currentId || streaming) return;
       const messages = useChats.getState().conversations[currentId]?.messages ?? [];
       const next = messages[messages.findIndex((m) => m.id === messageId) + 1];
-      const { attachments, editing } = box.current;
-      // What the box held is replaced, an edit's put-aside draft included; unsent, its files go.
-      const dropped = [...attachments, ...(editing?.stash.attachments ?? [])];
+      let branch: string;
       try {
-        open(branchToNewChat(currentId, messageId));
+        branch = branchToNewChat(currentId, messageId);
+        open(branch);
       } catch (e) {
         Alert.alert('Could not branch the chat', e instanceof Error ? e.message : String(e));
         return;
       }
       // The prompt that followed the reply waits in the box of the new chat, to be changed and sent.
-      // Set after `open`, so it wins over an edit being put away on leaving the chat.
       if (next?.role !== 'user') return;
-      for (const a of dropped) if (a.file) deleteAttachment(a.file);
       const parts = splitQuotes(messageText(next));
-      setDraft(parts.text);
-      setQuotes(parts.quotes);
-      setAttachments(attachmentsForEdit(currentId, next.id));
+      const files = attachmentsForEdit(currentId, next.id);
+      useDrafts.getState().update(chatBox(branch), () => ({ text: parts.text, quotes: parts.quotes, attachments: files }));
     },
     [currentId, open, streaming]
   );
@@ -564,7 +531,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             onBaseHeight={setComposerBase}
             attachments={attachments}
             onChangeAttachments={setAttachments}
-            editing={!!editing && editing.chatId === currentId}
+            editing={!!edit}
             onCancelEdit={() => endEdit(false)}
             // Text dialogs and Find take over before their input gets the keyboard.
             hidden={finding || promptOpen}

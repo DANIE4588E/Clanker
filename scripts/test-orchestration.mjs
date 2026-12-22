@@ -146,7 +146,7 @@ function simulate(script, options = {}) {
         requests.push(request);
         if (requests.length > script.length) throw Error('unexpected extra request');
         let next = script[requests.length - 1];
-        if (typeof next === 'function') next = await next({ c, controllers, wrapUps, pair });
+        if (typeof next === 'function') next = await next({ c, controllers, wrapUps, pair, request });
         if (typeof next === 'string') request.onToken(next);
         return { toolCalls: typeof next === 'string' ? [] : [{ ...next, id: 'call0' }] };
       },
@@ -405,4 +405,35 @@ test('a message that cannot be completed fails its reply and frees the chat', as
   assert.equal(out.last.error, 'Folder is gone');
   assert.equal(out.requests.length, 0);
   assert.equal(out.busy, false);
+});
+
+test('retrying a failed reply keeps its finished steps and asks only for the failed response again', async () => {
+  const single = { orchestratorId: undefined };
+  const failed = await simulate(
+    [
+      shell,
+      ({ request }) => {
+        request.onToken('Half an ans');
+        throw Error('No connection');
+      },
+    ],
+    { chat: single },
+  );
+  assert.equal(failed.last.status, 'error');
+  assert.equal(failed.last.error, 'No connection');
+  assert.equal(failed.last.failedAt, 1);
+  assert.equal(failed.last.content.length, 2);
+
+  const retried = await simulate(['Done'], {
+    chat: { ...single, messages: failed.c.messages },
+    resume: { resumeMessageId: failed.last.id },
+  });
+  assert.equal(retried.last.status, 'done', retried.last.error);
+  assert.equal(retried.last.id, failed.last.id);
+  assert.equal(retried.last.failedAt, undefined);
+  assert.deepEqual(retried.ran, []);
+  assert.deepEqual(
+    retried.last.content.map((p) => p.name ?? p.text),
+    ['run_shell', 'Done'],
+  );
 });

@@ -9,6 +9,7 @@ import { addPlugin, reconnectPlugin, tryInChat } from '@/components/PluginAction
 import { pluginColor, PluginTile } from '@/components/PluginIcon';
 import { PluginHeader, usePluginStatus } from '@/components/PluginRow';
 import { openInBrowser } from '@/lib/plugins/auth';
+import { cancelBrowserSignIn, useBrowserSignIn } from '@/lib/plugins/browserSignIn';
 import { CATEGORY_TITLES, isMcpPlugin, pluginById, pluginTools, type PluginDef } from '@/lib/plugins/catalog';
 import { PROVIDERS } from '@/lib/plugins/providers';
 import { useTheme } from '@/lib/theme';
@@ -101,6 +102,10 @@ export default function PluginScreen() {
   const account = usePlugins((s) => (plugin && plugin.provider !== 'none' ? s.accounts[plugin.provider] : undefined));
   const write = usePlugins((s) => (plugin ? (s.installed[plugin.id]?.write ?? true) : true));
   const connecting = usePlugins((s) => !!plugin && s.connecting === plugin.id);
+  // On a computer the sign-in waits in the browser, where the person can give up on it — but only the
+  // screen of the plugin that is signing in says so.
+  const browserWaiting = useBrowserSignIn();
+  const waitingOnBrowser = connecting && browserWaiting;
   // Re-renders when a server's tool list changes.
   usePlugins((s) => (plugin ? s.mcp[plugin.provider] : undefined));
 
@@ -200,16 +205,31 @@ export default function PluginScreen() {
       <View style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
         <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />
         <Pressable
-          onPress={() => (status === 'absent' ? addPlugin(plugin) : status === 'attention' ? reconnectPlugin(plugin) : tryInChat(plugin.id === 'study' ? '/study ' : `@${plugin.title} `))}
-          disabled={connecting}
+          onPress={() =>
+            waitingOnBrowser
+              ? cancelBrowserSignIn()
+              : status === 'absent'
+                ? addPlugin(plugin)
+                : status === 'attention'
+                  ? reconnectPlugin(plugin)
+                  : tryInChat(plugin.id === 'study' ? '/study ' : `@${plugin.title} `)
+          }
+          disabled={connecting && !waitingOnBrowser}
           accessibilityRole="button"
+          accessibilityLabel={waitingOnBrowser ? `Cancel connecting ${plugin.title}` : undefined}
           style={({ pressed }) => [styles.cta, { backgroundColor: colors.text }, pressed && { opacity: 0.8 }]}
         >
-          {connecting ? (
+          {connecting && !waitingOnBrowser ? (
             <ActivityIndicator color={colors.background} />
           ) : (
             <Text style={[styles.ctaText, { color: colors.background }]}>
-              {status === 'ready' ? 'Try in chat' : status === 'attention' ? 'Reconnect' : `Add ${plugin.title}`}
+              {waitingOnBrowser
+                ? 'Cancel'
+                : status === 'ready'
+                  ? 'Try in chat'
+                  : status === 'attention'
+                    ? 'Reconnect'
+                    : `Add ${plugin.title}`}
             </Text>
           )}
         </Pressable>

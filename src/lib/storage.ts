@@ -46,6 +46,8 @@ export type LazySplitOptions = {
   heavy: readonly string[];
   /** What the listing keeps of a loaded entry's heavy fields, for code that must not load it. */
   summarize: (entry: any) => unknown;
+  /** A stored summary to make again from the entry's file, as one an older app made too big. */
+  outdated?: (summary: unknown) => boolean;
   /**
    * Brings an entry read on demand up to date, in place: `version` is the store version its file
    * was written at, for migrations of the heavy fields. Its other fields are the listing's.
@@ -482,10 +484,10 @@ function readLazySplit(split: Split): StorageValue<unknown> | null {
       // An entry listed without a file was deleted just before the app died: it stays deleted.
       if (!names.has(key)) continue;
       const item = meta.index?.[key];
-      if (item) {
+      if (item && !lazy.outdated?.(item.s)) {
         record[key] = makeStub(split, key, item.e ?? {}, { summary: item.s, version: item.v ?? meta.version });
         split.files.set(key, null);
-      } else readWhole(key); // From before the listing.
+      } else readWhole(key); // From before the listing, or listed in a way no longer wanted.
     }
     // Written just before the app died, ahead of the meta file that would have listed it.
     for (const key of names) if (!(key in record)) readWhole(key);

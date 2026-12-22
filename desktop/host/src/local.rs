@@ -21,7 +21,7 @@ use crate::device::{fs_dispatch, send_file_ranged, PathQuery};
 use crate::paths::Access;
 use crate::link::LinkError;
 use crate::state::{Folder, OnClose, Peer, Permission, StartIn};
-use crate::{auth, exec, fsops, now_ms, pairing, restart_lan, rpc, secrets, web, ApiError, ApiResult, AppState, Shared};
+use crate::{auth, exec, fsops, now_ms, oauth, pairing, restart_lan, rpc, secrets, web, ApiError, ApiResult, AppState, Shared};
 
 pub(crate) fn file_router() -> Router<AppState> {
     Router::new()
@@ -93,6 +93,9 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/link/client/{id}/call", post(link_call))
         .route("/local/web/session", post(web_session))
         .route("/local/web/link", post(web_link))
+        .route("/local/oauth/begin", post(oauth::begin))
+        .route("/local/oauth/wait", post(oauth::wait))
+        .route("/local/oauth/cancel", post(oauth::cancel))
         .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
         .with_state(shared)
 }
@@ -118,7 +121,7 @@ fn check_read(s: &Shared, headers: &HeaderMap, uri: &Uri) -> ApiResult<()> {
     }
 }
 
-fn check(s: &Shared, headers: &HeaderMap, uri: &Uri) -> ApiResult<()> {
+pub(crate) fn check(s: &Shared, headers: &HeaderMap, uri: &Uri) -> ApiResult<()> {
     let given = headers
         .get("x-clanker-local")
         .and_then(|v| v.to_str().ok())

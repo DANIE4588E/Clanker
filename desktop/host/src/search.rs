@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ApiError, ApiResult};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const TREE_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,6 +337,51 @@ pub fn glob(root: &Path, req: &GlobRequest) -> ApiResult<GlobResult> {
     Ok(GlobResult { entries, truncated })
 }
 
+// Folders of installed dependencies: listed, but not looked into.
+const DEPENDENCIES: [&str; 4] = ["node_modules", "__pycache__", "venv", "site-packages"];
+
+#[derive(Serialize)]
+pub struct TreeEntry {
+    pub path: String,
+    pub folder: bool,
+}
+
+#[derive(Serialize)]
+pub struct TreeResult {
+    pub entries: Vec<TreeEntry>,
+}
+
+/// Files and folders under `root`, a level at a time, skipping ignored ones: a limit (or running out
+/// of time) cuts off what is deepest, never a folder near the top, however many files are before it.
+pub fn tree(root: &Path, req: &GlobRequest) -> ApiResult<TreeResult> {
+    let limit = req.limit.clamp(1, 20_000);
+    let started = Instant::now();
+    let mut entries = Vec::new();
+    'levels: for depth in 1..=32 {
+        let before = entries.len();
+        let mut walk = walker(root);
+        walk.max_depth(Some(depth)).sort_by_file_name(|a, b| a.cmp(b)).filter_entry(|e| {
+            e.depth() < 2 || !e.path().parent().and_then(Path::file_name).is_some_and(|n| DEPENDENCIES.iter().any(|d| n == *d))
+        });
+        for entry in walk.build() {
+            // The top level is always listed whole (up to the limit).
+            if entries.len() >= limit || (depth > 1 && started.elapsed() > TREE_TIME) {
+                break 'levels;
+            }
+            let Ok(entry) = entry else { continue };
+            if entry.depth() != depth {
+                continue;
+            }
+            let folder = entry.file_type().is_some_and(|t| t.is_dir());
+            entries.push(TreeEntry { path: relative(root, entry.path()), folder });
+        }
+        if entries.len() == before {
+            break;
+        }
+    }
+    Ok(TreeResult { entries })
+}
+
 pub fn root_of(path: PathBuf) -> ApiResult<PathBuf> {
     if !path.is_dir() {
         return Err(ApiError::not_found(format!("No such folder: {}", path.display())));
@@ -381,6 +428,22 @@ mod tests {
         assert!(!list.is_match("app/src/lib/a.ts"));
         assert!(m("a,b.txt").is_match("docs/a,b.txt"));
         assert!(m("*.ts,").is_match("a.ts"));
+    }
+
+    #[test]
+    fn tree_lists_upper_levels_before_the_limit_cuts() {
+        let tmp = std::env::temp_dir().join(format!("clanker-tree-{}", crate::auth::random_hex(4)));
+        std::fs::create_dir_all(tmp.join("a/node_modules/dep")).unwrap();
+        std::fs::create_dir_all(tmp.join("z")).unwrap();
+        for i in 0..20 {
+            std::fs::write(tmp.join(format!("a/{i}.txt")), "").unwrap();
+        }
+        let list = |limit| tree(&tmp, &GlobRequest { path: String::new(), pattern: None, limit }).unwrap().entries.into_iter().map(|e| e.path).collect::<Vec<_>>();
+        assert_eq!(list(2), ["a", "z"]);
+        let all = list(100);
+        assert!(all.contains(&"a/node_modules".to_string()));
+        assert!(!all.contains(&"a/node_modules/dep".to_string()));
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

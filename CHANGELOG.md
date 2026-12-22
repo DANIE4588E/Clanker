@@ -1,3 +1,23 @@
+# Unreleased
+
+## Performance
+- **A working reply uses far less CPU, GPU and memory on desktop.** The pulsing “Thinking…” dot took a third of a processor core and about 260 MB while it showed, and spinners were drawn at the display’s full refresh rate, up to 240 times a second. Both now cost a fraction of that.
+- **Much less written to disk.** A command that created thousands of files, such as a build in a project’s folder, had every one listed in the Library’s index, which is rewritten as chats change. A reply now lists at most 100, and oversized entries are cleaned up the next time the app starts.
+
+## Chat
+- **Your answers show as messages.** Answering a question from the agent now puts a bubble on the right, like a message you sent, with the question above your answer. It stays in view when the reply's steps are folded. Skipped questions stay with the steps.
+- **Questions show once.** A question from the agent no longer repeats its choices above the message box. Answer it on its card in the reply, or type your answer in the message box.
+- **What you've typed stays put.** Switching chats or screens, or restarting the app, no longer empties the message box: each chat keeps its own unsent text, quotes, attachments and message edit on that device. What you put into widgets, quizzes, flashcards, the agent's questions and plan feedback is saved too, and follows its chat to your paired devices.
+- **Retry carries on where a reply failed.** When a reply stopped on an error, such as losing the connection, **Retry** threw away everything it had done and started over. Now its thoughts, text and finished tool calls stay, and only the response that failed is asked for again, so tools that already ran don't run a second time. Side chats do the same.
+- **`@` reaches every folder in a project's folder.** In a folder holding many files, only the first 2,000 were listed, so whole folders were missing from the list, even when typed out. Folders are now listed from the top level down, and going into one lists what's in it.
+- **`@` no longer holds up typing on desktop.** Files are now listed and checked in the background.
+
+## Plugins
+- **Plugins work on the desktop app.** Adding one that signs in with its own account — Google, Microsoft, Dropbox, Spotify, or a service's own MCP server — now opens your default browser, and Clanker picks the sign-in up the moment you've allowed it instead of telling you to do it on your phone. Only the app you added it in waits for the browser, so its row offers **Cancel** while you're signing in, and a link that arrives late or from another app is ignored.
+- **A Google client ID typed in works on Windows and Linux.** The app takes the return link for itself when a sign-in starts, so one-off setup there needs no rebuild. On a Mac, and on a phone, a Google client still needs a build made with it.
+
+---
+
 # Clanker 1.3.0-beta.40
 
 ## Agent tools

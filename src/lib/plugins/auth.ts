@@ -1,6 +1,7 @@
 import Constants from 'expo-constants';
 import * as WebBrowser from 'expo-web-browser';
 import { fetch } from '@/lib/net';
+import { desktopConfig } from '@/platform/desktop';
 import { pluginSecretsReady, usePlugins, type PluginAccount } from '@/store/plugins';
 import { runExclusiveRefresh, subscriptionAuth, type SubscriptionCredentials } from '../subscriptions/credentials';
 import { generatePkce, type PkcePair } from '../subscriptions/pkce';
@@ -44,11 +45,26 @@ export function redirectUriFor(provider: ProviderId, clientId: string) {
   return auth.redirect === 'google' ? `${googleScheme(clientId)}:/oauth2redirect` : `${appScheme()}://oauth/${provider}`;
 }
 
-/** Whether this build can receive the provider's redirect for a client ID (Google's scheme is per client). */
+/**
+ * Whether this app can take a sign-in with this client ID back from the browser.
+ *
+ * Google's redirect comes back on a scheme made from the client ID, so the app has to be able to open
+ * that scheme. On Windows and Linux the desktop app claims it when a sign-in starts, so any client ID
+ * works there; everywhere else — a phone, or a Mac, where the schemes are fixed when the app is made
+ * — it has to be in the build, which is what `needsClientSetup` then asks the person to put there.
+ * It's the computer's rule, not the browser's: the web version asks the desktop app beside it, which
+ * is the one that would be handed the link.
+ */
 export function redirectRegistered(provider: ProviderId, clientId: string) {
   const auth = PROVIDERS[provider].auth;
   if (auth.kind !== 'oauth' || auth.redirect !== 'google') return true;
-  return !!clientId.trim() && registeredSchemes().includes(googleScheme(clientId));
+  const scheme = googleScheme(clientId);
+  // The same shape the desktop host will accept a claim for (desktop/host/src/oauth.rs).
+  const shape = /^com\.googleusercontent\.apps\.[a-z0-9_-]{1,128}$/.test(scheme);
+  if (!shape) return false;
+  const desktop = desktopConfig();
+  if (desktop && (desktop.os === 'windows' || desktop.os === 'linux')) return true;
+  return registeredSchemes().includes(scheme);
 }
 
 /** Whether connecting needs an OAuth client that isn't set up (or built in) yet. Token sign-in needs none. */

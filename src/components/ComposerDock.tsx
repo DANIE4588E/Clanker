@@ -341,20 +341,19 @@ export function ComposerDock({
 
   // Picking "Ask Clanker" on some text opens the box to ask about it.
   const quoteCount = quotes.length;
-  const lastQuoteCount = useRef(quoteCount);
+  // Only for what's added while its chat is up: opening one with quotes or an edit waiting in its
+  // box doesn't raise the keyboard.
+  const lastBox = useRef({ conversationId, quoteCount, editing });
   useEffect(() => {
-    if (quoteCount > lastQuoteCount.current) input.current?.focus();
-    lastQuoteCount.current = quoteCount;
-  }, [quoteCount]);
+    const last = lastBox.current;
+    lastBox.current = { conversationId, quoteCount, editing };
+    if (last.conversationId !== conversationId) return;
+    if (quoteCount > last.quoteCount || (editing && !last.editing)) input.current?.focus();
+  }, [conversationId, quoteCount, editing]);
 
   useEffect(() => {
     if (focusKey) input.current?.focus();
   }, [focusKey]);
-
-  // Starting an edit opens the box on the message.
-  useEffect(() => {
-    if (editing) input.current?.focus();
-  }, [editing]);
 
   // Editing brings a queued message back into the box, after anything already being written there,
   // and its quotes back among the pills.

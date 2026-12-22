@@ -97,6 +97,9 @@ if (typeof document !== 'undefined') {
     '::-webkit-scrollbar-button:single-button:horizontal { width: 14px; height: 12px; }',
     '::-webkit-scrollbar-button:single-button:hover { background-color: rgba(128, 128, 128, 0.12); }',
     ...buttons,
+    // A turning spinner is drawn at the display's refresh rate (240 times a second on some), which
+    // kept the GPU busy for as long as a reply worked. 24 steps a turn (32 a second) look the same.
+    '[role="progressbar"] > div:has(> svg) { animation-timing-function: steps(24) !important; }',
     MESSAGE_FOOTER_CSS,
   ].join('\n');
   document.head.appendChild(style);

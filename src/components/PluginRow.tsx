@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { pluginGranted, type PluginDef } from '@/lib/plugins/catalog';
+import { cancelBrowserSignIn, useBrowserSignIn } from '@/lib/plugins/browserSignIn';
 import { useTheme } from '@/lib/theme';
 import { usePlugins } from '@/store/plugins';
 import type { MenuAnchor } from './ContextMenu';
@@ -27,6 +28,7 @@ export function PluginRow({ plugin, onMenu }: { plugin: PluginDef; onMenu: (plug
   const { colors } = useTheme();
   const status = usePluginStatus(plugin);
   const connecting = usePlugins((s) => s.connecting === plugin.id);
+  const waitingOnBrowser = useBrowserSignIn();
   const open = () => router.push({ pathname: '/plugins/plugin', params: { id: plugin.id } });
 
   return (
@@ -42,7 +44,14 @@ export function PluginRow({ plugin, onMenu }: { plugin: PluginDef; onMenu: (plug
       </View>
       <View style={styles.action}>
         {connecting ? (
-          <ActivityIndicator color={colors.text} />
+          waitingOnBrowser ? (
+            // On a computer the sign-in is waiting in another program, so say so and let it be given up.
+            <Pressable onPress={cancelBrowserSignIn} hitSlop={12} accessibilityLabel={`Cancel connecting ${plugin.title}`} style={styles.hit}>
+              <Feather name="x" size={22} color={colors.text} />
+            </Pressable>
+          ) : (
+            <ActivityIndicator color={colors.text} />
+          )
         ) : status === 'absent' ? (
           <Pressable onPress={() => addPlugin(plugin)} hitSlop={12} accessibilityLabel={`Add ${plugin.title}`} style={styles.hit}>
             <Feather name="plus" size={24} color={colors.text} />

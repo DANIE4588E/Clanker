@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { deleteAttachment } from '@/lib/attachments';
 import type { AttachmentPart, ContentPart, Role, ToolPart } from '@/lib/providers';
-import { approvalsIn, interruptContent, isDraft, previewOf, summarize, waitingOn, type ChatSummary, type Waiting } from '@/lib/chatIndex';
+import { approvalsIn, interruptContent, isDraft, oversizedSummary, previewOf, summarize, waitingOn, type ChatSummary, type Waiting } from '@/lib/chatIndex';
 import { chatWire } from '@/lib/chatWire';
 import { mirror } from '@/lib/mirror';
 import { CHAT_ACTIONS, tellOwner } from '@/lib/devices/passing';
@@ -29,6 +29,11 @@ export interface Message {
   createdAt: number;
   status: MessageStatus;
   error?: string;
+  /**
+   * On a failed reply, how many of its content parts came before the response that failed: Retry
+   * keeps those and asks for that response again. Unset when nothing of it has to be taken back.
+   */
+  failedAt?: number;
   /** Reason the reply stopped early (user stopped, step limit, app closed). */
   interrupted?: string;
   /**
@@ -731,6 +736,7 @@ export const useChats = create<ChatsState>()(
       storage: splitJsonFileStorage('conversations', {
         heavy: HEAVY,
         summarize: (c: Conversation) => summarize(c.messages),
+        outdated: oversizedSummary,
         revive: reviveChat,
         // While a reply streams, a save writes just that reply.
         tail: { field: 'messages', live: (m: Message) => m.status === 'streaming' },

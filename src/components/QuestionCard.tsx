@@ -3,20 +3,30 @@ import { memo, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from '@/lib/haptics';
 import type { ToolPart } from '@/lib/providers';
+import { useSavedInput } from '@/lib/savedInput';
 import { useTheme } from '@/lib/theme';
 import { answerQuestions, questionsOf, skipQuestions } from '@/lib/tools/ask';
 import { useTextSelection } from './SelectionArea';
+import { hashKey, useStudyReply } from './study/shared';
 
 /**
  * An ask_user call waiting on the user: options to pick and a box for answers in their own words.
- * Once answered the call finishes and its row shows in the reply like any other.
+ * Once answered, an AnswerBubble takes its place; skipped, the call's row shows like any other.
  */
-function QuestionCardInner({ part }: { part: ToolPart }) {
+function QuestionCardInner({ part, chat }: { part: ToolPart; chat?: string }) {
   const { colors } = useTheme();
   const textSelects = useTextSelection();
   const questions = useMemo(() => questionsOf(part.input), [part.input]);
-  const [picked, setPicked] = useState<string[][]>(() => questions.map(() => []));
-  const [typed, setTyped] = useState<string[]>(() => questions.map(() => ''));
+  const replyChat = useStudyReply()?.conversationId;
+  // What's picked and typed so far, kept until it's sent.
+  const [entry, setEntry, clearEntry] = useSavedInput(
+    hashKey(`ask:${part.id}`, JSON.stringify(questions)),
+    chat ?? replyChat,
+    () => ({ picked: questions.map((): string[] => []), typed: questions.map(() => '') })
+  );
+  const { picked, typed } = entry;
+  const setPicked = (fn: (prev: string[][]) => string[][]) => setEntry((e) => ({ ...e, picked: fn(e.picked) }));
+  const setTyped = (fn: (prev: string[]) => string[]) => setEntry((e) => ({ ...e, typed: fn(e.typed) }));
   const [sent, setSent] = useState(false);
 
   // A lone question with a single answer to pick goes off with the tap.
@@ -27,6 +37,7 @@ function QuestionCardInner({ part }: { part: ToolPart }) {
   const send = (list: string[]) => {
     if (sent) return;
     setSent(true);
+    clearEntry();
     answerQuestions(part.id, list);
   };
 
@@ -98,6 +109,7 @@ function QuestionCardInner({ part }: { part: ToolPart }) {
         <Pressable
           onPress={() => {
             setSent(true);
+            clearEntry();
             skipQuestions(part.id);
           }}
           disabled={sent}

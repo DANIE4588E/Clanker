@@ -529,7 +529,7 @@ function AgentTranscript({
             </View>
           );
         }
-        if (p.name === 'ask_user' && p.status === 'running' && live) return <QuestionCard key={p.id} part={p} />;
+        if (p.name === 'ask_user' && p.status === 'running' && live) return <QuestionCard key={p.id} part={p} chat={conversationId} />;
         return <ToolCall key={p.id} part={p} />;
   }
 }

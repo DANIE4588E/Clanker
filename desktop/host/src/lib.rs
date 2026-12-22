@@ -23,6 +23,7 @@ pub mod link;
 pub mod local;
 pub mod mdns;
 pub mod nemotron;
+pub mod oauth;
 pub mod openwith;
 pub mod pairing;
 pub mod paths;
@@ -82,6 +83,8 @@ pub struct Shared {
     pub speech: Arc<speech::Speech>,
     /// Computer use: screen capture, synthetic input and UI Automation.
     pub computer: Arc<computer::Computer>,
+    /// Plugin sign-ins waiting for the system browser to bring their code back (see `oauth`).
+    pub oauth: oauth::Registry,
     pub rpc: rpc::Rpc,
     /// Joins the web version's pages to the desktop app's.
     pub link: Arc<link::Link>,
@@ -154,6 +157,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         terminals: terminal::Terminals::new(&opts.data_dir),
         speech: speech::Speech::new(&opts.data_dir),
         computer: computer::Computer::new(),
+        oauth: Default::default(),
         rpc: rpc::Rpc::default(),
         link: Default::default(),
         web: Default::default(),

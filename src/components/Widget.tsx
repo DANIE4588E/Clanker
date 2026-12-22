@@ -9,10 +9,10 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { askAbout, askInSideChat, useSideChatToAsk } from '@/lib/ask';
 import { submitMessage } from '@/lib/chat';
 import * as Haptics from '@/lib/haptics';
+import { inputPlace } from '@/lib/savedInput';
 import { useTheme } from '@/lib/theme';
 import { WIDGET_BASE_URL, widgetPage } from '@/lib/widget';
 import { checkWidgetCopy, checkWidgetSend, widgetUserActed } from '@/lib/widgetActions';
-import { useChats } from '@/store/chats';
 import { useWidgetState, WIDGET_STATE_MAX } from '@/store/widgets';
 import { ChatListGestures } from './chatGestures';
 import { useDrawerGestures } from './drawerGestures';
@@ -139,28 +139,36 @@ function WidgetInner({ source }: { source: string }) {
   const dark = scheme === 'dark';
   const conversationId = useStudyReply()?.conversationId;
   const key = useMemo(() => hashKey('w', source), [source]);
-  // The state the page has: what it was made with, or saved since.
+  const [reloads, setReloads] = useState(0);
+  // What was typed into its fields is kept beside what it saved itself (see lib/widget).
+  const fieldsKey = `${key}:fields`;
+  // The state and fields the page has: what it was made with, or saved since.
   const known = useRef<string | null>(null);
+  const knownFields = useRef<string | null>(null);
   const [arrived, setArrived] = useState(0);
   // The saved state is read when the page is made; the page's own saves don't remake it.
   const page = useMemo(() => {
-    const state = useWidgetState.getState().saved[key]?.json ?? null;
-    return { state, html: widgetPage(source, { dark, state }) };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `arrived` remakes it with what came in
-  }, [source, dark, key, arrived]);
+    const { saved } = useWidgetState.getState();
+    const state = saved[key]?.json ?? null;
+    const fields = saved[fieldsKey]?.json ?? null;
+    return { state, fields, html: widgetPage(source, { dark, state, fields }) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `arrived` and `reloads` remake it with what's saved by then
+  }, [source, dark, key, arrived, reloads]);
   const html = page.html;
   useEffect(() => {
     known.current = page.state;
+    knownFields.current = page.fields;
   }, [page]);
   // State the page doesn't have came from another device (see lib/devices/sources): the page is
   // made again with it, so what was put in there shows here.
   const stored = useWidgetState((s) => s.saved[key]?.json);
+  const storedFields = useWidgetState((s) => s.saved[fieldsKey]?.json);
   useEffect(() => {
-    if (stored !== undefined && stored !== known.current) setArrived((n) => n + 1);
-  }, [stored]);
+    const changed = (now: string | undefined, had: string | null) => now !== undefined && now !== had;
+    if (changed(stored, known.current) || changed(storedFields, knownFields.current)) setArrived((n) => n + 1);
+  }, [stored, storedFields]);
   const [height, setHeight] = useState<number | null>(() => heights.get(key) ?? null);
   const [error, setError] = useState<string | null>(null);
-  const [reloads, setReloads] = useState(0);
   const [relay] = useState(() => new TouchRelay());
   const sentAt = useRef(0);
   // A send or copy the app refused or that failed, shown under the card for a while.
@@ -307,10 +315,14 @@ function WidgetInner({ source }: { source: string }) {
         case 'save':
           if (typeof msg.json === 'string' && msg.json.length <= WIDGET_STATE_MAX) {
             known.current = msg.json;
-            // A temporary chat's widgets, and ones outside a chat (a side chat's, a plan's), stay on this device.
-            const local = !conversationId || useChats.getState().conversations[conversationId]?.memory === false;
-            useWidgetState.getState().save(key, msg.json, { chat: conversationId, local });
+            useWidgetState.getState().save(key, msg.json, inputPlace(conversationId));
           } else setError('Its state is too large to save.');
+          break;
+        case 'fields':
+          if (typeof msg.json === 'string' && msg.json.length <= WIDGET_STATE_MAX) {
+            knownFields.current = msg.json;
+            useWidgetState.getState().save(fieldsKey, msg.json, inputPlace(conversationId));
+          }
           break;
         case 'send': {
           // Only for the user's own tap, so a widget can't talk to the model by itself, and never
@@ -365,7 +377,7 @@ function WidgetInner({ source }: { source: string }) {
           break;
       }
     },
-    [key, conversationId, openUrl, zones, relay, showActionError]
+    [key, fieldsKey, conversationId, openUrl, zones, relay, showActionError]
   );
 
   // The page stays put: links go to the browser (after a tap) and nothing else may load in it.

@@ -23,6 +23,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+// `.deep_link()`: claim a scheme on the two systems that let a running app do it, and take the links
+// macOS hands to the app that's already open.
+use tauri_plugin_deep_link::DeepLinkExt;
 
 mod overlay;
 
@@ -42,6 +45,55 @@ fn computer_show_main<R: Runtime>(app: tauri::AppHandle<R>) {
 }
 
 struct HostHandle(Arc<clanker_host::Shared>);
+
+/// Hands a link the operating system gave this app to whatever started it: a plugin's sign-in, whose
+/// browser is coming back with the code (see `clanker_host::oauth`). A link nothing is waiting for —
+/// a pairing link handed to the wrong app, or a redirect from a sign-in that has ended — is left
+/// alone. The URL is never logged, since it carries a sign-in's code.
+fn deliver_link<R: Runtime>(app: &tauri::AppHandle<R>, url: &str) {
+    // A link can reach the app before its host has come up, and then there's nothing to hand it to.
+    let Some(host) = app.try_state::<HostHandle>() else { return };
+    let shared = host.0.clone();
+    let url = url.to_string();
+    tauri::async_runtime::spawn(async move {
+        shared.oauth.deliver(&url).await;
+    });
+}
+
+/// The link this second launch was asked to open. Windows and Linux start the program registered for
+/// a scheme with the link as that process's only argument, and the single-instance plugin brings them
+/// here; anything else in the list belongs to whoever typed the command, not to us.
+fn link_arg(args: &[String]) -> Option<&str> {
+    let [arg] = args.get(1..)? else { return None };
+    clanker_host::oauth::is_link(arg).then(|| arg.as_str())
+}
+
+/// The URL schemes the deep-link plugin was configured with when this build was made. On macOS those
+/// are the only links it can be handed back — that system decides which program opens a scheme when
+/// the app is installed, and a running app can't change it — while Windows and Linux let the running
+/// app point a scheme at itself. The plugin takes one set of schemes or a list of entries each with
+/// its own, so both shapes are read.
+#[cfg(any(target_os = "macos", test))]
+fn configured_schemes(deep_link: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(desktop) = deep_link.and_then(|c| c.get("desktop")) else { return Vec::new() };
+    let entries: Vec<&serde_json::Value> = match desktop {
+        serde_json::Value::Array(list) => list.iter().collect(),
+        serde_json::Value::Object(_) => vec![desktop],
+        _ => return Vec::new(),
+    };
+    entries
+        .iter()
+        .filter_map(|e| e.get("schemes").and_then(|s| s.as_array()))
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The schemes this build can answer a link on, read from its own configuration.
+#[cfg(target_os = "macos")]
+fn declared_schemes(app: &tauri::AppHandle) -> Vec<String> {
+    configured_schemes(app.config().plugins.0.get("deep-link"))
+}
 
 /// How WebView2 runs. The first list is what Tauri passes on its own, which this replaces. The rest
 /// keep a hidden window's page at full speed: Chromium otherwise holds its timers to one a second,
@@ -198,11 +250,20 @@ fn main() {
     }
 
     let builder = tauri::Builder::default()
-        // A second launch shows the first: two hosts would fight over the port and state.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
+        // A second launch shows the first: two hosts would fight over the port and state. It's also
+        // how the browser hands a sign-in back on Windows and Linux, as the link arrives here.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(url) = link_arg(&args) {
+                deliver_link(app, url);
+            }
+            show_main(app);
+        }));
     // macOS notifications go through the notification plugin (notify.rs).
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    // The app's URL schemes. Registered on every system, though only macOS hands links to it as
+    // events; on Windows and Linux a link starts a new process, which the callback above reads.
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
     builder
         .manage(browser::Browsers::default())
         .manage(overlay::Orb::default())
@@ -292,6 +353,45 @@ fn main() {
             });
             let script = format!("window.__CLANKER_DESKTOP__ = Object.freeze({config});");
             app.manage(HostHandle(host.shared.clone()));
+            // How the browser finds this app again when a sign-in comes back. Windows and Linux keep a
+            // per-user record of which program opens a scheme, so the app that starts a sign-in claims
+            // it for itself — and keeps it, since nothing hands it back: whichever of Clanker and
+            // Clanker Dev signed in last is the one the browser returns to after that. macOS settles
+            // that when the app is installed, so a sign-in there comes back only on a scheme the build
+            // declares, and says so instead of opening a browser it could never hear back from.
+            {
+                let linker = app.handle().clone();
+                host.shared.oauth.set_register(Arc::new(move |scheme: &str| {
+                    #[cfg(target_os = "macos")]
+                    let claimed = if declared_schemes(&linker).iter().any(|s| s == scheme) {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "This Clanker build can't take a {scheme}:// sign-in back; it has to be built with that scheme."
+                        ))
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let claimed = linker
+                        .deep_link()
+                        .register(scheme)
+                        .map_err(|e| format!("Clanker couldn't take the {scheme}:// scheme for this sign-in: {e}"));
+                    claimed
+                }));
+            }
+            // macOS hands a link to the app that is already running, as an event; on the other two it
+            // starts a second process, whose arguments the single-instance callback reads above.
+            #[cfg(target_os = "macos")]
+            {
+                let opener = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        if clanker_host::oauth::is_link(url.as_str()) {
+                            deliver_link(&opener, url.as_str());
+                        }
+                    }
+                    show_main(&opener);
+                });
+            }
             app.manage(overlay::OverlayScript(script.clone()));
             notify::register(&data_dir);
 
@@ -360,4 +460,45 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{configured_schemes, link_arg};
+    use serde_json::json;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn a_launch_carries_its_link_and_nothing_else() {
+        assert_eq!(
+            link_arg(&args(&[r"C:\Program Files\Clanker\Clanker.exe", "clanker://oauth/spotify?state=1&code=2"])),
+            Some("clanker://oauth/spotify?state=1&code=2")
+        );
+        assert_eq!(
+            link_arg(&args(&["clanker-desktop", "com.googleusercontent.apps.123-abc:/oauth2redirect?code=2"])),
+            Some("com.googleusercontent.apps.123-abc:/oauth2redirect?code=2")
+        );
+        assert_eq!(link_arg(&args(&["clanker-desktop"])), None, "an ordinary launch");
+        assert_eq!(link_arg(&args(&[])), None, "no arguments at all");
+        assert_eq!(link_arg(&args(&["clanker-desktop", "--flag"])), None, "a flag of the person's own");
+        assert_eq!(link_arg(&args(&["clanker-desktop", "clanker://oauth/x?state=1", "extra"])), None, "not on its own");
+        assert_eq!(link_arg(&args(&["clanker-desktop", "mailto:someone@example.com"])), None, "another app's scheme");
+        assert_eq!(link_arg(&args(&["clanker-desktop", "https://example.com/x"])), None, "a web page");
+        assert_eq!(link_arg(&args(&["clanker-desktop", r"C:\Users\Dani\notes.md"])), None, "a file opened in it");
+    }
+
+    #[test]
+    fn the_schemes_a_build_declares_are_read_from_its_config() {
+        let one = json!({ "desktop": { "schemes": ["clanker", "com.googleusercontent.apps.1-2"] } });
+        assert_eq!(configured_schemes(Some(&one)), vec!["clanker".to_string(), "com.googleusercontent.apps.1-2".to_string()]);
+        let list = json!({ "desktop": [{ "schemes": ["clanker"] }, { "schemes": ["other"], "name": "x" }] });
+        assert_eq!(configured_schemes(Some(&list)), vec!["clanker".to_string(), "other".to_string()]);
+        assert_eq!(configured_schemes(None), Vec::<String>::new(), "a build with no deep links at all");
+        assert_eq!(configured_schemes(Some(&json!({}))), Vec::<String>::new());
+        assert_eq!(configured_schemes(Some(&json!({ "desktop": "clanker" }))), Vec::<String>::new(), "not shaped like the config");
+        assert_eq!(configured_schemes(Some(&json!({ "desktop": { "schemes": "clanker" } }))), Vec::<String>::new());
+    }
 }

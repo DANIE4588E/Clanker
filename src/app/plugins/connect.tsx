@@ -21,6 +21,7 @@ import {
 } from '@/lib/plugins/auth';
 import { pluginById, pluginGranted, type PluginDef } from '@/lib/plugins/catalog';
 import { PROVIDERS, type TokenConfig } from '@/lib/plugins/providers';
+import { desktopConfig } from '@/platform/desktop';
 import { useTheme } from '@/lib/theme';
 import { usePlugins } from '@/store/plugins';
 
@@ -300,7 +301,8 @@ function TokenSignIn({ plugin, onSignedIn }: { plugin: PluginDef; onSignedIn: ()
         <PluginTile id={plugin.id} size={60} />
         <Text style={[styles.formTitle, { color: colors.text }]}>Connect {plugin.title}</Text>
         <Text style={[styles.formLead, { color: colors.textSecondary }]}>
-          {provider.title} connects with a token from your account. It stays in this phone’s keychain and is only sent to {provider.title}.
+          {provider.title} connects with a token from your account. It stays in {desktopConfig() ? 'this computer’s keychain' : 'this phone’s keychain'} and is
+          only sent to {provider.title}.
         </Text>
         <Steps steps={auth.steps} />
         <OpenButton label={`Open ${provider.title}`} url={auth.tokenUrl} />
@@ -374,9 +376,15 @@ function ClientSetup({ plugin, onDone }: { plugin: PluginDef; onDone: () => void
   const saved = usePlugins((s) => s.clients[plugin.provider]);
   const [clientId, setClientId] = useState(saved?.id ?? provider.builtInClient?.id ?? '');
   const id = clientId.trim();
-  // Google returns on a scheme made from the client ID, which only a build that has it can receive.
+  // Google returns on a scheme made from the client ID, which only a build that has it can receive —
+  // except on Windows and Linux, where Clanker claims that link on this computer when a sign-in starts.
   const perClientScheme = oauth?.redirect === 'google';
+  const claimsLinkAtRunTime = (() => {
+    const desktop = desktopConfig();
+    return !!desktop && (desktop.os === 'windows' || desktop.os === 'linux');
+  })();
   const receivable = !oauth || !id || redirectRegistered(plugin.provider, id);
+  const steps = claimsLinkAtRunTime ? (provider.setup?.desktopSteps ?? provider.setup?.steps) : provider.setup?.steps;
 
   const save = () => {
     usePlugins.getState().setClient(plugin.provider, { id });
@@ -392,7 +400,7 @@ function ClientSetup({ plugin, onDone }: { plugin: PluginDef; onDone: () => void
         <Text style={[styles.formLead, { color: colors.textSecondary }]}>
           This build of Clanker has no {provider.title} sign-in client yet. Register one once and every {provider.title} plugin signs in with it.
         </Text>
-        {provider.setup && <Steps steps={provider.setup.steps} />}
+        {steps && <Steps steps={steps} />}
         {provider.setup && <OpenButton label={`Open ${provider.title} console`} url={provider.setup.consoleUrl} />}
 
         <View style={[styles.field, { backgroundColor: colors.surface }]}>
@@ -412,12 +420,13 @@ function ClientSetup({ plugin, onDone }: { plugin: PluginDef; onDone: () => void
           <View style={[styles.note, { backgroundColor: colors.surface }]}>
             <Feather name="alert-triangle" size={18} color={colors.danger} />
             <Text style={[styles.noteText, { color: colors.text }]}>
-              This build can’t receive {provider.title}’s redirect for this client yet. Add it to .env.local and make a new build, then add the plugin
-              again.
+              {claimsLinkAtRunTime
+                ? `That doesn’t look like a ${provider.title} client ID. Check it and try again.`
+                : `This build can’t receive ${provider.title}’s redirect for this client yet. Add it to .env.local and make a new build, then add the plugin again.`}
             </Text>
           </View>
         )}
-        {perClientScheme && id && !receivable && <CopyRow label=".env.local" value={`EXPO_PUBLIC_GOOGLE_PLUGIN_CLIENT_ID=${id}`} />}
+        {perClientScheme && id && !receivable && !claimsLinkAtRunTime && <CopyRow label=".env.local" value={`EXPO_PUBLIC_GOOGLE_PLUGIN_CLIENT_ID=${id}`} />}
 
         <Pressable
           onPress={save}

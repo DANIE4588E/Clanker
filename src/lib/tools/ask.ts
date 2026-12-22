@@ -3,7 +3,7 @@ import { engineSync } from '@/platform/link';
 import { useChats } from '@/store/chats';
 import { notifyQuestion, notifyWorkflow } from '../notifications';
 import type { Tool } from './index';
-import { MAX_OPTIONS, MAX_QUESTIONS, questionsOf, type Question } from './questions';
+import { ANSWERED, answerHeading, IN_WORDS, MAX_OPTIONS, MAX_QUESTIONS, NO_ANSWER, questionsOf, type Question } from './questions';
 
 // The questions and their parsing live in ./questions, so reading an answer back (lib/credentials)
 // doesn't need the tool loop. Re-exported: callers import them from here.
@@ -19,13 +19,12 @@ const waiting = new Map<string, { conversationId: string; workflow: boolean; ans
 // Replies to calls that show already but haven't started: earlier calls of their step still run.
 const early = new Map<string, Reply>();
 
+/** What the model is told. Read back by answersOf (./questions), so the two must agree. */
 function report(questions: Question[], reply: Reply) {
   if ('skipped' in reply) return 'The user skipped the question without answering. Go on with your best judgment, and say what you assumed.';
-  if ('words' in reply) return `The user replied in their own words:\n\n${reply.words}`;
-  const lines = questions.map(
-    (q, i) => `${questions.length > 1 ? `${i + 1}. ` : ''}${q.question}\nAnswer: ${reply.answers[i]?.trim() || '(no answer)'}`
-  );
-  return `The user answered:\n\n${lines.join('\n\n')}`;
+  if ('words' in reply) return `${IN_WORDS}${reply.words}`;
+  const lines = questions.map((_, i) => `${answerHeading(questions, i)}${reply.answers[i]?.trim() || NO_ANSWER}`);
+  return `${ANSWERED}${lines.join('\n\n')}`;
 }
 
 /** Whether the turn running in the chat was started by a schedule: its latest user message is the schedule's prompt. */

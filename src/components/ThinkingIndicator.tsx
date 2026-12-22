@@ -1,7 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, { steps } from 'react-native-reanimated';
 import { useTheme } from '@/lib/theme';
 
 function thoughtLabel(ms: number) {
@@ -9,6 +8,14 @@ function thoughtLabel(ms: number) {
   if (s < 60) return `Thought for ${s}s`;
   return `Thought for ${Math.floor(s / 60)}m ${s % 60}s`;
 }
+
+// A CSS animation, not a shared value: on the web those run in JavaScript and restyle the page every
+// frame, which took a third of a core for as long as a reply was thinking. Stepped, so that a fast
+// display (240 Hz) doesn't draw it 240 times a second: about 20 look the same.
+const PULSE = {
+  from: { transform: [{ scale: 0.5 }], opacity: 0.65 },
+  to: { transform: [{ scale: 1 }], opacity: 1 },
+};
 
 type Props = {
   /** True while the model is thinking (no answer tokens yet). */
@@ -25,21 +32,6 @@ type Props = {
 /** The pulsing "Thinking…" pill. Tapping it shows or hides the model's streamed thoughts. */
 export function ThinkingIndicator({ thinking, expanded, toggleable, thoughtMs, label, onToggle }: Props) {
   const { colors } = useTheme();
-  const pulse = useSharedValue(0.5);
-
-  useEffect(() => {
-    if (thinking) {
-      pulse.value = withRepeat(withTiming(1, { duration: 650, easing: Easing.inOut(Easing.ease) }), -1, true);
-    } else {
-      pulse.value = withTiming(1, { duration: 200 });
-    }
-  }, [thinking, pulse]);
-
-  const dotStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: pulse.value }],
-    opacity: 0.3 + 0.7 * pulse.value,
-  }));
-
   return (
     <Pressable
       onPress={onToggle}
@@ -49,7 +41,19 @@ export function ThinkingIndicator({ thinking, expanded, toggleable, thoughtMs, l
       accessibilityLabel={thinking ? 'Show or hide thinking' : 'Show or hide thoughts'}
       style={({ pressed }) => [styles.pill, pressed && toggleable && { opacity: 0.6 }]}
     >
-      <Animated.View style={[styles.dot, { backgroundColor: colors.textSecondary }, dotStyle]} />
+      <Animated.View
+        style={[
+          styles.dot,
+          { backgroundColor: colors.textSecondary },
+          thinking && {
+            animationName: PULSE,
+            animationDuration: 650,
+            animationIterationCount: 'infinite',
+            animationDirection: 'alternate',
+            animationTimingFunction: steps(12),
+          },
+        ]}
+      />
       <Text style={[styles.label, { color: colors.textSecondary }]}>
         {label ?? (thinking ? 'Thinking…' : thoughtMs ? thoughtLabel(thoughtMs) : 'Thoughts')}
       </Text>

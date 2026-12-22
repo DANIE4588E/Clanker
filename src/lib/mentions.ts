@@ -1,9 +1,10 @@
 import type Feather from '@expo/vector-icons/Feather';
+import { desktopConfig } from '@/platform/desktop';
 import { messageCount, useChats, type Conversation } from '@/store/chats';
 import { useLibrary } from '@/store/library';
 import { useSkills } from '@/store/skills';
 import { availableCommands, computerUseCommand, goalCommand, studyCommand } from './commands';
-import { KIND_LABEL, libraryItems, type LibraryItem } from './library';
+import { cachedFileExists, KIND_LABEL, libraryItems, loadLibraryStats, type LibraryItem } from './library';
 import { readChat } from './memory';
 import { PLUGINS, pluginReady, type PluginId } from './plugins/catalog';
 import { memoryPool, projectOf, workspaceFor, workspaceKeyOf } from './projects';
@@ -142,13 +143,56 @@ type Tree = {
   prefix: string;
   /** The heading its files are listed under. */
   title: string;
-  nodes: () => Node[];
+  /** Everything in it; with `sub`, at least what is under that folder. */
+  nodes: (sub?: string) => Node[];
   kindAt: (path: string) => 'file' | 'folder' | null;
   /** The workspace it is, for one on disk. */
   ws?: Workspace;
   /** The chat it is (the name it's mentioned by), but for the chat's own workspace. */
   chat?: string;
 };
+
+// On the desktop, what loadMentions last listed of each folder: the whole workspace ("") and the
+// folders gone into since.
+const listings = new Map<string, Node[]>();
+const listingKey = (ws: Workspace, sub: string) => `${ws.dir.uri}\n${sub}`;
+// Goes up when what "@" can offer from disk changes.
+let listedVersion = 0;
+
+/**
+ * On the desktop: lists what "@" offers from disk without holding up the window: the chat's
+ * workspace, the folder `scope` goes into, and which Library files are there. Until it's done, and
+ * while it runs again, "@" offers what was found last. Resolves to a number that changes with it.
+ */
+export async function loadMentions(conversationId: string | null, remote: boolean, scope = ''): Promise<number> {
+  if (!desktopConfig()) return listedVersion;
+  const list = async (ws: Workspace, sub: string) => {
+    const nodes: Node[] = await ws.tree(sub);
+    const key = listingKey(ws, sub);
+    const sign = (of?: Node[]) => of?.map((n) => (n.folder ? `${n.path}/` : n.path)).join('\n');
+    if (sign(listings.get(key)) === sign(nodes)) return;
+    listings.set(key, nodes);
+    listedVersion++;
+  };
+  const library = async () => {
+    if (await loadLibraryStats(useChats.getState().conversations)) listedVersion++;
+  };
+  const jobs = [library()];
+  const ws = remote ? null : workspaceOfChat(conversationId);
+  if (ws) {
+    jobs.push(list(ws, ''));
+    const folder = scope.slice(0, -1);
+    if (folder && ws.kindAt(folder) === 'folder') jobs.push(list(ws, folder));
+  }
+  if (!remote && scope) {
+    for (const tree of chatTrees(conversationId)) {
+      if (scope.toLowerCase().startsWith(tree.prefix.toLowerCase())) jobs.push(list(tree.ws!, scope.slice(tree.prefix.length, -1)));
+    }
+  }
+  // One that can't be read just has nothing to offer.
+  await Promise.allSettled(jobs);
+  return listedVersion;
+}
 
 function workspaceTree(ws: Workspace, prefix = '', title = 'Workspace', chat?: string): Tree {
   let nodes: Node[] | null = null;
@@ -159,10 +203,11 @@ function workspaceTree(ws: Workspace, prefix = '', title = 'Workspace', chat?: s
     title,
     ws,
     chat,
-    nodes: () => {
+    nodes: (sub = '') => {
+      if (desktopConfig()) return listings.get(listingKey(ws, sub)) ?? listings.get(listingKey(ws, '')) ?? [];
       if (!nodes) {
         try {
-          nodes = ws.entries().map((e) => ({ path: e.path, folder: e.folder }));
+          nodes = ws.entries(5000).map((e) => ({ path: e.path, folder: e.folder }));
         } catch {
           // An unreadable workspace just has nothing to offer.
           nodes = [];
@@ -187,11 +232,14 @@ function chatTrees(fromId: string | null): Tree[] {
     });
 }
 
-/** The Library's files, but those deleted from it. */
-function listedLibrary(): LibraryItem[] {
+/**
+ * The Library's files, but those deleted from it. On the desktop, unless `fresh`, as last checked
+ * (see loadMentions): checking them there one by one would hold up typing.
+ */
+function listedLibrary(fresh = false): LibraryItem[] {
   const { deleted, purged } = useLibrary.getState();
   try {
-    return libraryItems(useChats.getState().conversations).filter((i) => !deleted[i.key] && !purged[i.key]);
+    return libraryItems(useChats.getState().conversations, !fresh && !!desktopConfig()).filter((i) => !deleted[i.key] && !purged[i.key]);
   } catch {
     // The Library is a convenience here; without it the rest still shows.
     return [];
@@ -199,24 +247,25 @@ function listedLibrary(): LibraryItem[] {
 }
 
 /** Where a Library file can be read: in a workspace on this device, or nowhere (an upload kept only as sent). */
-function locationOf(item: LibraryItem, conversations: Record<string, Conversation>): ReadGrant | undefined {
+function locationOf(item: LibraryItem, conversations: Record<string, Conversation>, fresh: boolean): ReadGrant | undefined {
   if (item.source === 'agent') return item.workspace && item.path ? { workspace: item.workspace, path: item.path, folder: false } : undefined;
   const c = conversations[item.chatId];
   const path = item.upload?.part.path;
   if (!c || !path || !localChat(c)) return undefined;
   try {
     // The copy put in its chat's workspace, while it's still there.
-    return workspaceFor(c.id).kindAt(path) === 'file' ? { workspace: workspaceKeyOf(c), path, folder: false } : undefined;
+    const there = !fresh && desktopConfig() ? cachedFileExists(workspaceKeyOf(c), path) : workspaceFor(c.id).kindAt(path) === 'file';
+    return there ? { workspace: workspaceKeyOf(c), path, folder: false } : undefined;
   } catch {
     return undefined;
   }
 }
 
 /** The Library's files, a tree for each chat they came from: "library/<chat>/<path>". */
-function libraryTrees(): Tree[] {
+function libraryTrees(fresh = false): Tree[] {
   const conversations = useChats.getState().conversations;
   const shelves = new Map<string, { name: string; nodes: Map<string, Node> }>();
-  for (const item of listedLibrary()) {
+  for (const item of listedLibrary(fresh)) {
     const name = chatName(item.chatTitle);
     let shelf = shelves.get(name.toLowerCase());
     if (!shelf) shelves.set(name.toLowerCase(), (shelf = { name, nodes: new Map() }));
@@ -228,7 +277,7 @@ function libraryTrees(): Tree[] {
       const folder = parts.slice(0, i).join('/');
       if (!shelf.nodes.has(folder.toLowerCase())) shelf.nodes.set(folder.toLowerCase(), { path: folder, folder: true });
     }
-    shelf.nodes.set(path.toLowerCase(), { path, folder: false, item, at: locationOf(item, conversations) });
+    shelf.nodes.set(path.toLowerCase(), { path, folder: false, item, at: locationOf(item, conversations, fresh) });
   }
   return [...shelves.values()].map(({ name, nodes }) => {
     // Folders first, by name; then files, newest first.
@@ -253,7 +302,7 @@ function libraryTrees(): Tree[] {
 function treeOptions(tree: Tree, sub: string): MentionOption[] {
   const base = sub ? `${sub}/` : '';
   const out: MentionOption[] = [];
-  for (const n of tree.nodes()) {
+  for (const n of tree.nodes(sub)) {
     if (n.path.length <= base.length || n.path.slice(0, base.length).toLowerCase() !== base.toLowerCase()) continue;
     const rel = n.path.slice(base.length);
     const label = `${tree.prefix}${n.path}${n.folder ? '/' : ''}`;
@@ -574,7 +623,7 @@ type Place = { label: string; tree?: Tree; path: string; folder: boolean };
  * path in the chat's workspace, "library/…" or "<chat>/…". What it looks up is kept, so make a new
  * one when files may have changed.
  */
-function placeFinder(conversationId: string | null) {
+function placeFinder(conversationId: string | null, fresh = false) {
   const ws = workspaceOfChat(conversationId);
   const own = ws ? workspaceTree(ws) : null;
   let others: Tree[] | null = null;
@@ -592,7 +641,7 @@ function placeFinder(conversationId: string | null) {
     if (root) offer({ label: rest.slice(0, root.length), path: '', folder: true });
     // Only what could be another chat's or the Library's has those looked through.
     if (!head.includes('/')) return found.best;
-    others ??= [...libraryTrees(), ...chatTrees(conversationId)];
+    others ??= [...libraryTrees(fresh), ...chatTrees(conversationId)];
     for (const tree of others) {
       const prefix = tree.prefix;
       if (!head.startsWith(prefix.slice(0, -1).toLowerCase())) continue;
@@ -633,7 +682,7 @@ function describePlace(place: Place, ownKey: string | undefined, attached: strin
   }
 
   // In the Library: one file, or every file in a folder of it.
-  const files = (tree ? [tree] : libraryTrees()).flatMap((t) =>
+  const files = (tree ? [tree] : libraryTrees(true)).flatMap((t) =>
     t
       .nodes()
       .filter((n) => !n.folder && (folder ? !path || n.path.toLowerCase().startsWith(`${path.toLowerCase()}/`) : n.path.toLowerCase() === path.toLowerCase()))
@@ -790,7 +839,8 @@ export function resolveMentions(
       if (at) return at;
       at = [];
       try {
-        for (const e of workspaceFor(conversationId).entries(5000)) {
+        // On the desktop, what "@" listed; what it didn't is still found by its path (placeFinder).
+        for (const e of workspaceTree(workspaceFor(conversationId)).nodes()) {
           const kind = e.folder ? 'folder' : 'file';
           const describe = (w: string) => `- ${w}: the ${kind} "${e.path}${e.folder ? '/' : ''}" in the workspace.`;
           at.push({ label: e.path, describe });
@@ -826,7 +876,7 @@ export function resolveMentions(
       // that's there on disk, another chat's, or the Library's.
       let place: Place | null = null;
       try {
-        place = (find ??= placeFinder(conversationId))(rest);
+        place = (find ??= placeFinder(conversationId, true))(rest);
       } catch {
         // Nowhere to look.
       }

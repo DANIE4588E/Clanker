@@ -12,7 +12,7 @@ export type SavedWidget = { json: string; at: number; chat?: string; local?: tru
 
 // Kept small: a widget's state is progress (ticked items, answers, a slider's value), not data.
 export const WIDGET_STATE_MAX = 64 * 1024;
-const MAX_WIDGETS = 300;
+const MAX_WIDGETS = 1000;
 
 interface WidgetState {
   /** By widget key (the block's text, hashed). */
@@ -34,9 +34,10 @@ function trimmed(saved: Record<string, SavedWidget>) {
 }
 
 /**
- * What the chat's ```widget blocks saved with clanker.save(): a checklist's ticks, a quiz's
- * answers. It outlives the widget's web view, which goes when its row scrolls away, and the app,
- * and syncs to paired devices with its chat.
+ * What the user put into the chats' dynamic UI: what ```widget blocks saved with clanker.save()
+ * and typed into their fields, quiz and flashcard progress, unsent answers to questions (see
+ * lib/savedInput). It outlives the card, which goes when its row scrolls away, and the app, and
+ * syncs to paired devices with its chat.
  */
 export const useWidgetState = create<WidgetState>()(
   persist(
