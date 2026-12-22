@@ -1,3 +1,13 @@
+# Clanker 1.3.0-beta.36
+
+## Permissions
+- **Three permission modes per chat.** Every chat now runs in one of **Accept edits** (the default), **Auto** or **Plan**. Accept edits runs everything but pauses before a shell command that looks hard to undo (deleting, formatting, force-killing, registry and service changes on Windows too), showing a card on the command itself with **Run once**, **Always allow “rm” in this chat** and **Don’t run**; an allowed word stops that command asking again for the rest of the chat. Auto never asks. Plan lets the model read, search and propose, and refuses anything that changes files, shells out, or moves the mouse until its plan is approved.
+- **Shift+Tab switches modes.** The composer shows the current mode beside the attach button; tap it or press Shift+Tab in the message box to cycle Accept edits → Auto → Plan, like other coding agents. On the Opening screen the button picks the mode your first chat starts in, so you can open Clanker straight into plan mode.
+- **Plan is a mode now, not a command.** `/plan` is gone; the mode replaces it. Approving a plan hands the chat back to Accept edits and starts a goal to carry the plan out, and chats you left in plan mode keep it after the update. The mode, the allowed commands and pending approvals live on the chat, so they appear the same on your other devices, and a chat waiting on an approval is marked in the sidebar so it can’t hide there.
+
+## Builds and releases
+- **Android builds get room for long paths on Windows.** React Native’s C++ modules can’t compile under a deep project folder (like a OneDrive path) because Android’s ninja on Windows refuses object paths over 260 characters. The release plugin now passes `CMAKE_OBJECT_PATH_MAX` into every module’s CMake build, which hashes the leading directories of object paths that would be too long, so `npm run build:all` on a normal Windows checkout finishes its APKs.
+
 # Clanker 1.3.0-beta.35
 
 ## Orchestrators
