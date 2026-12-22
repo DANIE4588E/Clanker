@@ -1,11 +1,14 @@
 # Unreleased
 
 ## Chat
-- **Favorite models.** Tap the star beside a model or Orchestrator in the Models window and it's listed under **Favorites** at the top, there and in the message box's model menu. Favorites have an order of their own and follow you to your paired devices.
+- **Favorite models.** Tap the star beside a model or Orchestrator in the Models window and it's listed under **Favorites** at the top, there and in the message box's model menu. Favorites have an order of their own and follow you to your paired devices. Two favorites with the same name say which provider each one came from.
 
 ## Files
 - **Edit text files in the phone's side panel.** Tapping a text, code or Markdown file under **Files** in the right panel now opens it there, where you can change and save it. Markdown shows rendered first, with a pencil to edit it. Long-press a file to open it in another app instead, or to edit a web page.
 - **An Edit button for Markdown and web pages on desktop.** It replaces the `</>` icon. **Preview** goes back, and shows Markdown with your unsaved changes. Long lines in text and Markdown files now wrap.
+
+## Builds and releases
+- **A `+build.N` tag builds newer work under a version already out.** Pushing `v1.3.0-beta.41+build.1` puts the result on a release of its own instead of being refused for not matching app.json, and its notes lead with what's under Unreleased above that version's own. What follows the `+` doesn't count when the app compares versions, so a real bump still outranks it.
 
 ## Fixes
 - **Saving a file on desktop keeps its Windows line endings.** An edit in the file tab used to change every line ending in the file.
