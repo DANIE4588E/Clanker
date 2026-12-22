@@ -16,13 +16,20 @@
  *
  * Gradle heap: org.gradle.jvmargs is raised to 4g, since packaging all five APKs in one run
  * overran the template's 2 GB heap ("Java heap space" in :app:packageRelease at 1.3.0-beta.34).
+ *
+ * Long native paths: Android's ninja on Windows can't create object files whose full path is over
+ * 260 characters. React Native modules keep their C++ sources in node_modules, so a deep source
+ * file plus a long project folder (e.g. under OneDrive) overflows that limit. Every module's CMake
+ * build gets CMAKE_OBJECT_PATH_MAX, which makes CMake hash the leading directories of object paths
+ * that would be too long.
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { withAppBuildGradle, withGradleProperties } = require('expo/config-plugins');
+const { withAppBuildGradle, withGradleProperties, withProjectBuildGradle } = require('expo/config-plugins');
 
 const SIGNING_TAG = '// @clanker release-signing';
 const SPLITS_TAG = '// @clanker abi-splits';
+const LONG_PATHS_TAG = '// @clanker cmake-long-paths';
 
 /** A Groovy single-quoted string literal. */
 const groovyString = (value) => `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
@@ -101,6 +108,22 @@ function addSplits(contents) {
  */
 const GRADLE_JVMARGS = '-Xmx4g -XX:MaxMetaspaceSize=1g';
 
+function addLongPathArgs(contents) {
+  if (contents.includes(LONG_PATHS_TAG)) return contents;
+  const block = [
+    LONG_PATHS_TAG + ": keep CMake object paths under Windows' 260-character limit by hashing their",
+    '// leading directories when they would be longer (deep C++ sources under node_modules).',
+    'subprojects { project ->',
+    "    project.plugins.withId('com.android.library') {",
+    "        def cmakeArgs = project.extensions.getByName('android').defaultConfig.externalNativeBuild.cmake.arguments",
+    "        if (!cmakeArgs.contains('-DCMAKE_OBJECT_PATH_MAX=240')) cmakeArgs.add('-DCMAKE_OBJECT_PATH_MAX=240')",
+    '    }',
+    '}',
+    '',
+  ].join('\n');
+  return `${contents.trimEnd()}\n\n${block}`;
+}
+
 module.exports = function withAndroidRelease(config) {
   config = withGradleProperties(config, (cfg) => {
     const items = cfg.modResults;
@@ -110,7 +133,7 @@ module.exports = function withAndroidRelease(config) {
     return cfg;
   });
 
-  return withAppBuildGradle(config, (cfg) => {
+  config = withAppBuildGradle(config, (cfg) => {
     if (cfg.modResults.language !== 'groovy') {
       throw new Error('withAndroidRelease: android/app/build.gradle is expected to be Groovy.');
     }
@@ -132,6 +155,13 @@ module.exports = function withAndroidRelease(config) {
 
     contents = addSplits(contents);
     cfg.modResults.contents = contents;
+    return cfg;
+  });
+  return withProjectBuildGradle(config, (cfg) => {
+    if (cfg.modResults.language !== 'groovy') {
+      throw new Error('withAndroidRelease: android/build.gradle is expected to be Groovy.');
+    }
+    cfg.modResults.contents = addLongPathArgs(cfg.modResults.contents);
     return cfg;
   });
 };
