@@ -94,6 +94,7 @@
     "test:mirror": "node --test scripts/test-mirror.mjs",
     "test:schedules": "node --test scripts/test-schedules.mjs",
     "test:workflows": "node --test scripts/test-workflows.mjs scripts/test-workflow-graph.mjs scripts/test-workflow-studio.mjs scripts/test-workflow-schedules.mjs",
+    "test:typing": "node --test scripts/test-typing-secrets.mjs",
     "test:tools": "node --test scripts/test-deferred-tools.mjs scripts/test-runtime.mjs scripts/test-glob-match.mjs",
     "test:speech": "node --test scripts/test-speech.mjs",
     "test:computer": "node --test scripts/test-computer.mjs",

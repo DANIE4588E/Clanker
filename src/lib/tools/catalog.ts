@@ -126,7 +126,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
   {
     title: 'Computer',
     footer:
-      'Desktop app on Windows and macOS. The model sees the screen, clicks, types and opens apps while a Stop button and Esc Esc stay ready and you watch an overlay. Consequential clicks ask you first in Ask mode; passwords, one-time codes and payment details are never typed. Turn it on in Settings → Computer.',
+      'Desktop app on Windows and macOS. The model sees the screen, clicks, types and opens apps while a Stop button and Esc Esc stay ready and you watch an overlay. Consequential clicks ask you first in Ask mode; a password or one-time code is typed only from text you gave in that chat, and isn’t shown in step titles or captions; payment details are never typed. Turn it on in Settings → Computer.',
     tools: [
       {
         names: [
@@ -149,7 +149,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
   {
     title: 'Browser',
     footer:
-      'Desktop app only, with web access on. The model browses in a tab of the side panel, where you can watch and step in. It uses your sign-ins there. In Accept edits mode, clicks that look consequential (Buy, Send, Delete…) ask you first; it never types passwords, one-time codes or card numbers.',
+      'Desktop app only, with web access on. The model browses in a tab of the side panel, where you can watch and step in. It uses your sign-ins there. In Accept edits mode, clicks that look consequential (Buy, Send, Delete…) ask you first; it fills passwords and one-time codes only from text you gave in that chat (it isn’t shown in step titles or captions), and never types card numbers.',
     tools: [
       {
         names: ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_key', 'browser_scroll', 'browser_wait', 'browser_close'],

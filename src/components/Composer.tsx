@@ -207,6 +207,8 @@ type Props = {
   progress: SharedValue<number>;
   /** The chat it sends to (null for one yet to start), whose workspace and siblings "@" offers. */
   conversationId?: string | null;
+  /** That chat is still opening: its messages mustn't be used yet (see lib/useChatReady). */
+  loading?: boolean;
   /** A remote chat: "@" offers only Library files, and there are no commands, skills or plugins. */
   remote?: boolean;
   /**
@@ -271,6 +273,7 @@ export function Composer({
   quota,
   progress,
   conversationId = null,
+  loading = false,
   remote = false,
   side = false,
   desktop = false,
@@ -333,9 +336,6 @@ export function Composer({
   const [imports, setImports] = useState(0);
   const importing = imports > 0;
   const setImporting = (on: boolean) => setImports((n) => n + (on ? 1 : -1));
-  // Send or Continue was tapped and the work is about to start: the button shows it straight
-  // away, since starting a reply (tools, system prompt, workspace copies) holds the JS thread.
-  const [sending, setSending] = useState(false);
   const images = attachments.filter((a): a is ImagePart => a.type === 'image');
   const files = attachments.filter((a): a is FilePart => a.type === 'file');
   const canSend = !importing && !(side && streaming) && (text.trim().length > 0 || attachments.length > 0 || quotes.length > 0);
@@ -823,21 +823,6 @@ export function Composer({
     setAttachments((prev) => prev.filter((x) => x !== a));
   };
 
-  /** Shows the button busy, then runs `work` once that has had a frame to reach the screen. */
-  const afterPaint = (work: () => void) => {
-    setSending(true);
-    requestAnimationFrame(() =>
-      setTimeout(() => {
-        try {
-          work();
-        } finally {
-          // Batched with the store's update, so the button goes straight from busy to Stop.
-          setSending(false);
-        }
-      }, 0)
-    );
-  };
-
   // The tray's chips (desktop, new chat). Project starts the chat in a project; Files types an "@"
   // so the mention list offers files; Plugins opens the plugins, skills and commands.
   const projects = useProjects((s) => s.projects);
@@ -870,7 +855,7 @@ export function Composer({
   };
 
   const send = () => {
-    if (!canSend || sending) return;
+    if (!canSend) return;
     // "/goal" alone shows how the goal is doing, and "/goal clear", "pause" and "resume" manage it;
     // with no goal to manage, it needs saying what to work toward.
     const goalCmd = remote || side ? null : goalCommand(text);
@@ -901,16 +886,17 @@ export function Composer({
     const sent = attachments;
     const message = text.trim();
     setAttachments([]);
-    afterPaint(() => onSend(message, sent));
+    // It shows in the chat at once; the slow part of starting a reply comes after (see lib/chat runCompletion).
+    onSend(message, sent);
   };
   useLayoutEffect(() => {
     sendRef.current = send;
   });
 
   const continueTurn = () => {
-    if (!showContinue || sending) return;
+    if (!showContinue) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    afterPaint(() => onContinue?.());
+    onContinue?.();
   };
 
   // The context meter: a bar beside the buttons on the right on a phone; on a desktop, a ring
@@ -1033,7 +1019,7 @@ export function Composer({
         style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle, tray && styles.overTray]}
       >
         {/* What the reply waits on the user for, answered without leaving the input. */}
-        <NeedsYouStrip conversationId={conversationId} />
+        <NeedsYouStrip conversationId={loading ? null : conversationId} />
         {dragging && (
           <View
             pointerEvents="none"
@@ -1343,15 +1329,7 @@ export function Composer({
               <View style={[styles.stop, { backgroundColor: bothButtons ? colors.text : colors.accentFg }]} />
             </Pressable>
           )}
-          {sending ? (
-            <View
-              style={[styles.circle, { backgroundColor: colors.accent }]}
-              accessibilityLabel="Sending"
-              accessibilityState={{ busy: true }}
-            >
-              <ActivityIndicator size="small" color={colors.accentFg} />
-            </View>
-          ) : showContinue ? (
+          {showContinue ? (
             <Pressable
               onPress={continueTurn}
               hitSlop={6}
@@ -1366,7 +1344,7 @@ export function Composer({
                 onPress={send}
                 disabled={!canSend}
                 hitSlop={6}
-                style={[styles.circle, { backgroundColor: colors.accent }, !canSend && { opacity: 0.45 }]}
+                style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent }, pressed && { opacity: 0.75 }, !canSend && { opacity: 0.45 }]}
                 accessibilityLabel="Send"
               >
                 <Feather name="arrow-up" size={20} color={colors.accentFg} />

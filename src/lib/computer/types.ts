@@ -2,7 +2,8 @@
 
 export type ComputerAction =
   | { kind: 'click'; element?: number; x?: number; y?: number; button?: 'left' | 'right' | 'middle'; count?: number }
-  | { kind: 'type'; text: string }
+  /** `secret`: the text is a password or code, so the host keeps it out of captions. */
+  | { kind: 'type'; text: string; secret?: boolean }
   | { kind: 'key'; combo: string }
   | { kind: 'scroll'; x?: number; y?: number; dy?: number; dx?: number }
   | { kind: 'drag'; x1: number; y1: number; x2: number; y2: number; ms?: number }
@@ -167,6 +168,7 @@ export function describeAction(action: ComputerAction, obs?: ComputerObservation
       return `Click (${action.x}, ${action.y})`;
     }
     case 'type': {
+      if (action.secret || obs?.focused?.isPassword) return 'Type the password or code';
       const text = action.text.replace(/\s+/g, ' ').slice(0, 60);
       return `Type ${JSON.stringify(text)}${action.text.length > 60 ? '…' : ''}`;
     }

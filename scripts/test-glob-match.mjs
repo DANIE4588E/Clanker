@@ -107,6 +107,17 @@ test('paths are read as paths: backslashes, ./, workspace/, doubled and trailing
   assert.ok(hits('src//*.ts', 'src/a.ts'));
 });
 
+test('a comma-separated list is each of its globs', () => {
+  const list = 'src/lib/live/*.ts, src/store/live.ts,*.md';
+  for (const path of ['src/lib/live/driver.ts', 'src/store/live.ts', 'docs/notes.md']) assert.ok(hits(list, path), path);
+  for (const path of ['src/lib/driver.ts', 'app/src/store/live.ts', 'live.tsx']) assert.ok(!hits(list, path), path);
+  assert.ok(hits('src/**/*.{ts,tsx},*.md', 'src/app/a.tsx'), 'a comma in braces stays with its glob');
+  assert.ok(!hits('src/[a,b].ts', 'b].ts'), 'and so does one in a class');
+  assert.ok(hits('a,b.txt', 'docs/a,b.txt'), 'a name holding the comma still matches');
+  assert.ok(hits('*.ts,', 'a.ts'));
+  assert.ok(!hits('*.ts,', 'a.md'), 'an empty part matches nothing');
+});
+
 test('no pattern throws: malformed classes and braces are the text they look like', () => {
   for (const glob of [
     '', '.', '[', '[]', '[]]', '[!]', '[^]', '[z-a]', '[a-', 'a[b-c', '{', '}', '{}', '{a', '{a,b', 'a}b',

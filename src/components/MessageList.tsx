@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -49,6 +50,7 @@ import { FindContext, type FindTarget } from './FindHighlight';
 import { MessageBubble } from './MessageBubble';
 import { ChatListGestures } from './chatGestures';
 import { ChatScrollContext, useJsScrollRelay, type ChatScrollHandle } from './NestedScroll';
+import { UprightMessages, type UprightMessagesHandle } from './UprightMessages';
 import { PULL_MAX, PULL_RESISTANCE, PULL_THRESHOLD, PullNewChat } from './PullNewChat';
 
 const LIST_PADDING_TOP = 12;
@@ -73,10 +75,9 @@ const MAX_GLIDE_JUMP = 120;
 const GLIDE_MARGIN = 200;
 // Screens of messages kept rendered (half each way); each one rendered is laid out again as a reply
 // grows above it. The default of 21 kept far more than scrolling needs.
-const WINDOW_SIZE = Platform.OS === 'web' ? 9 : 7;
-const INITIAL_BATCH = Platform.OS === 'web' ? 10 : 5;
-const WEB_ORIGIN = { x: 0, y: 0 };
-// The desktop app (web): no glides, no snap-backs, and the browser's own scroll anchoring.
+const WINDOW_SIZE = 7;
+const INITIAL_BATCH = 5;
+// The desktop app (web): its own upright list (UprightMessages), with no glides or snap-backs.
 const IS_WEB = Platform.OS === 'web';
 
 const CellLayoutContext = createContext<LayoutAnimationFunction | null>(null);
@@ -88,17 +89,8 @@ const CellLayoutContext = createContext<LayoutAnimationFunction | null>(null);
  */
 type SmoothCellProps = ComponentProps<NonNullable<FlatListProps<Message>['CellRendererComponent']>>;
 
-function SmoothCell({ style, onLayout, onFocusCapture, children, item }: SmoothCellProps) {
+function SmoothCell({ style, onLayout, onFocusCapture, children }: SmoothCellProps) {
   const cellLayout = useContext(CellLayoutContext);
-  // The web has no glides. Its cells say which message they hold, for the desktop selection menu's
-  // Select all (components/desktop/SelectionMenu).
-  if (IS_WEB) {
-    return (
-      <View style={style} onLayout={onLayout} onFocusCapture={onFocusCapture} {...({ dataSet: { askMessage: item.id } } as object)}>
-        {children}
-      </View>
-    );
-  }
   return (
     <Animated.View
       layout={cellLayout ?? undefined}
@@ -179,13 +171,13 @@ export const MessageList = memo(function MessageList({
   const messages = useWithOutgoing(conversationId, useChats(selectRows));
   const webTouch = useUI((s) => s.webTouch);
   const listRef = useRef<FlatList<Message>>(null);
+  const uprightRef = useRef<UprightMessagesHandle>(null);
   const [scrollState, setScrollState] = useState({ id: conversationId, pinned: true, showJump: false });
   const pinnedToBottom = scrollState.id === conversationId ? scrollState.pinned : true;
   const showJump = scrollState.id === conversationId ? scrollState.showJump : false;
   // WebView2 scrolls across iframe boundaries natively. Keep its list upright so
   // the same wheel direction works over messages, embedded cards and the scrollbar.
   const data = useMemo(() => IS_WEB ? messages : [...messages].reverse(), [messages]);
-  const [startIndex] = useState(() => IS_WEB ? Math.max(0, messages.length - INITIAL_BATCH) : undefined);
   const lastAssistantId = messages.findLast((m) => m.role === 'assistant')?.id;
 
   const latest = messages.at(-1);
@@ -263,6 +255,7 @@ export const MessageList = memo(function MessageList({
   const pinnedRef = useRef(true);
   const userScrollingRef = useRef(false);
   const lastOffsetRef = useRef(0);
+  const lastTopRef = useRef(0);
 
   useEffect(() => {
     pinnedRef.current = true;
@@ -314,7 +307,9 @@ export const MessageList = memo(function MessageList({
           outerOffsetY.set(contentOffset.y);
         }
       }
-      const y = IS_WEB ? Math.max(0, contentSize.height - layoutMeasurement.height - contentOffset.y) : contentOffset.y;
+      const y = IS_WEB
+        ? uprightRef.current?.moreBelow() ? Infinity : Math.max(0, contentSize.height - layoutMeasurement.height - contentOffset.y)
+        : contentOffset.y;
       atEndSV.set(y <= 1);
       const prevY = lastOffsetRef.current;
       lastOffsetRef.current = y;
@@ -323,8 +318,15 @@ export const MessageList = memo(function MessageList({
       // content reflow — gets snapped straight back to the bottom so the reply stays followed.
       const userMoving = userScrollingRef.current || (useJsScrollRelay && outerDriving.get());
       let nextPinned = y <= BOTTOM_STICK_THRESHOLD;
-      // On the web a mouse wheel or the scrollbar never starts a drag, so there's no telling the
-      // user from the list here; and nothing there nudges the offset on its own (see below).
+      // On the web a mouse wheel or the scrollbar never starts a drag, but only the user moves the view
+      // up off the end, or down to it. Off it without moving up, a reply grew before this event came
+      // through; at it without moving down, what was below shrank (the box sliding away for Find).
+      if (IS_WEB && y < Infinity) {
+        const top = lastTopRef.current;
+        if (contentOffset.y >= top && pinnedRef.current) nextPinned = true;
+        else if (contentOffset.y <= top && !pinnedRef.current) nextPinned = false;
+      }
+      lastTopRef.current = contentOffset.y;
       if (!IS_WEB && !userMoving && pinnedRef.current) {
         nextPinned = true;
         // Moving toward the bottom (e.g. the jump button's animated scroll) is left alone.
@@ -393,10 +395,11 @@ export const MessageList = memo(function MessageList({
   );
 
   // Follow changes to the reply, composer or window only while reading the latest
-  // message. Above it, leave the browser's normal scroll anchoring alone.
-  useEffect(() => {
+  // message. Above it, leave the browser's normal scroll anchoring alone. Set before the first
+  // paint, so a chat never opens on its top.
+  useLayoutEffect(() => {
     if (!IS_WEB) return;
-    const node = listRef.current?.getScrollableNode() as HTMLElement | undefined;
+    const node = uprightRef.current?.getScrollableNode();
     if (!node) return;
     const follow = () => {
       if (pinnedRef.current) node.scrollTop = node.scrollHeight;
@@ -410,7 +413,7 @@ export const MessageList = memo(function MessageList({
   // Centred messages would sit half a scrollbar left of the composer: keep its room on both sides.
   useEffect(() => {
     if (!IS_WEB || !contentMaxWidth) return;
-    const node = (listRef.current?.getScrollableNode() ?? null) as HTMLElement | null;
+    const node = uprightRef.current?.getScrollableNode();
     if (node?.style) node.style.setProperty('scrollbar-gutter', 'stable both-edges');
   }, [contentMaxWidth]);
 
@@ -432,8 +435,7 @@ export const MessageList = memo(function MessageList({
       outerDriving.set(false);
     }
     if (IS_WEB) {
-      const node = listRef.current?.getScrollableNode() as HTMLElement | undefined;
-      if (node) listRef.current?.scrollToOffset({ offset: node.scrollHeight, animated: true });
+      uprightRef.current?.scrollToEnd();
     } else listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, [conversationId, outerDriving, outerFlingToken, pinnedSV]);
 
@@ -442,7 +444,8 @@ export const MessageList = memo(function MessageList({
   const focusRetries = useRef(0);
   const scrollToFocus = useCallback(
     (index: number, animated: boolean) => {
-      listRef.current?.scrollToIndex({ index, viewPosition: IS_WEB ? 0 : 1, viewOffset: (IS_WEB ? 1 : -1) * (topInset + 8), animated });
+      if (IS_WEB) uprightRef.current?.scrollToIndex({ index, viewOffset: topInset + 8 });
+      else listRef.current?.scrollToIndex({ index, viewPosition: 1, viewOffset: -(topInset + 8), animated });
     },
     [topInset],
   );
@@ -577,6 +580,8 @@ export const MessageList = memo(function MessageList({
     [conversationId, lastAssistantId, onRegenerate, onEdit, onBranch, busy, paused, focusId, findCurrent, findOther],
   );
 
+  const renderUpright = useCallback((item: Message) => renderItem({ item } as ListRenderItemInfo<Message>), [renderItem]);
+
   return (
     <ChatScrollContext.Provider value={chatScroll}>
       {/* The glides are Fabric's: on the web they only shook the list. */}
@@ -586,49 +591,59 @@ export const MessageList = memo(function MessageList({
         <View style={styles.container} {...(IS_WEB ? ({ dataSet: { askScope: 'chat' } } as object) : null)}>
           <Animated.View style={[styles.container, pullStyle]}>
           <GestureDetector gesture={listGesture}>
-          <FlatList
-            ref={listRef}
-            inverted={!IS_WEB}
-            // Mount the newest batch first. A contentOffset keeps RN Web from
-            // jumping to the first row of that batch after we align the bottom.
-            initialNumToRender={INITIAL_BATCH}
-            maxToRenderPerBatch={IS_WEB ? 8 : 4}
-            initialScrollIndex={startIndex}
-            contentOffset={IS_WEB ? WEB_ORIGIN : undefined}
-            data={data}
-            keyExtractor={(m) => m.id}
-            renderItem={renderItem}
-            CellRendererComponent={SmoothCell}
-            // The composer sits at the visual bottom, which is the header on native.
-            ListHeaderComponent={IS_WEB ? LIST_FOOTER : composerSpacer}
-            ListFooterComponent={IS_WEB ? composerSpacer : LIST_FOOTER}
-            contentContainerStyle={contentContainerStyle}
-            // FlatList defaults removeClippedSubviews=true on Android, which detaches off-screen
-            // siblings from contentView and leaves MaintainVisibleScrollPositionHelper with no
-            // anchor above a streaming message taller than one viewport.
-            removeClippedSubviews={false}
-            windowSize={WINDOW_SIZE}
-            maintainVisibleContentPosition={IS_WEB ? undefined : pinnedToBottom ? MAINTAIN_AT_BOTTOM : MAINTAIN_SCROLLED_UP}
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-            // Selectable text takes focus when tapped or held, and on Android the list then scrolls
-            // the focused text into view, which in an inverted list lands somewhere else entirely.
-            scrollsChildToFocus={false}
-            // A web preview being touched gets the drag instead.
-            scrollEnabled={!webTouch}
-            renderScrollComponent={useJsScrollRelay ? renderScrollComponent : undefined}
-            onScroll={onScroll}
-            onScrollToIndexFailed={onScrollToIndexFailed}
-            onScrollBeginDrag={onScrollBeginDrag}
-            onScrollEndDrag={onScrollEndDrag}
-            onMomentumScrollEnd={onMomentumScrollEnd}
-            // Pulling past the end is the new-chat gesture's, so the list doesn't bounce or stretch there.
-            bounces={!pullEnabled}
-            overScrollMode={pullEnabled ? 'never' : 'auto'}
-            onContentSizeChange={useJsScrollRelay ? onContentSizeChange : undefined}
-            onLayout={onLayout}
-            scrollEventThrottle={16}
-          />
+          {IS_WEB ? (
+            <UprightMessages
+              ref={uprightRef}
+              data={data}
+              renderItem={renderUpright}
+              footer={composerSpacer}
+              contentContainerStyle={contentContainerStyle}
+              // A web preview being touched gets the drag instead.
+              scrollEnabled={!webTouch}
+              onScroll={onScroll}
+              onLayout={onLayout}
+            />
+          ) : (
+            <FlatList
+              ref={listRef}
+              inverted
+              initialNumToRender={INITIAL_BATCH}
+              maxToRenderPerBatch={4}
+              data={data}
+              keyExtractor={(m) => m.id}
+              renderItem={renderItem}
+              CellRendererComponent={SmoothCell}
+              // The composer sits at the visual bottom, which is the header of an inverted list.
+              ListHeaderComponent={composerSpacer}
+              ListFooterComponent={LIST_FOOTER}
+              contentContainerStyle={contentContainerStyle}
+              // FlatList defaults removeClippedSubviews=true on Android, which detaches off-screen
+              // siblings from contentView and leaves MaintainVisibleScrollPositionHelper with no
+              // anchor above a streaming message taller than one viewport.
+              removeClippedSubviews={false}
+              windowSize={WINDOW_SIZE}
+              maintainVisibleContentPosition={pinnedToBottom ? MAINTAIN_AT_BOTTOM : MAINTAIN_SCROLLED_UP}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              // Selectable text takes focus when tapped or held, and on Android the list then scrolls
+              // the focused text into view, which in an inverted list lands somewhere else entirely.
+              scrollsChildToFocus={false}
+              // A web preview being touched gets the drag instead.
+              scrollEnabled={!webTouch}
+              renderScrollComponent={useJsScrollRelay ? renderScrollComponent : undefined}
+              onScroll={onScroll}
+              onScrollToIndexFailed={onScrollToIndexFailed}
+              onScrollBeginDrag={onScrollBeginDrag}
+              onScrollEndDrag={onScrollEndDrag}
+              onMomentumScrollEnd={onMomentumScrollEnd}
+              // Pulling past the end is the new-chat gesture's, so the list doesn't bounce or stretch there.
+              bounces={!pullEnabled}
+              overScrollMode={pullEnabled ? 'never' : 'auto'}
+              onContentSizeChange={useJsScrollRelay ? onContentSizeChange : undefined}
+              onLayout={onLayout}
+              scrollEventThrottle={16}
+            />
+          )}
           </GestureDetector>
           </Animated.View>
           {pullEnabled && <PullNewChat pull={pull} armed={armed} bottom={bottomInset} />}

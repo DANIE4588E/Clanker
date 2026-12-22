@@ -13,6 +13,7 @@ import { CALL_CUT_OFF, cutOff, OUTPUT_CUT_OFF, WINDOW_FULL } from './contextSize
 import { resolveMentions } from './mentions';
 import { getAdapter, type AttachmentPart, type ContentPart, type Endpoint, type StreamResult, type ToolCallDraft, type ToolPart, type WireMessage } from './providers';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
+import { painted } from './paint';
 import { isRemoteChat } from './remote/chat';
 import { replyStats, stepStats } from './stats';
 import { apiKeys, uid } from './storage';
@@ -104,6 +105,19 @@ function modelFor(chatId: string): { endpoint: Endpoint; model: string } | null 
 export const askSide = engineSync('askSide', (chatId: string, text: string, attachments: AttachmentPart[] = [], opts: { effort?: string } = {}) => {
   if (controllers.has(chatId) || !(text.trim() || attachments.length)) return;
   if (opts.effort) useSideChats.getState().setEffort(chatId, opts.effort);
+  const question = (extra: Partial<ContentPart> = {}) => ({
+    content: text ? [...attachments, { type: 'text', text, ...extra } as ContentPart] : attachments,
+  });
+  const id = useSideChats.getState().add(chatId, { role: 'user', ...question(), status: 'done' });
+  // Looked up once the question shows, as going through the workspace can take a while.
+  void answer(chatId, () => {
+    const extra = mentionsIn(chatId, text, attachments);
+    if (extra) useSideChats.getState().update(chatId, id, question(extra));
+  });
+});
+
+/** What a question's @mentions point at, to keep with its text; undefined when it has none. */
+function mentionsIn(chatId: string, text: string, attachments: AttachmentPart[]) {
   let resolved: ReturnType<typeof resolveMentions> = { mentions: [], grants: [] };
   try {
     resolved = resolveMentions(chatId, text, attachments.flatMap((a) => (a.type === 'file' ? [a.name] : [])), false);
@@ -111,16 +125,13 @@ export const askSide = engineSync('askSide', (chatId: string, text: string, atta
     // The question goes as typed.
   }
   const { context, mentions, grants } = resolved;
-  const asked: ContentPart = {
-    type: 'text',
-    text,
+  if (!context && !mentions.length && !grants.length) return undefined;
+  return {
     ...(context ? { context } : {}),
     ...(mentions.length ? { mentions } : {}),
     ...(grants.length ? { grants } : {}),
   };
-  useSideChats.getState().add(chatId, { role: 'user', content: text ? [...attachments, asked] : attachments, status: 'done' });
-  void answer(chatId);
-});
+}
 
 /** Asks the last question again, in place of the answer that failed or was stopped. */
 export const retrySide = engineSync('retrySide', (chatId: string) => {
@@ -155,10 +166,9 @@ export const clearSide = engineSync('clearSide', (chatId: string) => {
   useSideChats.getState().clear(chatId);
 });
 
-async function answer(chatId: string) {
+/** Answers the side chat's last question. `complete` finishes that question first, once it's on screen. */
+async function answer(chatId: string, complete?: () => void) {
   const sides = useSideChats.getState();
-  // Earlier answers that failed are left out; the questions they leave unanswered stay.
-  const thread = (sides.chats[chatId]?.messages ?? []).filter((m) => m.role === 'user' || m.status === 'done');
   const picked = modelFor(chatId);
   const replyId = sides.add(chatId, { role: 'assistant', content: [], status: 'streaming', model: picked?.model });
   const update = (patch: Partial<SideMessage>) => useSideChats.getState().update(chatId, replyId, patch);
@@ -219,6 +229,11 @@ async function answer(chatId: string) {
   };
 
   try {
+    // The question and its answer go on screen before the work below holds the JS thread.
+    await painted();
+    complete?.();
+    // Earlier answers that failed are left out; the questions they leave unanswered stay.
+    const thread = (useSideChats.getState().chats[chatId]?.messages ?? []).filter((m) => m.role === 'user' || m.status === 'done');
     const settings = useSettings.getState();
     const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
     const remote = isRemoteChat(chatId);

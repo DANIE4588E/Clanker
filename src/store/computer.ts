@@ -4,6 +4,7 @@ import { handleOrbCommand, startOrb, stopOrb } from '@/lib/computer/orb';
 import { hideMainForRun, hideOrb, hideOverlay, orbShowing, showOrb, syncOverlay } from '@/lib/computer/overlay';
 import { evaluate } from '@/lib/computer/policy';
 import { describeAction, type ComputerAction, type ComputerEvent, type ComputerObservation } from '@/lib/computer/types';
+import { NOT_GIVEN, givenByUser } from '@/lib/credentials';
 import { uid } from '@/lib/storage';
 import { isDesktop } from '@/platform/desktop';
 import { askEverywhere } from '@/store/asks';
@@ -289,17 +290,27 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
       }
       if (answer === 'always') set({ allowedKeys: new Set([...get().allowedKeys, gate.key]) });
     }
+    // A password field: only what the user handed over goes in, and the value stays off the captions.
+    const secretField = action.kind === 'type' && !!obs?.focused?.isPassword;
+    if (secretField && action.kind === 'type' && !givenByUser(opts?.conversationId ?? before.conversationId, action.text)) {
+      get().pushRecord({ at: Date.now(), status: NOT_GIVEN, kind: action.kind, blocked: true });
+      throw new Error(NOT_GIVEN);
+    }
+    const sent: ComputerAction = secretField && action.kind === 'type' && !action.secret ? { ...action, secret: true } : action;
+    // The host says so too once it's rebuilt; until then the text it returns is kept out of here.
+    const said = (raw: string) => (secretField ? 'Typed the password or code.' : raw);
     try {
-      const res = await host.hostComputerAct(action, { screenshot: !!opts?.screenshot });
+      const res = await host.hostComputerAct(sent, { screenshot: !!opts?.screenshot });
       const st = get();
       if (st.sessionId !== before.sessionId || st.phase === 'stopped') throw new Error('Computer session ended.');
+      const status = said(res.status);
       if (res.observation.takeover || st.phase === 'paused_takeover') {
         set({ phase: 'paused_takeover', observation: res.observation, caption: pauseMessage });
-      } else set({ caption: res.status, observation: res.observation });
+      } else set({ caption: status, observation: res.observation });
       if (action.kind === 'annotate') showMarks(action, res.observation.screen);
-      st.pushRecord({ at: Date.now(), status: res.status, kind: action.kind });
+      st.pushRecord({ at: Date.now(), status, kind: action.kind });
       if (res.observation.stopRequested) await st.stop('Stopped by the user (Stop button or Esc Esc).');
-      return res;
+      return { status, observation: res.observation };
     } catch (e) {
       const message = host.computerErrorText(e);
       get().pushRecord({ at: Date.now(), status: message, kind: action.kind, blocked: true });

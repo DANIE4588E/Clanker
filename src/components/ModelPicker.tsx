@@ -21,7 +21,7 @@ import { refreshHostModels } from '@/lib/devices/hosted';
 import { useReach } from '@/lib/devices/reach';
 import { canRunOn, useRun } from '@/lib/devices/runs';
 import { useBackends } from '@/store/backends';
-import { useChats } from '@/store/chats';
+import { messageCount, useChats } from '@/store/chats';
 import { useDevices } from '@/store/devices';
 import { deviceIcon } from './ChatMenu';
 import { missingOrchestratorSides, orchestratorStatus, resolveTaskModel, useSettings, type OrchestratorStatus } from '@/store/settings';
@@ -109,7 +109,7 @@ export function useModelSections(conversationId: string | null, query = '', loca
   const conversation = useChats(
     useShallow((s) => {
       const c = conversationId ? s.conversations[conversationId] : undefined;
-      return c ? { backendId: c.backendId ?? 'local', model: c.model, started: c.messages.length > 0 } : undefined;
+      return c ? { backendId: c.backendId ?? 'local', model: c.model, started: messageCount(c) > 0 } : undefined;
     })
   );
   const backendId = local || run ? 'local' : (conversation?.backendId ?? selectedBackend);

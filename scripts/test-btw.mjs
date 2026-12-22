@@ -160,6 +160,7 @@ const sideChat = load('src/lib/sideChat.ts', {
       },
     }),
   },
+  './paint': { painted: async () => {} },
   './providers/modelOptions': { modelMediaInputs: () => [], optionsForModel: () => ({}) },
   './remote/chat': { isRemoteChat: () => false },
   './stats': { replyStats: () => ({}), stepStats: () => null },

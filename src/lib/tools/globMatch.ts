@@ -13,6 +13,8 @@
  *   `{src/lib/**,src/components/**}` with `*.ts` after it, `*.{docx,pdf}`, `{a,{b,c}}` with a name
  *   after it.
  * - A pattern with no `/` matches a file's name in any folder, as most glob tools do.
+ * - Several globs separated by commas, `src/*.ts,*.md`, each read on its own. A name that really
+ *   holds the comma still matches too.
  *
  * Letter case is ignored. `\` is read as a folder separator and not as an escape (models write
  * Windows paths), so a name that really holds a `[`, `{` or `*` is matched with `*` or with the
@@ -33,6 +35,20 @@ export const normalizeGlob = (glob: string) =>
 
 /** A case-insensitive RegExp for the glob, over a workspace-relative path. */
 export function globToRegex(glob: string): RegExp {
+  const list = globList(glob);
+  if (list.some((g) => g !== glob.trim())) return new RegExp([glob, ...list].map((g) => oneGlob(g).source).join('|'), 'i');
+  return oneGlob(glob);
+}
+
+/** The globs of a comma-separated list; commas inside braces and classes belong to their glob. */
+function globList(glob: string): string[] {
+  const whole = `{${glob}}`;
+  const group = braceAt(whole, 0);
+  if (!group || group.next !== whole.length) return [glob]; // braces that don't pair up are text
+  return group.alts.map((g) => g.trim()).filter(Boolean);
+}
+
+function oneGlob(glob: string): RegExp {
   const g = normalizeGlob(glob);
   if ((g.match(/\{/g)?.length ?? 0) > 64) throw new Error('Glob has too many brace groups (maximum 64).');
   // Brace parts are whole globs, so they are written out first: `{src/lib/**}/*.ts` is `src/lib/**/*.ts`.

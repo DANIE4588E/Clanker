@@ -4,8 +4,9 @@ import { ActivityIndicator, Text, View } from 'react-native';
 import { useTheme } from '@/lib/theme';
 
 /** Paint the route and install its chat layer before reading history or mounting a composer.
+ * `placeholder` shows meanwhile in place of a spinner with the label.
  * A project pushed underneath a chat needn't build its list until the user goes back to it. */
-export function Opening({ label, children, immediate }: { label: string; children: ReactNode; immediate?: boolean }) {
+export function Opening({ label, children, immediate, placeholder }: { label: string; children: ReactNode; immediate?: boolean; placeholder?: ReactNode }) {
   const { colors } = useTheme();
   const [ready, setReady] = useState(false);
   useFocusEffect(useCallback(() => {
@@ -23,6 +24,7 @@ export function Opening({ label, children, immediate }: { label: string; childre
     return () => cancelAnimationFrame(frame);
   }, [ready, immediate]));
   if (ready) return children;
+  if (placeholder) return placeholder;
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, backgroundColor: colors.background }}>
       <ActivityIndicator color={colors.textSecondary} />

@@ -859,7 +859,7 @@ export function resolveMentions(
   const computing = !!computer && 'task' in computer;
   if (computer && 'task' in computer) {
     notes.push(
-      `[/computeruse: The user wants this done on their computer with the computer_* tools: "${computer.task}". If asked to stop or exit computer use, call computer_stop immediately. Otherwise start with computer_observe and work in small steps, reading each returned listing before the next step. Use computer_window to bring apps forward. Never use shell commands or scripts for desktop control. If paused, end the turn and wait for Resume in Clanker. The overlay, Stop button and safety rules apply; ask before anything consequential or hard to undo, and never type passwords, one-time codes or payment details.]`
+      `[/computeruse: The user wants this done on their computer with the computer_* tools: "${computer.task}". If asked to stop or exit computer use, call computer_stop immediately. Otherwise start with computer_observe and work in small steps, reading each returned listing before the next step. Use computer_window to bring apps forward. Never use shell commands or scripts for desktop control. If paused, end the turn and wait for Resume in Clanker. The overlay, Stop button and safety rules apply; ask before anything consequential or hard to undo; type a password or one-time code only from text the user wrote in this chat, and never type payment details.]`
     );
   }
   const goal = commands ? goalCommand(text) : null;

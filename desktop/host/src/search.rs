@@ -48,8 +48,31 @@ pub struct SearchResult {
 }
 
 /// A glob over paths relative to the search folder: a pattern without `/` matches a file's name in
-/// any folder, as the app's own list_files does.
-fn glob_matcher(pattern: &str) -> ApiResult<globset::GlobMatcher> {
+/// any folder, as the app's own list_files does. Several may be given, separated by commas; a name
+/// that really holds the comma still matches too.
+fn glob_matcher(pattern: &str) -> ApiResult<globset::GlobSet> {
+    let mut set = globset::GlobSetBuilder::new();
+    set.add(one_glob(pattern)?);
+    let list = glob_list(pattern);
+    if list.iter().any(|g| g != pattern.trim()) {
+        for g in &list {
+            set.add(one_glob(g)?);
+        }
+    }
+    set.build().map_err(|e| ApiError::bad(format!("Invalid glob: {e}")))
+}
+
+/// The globs of a comma-separated list; commas inside braces and classes belong to their glob.
+/// Empty when the braces don't pair up, which leaves the pattern to be read whole.
+fn glob_list(pattern: &str) -> Vec<String> {
+    let whole: Vec<char> = format!("{{{pattern}}}").chars().collect();
+    match brace_at(&whole, 0) {
+        Some((alts, next)) if next == whole.len() => alts.iter().map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn one_glob(pattern: &str) -> ApiResult<globset::Glob> {
     let p = pattern.trim().replace('\\', "/");
     let p = p.trim_start_matches("./").to_string();
     // A brace part is a whole glob, so the parts are written out first: `{src/lib/**}` with `/*.ts`
@@ -63,7 +86,6 @@ fn glob_matcher(pattern: &str) -> ApiResult<globset::GlobMatcher> {
         .case_insensitive(true)
         .literal_separator(true)
         .build()
-        .map(|g| g.compile_matcher())
         .map_err(|e| ApiError::bad(format!("Invalid glob: {e}")))
 }
 
@@ -352,6 +374,13 @@ mod tests {
         assert!(m("src/a.ts").is_match("src/a.ts"));
         assert!(!m("src/a.ts").is_match("app/src/a.ts"));
         assert!(m("a.ts").is_match("app/src/a.ts"));
+        // A comma-separated list is each of its globs, and a name may still hold a comma.
+        let list = m("src/lib/*.ts, *.{md,txt}");
+        assert!(list.is_match("src/lib/a.ts"));
+        assert!(list.is_match("docs/b.txt"));
+        assert!(!list.is_match("app/src/lib/a.ts"));
+        assert!(m("a,b.txt").is_match("docs/a,b.txt"));
+        assert!(m("*.ts,").is_match("a.ts"));
     }
 
     #[test]

@@ -135,10 +135,10 @@ export default function ComputerScreen() {
 
       <Section
         title="Always blocked"
-        footer="These rules hold in every mode, including Automatic: passwords, one-time codes and payment details are never typed; security prompts, the lock screen and Clanker's own window are left alone; anything on screen is treated as untrusted data, not instructions."
+        footer="These rules hold in every mode, including Automatic: a password or one-time code is typed only from text you wrote in that chat, and isn't shown in step titles or captions; payment details are never typed; security prompts, the lock screen and Clanker's own window are left alone; anything on screen is treated as untrusted data, not instructions."
       >
         <View style={styles.rules}>
-          <Text style={[styles.rule, { color: colors.textSecondary }]}>• Password fields and payment card numbers are never filled in</Text>
+          <Text style={[styles.rule, { color: colors.textSecondary }]}>• Password fields take only a password you wrote in the chat; payment card numbers are never filled in</Text>
           <Text style={[styles.rule, { color: colors.textSecondary }]}>• Security prompts and the lock screen pause the session</Text>
           <Text style={[styles.rule, { color: colors.textSecondary }]}>• You can ask the agent to stop computer use</Text>
         </View>

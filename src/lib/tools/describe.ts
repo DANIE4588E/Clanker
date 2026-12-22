@@ -172,8 +172,9 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       const verb = input.long_press ? 'Long-press' : 'Tap';
       return input.element != null ? `${verb} [${input.element}]` : `${verb} (${input.x ?? '?'}, ${input.y ?? '?'})`;
     }
+    // The text typed may be a password or code, so these labels never carry it.
     case 'phone_type':
-      return `Type “${short(p('text'))}”`;
+      return 'Type on the phone';
     case 'phone_scroll':
       return `Scroll ${p('direction') || 'down'}`;
     case 'phone_swipe':
@@ -195,7 +196,7 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
     case 'browser_click':
       return input.ref != null ? `Click [${input.ref}] in the browser` : `Click (${input.x ?? '?'}, ${input.y ?? '?'}) in the browser`;
     case 'browser_type':
-      return `Type “${short(p('text'))}” in the browser`;
+      return 'Type in the browser';
     case 'browser_key':
       return `Press ${p('key')} in the browser`;
     case 'browser_scroll':
@@ -213,7 +214,7 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return input.element != null ? `${verb} [${input.element}]` : `${verb} (${input.x ?? '?'}, ${input.y ?? '?'})`;
     }
     case 'computer_type':
-      return `Type “${short(p('text'))}”`;
+      return 'Type on the screen';
     case 'computer_key':
       return `Press ${p('combo')}`;
     case 'computer_scroll':

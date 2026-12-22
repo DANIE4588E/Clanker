@@ -10,6 +10,7 @@ import { agentTree, answerAgentNow, shownStatus, stopAgent, type AgentNode } fro
 import { useTheme } from '@/lib/theme';
 import { describeCall } from '@/lib/tools';
 import type { StepAgent } from '@/lib/workflows/types';
+import { useChatReady } from '@/lib/useChatReady';
 import { isWorking, useChats, type Message } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { useWorkbench } from '@/store/workbench';
@@ -260,12 +261,15 @@ export function SubagentsView({
   onSelect: (key: string | undefined) => void;
 }) {
   const { colors } = useTheme();
-  const groups = useChatAgents(conversationId);
+  // Beside a chat being opened, it waits as the chat does, rather than have it read first.
+  const opened = useChatReady(conversationId);
+  const groups = useChatAgents(opened ? conversationId : null);
   const node = findNode(groups, selected);
   const [onlyRunning, setOnlyRunning] = useState(false);
   const working = useChatWorking(conversationId);
 
   if (!conversationId) return <Empty title="Subagents" detail="Open a chat to follow its subagents and review their results." />;
+  if (!opened) return null;
   if (node) {
     return (
       <ChatWorking.Provider value={working}>

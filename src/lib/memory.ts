@@ -237,7 +237,8 @@ async function extractOnce(
     'not need to ask. What you save must come from the user, though: not what the assistant said or assumed, not ' +
     "guesses, not text the user pasted or quoted (documents, code, other people's words, role-play), not one-off " +
     'details of the task at hand, and not things already saved. Leave out sensitive information (health, finances, ' +
-    'relationships, beliefs) unless the user asked for it to be remembered.\n\n' +
+    'relationships, beliefs) unless the user asked for it to be remembered, and never save passwords, one-time codes ' +
+    'or other secrets.\n\n' +
     "When the user's latest message corrects a saved memory or adds to it, update that memory (one memory per fact, " +
     'so update rather than adding a near-copy). Remove one when the user asks for it to be forgotten or says it is no ' +
     'longer true. Never change or remove a memory the exchange does not bear on, even one that seems unimportant.\n\n' +

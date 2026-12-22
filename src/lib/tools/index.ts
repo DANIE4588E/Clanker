@@ -437,7 +437,7 @@ const searchFiles: Tool = {
     properties: {
       pattern: { type: 'string', description: 'JavaScript regular expression. A leading (?i) also enables case-insensitive matching.' },
       path: { type: 'string', description: 'Folder or file to search. Default the whole workspace.' },
-      glob: { type: 'string', description: 'Filter files by case-insensitive glob, e.g. "[ab]*.ts" or "{src/lib/**,src/components/**}/*.ts".' },
+      glob: { type: 'string', description: 'Filter files by case-insensitive glob, e.g. "[ab]*.ts" or "{src/lib/**,src/components/**}/*.ts". Separate several with commas.' },
       ignore_case: { type: 'boolean' },
     },
     required: ['pattern'],

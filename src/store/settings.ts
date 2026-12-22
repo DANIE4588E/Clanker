@@ -75,7 +75,8 @@ export const VOICE_DEFAULTS: VoiceSettings = {
 /**
  * Computer use. `off` hides the tools entirely; `observe` only highlights and annotates;
  * `ask` runs navigation and asks before consequential actions; `auto` skips those questions
- * (hard blocks such as password fields and security prompts stay in every mode).
+ * (hard blocks such as security prompts stay in every mode, and a password field only takes text
+ * the user wrote in that chat).
  */
 export type ComputerMode = 'off' | 'observe' | 'ask' | 'auto';
 

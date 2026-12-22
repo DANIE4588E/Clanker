@@ -27,6 +27,7 @@ import { enterStudyMode, leaveStudyMode } from './study';
 import { clearGoal, GOAL_IDLE_LIMIT, GOAL_NUDGE, goalActive, goalMaxTurns, goalNudgeContext, pauseGoal, resumeGoal, startGoal } from './planning';
 import { chatMode, DEFAULT_MODE, nextMode, type PermissionMode } from './permissions';
 import { askToNotify, notifyReplyFinished } from './notifications';
+import { painted } from './paint';
 import { workspaceFor, workspaceOf } from './projects';
 import { parsePartialJson } from './partialJson';
 import { firstLine } from './quotes';
@@ -125,20 +126,18 @@ function fallbackTitle(text: string) {
   return line ? (line.length > 40 ? line.slice(0, 40).trimEnd() + '…' : line) : 'Image';
 }
 
-/**
- * Adds the user's message to the conversation, or with `replacing`, a new version of that message.
- * `auto` marks a message the app sends for the user (see keepGoalGoing).
- */
-function postUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm', note?: string) {
-  const { tools } = useSettings.getState();
-  const ws = workspaceFor(id);
-  const parts = tools || ws.external ? attachments.map((a) => prepareAttachment(ws, a)) : attachments;
-  // A text file inlined whole is already read, as far as read-before-write goes.
-  markObserved(
-    id,
-    parts.flatMap((p) => (p.type === 'file' && p.path && p.text != null && !p.file ? [p.path] : []))
-  );
+/** Adds the user's message to the conversation, complete (see showUserMessage). */
+function postUserMessage(...args: Parameters<typeof showUserMessage>) {
+  showUserMessage(...args)();
+}
 
+/**
+ * Adds the user's message to the conversation as typed, or with `replacing`, a new version of that
+ * message. `auto` marks a message the app sends for the user (see keepGoalGoing). Returns what
+ * completes it, to run before the model is sent it: copying its attachments into the workspace and
+ * looking up its @mentions can take a while, and the message shouldn't wait for that to show.
+ */
+function showUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm', note?: string): () => void {
   // /goal and permission modes change the chat's setup as they are sent; anything else the user
   // sends starts the count of automatic turns over and picks up a goal the app paused.
   const chats = useChats.getState();
@@ -169,6 +168,29 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   }
   const goal = useChats.getState().conversations[id]?.goal;
 
+  const message = {
+    role: 'user' as const,
+    content: [...attachments, ...(text ? [{ type: 'text' as const, text }] : [])],
+    status: 'done' as const,
+    ...(auto ? { auto } : {}),
+  };
+  const messageId = replacing ? useChats.getState().branch(id, replacing, message) : useChats.getState().addMessage(id, message);
+  return () => completeUserMessage(id, messageId, text, attachments, auto, goal, note);
+}
+
+/** Gives a message just shown what the model needs with it: workspace copies of its attachments, and what it mentions. */
+function completeUserMessage(id: string, messageId: string, text: string, attachments: AttachmentPart[], auto: Message['auto'], goal: Conversation['goal'], note?: string) {
+  // The chat was deleted meanwhile.
+  if (!useChats.getState().conversations[id]) return;
+  const { tools } = useSettings.getState();
+  const ws = workspaceFor(id);
+  const parts = tools || ws.external ? attachments.map((a) => prepareAttachment(ws, a)) : attachments;
+  // A text file inlined whole is already read, as far as read-before-write goes.
+  markObserved(
+    id,
+    parts.flatMap((p) => (p.type === 'file' && p.path && p.text != null && !p.file ? [p.path] : []))
+  );
+
   // What the message's @mentions and /commands point at, worked out now (after attachments are
   // saved, so they resolve too) and kept with it: the note for the model, the mentions to color.
   let resolved: ReturnType<typeof resolveMentions> = { mentions: [], grants: [] };
@@ -186,8 +208,9 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
   const { mentions, grants } = resolved;
   const context = [note, resolved.context].filter(Boolean).join('\n\n') || undefined;
 
-  const message = {
-    role: 'user' as const,
+  // Most messages are complete as typed.
+  if (!context && !mentions.length && !grants.length && parts.every((p, i) => p === attachments[i])) return;
+  useChats.getState().updateMessage(id, messageId, {
     content: [
       ...parts,
       ...(text
@@ -202,11 +225,7 @@ function postUserMessage(id: string, text: string, attachments: AttachmentPart[]
           ]
         : []),
     ],
-    status: 'done' as const,
-    ...(auto ? { auto } : {}),
-  };
-  if (replacing) useChats.getState().branch(id, replacing, message);
-  else useChats.getState().addMessage(id, message);
+  });
 }
 
 /** Whether this chat has a computer session running whose steps go quickly, without thinking first. */
@@ -280,10 +299,10 @@ export const sendMessage = engineSync('sendMessage', (conversationId: string | n
 
   chats.setModel(id, active.endpointId, active.model, view.activeOrchestratorId);
   dismissCompactionError(id);
-  postUserMessage(id, text, attachments, undefined, auto);
+  const complete = showUserMessage(id, text, attachments, undefined, auto);
   if (!conversationId) chats.rename(id, fallbackTitle(text), false);
 
-  void runCompletion(id);
+  void runCompletion(id, { complete });
   return id;
 });
 
@@ -396,8 +415,8 @@ export const editMessage = engineSync('editMessage', whereItRuns('editMessage', 
   const message = chats.conversations[conversationId]?.messages.find((m) => m.id === messageId);
   if (!message || message.role !== 'user') throw new Error('That message is no longer in the chat.');
   chats.setModel(conversationId, active.endpointId, active.model, currentView().activeOrchestratorId);
-  postUserMessage(conversationId, text, attachments, messageId);
-  void runCompletion(conversationId);
+  const complete = showUserMessage(conversationId, text, attachments, messageId);
+  void runCompletion(conversationId, { complete });
 }));
 
 /**
@@ -895,6 +914,8 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
   setCompaction(id, { status: 'running', startedAt: Date.now() });
   let failed = false;
   try {
+    // Shows as running before the work below holds the JS thread.
+    await painted();
     const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
     // The system prompt, tools and history a reply would send now, so the request reads from the
     // prompt cache rather than paying for the whole chat again.
@@ -987,9 +1008,10 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
   }
 }, 'tell'));
 
+/** Writes a reply. `complete` finishes the message it answers (see showUserMessage). */
 async function runCompletion(
   id: string,
-  opts?: { scheduled?: ModelRef; resumeMessageId?: string; auto?: boolean; branchFrom?: { messageId: string; replace?: boolean } }
+  opts?: { scheduled?: ModelRef; resumeMessageId?: string; auto?: boolean; branchFrom?: { messageId: string; replace?: boolean }; complete?: () => void }
 ) {
   const chats = useChats.getState();
   const conversation = chats.conversations[id];
@@ -1036,10 +1058,12 @@ async function runCompletion(
 
   if (pairId && !resolved) {
     chats.updateMessage(id, replyId, { status: 'error', error: 'This Orchestrator or one of its models is missing. Repair it in Settings or pick another model.' });
+    opts?.complete?.();
     return;
   }
   if (!endpoint) {
     chats.updateMessage(id, replyId, { status: 'error', error: 'This endpoint no longer exists. Pick another model.' });
+    opts?.complete?.();
     return;
   }
 
@@ -1125,6 +1149,23 @@ async function runCompletion(
     useChats.getState().finishThought(id, replyId, ms);
   };
 
+  // The message and its reply go on screen first: what follows (attachment copies, mentions, tools,
+  // the system prompt, the workspace listing) reads files and holds the JS thread.
+  await painted();
+  const giveUp = () => {
+    controllers.delete(id);
+    wrapUps.delete(id);
+  };
+  // Deleted meanwhile.
+  if (!useChats.getState().conversations[id]) return giveUp();
+  try {
+    opts?.complete?.();
+  } catch (e) {
+    // Its workspace can't be used, say.
+    chats.updateMessage(id, replyId, { status: 'error', error: e instanceof Error ? e.message : String(e) });
+    return giveUp();
+  }
+
   // With every tool turned off one by one, the chat runs as if tools were off altogether. On-device
   // models only get them when turned on for the model: the prompt they add is slow to read on a phone.
   const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(planner.model));
@@ -1133,9 +1174,7 @@ async function runCompletion(
   if ((orchestration && (!enabled || (executor.endpoint.type === 'local' && !localToolsOn(executor.model)))) ||
       (pair && conversation.mode === 'plan' && !(enabled && toolOn('exit_plan_mode', id)))) {
     chats.updateMessage(id, replyId, { status: 'error', error: 'Orchestration needs tools enabled for both models, including plan approval in plan mode. Check Settings or pick a single model.' });
-    controllers.delete(id);
-    wrapUps.delete(id);
-    return;
+    return giveUp();
   }
   ensureMemoryBase(id);
   if (enabled) ensureSkillBase(id);

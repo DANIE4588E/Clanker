@@ -6,6 +6,7 @@ import type { ImagePart } from '@/lib/providers';
 import { uid } from '@/lib/storage';
 import { desktopConfig } from '@/platform/desktop';
 import { invoke, type PageState } from '@/platform/tauri';
+import { NOT_GIVEN, givenByUser, givenCodeChar } from '@/lib/credentials';
 import { useChats } from '@/store/chats';
 import { useWorkbench } from '@/store/workbench';
 import type { Tool, ToolContext, ToolOutcome } from './index';
@@ -274,7 +275,9 @@ const SET_OUTRIGHT = /^(date|time|datetime-local|month|week|color|range)$/;
 const type: Tool = {
   name: 'browser_type',
   description:
-    'Fill a field with text, replacing what is in it, or pick a dropdown option by its label. With submit, press Enter afterwards. Never for passwords, one-time codes or payment details: ask the user to type those into the browser tab.',
+    'Fill a field with text, replacing what is in it, or pick a dropdown option by its label. With submit, press Enter afterwards. ' +
+    'A password or one-time-code field works too, but only with the text the user gave you for it (the value isn\'t shown back to you); never guess one. ' +
+    'Never fill in payment card details: ask the user to type those into the browser tab.',
   parameters: {
     type: 'object',
     properties: {
@@ -290,11 +293,19 @@ const type: Tool = {
     const ref = num(input.ref);
     const text = String(input.text ?? '');
     if (/\b(?:\d[ -]?){13,19}\b/.test(text)) throw new Error('That looks like a card number. Ask the user to type payment details themselves.');
-    // What kind of field it is is only asked of one named by its number.
-    const field = await run<ElementInfo & { tag?: string; type?: string; editable?: boolean }>(page, ref == null ? 'focused' : 'describe', ref == null ? {} : { ref });
-    if (field.secret) throw new Error('This is a password, code or card field. Ask the user to fill it in, in the browser tab.');
+    // What kind of field it is is only asked of one named by its number. A field inside an iframe is
+    // seen only as the frame, so its kind can't be told there.
+    const field = await run<ElementInfo & { tag?: string; type?: string; maxLength?: number; editable?: boolean }>(page, ref == null ? 'focused' : 'describe', ref == null ? {} : { ref });
+    if (field.payment) throw new Error('That field takes card details. Ask the user to type payment details themselves, in the browser tab.');
+    // A password or code goes in only with the text the user handed over, and isn't shown back.
+    // Sites that split a code into one box per character take a single character at a time, so a
+    // lone character counts when the box holds only one and it's part of a code the user gave.
+    const secretField = !!field.secret;
+    const oneBox = secretField && text.length === 1 && field.maxLength === 1;
+    if (secretField && !(oneBox ? givenCodeChar(ctx.conversationId, text) : givenByUser(ctx.conversationId, text))) throw new Error(NOT_GIVEN);
     const submit = input.submit === true || input.submit === 'true';
-    if (submit) await confirm(ctx, page, field.submits, `Type “${text.slice(0, 80)}” and submit “${field.submits}”`);
+    const shown = secretField ? 'the password/code' : `“${text.slice(0, 80)}”`;
+    if (submit) await confirm(ctx, page, field.submits, `Type ${shown} and submit “${field.submits}”`);
     if (ref != null && !field.editable) throw new Error(`[${ref}] isn't a field. Click it, then type without ref.`);
     if (ref != null) {
       const at = await run<{ x: number; y: number }>(page, 'locate', { ref });
@@ -313,7 +324,7 @@ const type: Tool = {
     }
     if (submit) await settle(page, ctx.signal);
     else await sleep(400, ctx.signal);
-    return look(ctx, page, { status: `Typed “${text.slice(0, 80)}”${submit ? ' and pressed Enter' : ''}.`, screenshot: input.screenshot });
+    return look(ctx, page, { status: `Typed ${shown}${submit ? ' and pressed Enter' : ''}.`, screenshot: input.screenshot });
   },
 };
 
@@ -376,8 +387,15 @@ const key: Tool = {
     const page = await existing(ctx);
     const combo = String(input.key ?? '');
     const event = keyEvent(combo);
-    if (event.key === 'Enter' || event.key === ' ') {
-      const focused = await run<ElementInfo>(page, 'focused');
+    // Enter carries text but doesn't write a character, so it stays allowed everywhere.
+    const printable = !!event.text && event.key !== 'Enter';
+    // What has the focus matters for a character (which field does it land in?) and for Enter/Space
+    // (what would they set off?).
+    const looks = printable || event.key === 'Enter' || event.key === ' ';
+    const focused = looks ? await run<ElementInfo>(page, 'focused') : null;
+    if (printable && focused?.payment) throw new Error('The field in focus takes card details. Ask the user to type payment details themselves.');
+    if (printable && focused?.secret) throw new Error('The field in focus is a password or code. Put it in with browser_type, which checks it and doesn\'t show it back.');
+    if (focused && (event.key === 'Enter' || event.key === ' ')) {
       const acts = focused.button ? `${focused.name} ${focused.submits}` : event.key === 'Enter' ? focused.submits : '';
       await confirm(ctx, page, acts.trim(), `Press ${combo} on “${focused.name}”`);
     }

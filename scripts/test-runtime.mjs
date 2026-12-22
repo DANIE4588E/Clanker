@@ -147,6 +147,23 @@ test('explicit inputs avoid unrelated transfers and empty inputs skip the walk',
   assert.equal(await run('return fs.list().length', []), '0');
 });
 
+test('a file deleted between the listing and the read is left out, unless the script asked for it', async () => {
+  const { run, workspace, data } = harness();
+  const list = Object.keys(data).map((path) => ({ path, modified: 1, size: 3 }));
+  workspace.walk = () => [{ path: 'gone', modified: 1, size: 3 }, ...list];
+  workspace.fileAt = (path) => ({
+    exists: path !== 'gone',
+    base64() {
+      if (path === 'gone' || path === 'locked') throw new Error('os error 3');
+      return btoa(data[path]);
+    },
+  });
+  assert.equal(await run('return fs.list().sort().join()'), 'frame,game');
+  await assert.rejects(run('return 1', ['gone']), /os error 3/);
+  workspace.walk = () => [{ path: 'locked', modified: 1, size: 3 }];
+  await assert.rejects(run('return 1'), /os error 3/, 'a file that is there but unreadable still fails');
+});
+
 test('an overlapping job runs independently of the cached input snapshot', async () => {
   const { run, reads } = harness();
   const code = "return fs.readText('game')";

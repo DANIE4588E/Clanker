@@ -236,7 +236,16 @@ async function collectChanges(worker: string, ws: Workspace, inputs?: string[], 
     present.add(e.path);
     total += e.size;
     if (unchanged) continue;
-    files[e.path] = await ws.fileAt(e.path).base64();
+    try {
+      files[e.path] = await ws.fileAt(e.path).base64();
+    } catch (error) {
+      // A build or another program may delete a file after it was listed: then it is simply gone,
+      // which must not fail a script that never asked for it.
+      if (selected || ws.fileAt(e.path).exists) throw error;
+      present.delete(e.path);
+      total -= e.size;
+      continue;
+    }
     known.set(e.path, sig);
   }
   const deleted = [...known.keys()].filter((p) => !present.has(p));

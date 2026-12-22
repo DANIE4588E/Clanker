@@ -170,6 +170,9 @@ enum Action {
     },
     Type {
         text: String,
+        /// The text is a password or code: keep it out of the caption the overlay shows.
+        #[serde(default)]
+        secret: bool,
     },
     Key {
         combo: String,
@@ -722,11 +725,14 @@ impl Computer {
                 let status = platform::click(tx, ty, button, count)?;
                 Ok((format!("{status} {label} at ({tx}, {ty})"), Some((tx, ty))))
             }
-            Action::Type { text } => {
+            Action::Type { text, secret } => {
                 if text.is_empty() {
                     return Err("Nothing to type.".into());
                 }
                 platform::type_text(text)?;
+                if *secret {
+                    return Ok(("Typed the password or code".into(), None));
+                }
                 let preview: String = text.chars().take(40).collect();
                 Ok((format!("Typed {:?}{}", preview, if text.chars().count() > 40 { "…" } else { "" }), None))
             }
@@ -1802,6 +1808,15 @@ mod computer_tests {
         host.stop();
         assert!(host.ensure_control().unwrap_err().contains("stopped"));
         host.arm(false);
+    }
+
+    #[test]
+    fn type_parses_with_and_without_the_secret_flag() {
+        // An older app sends no `secret`; the flag only changes the caption, never what is typed.
+        let with: Action = serde_json::from_value(json!({"kind":"type","text":"hunter2","secret":true})).unwrap();
+        assert!(matches!(with, Action::Type { text, secret: true } if text == "hunter2"));
+        let without: Action = serde_json::from_value(json!({"kind":"type","text":"hunter2"})).unwrap();
+        assert!(matches!(without, Action::Type { text, secret: false } if text == "hunter2"));
     }
 
     #[cfg(windows)]

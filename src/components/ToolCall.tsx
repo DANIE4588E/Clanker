@@ -243,13 +243,13 @@ function HandoffCall({ part, phase }: { part: ToolPart; phase?: Phase }) {
  * be opened in the Subagents view; it shows as a subagent row (see Subagents). `phase` says which
  * role of the reply's run made the call, for the one call that changes hands.
  */
-function ToolCallInner(props: { part: ToolPart; showImages?: boolean; conversationId?: string; agentBase?: string; phase?: Phase }) {
+function ToolCallInner(props: { part: ToolPart; conversationId?: string; agentBase?: string; phase?: Phase }) {
   if (props.part.name === 'spawn_agent') {
     const { part, conversationId, agentBase } = props;
     return <SubagentCall part={part} conversationId={conversationId} agentKey={agentBase ? `${agentBase}/${part.id}` : undefined} />;
   }
   if (props.part.name === HANDOFF) return <HandoffCall part={props.part} phase={props.phase} />;
-  return <PlainToolCall part={props.part} showImages={props.showImages} />;
+  return <PlainToolCall part={props.part} />;
 }
 
 /**
@@ -279,7 +279,7 @@ export function ApprovalActions({ part }: { part: ToolPart }) {
   );
 }
 
-function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages?: boolean }) {
+function PlainToolCall({ part }: { part: ToolPart }) {
   const { colors } = useTheme();
   // Inside the selection area: plain where the native scope does the selecting.
   const selectable = useTextSelection() && !areasSelect;
@@ -352,7 +352,7 @@ function PlainToolCall({ part, showImages = true }: { part: ToolPart; showImages
         </SelectionArea>
       )}
 
-      {showImages && !!part.images?.length && (
+      {!!part.images?.length && (
         <View style={styles.chips}>
           {part.images.map((img) => (
             <Image

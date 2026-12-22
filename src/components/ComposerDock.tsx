@@ -83,6 +83,8 @@ type Props = {
   /** The attachments in the box, when the screen keeps them; otherwise the dock does. */
   attachments?: AttachmentPart[];
   onChangeAttachments?: (attachments: AttachmentPart[] | ((prev: AttachmentPart[]) => AttachmentPart[])) => void;
+  /** The chat is still opening: its messages mustn't be used yet (see lib/useChatReady). */
+  loading?: boolean;
   /** The box holds an edit of an earlier message; sending sends the edit. */
   editing?: boolean;
   onCancelEdit?: () => void;
@@ -112,6 +114,7 @@ type Props = {
  */
 export function ComposerDock({
   conversationId,
+  loading = false,
   draft,
   onChangeDraft,
   quotes = [],
@@ -153,12 +156,12 @@ export function ComposerDock({
   const blocked = !!run && !online;
   // A message sent while the reply waits on its questions answers them (see lib/chat submitMessage).
   const asking = useChats((s) => {
-    const messages = conversationId ? s.conversations[conversationId]?.messages : undefined;
+    const messages = conversationId && !loading ? s.conversations[conversationId]?.messages : undefined;
     return !!messages?.[messages.length - 1]?.content.some((p) => p.type === 'tool' && p.name === 'ask_user' && p.status === 'running');
   });
   // Likewise a plan waiting for approval: a message sent then is feedback on it.
   const reviewing = useChats((s) => {
-    const messages = conversationId ? s.conversations[conversationId]?.messages : undefined;
+    const messages = conversationId && !loading ? s.conversations[conversationId]?.messages : undefined;
     return !!messages?.[messages.length - 1]?.content.some((p) => p.type === 'tool' && p.name === 'exit_plan_mode' && p.status === 'running');
   });
   const selectedBackend = useBackends((s) => s.selected);
@@ -496,6 +499,7 @@ export function ComposerDock({
             quota={quota}
             progress={progress}
             conversationId={conversationId ?? null}
+            loading={loading}
             remote={remote}
           />
           )}

@@ -52,7 +52,13 @@ export const rolePrompt = {
 };
 
 const CHECKPOINT = 8;
-const MAX_TRANSFERS = 16;
+// Transfers in a row with nothing carried out in between, which is two roles passing the task back
+// and forth. Long work is not a loop, however many reviews it takes: the rounds-per-reply setting
+// bounds that, as it does without an orchestrator.
+const MAX_IDLE_TRANSFERS = 16;
+const LIMIT = `Handoff limit reached: ${MAX_IDLE_TRANSFERS} handoffs in a row with no work carried out in between.`;
+// Keeping notes is not carrying out work.
+const bookkeeping = new Set(['todo_write', 'compress', 'decompress']);
 const verification = new Set(['run_shell', 'run_python', 'run_javascript', 'job_output']);
 
 /** Per reply; transfers only take effect between complete model/tool batches. */
@@ -66,7 +72,7 @@ export class Orchestration {
   private report = '';
 
   get exhausted() {
-    return this.transfers >= MAX_TRANSFERS;
+    return this.transfers >= MAX_IDLE_TRANSFERS;
   }
 
   request() {
@@ -74,7 +80,7 @@ export class Orchestration {
       `[Orchestrator: ${this.role} · ${this.reason}]`,
       this.plan && `Current plan: ${this.plan}`,
       this.report && `Executor report (verify against tool results): ${this.report}`,
-      this.exhausted && 'Handoff limit reached. Give an honest final answer including unfinished work.',
+      this.exhausted && `${LIMIT} Give an honest final answer including unfinished work.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -84,12 +90,12 @@ export class Orchestration {
     if (!alone || typeof summary !== 'string' || !summary.trim())
       return { isError: true, output: 'Call orchestrator_handoff alone with a nonempty summary.' };
     if (planning) return { isError: true, output: 'Plan mode requires user approval via exit_plan_mode before execution.' };
-    if (this.exhausted) return { isError: true, output: 'Handoff limit reached. Summarize the result.' };
+    if (this.exhausted) return { isError: true, output: `${LIMIT} Summarize the result.` };
     if (this.role === 'planner') {
+      this.reason = this.plan ? 'Revised plan' : 'Executing plan';
       this.plan = summary.trim().slice(0, 8000);
       this.report = '';
       this.role = 'executor';
-      this.reason = this.transfers ? 'Revised plan' : 'Executing plan';
       this.transfers++;
     } else this.review('Reviewing report', summary);
     return { output: `Control transferred to ${this.role}.` };
@@ -105,6 +111,7 @@ export class Orchestration {
 
   afterBatch(results: { name: string; failed: boolean }[]) {
     if (this.role !== 'executor') return;
+    if (results.some((r) => !r.failed && !inspection.has(r.name) && !bookkeeping.has(r.name))) this.transfers = 0;
     for (const result of results) {
       if (!verification.has(result.name)) continue;
       this.failures = result.failed ? this.failures + 1 : 0;

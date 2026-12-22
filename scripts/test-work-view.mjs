@@ -196,7 +196,7 @@ const named = {
   './FindHighlight': { useFindMarker: () => null },
   './SelectionArea': { useTextSelection: () => false, useSelectable: () => false, SelectionArea: component('SelectionArea'), areasSelect: false },
   './ToolCall': { toolIcon: () => 'file', ToolCall: component('ToolCall') },
-  './Markdown': { Markdown: component('Markdown'), markdownImageSources: () => [] },
+  './Markdown': { Markdown: component('Markdown') },
   './TurnFiles': { filesOf: () => [], TurnFiles: component('TurnFiles') },
   './Sources': { SiteChips: component('SiteChips'), SourcesButton: component('SourcesButton') },
   './PlanCard': { PlanCard: component('PlanCard') },

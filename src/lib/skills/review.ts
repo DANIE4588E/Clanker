@@ -3,6 +3,7 @@ import { resolveTaskModel, thinkingEffort, useSettings } from '@/store/settings'
 import { enabledSkills, useSkills } from '@/store/skills';
 import { getAdapter, type Endpoint, type ToolPart } from '../providers';
 import { apiKeys } from '../storage';
+import { callTarget, TOOL_CALL } from '../tools/deferred';
 import { describeCall } from '../tools/describe';
 import { buildSkillMd, patchSkillMd, readSkillMd, saveSkill, skillsLearn, slugify } from './index';
 
@@ -47,12 +48,68 @@ export function shouldReviewSkills(calls: ToolPart[]) {
   return calls.length >= MIN_TOOL_CALLS || (errored && usedSkills(calls).length > 0);
 }
 
-function steps(calls: ToolPart[]) {
+// Text the agent typed may be a password or a code: the review doesn't need it, and this prompt
+// goes to whatever account is answering, so it is replaced with a marker — in the call's arguments
+// and in whatever the prompt quotes around them (the request, the reply, a result), before any of
+// it is cut short. The skill texts are left whole, since a patch has to quote them exactly.
+const TYPED = new Set(['browser_type', 'computer_type', 'phone_type']);
+const MASK = '[typed text]';
+
+/** The tool a call runs and its arguments, whether it came direct or wrapped in tool_call. */
+function targetOf(name: string, input: Record<string, unknown>) {
+  return name === TOOL_CALL ? callTarget(input) : { name, input };
+}
+
+function maskTyped(name: string, input: Record<string, unknown>): Record<string, unknown> {
+  const wrapped = name === TOOL_CALL;
+  const target = targetOf(name, input);
+  // Even a wrapper that doesn't parse names the tool it was after, and may carry the text.
+  const asked = 'error' in target ? (typeof input.name === 'string' ? input.name.trim() : '') : target.name;
+  if (!TYPED.has(asked)) return input;
+  if ('error' in target) {
+    const masked = { ...input };
+    if ('arguments' in masked) masked.arguments = MASK;
+    if ('text' in masked) masked.text = MASK;
+    return masked;
+  }
+  if (target.input.text == null) return input;
+  if (!wrapped) return { ...input, text: MASK };
+  // A tool_call carries its arguments three ways (an object, JSON text, or spread alongside name).
+  if (input.arguments && typeof input.arguments === 'object') return { ...input, arguments: { ...(input.arguments as object), text: MASK } };
+  if (typeof input.arguments === 'string') {
+    try {
+      return { ...input, arguments: JSON.stringify({ ...(JSON.parse(input.arguments) as object), text: MASK }) };
+    } catch {
+      return { ...input, arguments: MASK };
+    }
+  }
+  return { ...input, text: MASK };
+}
+
+/** What was typed in this reply, which may be a password: long enough to be worth masking. */
+function typedTexts(calls: ToolPart[]) {
+  const texts: string[] = [];
+  for (const c of calls) {
+    const target = targetOf(c.name, (c.input ?? {}) as Record<string, unknown>);
+    if ('error' in target || !TYPED.has(target.name)) continue;
+    const text = typeof target.input.text === 'string' ? target.input.text.trim() : '';
+    if (text.length >= 4) texts.push(text);
+  }
+  // The longest first, so one secret inside another is masked whole.
+  return [...new Set(texts)].sort((a, b) => b.length - a.length);
+}
+
+/** Wherever a typed secret appears — the request, the reply, a result — a marker stands for it. */
+function maskSecrets(text: string, texts: string[]) {
+  return texts.reduce((out, secret) => out.split(secret).join(MASK), text);
+}
+
+function steps(calls: ToolPart[], mask: (text: string) => string) {
   const lines = calls.map((c, i) => {
-    const { background: _, ...input } = c.input as Record<string, unknown>;
+    const { background: _, ...input } = maskTyped(c.name, (c.input ?? {}) as Record<string, unknown>);
     const head = `${i + 1}. ${describeCall(c.name, c.input)} [${c.name}${c.status === 'error' ? ', failed' : ''}]`;
     const args = clip(JSON.stringify(input), INPUT_CHARS);
-    const out = c.output ? `\n   ${c.status === 'error' ? 'error' : 'result'}: ${clip(c.output.trim(), OUTPUT_CHARS)}` : '';
+    const out = c.output ? `\n   ${c.status === 'error' ? 'error' : 'result'}: ${clip(mask(c.output.trim()), OUTPUT_CHARS)}` : '';
     return `${head}\n   input: ${args}${out}`;
   });
   const text = lines.join('\n');
@@ -118,20 +175,25 @@ async function reviewOnce(
     }
   });
   const existing = enabledSkills();
+  // Anything the agent typed into a field is masked wherever it reappears, before the clipping that
+  // follows: cut first and a password could survive in pieces.
+  const secrets = typedTexts(calls);
+  const mask = (text: string) => maskSecrets(text, secrets);
   const prompt =
     'You maintain a library of skills for an AI assistant in a chat app. A skill is a set of reusable instructions for a ' +
     'kind of task; future chats load one when a task matches its description. Below are the existing skills and a task ' +
     'the assistant just worked on, with its tool calls.\n\n' +
     `Existing skills:\n${existing.length ? existing.map((s) => `- ${s.name}: ${clip(s.description, 300)}`).join('\n') : '(none)'}\n\n` +
     (usedText.length ? `Skills the assistant used in this task, in full:\n${usedText.join('\n\n')}\n\n` : '') +
-    `The task:\n<request>\n${clip(request, REQUEST_CHARS)}\n</request>\n<steps>\n${steps(calls)}\n</steps>\n` +
-    `<final_reply>\n${clip(messageText(reply).trim(), REPLY_CHARS)}\n</final_reply>\n\n` +
+    `The task:\n<request>\n${clip(mask(request), REQUEST_CHARS)}\n</request>\n<steps>\n${steps(calls, mask)}\n</steps>\n` +
+    `<final_reply>\n${clip(mask(messageText(reply).trim()), REPLY_CHARS)}\n</final_reply>\n\n` +
     'Decide whether this task taught something worth keeping.\n' +
     '- Create a skill when the assistant worked out a non-trivial, reusable way of doing a kind of task the user is ' +
     'likely to want again: a workflow, the code or commands that worked, the fix for an error it got stuck on, pitfalls ' +
     'to avoid. Write it for a model that has never seen this chat: when to use it, the steps, the exact code or ' +
     'commands that worked, pitfalls, and how to check the result. Generalise it: leave out the specifics of this one ' +
-    'task (file names, the user\'s data) unless they matter every time, and never include personal details or secrets.\n' +
+    'task (file names, the user\'s data) unless they matter every time, and never include personal details, passwords, ' +
+    'one-time codes or other secrets.\n' +
     (usedText.length
       ? '- Improve a skill the assistant used when this task showed it to be wrong, incomplete or out of date: give exact ' +
         'text from the skill to replace and its replacement.\n'

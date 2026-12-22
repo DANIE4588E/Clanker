@@ -2,13 +2,14 @@ import { useWorkbench } from '@/store/workbench';
 import { router, useFocusEffect, useIsFocused } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { ChatHeader } from '@/components/ChatHeader';
 import { chatScreenActions } from '@/components/ChatMenu';
+import { ChatSkeleton } from '@/components/ChatSkeleton';
 import { ContextMenu, type MenuAnchor } from '@/components/ContextMenu';
 import { usePromptOpen } from '@/components/Dialogs';
 import { FindBar } from '@/components/FindBar';
@@ -29,7 +30,8 @@ import { splitQuotes, withQuotes } from '@/lib/quotes';
 import { useTheme } from '@/lib/theme';
 import { pageGlowEdgeColor, type EffortTier } from '@/lib/effortTheme';
 import { useContextUsage } from '@/lib/usage';
-import { messageText, useChats } from '@/store/chats';
+import { useChatReady } from '@/lib/useChatReady';
+import { isWorking, messageCount, messageText, useChats } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { useSettings, findOrchestrator, type ModelRef, type OrchestratorPair } from '@/store/settings';
 import { mainView, useUI } from '@/store/ui';
@@ -129,12 +131,15 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   }, [currentId, layered, sidebarOpen, covered]));
   // Covered by another screen: nothing here is worth keeping up with until it's seen again.
   const paused = Platform.OS !== 'web' && (!focused || layered);
+  // A chat just opened shows its header, composer and a placeholder first; its messages, which may
+  // have to be read from disk, come once that's on screen. Nothing before then may use them.
+  const opened = useChatReady(currentId);
   // Only what this screen shows itself. The streaming bubble reads its own updates.
   const conversation = useChats(
     useShallow((s) => {
       const c = currentId ? s.conversations[currentId] : undefined;
       if (!c) return undefined;
-      const last = c.messages[c.messages.length - 1];
+      const last = opened ? c.messages[c.messages.length - 1] : undefined;
       return {
         title: c.title,
         memory: c.memory,
@@ -143,14 +148,14 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         pendingRemote: !!c.remote?.submissionId,
         projectId: c.projectId,
         syncOff: c.sync?.off,
-        empty: c.messages.length === 0,
+        empty: messageCount(c) === 0,
         // On another computer, and not seen here yet: its messages are on their way.
         arriving: c.snapshot === 0,
         // The reply being written is always the last message: steering closes it and continues in a
         // new one after the user's (see lib/chat), and that's what the store's `isWorking` and the
         // bubble's live read assume too. Searching every message for one ran the whole chat again
         // on every streamed token, for a state that doesn't happen.
-        streaming: last?.status === 'streaming',
+        streaming: opened ? last?.status === 'streaming' : isWorking(c),
         interrupted: !!last && last.role === 'assistant' && (last.status === 'error' || !!last.interrupted),
       };
     })
@@ -170,7 +175,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const friendly = useSettings((s) => s.friendlyModelNames);
   const effects = useSettings((s) => s.specialEffects);
   const showUsage = useSettings((s) => s.contextUsage);
-  const usage = useContextUsage(currentId, showUsage, focused && !layered);
+  const usage = useContextUsage(currentId, showUsage, focused && !layered && opened);
   const memorySetting = useSettings((s) => s.memory);
   const backendKind = useBackends((s) => s.remotes.find((b) => b.id === backendId)?.kind);
   const newChatMemoryOff = useUI((s) => viewOf(s).newChatMemoryOff);
@@ -456,7 +461,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
     const mask = maskList ? edgeFadeMask(headerHeight, dockFull) : '';
     el.style.setProperty('mask-image', mask);
     el.style.setProperty('-webkit-mask-image', mask);
-  }, [maskList, headerHeight, dockFull, currentId]);
+  }, [maskList, headerHeight, dockFull, currentId, opened]);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -480,7 +485,11 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
               : undefined
           }
         >
-          {hasMessages && currentId ? (
+          {hasMessages && currentId && !opened ? (
+            <Animated.View style={[styles.container, { paddingTop: topInset }, emptyInsetStyle, wide && styles.column]}>
+              <ChatSkeleton count={messageCount(useChats.getState().conversations[currentId])} />
+            </Animated.View>
+          ) : hasMessages && currentId ? (
             <ListBox web={Platform.OS === 'web'} boxRef={listBox}>
             <MessageList
               // A list of its own for each chat: one carried over would open the next chat with as
@@ -499,11 +508,14 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
               contentMaxWidth={wide ? CHAT_COLUMN_MAX : undefined}
             />
             </ListBox>
+          ) : arriving && !blocked ? (
+            <Animated.View style={[styles.container, { paddingTop: topInset }, emptyInsetStyle, wide && styles.column]}>
+              <ChatSkeleton count={Infinity} label={`Opening from ${backendName}…`} />
+            </Animated.View>
           ) : arriving ? (
             <View style={[styles.container, styles.arriving]}>
-              {!blocked && <ActivityIndicator color={colors.textSecondary} />}
               <Text style={[styles.arrivingText, { color: colors.textSecondary }]}>
-                {blocked ? `You haven’t opened this chat here before. It shows once ${backendName} can be reached.` : `Opening from ${backendName}…`}
+                {`You haven’t opened this chat here before. It shows once ${backendName} can be reached.`}
               </Text>
             </View>
           ) : hero ? (
@@ -537,6 +549,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
           <ColumnOverlay wide={wide}>
           <ComposerDock
             conversationId={currentId}
+            loading={!opened}
             draft={draft}
             onChangeDraft={setDraft}
             quotes={quotes}

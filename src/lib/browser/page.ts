@@ -50,14 +50,28 @@ const roleOf = (el) => {
   if (el.tagName === 'INPUT') return /^(button|submit|reset|image)$/.test(el.type) ? 'button' : el.type === 'text' ? 'textbox' : el.type;
   return 'clickable';
 };
-/** A field only the user fills in: passwords, one-time codes, card details. */
-const secret = (el) => !!el && el.tagName === 'INPUT' && (el.type === 'password' || /^(one-time-code|current-password|new-password|cc-)/.test(el.getAttribute('autocomplete') || ''));
+// autocomplete holds space-separated tokens ("current-password webauthn", "section-login cc-number").
+const acTokens = (el) => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter(Boolean);
+/** A password or one-time-code field: the agent may fill it, but never shows what is in it. Sites
+ * that offer a "show password" toggle flip type to text, so an element once seen as a password
+ * stays one. */
+const seenPw = store.seenPw || (store.seenPw = new WeakSet());
+const secret = (el) => {
+  if (!el || el.tagName !== 'INPUT') return false;
+  if (seenPw.has(el)) return true;
+  const pw = el.type === 'password' || acTokens(el).some((t) => t === 'one-time-code' || t === 'current-password' || t === 'new-password');
+  if (pw) seenPw.add(el);
+  return pw;
+};
+/** A payment-card field: only the user fills these in. */
+const payment = (el) => !!el && el.tagName === 'INPUT' && acTokens(el).some((t) => t.indexOf('cc-') === 0);
 const line = (el) => {
   let out = '[' + refOf(el) + '] ' + roleOf(el) + ' "' + nameOf(el) + '"';
   if (el.tagName === 'SELECT') out += ' selected="' + clip(el.selectedOptions[0] && el.selectedOptions[0].text, 40) + '" options: ' + clip(Array.from(el.options).map((o) => o.text).join(' | '), 200);
   else if (/^(INPUT|TEXTAREA)$/.test(el.tagName)) {
     if (el.type === 'checkbox' || el.type === 'radio') out += el.checked ? ' (checked)' : '';
-    else if (secret(el)) out += ' (only the user may fill this in)';
+    else if (payment(el)) out += ' (only the user may fill this in)';
+    else if (secret(el)) out += el.value ? ' (password or code, filled)' : ' (password or code, empty)';
     else if (el.value && roleOf(el) !== 'button') out += ' value="' + clip(el.value, 80) + '"';
   }
   if (el.disabled || el.getAttribute('aria-disabled') === 'true') out += ' (disabled)';
@@ -82,6 +96,7 @@ const info = (el) => ({
   name: el ? nameOf(el) : '',
   role: el ? roleOf(el) : '',
   secret: secret(el),
+  payment: payment(el),
   disabled: !!el && !!el.disabled,
   submits: submitName(el),
   button: !!el && (roleOf(el) === 'button' || el.type === 'submit'),
@@ -124,11 +139,12 @@ const api = {
     return info(hit && (hit.closest(WANTED) || hit));
   },
   focused() {
-    return info(deepActive());
+    const el = deepActive();
+    return { ...info(el), maxLength: el && el.maxLength > 0 ? el.maxLength : 0 };
   },
   describe({ ref }) {
     const el = byRef(ref);
-    return { ...info(el), tag: el.tagName, type: el.type || '', editable: el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) };
+    return { ...info(el), tag: el.tagName, type: el.type || '', maxLength: el.maxLength > 0 ? el.maxLength : 0, editable: el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) };
   },
   /** Focuses a field with what's in it selected, so typing replaces it. */
   focus({ ref }) {
@@ -143,7 +159,7 @@ const api = {
   set({ ref, text }) {
     const el = ref == null ? deepActive() : byRef(ref);
     if (!el) throw new Error('Nothing has the focus. Pass ref.');
-    if (secret(el)) throw new Error('Only the user may fill this field in.');
+    if (payment(el)) throw new Error('Only the user may fill in card details.');
     el.focus();
     if (el.tagName === 'SELECT') {
       const want = String(text).toLowerCase();
@@ -201,8 +217,10 @@ const api = {
 export type ElementInfo = {
   name: string;
   role: string;
-  /** A password, one-time code or card field. */
+  /** A password or one-time-code field: it may be filled, but its value is never shown. */
   secret: boolean;
+  /** A payment-card field: only the user fills it in. */
+  payment: boolean;
   disabled: boolean;
   /** The name of the button that submits its form. */
   submits: string;

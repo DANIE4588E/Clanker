@@ -127,7 +127,8 @@ const computerClick: Tool = {
 const computerType: Tool = {
   name: 'computer_type',
   description:
-    'Type text into whatever has keyboard focus (click a field first). Newlines press Enter and tabs press Tab. Never type passwords, one-time codes or payment details: ask the user to.',
+    'Type text into whatever has keyboard focus (click a field first). Newlines press Enter and tabs press Tab. ' +
+    'A password or one-time code works too, but only with text the user wrote in this chat for that sign-in (the value isn’t shown back to you); never guess one. Never type payment details.',
   parameters: {
     type: 'object',
     properties: {

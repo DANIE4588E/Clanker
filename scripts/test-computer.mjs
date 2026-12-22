@@ -105,12 +105,80 @@ test('own window: clicking or typing inside Clanker is blocked, annotating is fi
   assert.equal(policy.evaluate({ kind: 'annotate', marks: [{ x: 1, y: 1 }] }, own, { mode: 'auto' }).verdict, 'allow');
 });
 
-test('never types passwords or card numbers', () => {
-  assert.equal(policy.evaluate({ kind: 'type', text: 'hunter2' }, obs({ focused: { role: 'Edit', name: 'Password', isPassword: true } }), { mode: 'auto' }).verdict, 'block');
+test('types passwords but never card numbers', () => {
+  const pw = obs({ focused: { role: 'Edit', name: 'Password', isPassword: true } });
+  assert.equal(policy.evaluate({ kind: 'type', text: 'hunter2' }, pw, { mode: 'auto' }).verdict, 'allow');
+  assert.equal(policy.evaluate({ kind: 'click', element: 3 }, obs(), { mode: 'auto' }).verdict, 'allow');
+  assert.equal(policy.evaluate({ kind: 'type', text: 'Order 66 ships today' }, obs(), { mode: 'auto' }).verdict, 'allow');
   const card = policy.evaluate({ kind: 'type', text: '4111 1111 1111 1111' }, obs(), { mode: 'auto' });
   assert.equal(card.verdict, 'block');
-  assert.equal(policy.evaluate({ kind: 'click', element: 3 }, obs(), { mode: 'auto' }).verdict, 'block');
-  assert.equal(policy.evaluate({ kind: 'type', text: 'Order 66 ships today' }, obs(), { mode: 'auto' }).verdict, 'allow');
+});
+
+test('a single character goes through computer_type, not computer_key, in a password field', () => {
+  const pw = obs({ focused: { role: 'Edit', name: 'Password', isPassword: true } });
+  assert.equal(policy.evaluate({ kind: 'key', combo: 'a' }, pw, { mode: 'auto' }).verdict, 'block');
+  assert.equal(policy.evaluate({ kind: 'key', combo: 'Enter' }, pw, { mode: 'auto' }).verdict, 'allow');
+  assert.equal(policy.evaluate({ kind: 'key', combo: 'Tab' }, pw, { mode: 'auto' }).verdict, 'allow');
+  assert.equal(policy.evaluate({ kind: 'key', combo: 'ctrl+a' }, pw, { mode: 'auto' }).verdict, 'allow');
+  assert.equal(policy.evaluate({ kind: 'key', combo: 'a' }, obs(), { mode: 'auto' }).verdict, 'allow');
+});
+
+test('the password a session types is kept out of captions, and only what the user gave goes in', async () => {
+  const acts = [];
+  const NOT_GIVEN = 'The user never gave that text in this chat.';
+  const creds = { NOT_GIVEN, givenByUser: (id, text) => text === 'hunter2' };
+  const pw = obs({ focused: { role: 'Edit', name: 'Password', isPassword: true } });
+  let screen = pw;
+  const { useComputerSession: store } = load('../store/computer.ts', {
+    zustand: nodeRequire('zustand'),
+    '@/lib/computer/host': {
+      hostComputerSession: async () => ({ since: 0 }),
+      hostComputerEvents: () => new Promise(() => {}),
+      hostComputerObserve: async () => screen,
+      hostComputerStop: async () => ({}),
+      hostComputerCaption: async () => ({}),
+      hostComputerResume: async () => ({}),
+      hostComputerAct: async (action) => {
+        acts.push(action);
+        return { status: `Typed "${action.text}"`, observation: screen };
+      },
+      computerErrorText: (e) => e.message,
+    },
+    '@/lib/computer/orb': { startOrb() {}, stopOrb() {} },
+    '@/lib/computer/overlay': { hideOrb() {}, hideOverlay() {}, orbShowing: () => false, showOrb() {}, syncOverlay() {}, hideMainForRun() {} },
+    '@/lib/computer/policy': policy,
+    '@/lib/computer/types': types,
+    '@/lib/credentials': creds,
+    '@/lib/storage': { uid: () => 'session' },
+    '@/platform/desktop': { isDesktop: () => true },
+    '@/store/asks': {},
+    '@/store/settings': { useSettings: { getState: () => ({ computer: { mode: 'auto' } }) } },
+  });
+  await store.getState().begin('a', 'shell');
+  await store.getState().observe();
+  await assert.rejects(store.getState().run({ kind: 'type', text: 'guess123' }, { conversationId: 'a' }), /never gave/);
+  assert.deepEqual(acts, [], 'nothing was sent to the host');
+  const res = await store.getState().run({ kind: 'type', text: 'hunter2' }, { conversationId: 'a' });
+  assert.equal(acts[0].secret, true, 'the host is told it is a password');
+  assert.equal(res.status, 'Typed the password or code.');
+  assert.equal(store.getState().actions.at(-1).status, 'Typed the password or code.');
+  assert.equal(store.getState().caption, 'Typed the password or code.');
+  // Text into an ordinary field keeps the host's own words.
+  screen = obs();
+  await store.getState().observe();
+  const plain = await store.getState().run({ kind: 'type', text: 'hello' }, { conversationId: 'a' });
+  assert.equal(plain.status, 'Typed "hello"');
+  assert.notEqual(acts.at(-1).secret, true);
+  const shown = JSON.stringify([store.getState().actions, store.getState().caption]);
+  assert.ok(!shown.includes('hunter2') && !shown.includes('guess123'), 'the password never shows');
+  await store.getState().stop();
+});
+
+test('describeAction keeps a typed password out of the caption', () => {
+  const pw = obs({ focused: { role: 'Edit', name: 'Password', isPassword: true } });
+  assert.equal(types.describeAction({ kind: 'type', text: 'hunter2', secret: true }, obs()), 'Type the password or code');
+  assert.equal(types.describeAction({ kind: 'type', text: 'hunter2' }, pw), 'Type the password or code');
+  assert.equal(types.describeAction({ kind: 'type', text: 'hunter2' }, obs()), 'Type "hunter2"');
 });
 
 test('consequential clicks ask in ask mode, once per session when allowed', () => {
@@ -173,6 +241,7 @@ test('resume requires host success and invalidates pre-takeover element numbers'
     '@/lib/computer/overlay': {},
     '@/lib/computer/policy': policy,
     '@/lib/computer/types': types,
+    '@/lib/credentials': { NOT_GIVEN: 'The user never gave that text in this chat.', givenByUser: () => true },
     '@/lib/storage': {},
     '@/platform/desktop': {},
     '@/store/asks': {},
@@ -204,6 +273,7 @@ test('computer_stop disarms only the owning session, without observing or restar
     '@/lib/computer/overlay': { hideOrb() {}, hideOverlay() {} },
     '@/lib/computer/policy': policy,
     '@/lib/computer/types': types,
+    '@/lib/credentials': { NOT_GIVEN: 'The user never gave that text in this chat.', givenByUser: () => true },
     '@/lib/storage': {},
     '@/platform/desktop': {},
     '@/store/asks': {},
@@ -254,6 +324,7 @@ test('chat, dictation and live sessions minimize only the main window when reque
     '@/lib/computer/overlay': overlay,
     '@/lib/computer/policy': policy,
     '@/lib/computer/types': types,
+    '@/lib/credentials': { NOT_GIVEN: 'The user never gave that text in this chat.', givenByUser: () => true },
     '@/lib/storage': { uid: () => 'session' },
     '@/platform/desktop': { isDesktop: () => true },
     '@/store/asks': {},

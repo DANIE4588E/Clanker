@@ -53,7 +53,7 @@ export const LIVE_TOOLS: LiveToolDef[] = [
   },
   {
     name: 'type',
-    description: 'Type text into whatever has keyboard focus (click a field first). Never type passwords, one-time codes or payment details.',
+    description: 'Type text into whatever has keyboard focus (click a field first). A password or one-time code needs text the user wrote in this chat — one spoken to you does not count — and payment details are never typed.',
     parameters: {
       type: 'object',
       properties: { text: { type: 'string', description: 'Text to type.' } },

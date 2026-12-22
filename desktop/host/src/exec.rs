@@ -164,13 +164,22 @@ fn merge_path(login: &str, current: &std::ffi::OsStr) -> std::ffi::OsString {
     std::env::join_paths(&dirs).unwrap_or_else(|_| current.to_os_string())
 }
 
+/// Run after every PowerShell command, to settle the exit code. PowerShell exits with 1 when its
+/// last statement left `$?` false, which a program's stderr does whenever it is redirected into a
+/// pipe (`cargo test 2>&1 | Select-Object -Last 40`), even when the program exited with 0. In that
+/// one case this counts as success; any other failure is put back by a lookup that finds nothing.
+/// It doesn't call `exit`, which would drop a table PowerShell hasn't printed yet. It starts on its
+/// own line, as the command may end in a comment.
+const POWERSHELL_EXIT: &str = r#"
+if (-not $? -and -not ($LASTEXITCODE -eq 0 -and $Error.Count -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*')) { Get-Item -LiteralPath '\\.\clanker:none' -ErrorAction Ignore }"#;
+
 fn command_for(script: &str) -> Command {
     if cfg!(windows) {
         let mut c = Command::new("powershell.exe");
         // UTF-8 output, so non-ASCII text comes back intact. Get-Content would otherwise read files
         // without a byte order mark as the system's ANSI code page; one with a mark still goes by it.
         let wrapped = format!(
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $PSDefaultParameterValues['Get-Content:Encoding']='UTF8'; $ProgressPreference='SilentlyContinue'; {script}"
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $PSDefaultParameterValues['Get-Content:Encoding']='UTF8'; $ProgressPreference='SilentlyContinue'; {script}{POWERSHELL_EXIT}"
         );
         c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &wrapped]);
         #[cfg(windows)]
@@ -572,6 +581,26 @@ mod tests {
         let r = Processes::default().run(request("utf8", command), &std::env::temp_dir()).await.unwrap();
         let _ = std::fs::remove_file(&file);
         assert_eq!(r.stdout.lines().collect::<Vec<_>>(), ["café · —", "12", "café · —"], "{}", r.stderr);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stderr_in_a_pipe_is_not_a_failure_but_failures_still_are() {
+        let noisy = r#"cmd /c "echo note 1>&2 & exit 0" 2>&1 | Select-Object -Last 3"#;
+        for (command, code) in [
+            (noisy.to_string(), 0),
+            (noisy.replace("exit 0", "exit 3"), 1),
+            (format!("{noisy}; Get-Item C:\\no-such-clanker-file"), 1),
+            ("cmd /c exit 3".to_string(), 1),
+            ("exit 7".to_string(), 7),
+            ("cmd /c exit 0 # done".to_string(), 0),
+        ] {
+            let r = Processes::default().run(request("exit", command.clone()), &std::env::temp_dir()).await.unwrap();
+            assert_eq!(r.exit_code, code, "{command}: {}", r.stderr);
+        }
+        // Output PowerShell lays out at the very end is still printed.
+        let r = Processes::default().run(request("table", "Get-ChildItem C:\\ | Select-Object -First 1 Name, Length".into()), &std::env::temp_dir()).await.unwrap();
+        assert!(r.stdout.contains("Name"), "{}", r.stdout);
     }
 
     #[tokio::test]

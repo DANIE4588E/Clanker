@@ -120,7 +120,7 @@ const named = {
   './FindHighlight': { useFindMarker: () => null },
   './SelectionArea': { useTextSelection: () => false, useSelectable: () => false, SelectionArea: component('SelectionArea') },
   './ToolCall': { toolIcon: () => 'file', ToolCall: component('ToolCall') },
-  './Markdown': { Markdown: component('Markdown'), markdownImageSources: () => [] },
+  './Markdown': { Markdown: component('Markdown') },
   './TurnFiles': { filesOf: () => [], TurnFiles: component('TurnFiles') },
   './Sources': { SiteChips: component('SiteChips') },
 };
@@ -353,6 +353,17 @@ test('collapsed Compact follows progress notes and thinking between tool calls',
   assert.ok(progress.some((n) => n?.type === 'Pressable' && n.props.accessibilityLabel === 'Checking the result, show steps'));
   const waiting = render('compact', 'streaming', [tool('a')]);
   assert.ok(waiting.some((n) => n?.type === 'Pressable' && n.props.accessibilityLabel === 'Thinking…, show steps'));
+});
+
+test('images the agent read stay with its steps instead of filling the finished reply', () => {
+  const read = { ...tool('shot'), input: { path: 'shots/check.png' }, images: [{ type: 'image', file: 'shot.png' }] };
+  for (const mode of modes) {
+    const nodes = render(mode, 'done', [read, text('Final answer')]);
+    assert.ok(!nodes.some((n) => n?.type === 'ChatImage' || n?.type === 'Image' || n?.type === 'ToolCall'), mode);
+    assert.ok(nodes.some((n) => n?.type === 'Markdown' && n.props.value === 'Final answer'), mode);
+  }
+  const live = render('verbose', 'streaming', [read, text('Final answer')]);
+  assert.equal(live.find((n) => n?.type === 'ToolCall')?.props.part, read, 'the step itself still has its images');
 });
 
 test('completed bubbles and thought-only replies use the same work collapse rules', () => {

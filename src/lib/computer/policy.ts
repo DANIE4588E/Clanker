@@ -9,8 +9,8 @@ import { parseListing, type ComputerAction, type ComputerObservation, type Liste
  * - observe: only annotate and wait (highlighting and guidance); no clicks, keys or typing.
  * - ask: navigation and typing run; clicks on consequential targets ask the user first (once, or
  *   for the whole session). Hard blocks always apply.
- * - auto: like ask without the consequential question; hard blocks still apply (passwords, card
- *   numbers, security prompts and the lock screen, Clanker's own window).
+ * - auto: like ask without the consequential question; hard blocks still apply (card numbers,
+ *   security prompts and the lock screen, Clanker's own window).
  */
 
 export type GateResult =
@@ -86,17 +86,23 @@ export function evaluate(action: ComputerAction, obs: ComputerObservation | null
   }
 
   if (action.kind === 'type') {
-    if (obs?.focused?.isPassword) {
-      return block('The focused field is a password field. Ask the user to type passwords, one-time codes and payment details themselves.');
-    }
+    // Passwords and codes are typed like any other text (the caller checks the user gave them);
+    // payment details never are.
     if (CARD.test(action.text)) {
       return block('That looks like a payment card number. Never type payment details; ask the user to.');
     }
   }
 
+  // One printable character through computer_key lands in the focused field like typing would, so a
+  // password field takes it through computer_type only, which checks the text and doesn't show it back.
+  if (action.kind === 'key' && obs?.focused?.isPassword) {
+    const parts = action.combo.split('+').map((p) => p.trim()).filter(Boolean);
+    const last = parts.pop() ?? '';
+    const held = parts.some((p) => ['ctrl', 'control', 'alt', 'meta', 'cmd', 'win'].includes(p.toLowerCase()));
+    if (!held && last.length === 1) return block('The focused field is a password field. Put the text in with computer_type, which checks it and doesn\'t show it back.');
+  }
+
   if (action.kind === 'click') {
-    const el = listed(action.element, obs);
-    if (el?.flags.includes('password')) return block('That is a password field. Ask the user to fill it in themselves.');
     const target = clickTargetName(action, obs);
     if (mode === 'ask' && target && isConsequential(target)) {
       const key = `click:${title}:${target}`;

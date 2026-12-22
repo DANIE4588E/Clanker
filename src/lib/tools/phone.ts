@@ -1,6 +1,7 @@
 import { AppRegistry, Platform } from 'react-native';
 import { ClankerPhone, type PhoneElement, type PhoneScreen } from '../../../modules/clanker-phone';
 import { MAX_EDGE, storeJpeg } from '../attachments';
+import { NOT_GIVEN, givenByUser } from '../credentials';
 import type { Tool, ToolOutcome } from './index';
 
 // Chats whose current reply has used the phone, so the overlay knows when to show "Done".
@@ -68,10 +69,23 @@ async function native<T>(call: Promise<T>): Promise<T> {
 
 const quote = (s: string) => JSON.stringify(s);
 
+/**
+ * What the last listing told each chat about its screen: each element's number and flags, and
+ * nothing else — never the text, since a password field's is the password. Element numbers only
+ * mean something with the listing they came from, and phone_type needs the kind of field it is
+ * being asked to fill without asking the phone again (which would number everything afresh under
+ * the number the model is acting on). It survives a reply ending: the phone keeps its own snapshot,
+ * so a later reply can still act on numbers it was already shown.
+ */
+const lastFields = new Map<string, { index: number; flags: string[] }[]>();
+
 function describeElement(e: PhoneElement) {
+  // A password field's text is whatever the app hands the accessibility service (Android usually
+  // masks it, but that isn't promised), so the listing speaks for it instead of quoting it.
+  const pw = e.flags.includes('password');
   return [
     `[${e.index}] ${e.cls}`,
-    e.text && quote(e.text),
+    pw ? (e.text ? '(password, filled)' : '(password, empty)') : e.text && quote(e.text),
     e.desc && `desc ${quote(e.desc)}`,
     e.hint && `hint ${quote(e.hint)}`,
     e.id && `#${e.id}`,
@@ -82,7 +96,8 @@ function describeElement(e: PhoneElement) {
     .join(' ');
 }
 
-function listing(s: PhoneScreen) {
+function listing(s: PhoneScreen, conversationId?: string) {
+  if (conversationId) lastFields.set(conversationId, s.elements.map((e) => ({ index: e.index, flags: e.flags })));
   const header = `App: ${s.appLabel}${s.appLabel !== s.package ? ` (${s.package})` : ''} · screen ${s.width}×${s.height} px`;
   if (!s.elements.length) {
     return `${header}\n(No readable elements: the app may draw its own UI, or the screen is still loading. Take a screenshot.)`;
@@ -94,7 +109,7 @@ function listing(s: PhoneScreen) {
 /** An action's status line followed by the screen as it is now. */
 async function after(status: string, conversationId: string): Promise<ToolOutcome> {
   try {
-    return { output: `${status}\n\n${listing(await native(phone(conversationId).screen()))}` };
+    return { output: `${status}\n\n${listing(await native(phone(conversationId).screen()), conversationId)}` };
   } catch (e) {
     return { output: `${status}\n\n[Could not read the screen afterwards: ${e instanceof Error ? e.message : e}]` };
   }
@@ -134,7 +149,7 @@ const phoneScreen: Tool = {
       });
     }
     const screen = await native(p.screen());
-    if (!input.screenshot) return { output: listing(screen) };
+    if (!input.screenshot) return { output: listing(screen, conversationId) };
     // Scaled natively, which saves decoding the full-size image in JS.
     const shot = await native(p.screenshot(MAX_EDGE));
     const image = await storeJpeg(shot);
@@ -144,7 +159,7 @@ const phoneScreen: Tool = {
       Math.abs(scale - 1) < 0.01
         ? `Screenshot ${width}×${height}, at screen scale.`
         : `Screenshot scaled to ${width}×${height}; multiply its coordinates by ${scale.toFixed(3)} for screen pixels.`;
-    return { output: `${listing(screen)}\n\n${note}`, images: [image] };
+    return { output: `${listing(screen, conversationId)}\n\n${note}`, images: [image] };
   },
 };
 
@@ -177,7 +192,8 @@ const phoneType: Tool = {
   name: 'phone_type',
   description:
     "Replace the text in a text field with `text`. Pass the field's element number, or leave it out to type into the focused field. " +
-    "Set submit to press the keyboard's enter / search / send key afterwards.",
+    "Set submit to press the keyboard's enter / search / send key afterwards. " +
+    "A password or code field takes only text the user wrote in this chat for that sign-in (the value isn't shown back to you); never type payment details.",
   parameters: {
     type: 'object',
     properties: {
@@ -190,7 +206,17 @@ const phoneType: Tool = {
   async run(input, { conversationId }) {
     const p = phone(conversationId);
     const text = typeof input.text === 'string' ? input.text : String(input.text ?? '');
-    return after(await native(p.type(int(input.element) ?? -1, text, !!input.submit)), conversationId);
+    if (/\b(?:\d[ -]?){13,19}\b/.test(text)) throw new Error('That looks like a card number. Ask the user to type payment details themselves.');
+    const index = int(input.element) ?? -1;
+    // A password or code goes in only with text the user gave, and the screen it goes to is the one
+    // the model was last shown. Typing into something that isn't a field the listing can vouch for
+    // counts too: native taps it and fills whatever gains focus, so a box around the password works
+    // out to the password. Where the listing shows no password field, there is nothing to protect.
+    const seen = lastFields.get(conversationId) ?? [];
+    const field = index >= 0 ? seen.find((e) => e.index === index) : seen.find((e) => e.flags.includes('focused'));
+    const certain = !!field?.flags.includes('edit') && !field.flags.includes('password');
+    if (!certain && seen.some((e) => e.flags.includes('password')) && !givenByUser(conversationId, text)) throw new Error(NOT_GIVEN);
+    return after(await native(p.type(index, text, !!input.submit)), conversationId);
   },
 };
 

@@ -24,7 +24,6 @@ import { lastPhase, phaseAfter, phaseChain, phaseText, phasesOf, type Phase, typ
 import { createLiveMessage } from '@/lib/messageList';
 import { useTheme } from '@/lib/theme';
 import { useActivityLabel } from '@/lib/local/useActivityLabel';
-import { useWorkspace } from '@/lib/useWorkspace';
 import { replyDetail } from '@/lib/replyDetail';
 import { useDisclosure } from '@/lib/useDisclosure';
 import { messageText, useChats, type Message } from '@/store/chats';
@@ -38,8 +37,7 @@ import { useFindMarker } from './FindHighlight';
 import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { RemoteReply } from './RemoteReply';
 import { areasSelect, SelectionArea, useSelectable, useTextSelection } from './SelectionArea';
-import { ChatImage } from './ImageCards';
-import { Markdown, markdownImageSources } from './Markdown';
+import { Markdown } from './Markdown';
 import { ReplyProvider } from './study/shared';
 import { NestedScroll } from './NestedScroll';
 import { PlanCard } from './PlanCard';
@@ -172,46 +170,6 @@ function splitWork(segments: Segment[]) {
   const answer = segments[end + 1];
   // Working notes after the last step aren't the answer yet.
   return answer?.kind === 'text' ? { end, chars: withoutNotes(answer.text).trim().length, at: answer.at } : { end, chars: 0 };
-}
-
-function isImageRead(part: ContentPart): part is ToolPart & { input: { path: string }; images: ImagePart[] } {
-  return part.type === 'tool' && part.name === 'read_file' && part.status === 'done' &&
-    typeof part.input.path === 'string' && !!part.images?.length;
-}
-
-/** Images read from the workspace can illustrate the reply at the point where they were read. */
-function imageReads(content: ContentPart[], segments: Segment[], ws: ReturnType<typeof useWorkspace>) {
-  const reads = content.filter(isImageRead);
-  const previews = new Map<ToolPart, string>();
-  if (!reads.length) return previews;
-
-  const seen = new Set<string>();
-  if (ws) {
-    for (const seg of segments) {
-      if (seg.kind !== 'text') continue;
-      for (const src of markdownImageSources(seg.text)) {
-        if (/^[a-z][a-z0-9+.-]*:/i.test(src)) continue;
-        try {
-          const path = ws.normalizePath(src);
-          // If the original was moved or deleted, the stored preview can still be shown.
-          if (path && ws.fileAt(path).exists) seen.add(path);
-        } catch {
-          // An invalid image destination does not replace a tool preview.
-        }
-      }
-    }
-  }
-  for (const part of reads) {
-    let path = part.input.path;
-    try {
-      path = ws?.normalizePath(path) ?? path;
-    } catch {
-      // The stored preview is still usable if the original path cannot be resolved.
-    }
-    if (!seen.has(path)) previews.set(part, path);
-    seen.add(path);
-  }
-  return previews;
 }
 
 function duration(ms: number) {
@@ -543,7 +501,6 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   const showCache = useSettings((s) => s.cacheHits);
   const friendly = useSettings((s) => s.friendlyModelNames);
   const detail = useSettings((s) => s.chatDetail);
-  const ws = useWorkspace();
   const steered = !!message.steered;
   const detailStreaming = message.status === 'streaming';
   const disclosureScope = `${message.id}:${detail}:${detailStreaming}:${steered}`;
@@ -613,10 +570,6 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   const finished = message.status === 'done';
   const sources = useMemo(() => (assistant && finished ? sourcesOf(content) : []), [assistant, finished, content]);
   const made = useMemo(() => (assistant && !streamingReply ? filesOf(content) : []), [assistant, streamingReply, content]);
-  const readPreviews = useMemo(
-    () => (assistant && !streamingReply ? imageReads(content, segments, ws) : null),
-    [assistant, streamingReply, content, segments, ws]
-  );
 
   const copy = async () => {
     await Clipboard.setStringAsync(text);
@@ -784,7 +737,8 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
 
   const lastGroup = blocks.findLast((b) => Array.isArray(b));
 
-  // `steps`: whether this step shows, or only what stays when the work is folded (images it read).
+  // `steps`: whether this step shows. Images it read or captured fold with it: they were for the
+  // model, which puts the ones the user should see in its text.
   const render = (seg: Segment, i: number, steps = showSteps) => {
     if (seg.kind === 'text') {
       if (guessedNote(i)) return null;
@@ -811,15 +765,8 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     const part = seg.part;
     if (asking.includes(part) || planning.includes(part)) return null;
     if (part.name === 'exit_plan_mode') return steps && <PlanCard key={part.id} part={part} />;
-    const path = readPreviews?.get(part);
-    if (!steps && !path) return null;
-    return (
-      <Fragment key={`tool-${part.id}`}>
-        {steps && <ToolCall part={part} phase={phaseAfter(phases, part)} showImages={!readPreviews || !isImageRead(part)} conversationId={side ? undefined : conversationId} agentBase={side ? undefined : message.id} />}
-        {path && part.images?.map((img) => (
-          <ChatImage key={img.file} src={attachmentUri(img.file)} alt={path.split('/').pop()} link={path} fit="contain" />
-        ))}
-      </Fragment>
+    return steps && (
+      <ToolCall key={`tool-${part.id}`} part={part} phase={phaseAfter(phases, part)} conversationId={side ? undefined : conversationId} agentBase={side ? undefined : message.id} />
     );
   };
 

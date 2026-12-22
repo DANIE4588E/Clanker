@@ -102,11 +102,15 @@ function simulate(script, options = {}) {
     resolveEffort: () => ({ levels: ['low', 'high'], level: 'low' }),
     resolveBudget: () => 10000,
     askToNotify: noop,
+    painted: options.painted ?? (async () => {}),
     availableTools: () => ['read_file', 'run_shell', 'exit_plan_mode', 'tool_call'].map((name) => ({ name })),
     toolOn: () => true,
     ensureMemoryBase: noop,
     ensureSkillBase: noop,
-    systemPrompt: () => '',
+    systemPrompt: () => {
+      options.onPrepare?.();
+      return '';
+    },
     compressionLimits: () => ({ trigger: 8000, target: 5000 }),
     tokensOf: () => 2,
     workspaceOf: () => ({}),
@@ -131,7 +135,7 @@ function simulate(script, options = {}) {
     runToolCalls: async (calls, run) => {
       for (const call of calls) await run(call);
     },
-    isPlanning: () => !!c.plan,
+    chatMode: () => (c.plan ? 'plan' : 'auto'),
     executeTool: async (call) => {
       ran.push(call.name);
       if (call.name === 'exit_plan_mode') c.plan = undefined;
@@ -171,6 +175,7 @@ function simulate(script, options = {}) {
     ran,
     requests,
     last: c.messages.at(-1),
+    busy: controllers.has('c'),
     models: requests.map((r) => r.model),
   }));
 }
@@ -285,6 +290,33 @@ test('long tasks checkpoint, transfer loops and step limits are bounded', async 
   assert.deepEqual(limit.ran, []);
 });
 
+test('long work outlives any number of checkpoints; only handoffs without work are a loop', async () => {
+  // Ten stretches of eight rounds: twenty transfers, past the limit, with work done in each.
+  const stretches = Array(10).fill([transfer, ...Array(8).fill(shell)]).flat();
+  const long = await simulate([...stretches, 'Finished']);
+  assert.equal(long.last.status, 'done', long.last.error);
+  assert.equal(long.ran.length, 80);
+  assert.equal(long.last.content.at(-1).text, 'Finished');
+  assert.doesNotMatch(long.requests.at(-1).messages.at(-1).text, /limit/);
+
+  const read = { name: 'read_file', failed: false };
+  for (const [results, exhausted] of [
+    [[read], true],
+    [[{ name: 'todo_write', failed: false }], true],
+    [[{ name: 'edit_file', failed: true }], true],
+    [[{ name: 'edit_file', failed: false }], false],
+  ]) {
+    const o = new core.Orchestration();
+    for (let i = 0; i < 8; i++) {
+      o.handoff('plan', false, true);
+      o.afterBatch(results);
+      o.handoff('report', false, true);
+    }
+    assert.equal(o.exhausted, exhausted, JSON.stringify(results));
+    if (exhausted) assert.match(o.handoff('again', false, true).output, /limit/);
+  }
+});
+
 test('same model with distinct efforts still hands off, freezing both role choices', async () => {
   const out = await simulate(
     [
@@ -351,4 +383,26 @@ test('scheduled prompts use the scheduled model without replacing the destinatio
   assert.deepEqual(out.models, ['cheap', 'cheap']);
   assert.equal(out.c.orchestratorId, 'p');
   assert.equal(out.last.orchestration, undefined);
+});
+
+test('a reply shows before anything slow is prepared for it', async () => {
+  const events = [];
+  const out = await simulate([() => (events.push('request'), 'Done')], {
+    chat: { orchestratorId: undefined },
+    painted: async () => events.push('painted'),
+    onPrepare: () => events.push('prepare'),
+    resume: { complete: () => events.push('complete') },
+  });
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.deepEqual(events, ['painted', 'complete', 'prepare', 'request']);
+});
+
+test('a message that cannot be completed fails its reply and frees the chat', async () => {
+  const out = await simulate([], {
+    resume: { complete: () => { throw Error('Folder is gone'); } },
+  });
+  assert.equal(out.last.status, 'error');
+  assert.equal(out.last.error, 'Folder is gone');
+  assert.equal(out.requests.length, 0);
+  assert.equal(out.busy, false);
 });
