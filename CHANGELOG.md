@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.42
 
 ## Always-on agent
 - **An agent that stays on.** **Agent** in the sidebar is one lasting chat with an agent that also works between your messages. Every few hours it looks at your connected apps, its own follow-ups, and what failed or is ready for review in Clanker, and writes to you only when something new needs you. You choose how often, between which hours, and on which device and model. A morning brief is there if you want one.
