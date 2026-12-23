@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.44
 
 ## WhatsApp
 - **Clanker can use your WhatsApp.** Add WhatsApp under Plugins on your computer and scan the code with your phone. Agents can then find, read and search your chats, by the name you saved someone under, the name they use themselves or their number, and send a message when you ask. Everything Clanker sends starts with “Clanker:”; the desktop app adds it, so a model can't leave it out.
