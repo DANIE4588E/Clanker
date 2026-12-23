@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.43
 
 ## Memory
 - **Room for about eight times as much.** Every memory used to go into every chat, so they had to fit in 12,000 characters, and once full, new ones were dropped without a word. Now 100,000 characters fit. Preferences and standing rules still go to every chat; the rest are looked up when they fit what you ask. If you have only a few memories, every chat still gets them all.
