@@ -19,7 +19,7 @@ export type WhatsAppStatus = {
   messages: number;
 };
 
-export type WhatsAppChat = { id: string; name: string; group: boolean; lastAt: number; lastText: string; lastFromMe: boolean };
+export type WhatsAppChat = { id: string; name: string; /** What they call themselves, where the user saved them as something else. */ ownName: string | null; group: boolean; lastAt: number; lastText: string; lastFromMe: boolean };
 
 export type WhatsAppMessage = {
   seq: number;

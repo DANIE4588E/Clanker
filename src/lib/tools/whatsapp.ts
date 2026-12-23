@@ -18,6 +18,10 @@ const when = (t: number) => new Date(t).toLocaleString();
 const who = (m: WhatsAppMessage) => (m.byClanker ? 'You, for the user' : m.fromMe ? 'The user' : m.senderName);
 const line = (m: WhatsAppMessage) => `[${when(m.at)}] ${who(m)}${m.mentionsMe ? ' (to the user)' : ''}: ${cut(m.text, MAX_MESSAGE)}`;
 
+const NOT_FOUND =
+  'No chat goes by that name or number here. That doesn’t mean there is none: people who aren’t saved contacts may show only as a number. ' +
+  'Ask the user for their phone number, or what they are saved as, and look for that.';
+
 const chats: Tool = {
   name: 'whatsapp_chats',
   description: 'List the user’s WhatsApp chats, the latest first, or find one by name or number. Gives the chat ids the other WhatsApp tools take.',
@@ -30,10 +34,10 @@ const chats: Tool = {
   },
   async run(input) {
     const found = await whatsappChats(text(input.query), count(input.limit, 20, 100));
-    if (!found.length) return { output: text(input.query) ? 'No chat matches that name or number.' : 'No chats yet. Right after linking, the history takes a few minutes to come over.' };
+    if (!found.length) return { output: text(input.query) ? NOT_FOUND : 'No chats yet. Right after linking, the history takes a few minutes to come over.' };
     return {
       output: found
-        .map((c) => `- ${c.name}${c.group ? ' (group)' : ''}, chat ${c.id}, ${when(c.lastAt)}: ${c.lastFromMe ? 'the user: ' : ''}${cut(c.lastText.replace(/\s+/g, ' '), 120)}`)
+        .map((c) => `- ${c.name}${c.ownName ? ` (calls themselves “${c.ownName}”)` : ''}${c.group ? ' (group)' : ''}, chat ${c.id}, ${when(c.lastAt)}: ${c.lastFromMe ? 'the user: ' : ''}${cut(c.lastText.replace(/\s+/g, ' '), 120)}`)
         .join('\n'),
     };
   },

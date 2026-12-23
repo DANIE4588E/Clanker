@@ -55,6 +55,8 @@ pub struct Message {
 pub struct Chat {
     pub id: String,
     pub name: String,
+    /// What they call themselves, where the user saved them as something else.
+    pub own_name: Option<String>,
     pub group: bool,
     pub last_at: i64,
     pub last_text: String,
@@ -88,9 +90,10 @@ fn by_clanker(text: &str) -> bool {
     text.trim_start().get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
 }
 
-const SELECT: &str = "SELECT m.seq, m.id, m.chat, COALESCE(c.name, ''), m.sender, COALESCE(p.name, m.sender_name, ''), \
+const SELECT: &str = "SELECT m.seq, m.id, m.chat, COALESCE((SELECT name FROM people WHERE id = m.chat ORDER BY rank DESC LIMIT 1), ''), \
+     m.sender, COALESCE((SELECT name FROM people WHERE id = m.sender ORDER BY rank DESC LIMIT 1), m.sender_name, ''), \
      m.from_me, m.at, m.text, m.mentions_me \
-     FROM messages m LEFT JOIN names c ON c.id = m.chat LEFT JOIN names p ON p.id = m.sender";
+     FROM messages m";
 
 fn message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
     let chat: String = r.get(2)?;
@@ -112,6 +115,17 @@ fn message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         text,
         mentions_me: r.get(9)?,
     })
+}
+
+/// WhatsApp's stand-in for the name of someone who isn't a contact: their number with most of it hidden.
+fn is_masked(name: &str) -> bool {
+    name.contains(['∙', '•', '·', '*']) && !name.chars().any(char::is_alphabetic)
+}
+
+/// Digits to look for in ids, when the query is a phone number however it's written.
+fn as_number(query: &str) -> Option<String> {
+    let digits: String = query.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() >= 4 && query.chars().all(|c| c.is_ascii_digit() || " +-()".contains(c))).then_some(digits)
 }
 
 /// Someone without a name goes by their number, where the id has it.
@@ -137,12 +151,33 @@ impl Store {
                sender_name TEXT, from_me INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL,
                mentions_me INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, id));
              CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, at);
-             CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL, rank INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS people (id TEXT NOT NULL, rank INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (id, rank));
              CREATE TABLE IF NOT EXISTS aliases (alias TEXT PRIMARY KEY, id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, chat TEXT NOT NULL, answers TEXT, auto INTEGER NOT NULL,
                at INTEGER NOT NULL, message_id TEXT);",
         )?;
-        Ok(Self { db })
+        let store = Self { db };
+        store.keep_old_names()?;
+        Ok(store)
+    }
+
+    /// Names used to be one for each person, some of them masked numbers.
+    fn keep_old_names(&self) -> rusqlite::Result<()> {
+        let old: bool = self.db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'names')", [], |r| r.get(0))?;
+        if !old {
+            return Ok(());
+        }
+        let rows: Vec<(String, String, i64)> = {
+            let mut st = self.db.prepare("SELECT id, name, rank FROM names")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let tx = self.db.unchecked_transaction()?;
+        for (id, name, rank) in rows {
+            self.set_name(&id, &name, rank)?;
+        }
+        tx.execute("DROP TABLE names", [])?;
+        tx.commit()
     }
 
     /// A person has two ids, one with their number and one without. Everything goes by the first once it's known.
@@ -161,21 +196,20 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE chat = ?1", [alias])?;
         tx.execute("UPDATE messages SET sender = ?2 WHERE sender = ?1", [alias, id])?;
         tx.execute("UPDATE sends SET chat = ?2 WHERE chat = ?1", [alias, id])?;
-        tx.execute("INSERT OR IGNORE INTO names (id, name, rank) SELECT ?2, name, rank FROM names WHERE id = ?1", [alias, id])?;
-        tx.execute("DELETE FROM names WHERE id = ?1", [alias])?;
+        tx.execute("INSERT OR IGNORE INTO people (id, rank, name) SELECT ?2, rank, name FROM people WHERE id = ?1", [alias, id])?;
+        tx.execute("DELETE FROM people WHERE id = ?1", [alias])?;
         tx.commit()
     }
 
-    /// `rank`: 2 from the user's contacts or a group's subject, 1 what people call themselves.
+    /// `rank`: 2 from the user's contacts or a group's subject, 1 what people call themselves. Both are kept.
     pub fn set_name(&self, id: &str, name: &str, rank: i64) -> rusqlite::Result<()> {
         let name = name.trim();
-        if name.is_empty() {
+        if name.is_empty() || is_masked(name) {
             return Ok(());
         }
         let id = self.canonical(id)?;
         self.db.execute(
-            "INSERT INTO names (id, name, rank) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name, rank = excluded.rank WHERE excluded.rank >= names.rank",
+            "INSERT INTO people (id, name, rank) VALUES (?1, ?2, ?3) ON CONFLICT (id, rank) DO UPDATE SET name = excluded.name",
             params![id, name, rank],
         )?;
         Ok(())
@@ -211,7 +245,7 @@ impl Store {
     }
 
     pub fn clear(&self) -> rusqlite::Result<()> {
-        self.db.execute_batch("DELETE FROM messages; DELETE FROM names; DELETE FROM aliases; DELETE FROM sends;")
+        self.db.execute_batch("DELETE FROM messages; DELETE FROM people; DELETE FROM aliases; DELETE FROM sends;")
     }
 
     pub fn count(&self) -> rusqlite::Result<i64> {
@@ -220,12 +254,15 @@ impl Store {
 
     pub fn chats(&self, query: &str, limit: i64) -> rusqlite::Result<Vec<Chat>> {
         let mut st = self.db.prepare_cached(
-            "SELECT m.chat, COALESCE(n.name, ''), m.at, m.text, m.from_me FROM messages m LEFT JOIN names n ON n.id = m.chat
+            "SELECT m.chat, COALESCE(c.name, o.name, ''), m.at, m.text, m.from_me, CASE WHEN o.name <> c.name THEN o.name END FROM messages m
+             LEFT JOIN people c ON c.id = m.chat AND c.rank = 2 LEFT JOIN people o ON o.id = m.chat AND o.rank = 1
              WHERE m.seq = (SELECT seq FROM messages x WHERE x.chat = m.chat ORDER BY x.at DESC, x.seq DESC LIMIT 1)
-               AND (?1 = '' OR instr(lower(COALESCE(n.name, '')), lower(?1)) > 0 OR instr(m.chat, ?1) > 0)
+               AND (?1 = '' OR instr(lower(COALESCE(c.name, '')), lower(?1)) > 0 OR instr(lower(COALESCE(o.name, '')), lower(?1)) > 0 OR instr(m.chat, ?3) > 0)
              ORDER BY m.at DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(params![query.trim().trim_start_matches('+'), limit], |r| {
+        let query = query.trim();
+        let id = as_number(query).unwrap_or_else(|| query.to_string());
+        let rows = st.query_map(params![query, limit, id], |r| {
             let id: String = r.get(0)?;
             let name: String = r.get(1)?;
             Ok(Chat {
@@ -235,6 +272,7 @@ impl Store {
                 last_at: r.get(2)?,
                 last_text: r.get(3)?,
                 last_from_me: r.get(4)?,
+                own_name: r.get(5)?,
             })
         })?;
         rows.collect()
@@ -445,6 +483,47 @@ mod tests {
         assert_eq!(s.chats("WORK", 1).unwrap()[0].name, "Ann from work");
         assert_eq!(s.chats("+65912", 1).unwrap().len(), 1);
         assert!(s.chats("bob", 1).unwrap().is_empty());
+        // Both names find them, and a number however it's written.
+        let found = &s.chats("ANNIE", 1).unwrap()[0];
+        assert_eq!((found.name.as_str(), found.own_name.as_deref()), ("Ann from work", Some("annie")));
+        assert_eq!(s.chats("+65 9123-4567", 1).unwrap().len(), 1);
+        assert_eq!(s.chats("9123 4567", 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_masked_number_is_not_a_name() {
+        let mut s = store();
+        s.add(&[msg("a", ANN, NOW, "x")]).unwrap();
+        s.set_name(ANN, "annie", 1).unwrap();
+        s.set_name(ANN, "+65∙∙∙∙∙∙67", 2).unwrap();
+        assert_eq!(s.chats("annie", 1).unwrap()[0].name, "annie");
+        assert_eq!(s.messages(ANN, None, 1).unwrap()[0].sender_name, "annie");
+        s.set_name(ANN, "Ann ✨*", 2).unwrap();
+        assert_eq!(s.chats("", 1).unwrap()[0].name, "Ann ✨*");
+    }
+
+    #[test]
+    fn a_contacts_name_survives_joining_their_ids() {
+        let mut s = store();
+        s.add(&[msg("a", ANN, NOW, "x")]).unwrap();
+        s.set_name(ANN, "annie", 1).unwrap();
+        s.set_name(ANN_LID, "Ann from work", 2).unwrap();
+        s.link_ids(ANN_LID, ANN).unwrap();
+        assert_eq!(s.chats("", 1).unwrap()[0].name, "Ann from work");
+    }
+
+    #[test]
+    fn names_kept_the_old_way_come_along_without_the_masked_ones() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE names (id TEXT PRIMARY KEY, name TEXT NOT NULL, rank INTEGER NOT NULL);
+             INSERT INTO names VALUES ('{ANN}', 'Ann from work', 2), ('{GROUP}', '+65∙∙∙∙∙∙67', 2);"
+        ))
+        .unwrap();
+        let mut s = Store::with(db).unwrap();
+        s.add(&[msg("a", ANN, NOW, "x"), msg("b", GROUP, NOW - 1, "y")]).unwrap();
+        let names: Vec<_> = s.chats("", 9).unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Ann from work", "Unnamed group"]);
     }
 
     #[test]
