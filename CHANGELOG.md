@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.46
 
 ## Chat
 - **You can see when a chat is compressed.** A line under the reply says when earlier messages were compressed, by the app or by the model, and about how many tokens that freed. Tap it to read the summary the model now works from. While the model is writing such a summary, "Compressing" shows above the message box.
