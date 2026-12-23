@@ -145,6 +145,10 @@ export interface CompressionBlock {
   auto?: boolean;
   /** Set on a block the user made with /compact: the estimated tokens of history it replaced. */
   compacted?: number;
+  /** The reply it was made during, which the chat marks; unset on /compact's and on older blocks. */
+  reply?: string;
+  /** Estimated tokens it freed when it was made. */
+  saved?: number;
   children?: CompressionBlock[];
 }
 

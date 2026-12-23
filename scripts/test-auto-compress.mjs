@@ -98,3 +98,35 @@ test('a summary stays well under what it replaces, in a small window or a huge c
   assert.match(huge, /more left out/);
   assert.ok(huge.includes('- m800 '), 'the latest step');
 });
+
+test('each time the chat is compressed is counted once and marked on the reply it happened in', () => {
+  const steps = () => Array.from({ length: 6 }, () => ['', call('run_python', {})]);
+  const first = reply(...steps());
+  start(user('One'), reply(...steps()), user('Two'), first);
+  assert.equal(ctx.compressionTimes(chat.compressions), 0);
+  // Reaches both before and after the latest user message: two blocks, one time.
+  assert.equal(ctx.autoCompress('c', first.id, 0, 0), true);
+  assert.equal(chat.compressions.length, 2);
+  assert.equal(ctx.compressionTimes(chat.compressions), 1);
+  assert.equal(ctx.compressionsDuring(chat.compressions, first.id).length, 2);
+  assert.ok(chat.compressions.every((b) => b.saved > 0));
+
+  const second = reply(...steps());
+  chat.messages = [...chat.messages, user('Three'), second];
+  chat.compressions = chat.compressions.map((b) => ({ ...b, createdAt: 1 }));
+  assert.equal(ctx.autoCompress('c', second.id, 0, 0), true);
+  assert.equal(ctx.compressionTimes(chat.compressions), 2, 'absorbed blocks still count');
+  assert.equal(ctx.compressionsDuring(chat.compressions, first.id).length, 2, 'and stay marked');
+  assert.equal(ctx.compressionsDuring(chat.compressions, second.id).length, 2);
+});
+
+test('ranges the model compresses in one call count as one time', () => {
+  const answer = reply(...Array.from({ length: 4 }, () => ['', call('run_python', {})]));
+  start(user('One'), answer);
+  const step = answer.content.at(-1).step;
+  const summary = 'A summary that is long enough to stand in.';
+  ctx.compress({ conversationId: 'c', replyId: answer.id, step }, [{ from: 'm1', to: 'm2', summary }, { from: 'm3', to: 'm4', summary }]);
+  assert.equal(chat.compressions.length, 2);
+  assert.equal(ctx.compressionTimes(chat.compressions), 1);
+  assert.equal(ctx.compressionsDuring(chat.compressions, answer.id).length, 2);
+});

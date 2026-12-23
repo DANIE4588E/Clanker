@@ -185,6 +185,15 @@ class Tree {
     return this.nodes.has(now) ? now + key.slice(id.length) : undefined;
   }
 
+  /** A block, and those it absorbed, with the reply it was made during as that is kept now. */
+  private rereply(b: CompressionBlock): CompressionBlock {
+    return {
+      ...b,
+      ...(b.reply ? { reply: this.rekey(b.reply) ?? b.reply } : {}),
+      ...(b.children ? { children: b.children.map((c) => this.rereply(c)) } : {}),
+    };
+  }
+
   keepNotes(notes: Record<string, ContextNote>) {
     const kept: Record<string, ContextNote> = {};
     // A prompt that stayed keeps its own note over that of one folded into it.
@@ -228,7 +237,8 @@ class Tree {
       }
       if (span.some((id) => taken.has(id))) return;
       for (const m of span) covered.add(m);
-      out.push({ ...relabel(b), start: start!, end: end! });
+      const moved = this.rereply(relabel(b));
+      out.push({ ...moved, start: start!, end: end! });
     };
     // Two stretches of one copy may meet within a message, so only the other copy's are checked.
     for (const b of first) add(b, new Set());

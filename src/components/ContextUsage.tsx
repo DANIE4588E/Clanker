@@ -1,3 +1,4 @@
+import Feather from '@expo/vector-icons/Feather';
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { ComposerPopover } from '@/components/ComposerPopover';
@@ -142,6 +143,18 @@ export function ContextPopover({ visible, usage, right, left, bottom, maxWidth, 
         </View>
       ))}
 
+      {usage.compressed != null && (
+        <View
+          style={[styles.row, styles.compressed, { borderTopColor: colors.border }]}
+          accessible
+          accessibilityLabel={`Times compressed: ${usage.compressed}`}
+        >
+          <Feather name="minimize-2" size={12} color={colors.textTertiary} />
+          <Text style={[styles.rowLabel, { color: colors.text }]}>Times compressed</Text>
+          <Text style={[styles.rowValue, { color: colors.text }]}>{usage.compressed}</Text>
+        </View>
+      )}
+
       <Text style={[styles.note, { color: colors.textTertiary }]}>
         {usage.remote
           ? `${usage.estimated ? 'Estimated by' : 'Reported by'} the remote backend. History and compression are managed on the host.`
@@ -158,6 +171,7 @@ const styles = StyleSheet.create({
   headerText: { fontSize: 16 },
   bar: { flexDirection: 'row', gap: 2, height: 6, borderRadius: 3, overflow: 'hidden', marginTop: 14, marginBottom: 8 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 12 },
+  compressed: { borderTopWidth: StyleSheet.hairlineWidth, marginTop: 12 },
   swatch: { width: 12, height: 12, borderRadius: 3 },
   rowLabel: { flex: 1, fontSize: 15 },
   rowValue: { fontSize: 15, fontVariant: ['tabular-nums'] },

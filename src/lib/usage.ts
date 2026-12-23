@@ -8,14 +8,23 @@ import { resolveBudget, useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
 import { useBackends } from '@/store/backends';
 import { useRun } from './devices/runs';
-import { historyUnits, tokensOf, visibleTokens } from './context';
+import { compressionTimes, historyUnits, tokensOf, visibleTokens } from './context';
 import { rolePrompt, roleTools } from './orchestration';
 import { realTokens } from './contextSize';
 import { availableTools } from './tools';
 import { systemPrompt } from './tools/prompt';
 
 /** Estimated tokens the next request would send, by part, against the model's budget. */
-export type ContextUsage = { system: number; tools: number; messages: number; budget: number; remote?: boolean; estimated?: boolean };
+export type ContextUsage = {
+  system: number;
+  tools: number;
+  messages: number;
+  budget: number;
+  /** How many times the chat's history was compressed; unset where a remote backend manages it. */
+  compressed?: number;
+  remote?: boolean;
+  estimated?: boolean;
+};
 
 const STREAM_REFRESH_MS = 1000;
 
@@ -153,5 +162,5 @@ function useCountedUsage(conversationId: string | null, enabled: boolean): Conte
   // Read against what the server counted for this chat's last request, as the agent loop does; the
   // difference shows as history.
   const real = conversationId && model ? realTokens(role === 'executor' ? conversationId + ':executor' : conversationId, model, overhead.system + overhead.tools + messages) : 0;
-  return { ...overhead, messages: Math.max(messages, real - overhead.system - overhead.tools), budget };
+  return { ...overhead, messages: Math.max(messages, real - overhead.system - overhead.tools), budget, compressed: compressionTimes(conversation?.compressions) };
 }

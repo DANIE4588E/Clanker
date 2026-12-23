@@ -106,7 +106,7 @@ function Row({
 
 /**
  * What the chat is in the middle of, as a tab on top of the message box: a /compact under way (or
- * failed), plan mode, the goal it is working toward, and the agent's todo list, one line each, with
+ * failed), the model compressing earlier messages, plan mode, the goal it is working toward, and the agent's todo list, one line each, with
  * ways to change or end them. What a reply waits on the user for is answered in the composer instead.
  */
 export function ChatStatus({ conversationId, progress }: { conversationId: string; progress: SharedValue<number> }) {
@@ -120,11 +120,19 @@ export function ChatStatus({ conversationId, progress }: { conversationId: strin
   const goal = useChats((s) => s.conversations[conversationId]?.goal);
   const todos = useChats((s) => s.conversations[conversationId]?.todos);
   const compaction = useCompaction((s) => s[conversationId]);
+  // The model writing summaries of earlier messages takes a while; the app's own compressing is instant.
+  const compressing = useChats((s) => {
+    const last = s.conversations[conversationId]?.messages.at(-1);
+    return (
+      last?.status === 'streaming' &&
+      last.content.some((p) => p.type === 'tool' && p.name === 'compress' && (p.status === 'writing' || p.status === 'running'))
+    );
+  });
   const maxTurns = useSettings((s) => s.goalMaxTurns);
   const [listOpen, setListOpen] = useState(false);
   const cardStyle = useComposerMargins(progress, INSET);
 
-  if (!planning && !study && !goal && !todos?.length && !compaction) return null;
+  if (!planning && !study && !goal && !todos?.length && !compaction && !compressing) return null;
   const tally = todos?.length ? todoSummary(todos) : null;
   const allDone = !!tally && tally.done === tally.total;
   const divider = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.chromeBorder };
@@ -164,6 +172,22 @@ export function ChatStatus({ conversationId, progress }: { conversationId: strin
         <Text style={[styles.title, { color: colors.text }]}>Couldn’t compact</Text>
         <Text numberOfLines={1} style={[styles.detail, styles.fill, { color: colors.textTertiary }]}>
           {error}
+        </Text>
+      </Row>
+    );
+  }
+  if (compressing) {
+    rows.push(
+      <Row
+        key="compress"
+        icon="minimize-2"
+        tint={colors.accentText}
+        label="Compressing: the model is summarising earlier messages to free up context"
+        actions={<ActivityIndicator size="small" color={colors.textTertiary} style={styles.spinner} />}
+      >
+        <Text style={[styles.title, { color: colors.text }]}>Compressing</Text>
+        <Text numberOfLines={1} style={[styles.detail, styles.fill, { color: colors.textTertiary }]}>
+          Earlier messages
         </Text>
       </Row>
     );

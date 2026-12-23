@@ -1,3 +1,9 @@
+# Unreleased
+
+## Chat
+- **You can see when a chat is compressed.** A line under the reply says when earlier messages were compressed, by the app or by the model, and about how many tokens that freed. Tap it to read the summary the model now works from. While the model is writing such a summary, "Compressing" shows above the message box.
+- **The context popup counts it.** "Times compressed" shows how often the chat's history was compressed so far, /compact included.
+
 # Clanker 1.3.0-beta.45
 
 ## Chat

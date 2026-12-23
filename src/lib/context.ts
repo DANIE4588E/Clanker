@@ -525,7 +525,7 @@ function addBlock(
   start: number,
   end: number,
   summary: string,
-  flags: Pick<CompressionBlock, 'auto' | 'compacted'> = {}
+  flags: Partial<Pick<CompressionBlock, 'auto' | 'compacted' | 'reply' | 'createdAt'>> = {}
 ) {
   const ranges = applied(units, blocks);
   const inside: CompressionBlock[] = [];
@@ -553,6 +553,7 @@ function addBlock(
   };
   const next = [...blocks.filter((b) => live.has(b) && !inside.includes(b)), block];
   const saved = Math.max(0, visibleTokens(units, blocks) - visibleTokens(units, next));
+  block.saved = saved;
   return { block, blocks: next, saved };
 }
 
@@ -576,6 +577,8 @@ export function compress(scope: ContextScope, ranges: { from?: unknown; to?: unk
   if (!Array.isArray(ranges) || !ranges.length) throw new ContextError('Pass at least one range: {from, to, summary}.');
   const state = load(scope);
   let { blocks } = state;
+  // Shared by the call's blocks, which count as compressing once (see compressionTimes).
+  const createdAt = Date.now();
   const report: string[] = [];
   for (const range of ranges) {
     const start = parseRef(state.units, range.from);
@@ -586,7 +589,7 @@ export function compress(scope: ContextScope, ranges: { from?: unknown; to?: unk
       throw new ContextError('A range can only cover history before this tool call; the current step is still in use.');
     }
     if (summary.trim().length < 20) throw new ContextError('Each range needs a real summary that can stand in for it.');
-    const result = addBlock(state.units, blocks, start, end, summary);
+    const result = addBlock(state.units, blocks, start, end, summary, { reply: scope.replyId, createdAt });
     blocks = result.blocks;
     const absorbed = result.block.children?.length ? `, absorbing ${result.block.children.map((c) => c.id).join(', ')}` : '';
     report.push(`${rangeLabel(state.units, start, end)} → ${result.block.id} (saves ~${formatTokens(result.saved)} tokens${absorbed})`);
@@ -882,6 +885,7 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
   if (lastStep > lastUser) spans.push([lastUser + 1, lastStep - 1]);
 
   let changed = false;
+  const flags = { auto: true, createdAt: Date.now(), ...(replyId ? { reply: replyId } : {}) };
   for (const [lo, hi] of spans) {
     let total = visibleTokens(units, blocks, notes);
     if (total <= target) break;
@@ -910,7 +914,7 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
     // Re-wrapping blocks without any new history in them would only nest deeper.
     if (end < start || lastNew < 0) continue;
     try {
-      ({ blocks } = addBlock(units, blocks, start, end, mechanicalSummary(units, blocks, start, end), { auto: true }));
+      ({ blocks } = addBlock(units, blocks, start, end, mechanicalSummary(units, blocks, start, end), flags));
       changed = true;
     } catch {
       // A block straddles the span's end; leave this span alone.
@@ -969,6 +973,24 @@ export function compactionAt(blocks: CompressionBlock[] | undefined, messageId: 
     if (inner) return inner;
   }
   return undefined;
+}
+
+const withAbsorbed = (blocks: CompressionBlock[] | undefined): CompressionBlock[] =>
+  (blocks ?? []).flatMap((b) => [...withAbsorbed(b.children), b]);
+
+/** The blocks made while reply `messageId` was being written, absorbed ones included, oldest first. */
+export function compressionsDuring(blocks: CompressionBlock[] | undefined, messageId: string): CompressionBlock[] {
+  return withAbsorbed(blocks)
+    .filter((b) => b.reply === messageId)
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/**
+ * How many times `blocks` were compressed, absorbed ones included. Blocks made in one go share their
+ * time and count once; a block decompress took apart no longer counts.
+ */
+export function compressionTimes(blocks: CompressionBlock[] | undefined) {
+  return new Set(withAbsorbed(blocks).map((b) => b.createdAt)).size;
 }
 
 export { ContextError };

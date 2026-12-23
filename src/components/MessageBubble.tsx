@@ -34,7 +34,7 @@ import { describeCall, summarizeCalls } from '@/lib/tools/describe';
 import { answersOf, type Given } from '@/lib/tools/questions';
 import { useSettings } from '@/store/settings';
 import { BrandIcon } from './BrandIcon';
-import { CompactionMarker } from './CompactionMarker';
+import { CompactionMarker, CompressionMarker } from './CompactionMarker';
 import { FileIcon } from './FileIcon';
 import { useFindMarker } from './FindHighlight';
 import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
@@ -1025,7 +1025,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   );
 }
 
-/** The message, and below it the mark of a /compact that summarised the chat up to it, if any. */
+/** The message, and below it the marks of history compressed during it and of a /compact that ended on it, if any. */
 function MessageWithCompaction(props: Props) {
   // A side chat's study cards have no chat to send results to, and /compact never ends on its messages.
   if (props.side) return <MessageBubbleInner {...props} />;
@@ -1035,6 +1035,7 @@ function MessageWithCompaction(props: Props) {
       <ReplyProvider conversationId={props.conversationId} messageId={props.message.id}>
         <MessageBubbleInner {...props} />
       </ReplyProvider>
+      <CompressionMarker conversationId={props.conversationId} messageId={props.message.id} />
       <CompactionMarker conversationId={props.conversationId} messageId={props.message.id} />
     </>
   );
