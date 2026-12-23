@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.45
 
 ## Chat
 - **Sending a message takes you to the bottom.** If you had scrolled up, the chat stayed where it was. Now it scrolls down to your message and follows the reply, also when you send an edited message.
