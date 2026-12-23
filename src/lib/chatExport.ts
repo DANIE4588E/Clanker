@@ -118,7 +118,7 @@ export function chatUploads(c: Conversation): Upload[] {
   for (const m of c.messages) {
     if (m.role !== 'user') continue;
     m.content.forEach((p, i) => {
-      if (p.type !== 'image' && p.type !== 'file') return;
+      if ((p.type !== 'image' && p.type !== 'file') || (p.type === 'file' && p.uploading)) return;
       out.push({ key: `${m.id}:${i}`, part: p, name: attachmentName(p), messageId: m.id, at: m.createdAt });
     });
   }

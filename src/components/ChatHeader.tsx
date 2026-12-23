@@ -120,7 +120,7 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
       )}
 
       {/* The model pill, beside the navigation button: one pill with the mark and name; tapping it
-          opens the model sheet. Left-aligned so it gets every bit of width the actions leave. */}
+          opens the model sheet. Centred between the buttons on either side, with every bit of the width they leave. */}
       <View pointerEvents="box-none" style={styles.center}>
         <Pressable
           onPress={onTitle}
@@ -247,7 +247,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bar: { height: 2, borderRadius: 1 },
-  center: { flex: 1, alignItems: 'flex-start' },
+  center: { flex: 1, alignItems: 'center' },
   group: {
     height: 46,
     borderRadius: 23,

@@ -25,6 +25,22 @@ interface Drafts {
   update: (key: string, fn: (box: Box) => Box) => void;
   /** Takes what's in one box along to another, as when a new chat is put in a project. */
   move: (from: string, to: string) => void;
+  /** Puts an upload's files in the box waiting for them (see lib/boxUploads). False when none is. */
+  settleUpload: (id: string, parts: AttachmentPart[]) => boolean;
+}
+
+/** The attachments with an upload's files in place of its placeholder. */
+const settled = <T extends BoxContent>(content: T, id: string, parts: AttachmentPart[]): T =>
+  content.attachments.some((a) => a.type === 'file' && a.uploading === id)
+    ? { ...content, attachments: content.attachments.flatMap((a) => (a.type === 'file' && a.uploading === id ? parts : [a])) }
+    : content;
+
+/** The boxes as saved: an upload can't carry on after a restart, so its placeholder is left out. */
+function withoutUploads(boxes: Record<string, Box>) {
+  const going = (c?: BoxContent) => !!c?.attachments.some((a) => a.type === 'file' && a.uploading);
+  if (!Object.values(boxes).some((b) => going(b) || going(b.edit))) return boxes;
+  const clean = <T extends BoxContent>(c: T): T => ({ ...c, attachments: c.attachments.filter((a) => !(a.type === 'file' && a.uploading)) });
+  return Object.fromEntries(Object.entries(boxes).map(([key, b]) => [key, { ...clean(b), ...(b.edit ? { edit: clean(b.edit) } : {}) }]));
 }
 
 /** A record's order is when each box was last written, so the oldest are first. */
@@ -42,7 +58,7 @@ function put(boxes: Record<string, Box>, key: string, box: Box) {
  */
 export const useDrafts = create<Drafts>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       boxes: {},
       update: (key, fn) => set((s) => ({ boxes: put(s.boxes, key, fn(s.boxes[key] ?? EMPTY_BOX)) })),
       move: (from, to) =>
@@ -59,8 +75,19 @@ export const useDrafts = create<Drafts>()(
           delete rest[from];
           return { boxes: put(rest, to, merged) };
         }),
+      settleUpload: (id, parts) => {
+        let found = false;
+        for (const [key, box] of Object.entries(get().boxes)) {
+          const next = settled(box, id, parts);
+          const edit = box.edit && settled(box.edit, id, parts);
+          if (next === box && edit === box.edit) continue;
+          found = true;
+          get().update(key, () => (edit ? { ...next, edit } : next));
+        }
+        return found;
+      },
     }),
-    { name: 'drafts', storage: jsonFileStorage, partialize: (s) => ({ boxes: s.boxes }) }
+    { name: 'drafts', storage: jsonFileStorage, partialize: (s) => ({ boxes: withoutUploads(s.boxes) }) }
   )
 );
 

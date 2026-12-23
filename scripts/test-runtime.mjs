@@ -44,7 +44,7 @@ async function start(lang = 'javascript') {
   const dispatched = Promise.withResolvers();
   runtime.attachRuntime(() => dispatched.resolve());
   send('ready');
-  const result = runtime.runScript({ lang, worker, code: '', timeoutMs: 2000, workspace: { key: 'chat', walk: () => [] } });
+  const result = runtime.runScript({ lang, worker, code: '', timeoutMs: 2000, workspace: { key: 'chat', walkAsync: async () => [] } });
   await dispatched.promise;
   return { timers, send, result };
 }
@@ -78,7 +78,7 @@ test('Python keeps its execution timeout without a start message', async () => {
 });
 
 // Exercise both sides of the bridge and the actual worker source in separate VM contexts.
-function harness() {
+function harness(direct) {
   let id = 0;
   const runtime = load('lib/runtime/index.ts', { '../storage': { uid: () => String(++id) } }, { setTimeout, clearTimeout });
   const { RUNTIME_HTML } = load('lib/runtime/page.ts', {});
@@ -102,14 +102,17 @@ function harness() {
     window, Worker, Blob: class { constructor([source]) { this.source = source; } },
     URL: { createObjectURL: (blob) => blob.source, revokeObjectURL() {} },
   });
-  runtime.attachRuntime((js) => vm.runInContext(js, page));
+  runtime.attachRuntime((js) => vm.runInContext(js, page), direct && ((payload) => window.__clanker.run(payload)));
   vm.runInContext(RUNTIME_HTML.slice(RUNTIME_HTML.indexOf('<script>') + 8, RUNTIME_HTML.lastIndexOf('</script>')), page);
   const data = { game: 'one', frame: 'raw' };
   const workspace = {
     key: 'chat',
     normalizePath: (path) => path,
-    walk: () => Object.keys(data).map((path) => ({ path, modified: 1, size: data[path].length })),
-    fileAt: (path) => ({ base64() { reads.push(path); return btoa(data[path]); } }),
+    walkAsync: async () => Object.keys(data).map((path) => ({ path, modified: 1, size: data[path].length })),
+    fileAt: (path) => ({
+      base64() { reads.push(path); return btoa(data[path]); },
+      bytes() { reads.push(path); return new Uint8Array(Buffer.from(data[path])); },
+    }),
   };
   async function run(code, inputs) {
     const worker = 'job:' + ++id;
@@ -139,18 +142,30 @@ test('fresh jobs reuse unchanged inputs, decode only opened files and isolate gl
   assert.equal(await run("return fs.readText('game')"), 'another');
 });
 
+test('on the desktop files reach a script as bytes, never as base64 or code', async () => {
+  const { run, reads, decoded, data } = harness(true);
+  assert.equal(await run("return fs.readText('game')"), 'one');
+  assert.equal(await run("fs.writeText('made', 'x'.length + ''); return fs.readText('frame')", ['frame']), 'raw');
+  // The snapshot's own copies weren't handed away with the first run.
+  assert.equal(await run("return fs.readText('game')"), 'one');
+  data.game = 'changed';
+  assert.equal(await run("return fs.readText('game')"), 'changed');
+  assert.deepEqual(reads, ['game', 'frame', 'frame', 'game']);
+  assert.deepEqual(decoded, []);
+});
+
 test('explicit inputs avoid unrelated transfers and empty inputs skip the walk', async () => {
   const { run, reads, workspace } = harness();
   assert.equal(await run("return fs.list().join()", ['game']), 'game');
   assert.deepEqual(reads, ['game']);
-  workspace.walk = () => assert.fail('should not scan');
+  workspace.walkAsync = () => assert.fail('should not scan');
   assert.equal(await run('return fs.list().length', []), '0');
 });
 
 test('a file deleted between the listing and the read is left out, unless the script asked for it', async () => {
   const { run, workspace, data } = harness();
   const list = Object.keys(data).map((path) => ({ path, modified: 1, size: 3 }));
-  workspace.walk = () => [{ path: 'gone', modified: 1, size: 3 }, ...list];
+  workspace.walkAsync = () => [{ path: 'gone', modified: 1, size: 3 }, ...list];
   workspace.fileAt = (path) => ({
     exists: path !== 'gone',
     base64() {
@@ -160,7 +175,7 @@ test('a file deleted between the listing and the read is left out, unless the sc
   });
   assert.equal(await run('return fs.list().sort().join()'), 'frame,game');
   await assert.rejects(run('return 1', ['gone']), /os error 3/);
-  workspace.walk = () => [{ path: 'locked', modified: 1, size: 3 }];
+  workspace.walkAsync = () => [{ path: 'locked', modified: 1, size: 3 }];
   await assert.rejects(run('return 1'), /os error 3/, 'a file that is there but unreadable still fails');
 });
 

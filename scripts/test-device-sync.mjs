@@ -2,6 +2,7 @@
 // real stores on two or three devices in one process.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import { makeDevice, pair, until, wait } from './devices.mjs';
 
@@ -956,6 +957,33 @@ test('a chat set to run on the other device is written there and shows here', as
   assert.equal(chats(b)[id].forks, undefined);
 });
 
+test('what’s left of the other device’s subscriptions shows here, without whose they are', async () => {
+  const [a, b] = await two();
+  const sub = (id, account) => endpoint(id, { type: 'codex', subscriptionAccounts: [{ id: account, label: 'me@example.com', email: 'me@example.com', addedAt: 1 }] });
+  store(b, 'settings').upsertEndpoint(sub('codex', 'one'));
+  store(b, 'settings').upsertEndpoint(sub('failed', 'two'));
+  store(b, 'settings').upsertEndpoint(endpoint('key'));
+  const window = { id: 'five_hour', label: '5-hour', remainingPercent: 40, usedPercent: 60 };
+  const known = b.use('@/store/subscriptionUsage').useSubscriptionUsage;
+  const asked = [];
+  known.setState({ refresh: async (e, opts) => {
+    asked.push([e.id, !!opts?.force]);
+    if (e.id === 'codex') known.getState().setAccountUsage('codex', 'one', { plan: 'Plus', email: 'me@example.com', extra: 'x', windows: [window], fetchedAt: 5 });
+    else known.getState().setAccountError('failed', 'two', 'secret reason');
+  } });
+  await a.use('@/lib/devices/reach').checkAll();
+  const { refreshHostUsage } = a.use('@/lib/devices/hosted');
+  const { useHostModels } = a.use('@/lib/devices/runs');
+  await refreshHostUsage(idOf(b), true);
+  const usage = useHostModels.getState().usage[idOf(b)];
+  assert.deepEqual(asked, [['codex', true], ['failed', true]]);
+  assert.deepEqual(usage.codex, { plan: 'Plus', windows: [window], fetchedAt: 5 });
+  assert.deepEqual(usage.failed.windows, []);
+  assert.ok(usage.failed.error);
+  assert.doesNotMatch(JSON.stringify(usage), /me@example|secret reason/);
+  assert.equal(useHostModels.getState().usageLoading[idOf(b)], false);
+});
+
 test('a message to the other device queues only behind a reply, or when it didn’t get there', async () => {
   const [a, b] = await two();
   store(b, 'settings').upsertEndpoint(endpoint('theirs'));
@@ -1028,6 +1056,155 @@ test('a folder project shows while its computer can be reached, and stays readab
   assert.ok(chats(b)[opened]);
 });
 
+/** Closes Clanker on `d` and opens it again: what it saved is all that's left. */
+function reopen(d) {
+  d.use('@/lib/storage').flushJsonStorage();
+  d.online = false;
+  return makeDevice(d.name, { disk: d.storage, secrets: d.secrets });
+}
+/** What the app does with the devices as it starts (components/AppRoot). */
+async function launch(d) {
+  d.use('@/lib/chat').resumeInterruptedReplies();
+  await d.use('@/store/devices').devicesReady();
+  d.use('@/lib/devices/hosted').startHosted();
+  await d.use('@/lib/devices/reach').checkAll();
+}
+
+test('a folder project’s reply goes on where it is when Clanker closes on the device that asked', async () => {
+  const [a, b] = await two();
+  const p = store(b, 'projects').create('Code', 'default', { device: idOf(b), path: 'C:/code' });
+  const id = chat(b, 'opened', 'yes', { projectId: p });
+  answers(b, Array.from({ length: 30 }, (_, i) => `w${i}`));
+  a.use('@/lib/devices/hosted').startHosted();
+  await a.use('@/lib/devices/reach').checkAll();
+  await until(() => chats(a)[id], 'the list');
+  a.use('@/lib/devices/hosted').sendThere(id, a.use('@/lib/devices/runs').runOf(chats(a)[id]), 'go', []);
+  await until(() => said(chats(a)[id]).at(-1)?.startsWith('w0'), 'part of the reply');
+  const again = reopen(a);
+  assert.equal(chats(b)[id].messages.at(-1).status, 'streaming');
+  // Before the computer is reached, it says the reply goes on rather than that it was cut off.
+  assert.match(chats(again)[id].messages.at(-1).interrupted, /goes on/);
+  await launch(again);
+  // Without the chat being opened: the reply is followed to its end, and never written here.
+  await until(() => chats(again)[id].messages.at(-1).status === 'streaming', 'the reply to show again');
+  await until(() => chats(again)[id].messages.at(-1).status === 'done', 'the reply');
+  assert.deepEqual(said(chats(again)[id]), said(chats(b)[id]));
+  assert.equal(chats(b)[id].messages.length, 4);
+  assert.equal(chats(b)[id].messages.at(-1).interrupted, undefined);
+  assert.equal(said(chats(b)[id]).at(-1).split(' ').length, 30);
+});
+
+test('closing Clanker just after sending loses neither the chat nor whether the message got there', async () => {
+  const [a, b] = await two();
+  const p = store(b, 'projects').create('Code', 'default', { device: idOf(b), path: 'C:/code' });
+  const old = chat(b, 'opened', 'yes', { projectId: p });
+  answers(b, ['done']);
+  a.use('@/lib/devices/hosted').startHosted();
+  await a.use('@/lib/devices/reach').checkAll();
+  await until(() => chats(a)[old], 'the list');
+  a.use('@/lib/devices/hosted').lookAtChat(old);
+  await until(() => chats(a)[old].messages.length === 2, 'the chat');
+  // As saved between sending and the answer: a new chat with nothing in it, and one with more to say.
+  const fresh = store(a, 'chats').create('theirs', 'm1', { projectId: p });
+  const unsent = (n, words) => ({ id: `unsent-${Date.now()}-${n}`, text: words, attachments: [], unsent: true });
+  store(a, 'chats').setQueue(fresh, [unsent(1, 'start')]);
+  store(a, 'chats').setQueue(old, [unsent(2, 'got there'), unsent(3, 'did not')]);
+  const again = reopen(a);
+  store(b, 'chats').insert({ ...chats(a)[fresh], queue: undefined });
+  say(b, fresh, 'start', 'ok');
+  say(b, old, 'got there', 'ok');
+  await launch(again);
+  await until(() => chats(again)[fresh].messages.length === 2, 'the new chat');
+  assert.equal(chats(again)[fresh].queue, undefined);
+  again.use('@/lib/devices/hosted').lookAtChat(old);
+  await until(() => chats(again)[old].messages.length === 4, 'the rest of the other');
+  assert.deepEqual(chats(again)[old].queue.map((m) => m.text), ['did not'], 'only what never arrived waits to be sent');
+});
+
+test('a chat started for another device’s folder runs there, in the mode picked here', async () => {
+  const [a, b] = await two();
+  const p = store(b, 'projects').create('Code', 'default', { device: idOf(b), path: 'C:/code' });
+  store(b, 'settings').upsertEndpoint(endpoint('theirs'));
+  answers(b, ['done']);
+  a.use('@/lib/devices/hosted').startHosted();
+  await a.use('@/lib/devices/reach').checkAll();
+  await until(() => store(a, 'projects').projects[p], 'the project');
+  await a.use('@/lib/devices/hosted').refreshHostModels(idOf(b));
+  store(a, 'settings').setNewChatMode('auto');
+  a.use('@/store/ui').useUI.setState({ newChatProjectId: p });
+  const id = a.use('@/lib/chat').submitMessage(null, 'go', []);
+  await until(() => chats(a)[id].messages.at(-1)?.status === 'done', 'the reply');
+  assert.deepEqual(said(chats(b)[id]), ['go', 'done']);
+  assert.equal(chats(b)[id].mode, 'auto');
+  assert.equal(chats(b)[id].projectId, p);
+});
+
+test('files a reply names come from the computer the chat runs on', async () => {
+  const [a, b] = await two();
+  const p = store(b, 'projects').create('Code', 'default', { device: idOf(b), path: 'C:/code' });
+  const id = chat(b, 'look', '![Shot](.scratch/shot.png)', { projectId: p });
+  const place = `project:${p}`;
+  const pixels = crypto.randomBytes(700 * 1024);
+  const put = (path, bytes) => {
+    const ws = workspace(b, place);
+    if (!ws.dir.exists) ws.dir.create({ intermediates: true });
+    ws.ensureParent(path);
+    ws.fileAt(path).writeSync(bytes.toString('base64'), { encoding: 'base64' });
+  };
+  put('.scratch/shot.png', pixels);
+  put('secret.txt', Buffer.from('no'));
+  const page = (path, text) => put(path, Buffer.from(text));
+  page('site/index.html', '<link rel="stylesheet" href="css/main.css?v=2"><script src="./app.js"></script><a href="other.html">x</a><img src="https://example.com/a.png">');
+  page('site/css/main.css', 'body{background:url(../img/bg.png)} @import "more.css";');
+  page('site/css/more.css', 'p{}');
+  page('site/app.js', 'import "./lib/util.js"; img.src = "img/hero.png"; const up = "../../../../etc/x.png";');
+  page('site/lib/util.js', '');
+  page('site/img/bg.png', 'bg');
+  page('site/img/hero.png', 'hero');
+  page('site/other.html', 'other');
+  a.use('@/lib/devices/hosted').startHosted();
+  await a.use('@/lib/devices/reach').checkAll();
+  await until(() => chats(a)[id], 'the list');
+  const { fetchHostImage, hostFiles, bringFile, bringPage } = a.use('@/lib/devices/replyFiles');
+  const { File } = a.use('expo-file-system');
+  const bytes = async (uri) => Buffer.from(await new File(uri).bytes());
+  const uri = await fetchHostImage(id, '.scratch/shot.png');
+  assert.ok(uri, 'it came');
+  assert.ok((await bytes(uri)).equals(pixels), 'whole, in more than one piece');
+  assert.equal(await fetchHostImage(id, 'missing.png'), null);
+  // Files are listed as they are there, and come when they're opened.
+  const copies = `host:${id}`;
+  const list = await hostFiles(id, ['secret.txt', 'missing.txt', '../../outside.txt']);
+  assert.deepEqual(list.map((f) => f && [f.path, f.size]), [['secret.txt', 2], null, null]);
+  assert.equal(read(a, copies, 'secret.txt'), null, 'listing brings nothing');
+  assert.equal(await bringFile(id, './secret.txt'), 'secret.txt');
+  assert.equal(read(a, copies, 'secret.txt'), 'no');
+  await assert.rejects(bringFile(id, 'missing.txt'), /no longer on/);
+  put('secret.txt', Buffer.from('changed'));
+  await bringFile(id, './secret.txt');
+  assert.equal(read(a, copies, 'secret.txt'), 'changed', 'a new version replaces the copy');
+  // A page comes with what it loads, but not with what it only links to.
+  assert.equal(await bringPage(id, 'site/index.html'), 'site/index.html');
+  for (const p of ['css/main.css', 'css/more.css', 'app.js', 'lib/util.js', 'img/bg.png', 'img/hero.png']) assert.notEqual(read(a, copies, `site/${p}`), null, p);
+  assert.equal(read(a, copies, 'site/other.html'), null);
+  // Nothing outside the workspace is given out, whatever the other side asks.
+  const { hostedHandlers } = b.use('@/lib/devices/hosted');
+  await assert.rejects(hostedHandlers['reply.file']({ id, path: '../../other.png', offset: 0 }), /outside/);
+  // Away, the copies stand in, also once they're no longer fresh.
+  b.online = false;
+  await a.use('@/lib/devices/reach').checkAll();
+  const now = Date.now;
+  Date.now = () => now() + 60_000;
+  try {
+    assert.equal(await fetchHostImage(id, '.scratch/shot.png'), uri);
+    assert.equal(await bringPage(id, 'site/index.html'), 'site/index.html');
+    assert.equal((await hostFiles(id, ['secret.txt']))[0].size, 7);
+    await assert.rejects(bringFile(id, 'site/other.html'), /reached/);
+  } finally {
+    Date.now = now;
+  }
+});
+
 test('a synced project given a folder moves to that computer', async () => {
   const [a, b] = await two();
   const p = store(a, 'projects').create('Code');
@@ -1077,6 +1254,63 @@ test('a chat sent to the other device is its store copy without what stays local
   // What it does share is the store's own data, read as the request serializes it.
   assert.equal(sent.messages[0].content[0].text, 'hi');
 });
+
+// ---- The always-on agent ----------------------------------------------------------------------
+
+test('the agent syncs: settings from either device, what it does from the one it lives on', async () => {
+  const [phone, pc] = await two();
+  const agentIn = (d) => d.use('@/store/agent').theAgent();
+  const configure = (d, c) => d.use('@/store/agent').useAgent.getState().configure(c);
+  configure(phone, {
+    name: 'Agent', instructions: '', endpointId: 'ep', model: 'm', runOn: idOf(pc), paused: false, everyHours: 3, from: '08:00', to: '22:00',
+    timezone: 'Asia/Singapore', maxRuns: 12, maxSteps: 40, watch: { apps: true, clanker: true },
+  });
+  await sync(phone, pc);
+  assert.equal(agentIn(pc).config.name, 'Agent');
+
+  // The computer works while the phone pauses it: both stay.
+  const thread = chat(pc, 'Agent', 'hello', { agent: { id: 'main', role: 'thread' } });
+  pc.use('@/store/agent').patchAgent((s) => ({ ...s, threadId: thread, lastCheck: 5 }));
+  configure(phone, { paused: true });
+  await sync(phone, pc);
+  await sync(pc, phone);
+  for (const d of [phone, pc]) {
+    assert.deepEqual([agentIn(d).config.paused, agentIn(d).state.lastCheck, agentIn(d).state.threadId], [true, 5, thread]);
+    assert.equal(chats(d)[thread].agent.role, 'thread');
+  }
+
+  // A background run works in the folder of the agent's chat, on every device.
+  const run = chat(pc, 'Check-in', 'ok', { agent: { id: 'main', role: 'run', thread } });
+  write(pc, `chat:${thread}`, 'notes/index.md', 'likes tea');
+  assert.equal(pc.use('@/lib/projects').workspaceKeyOf(chats(pc)[run]), `chat:${thread}`);
+  await sync(pc, phone);
+  await until(() => read(phone, `chat:${thread}`, 'notes/index.md') === 'likes tea');
+  store(pc, 'chats').remove(run);
+  assert.equal(read(pc, `chat:${thread}`, 'notes/index.md'), 'likes tea');
+
+  pc.use('@/store/agent').useAgent.getState().remove('main');
+  await sync(pc, phone);
+  assert.equal(agentIn(phone), undefined);
+});
+
+test('allowing what the agent asked for from another device needs full access there', async () => {
+  for (const access of ['full', 'sync']) {
+    const [phone, pc] = await two(access);
+    const did = [];
+    pc.use('@/lib/agent/bridge').setActHere((a) => did.push(a));
+    const { RemoteDevice } = phone.use('@/lib/devices/client');
+    const device = phone.use('@/store/devices').useDevices.getState().devices.find((d) => d.id === idOf(pc));
+    const asked = new RemoteDevice(device).app('agent.act', { type: 'allow', id: 'q' });
+    if (access === 'full') {
+      await asked;
+      assert.deepEqual(did, [{ type: 'allow', id: 'q' }]);
+    } else {
+      await assert.rejects(asked);
+      assert.deepEqual(did, []);
+    }
+  }
+});
+
 
 // ---- Closing the run ---------------------------------------------------------------------------
 // A timer the app left running and still holding the event loop makes `node --test` print every test

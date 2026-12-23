@@ -3,8 +3,10 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { bringPage } from '@/lib/devices/replyFiles';
 import { openInWorkbench } from '@/lib/openFile';
 import { useTheme } from '@/lib/theme';
+import type { ReplyHost } from '@/lib/useReplyHost';
 import { useUI } from '@/store/ui';
 import type { Workspace } from '@/lib/workspace';
 import { FileIcon } from './FileIcon';
@@ -31,7 +33,7 @@ export function openWorkspacePreview(ws: Workspace, path: string) {
  * scripts, styles and images load from beside it in the workspace; script reads of other local
  * files stay off, so the page can't read the rest of the app's data.
  */
-export function WebPreview({ ws, path }: { ws: Workspace; path: string }) {
+export function WebPreview({ ws, path, onReload }: { ws: Workspace; path: string; /** Gets the page again before it's reloaded. */ onReload?: () => Promise<void> }) {
   const { colors } = useTheme();
   const [reloads, setReloads] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -101,7 +103,7 @@ export function WebPreview({ ws, path }: { ws: Workspace; path: string }) {
           {name}
         </Text>
         <Pressable
-          onPress={() => setReloads((n) => n + 1)}
+          onPress={() => void Promise.resolve(onReload?.()).then(() => setReloads((n) => n + 1))}
           hitSlop={8}
           accessibilityLabel={`Reload ${name}`}
           style={({ pressed }) => [styles.icon, pressed && { opacity: 0.5 }]}
@@ -121,7 +123,58 @@ export function WebPreview({ ws, path }: { ws: Workspace; path: string }) {
   );
 }
 
+/** A web page from the device the chat runs on, shown like any other once it's here with the files it loads. */
+export function HostPreview({ host, path }: { host: ReplyHost; path: string }) {
+  const { colors } = useTheme();
+  const [got, setGot] = useState<{ from: string; path?: string; error?: string }>();
+  const [tries, setTries] = useState(0);
+  const { id, online } = host;
+  const from = `${id}\n${path}`;
+  useEffect(() => {
+    let gone = false;
+    bringPage(id, path).then(
+      (at) => !gone && setGot({ from, path: at }),
+      // A page that's shown stays when it can't be got again.
+      (e) => !gone && setGot((old) => (old?.from === from && old.path ? old : { from, error: e instanceof Error ? e.message : String(e) }))
+    );
+    return () => {
+      gone = true;
+    };
+  }, [id, path, from, online, tries]);
+  const shown = got?.from === from ? got : undefined;
+  if (shown?.path) {
+    return <WebPreview ws={host.copies} path={shown.path} onReload={() => bringPage(id, path, true).then(() => {}, () => {})} />;
+  }
+  return (
+    <View style={[styles.card, styles.center, styles.waiting, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      {shown?.error ? (
+        <>
+          <Text style={[styles.note, { color: colors.textSecondary }]}>{shown.error}</Text>
+          <Pressable
+            onPress={() => {
+              setGot(undefined);
+              setTries((n) => n + 1);
+            }}
+            accessibilityRole="button"
+            hitSlop={8}
+            style={styles.icon}
+          >
+            <Text style={{ color: colors.accentText }}>Try again</Text>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <ActivityIndicator color={colors.textTertiary} />
+          <Text style={[styles.note, { color: colors.textSecondary }]}>Getting the page from {host.name}…</Text>
+        </>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  waiting: { height: HEIGHT, gap: 10, paddingHorizontal: 24 },
+  note: { fontSize: 14, textAlign: 'center' },
   card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   page: { height: HEIGHT, backgroundColor: '#FFFFFF' },
   web: { flex: 1, backgroundColor: '#FFFFFF' },

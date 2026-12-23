@@ -148,12 +148,19 @@ pub async fn fs_dispatch(access: &Access, op: &str, body: &[u8]) -> ApiResult<Va
     match op {
         "stat" => {
             let p: P = parse(body)?;
-            Ok(json!(fsops::stat(&access.resolve(&p.path)?)))
+            let path = access.resolve(&p.path)?;
+            Ok(json!(tokio::task::spawn_blocking(move || fsops::stat(&path)).await.map_err(|e| ApiError::internal(e.to_string()))?))
         }
         "list" => {
             let p: P = parse(body)?;
             let path = access.resolve(&p.path)?;
             Ok(json!({ "entries": tokio::task::spawn_blocking(move || fsops::list(&path)).await.map_err(|e| ApiError::internal(e.to_string()))?? }))
+        }
+        "walk" => {
+            let r: search::GlobRequest = parse(body)?;
+            let path = access.resolve(&r.path)?;
+            let limit = r.limit.clamp(1, 20_000);
+            Ok(json!({ "entries": tokio::task::spawn_blocking(move || fsops::walk(&path, limit)).await.map_err(|e| ApiError::internal(e.to_string()))?? }))
         }
         "create" => {
             #[derive(Deserialize)]

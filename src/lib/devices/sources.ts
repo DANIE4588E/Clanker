@@ -1,3 +1,5 @@
+import { isAgent, mergeAgents, type Agent } from '@/lib/agent/core';
+import { useAgent } from '@/store/agent';
 import { useWorkflows } from '@/store/workflows';
 import type { Workflow } from '@/lib/workflows/types';
 import { validateGraph } from '@/lib/workflows/graph';
@@ -162,6 +164,28 @@ const schedules: Source = {
   // Settings from the one changed last; the run, and the count of runs, from whichever ran later, so
   // one device editing a schedule while another runs it keeps both.
   merge: (here: Schedule, there: Schedule, newer) => mergeSchedules(here, there, newer),
+};
+
+// ---- The always-on agent ----------------------------------------------------------------------
+
+const agentOf = (id: string) => useAgent.getState().agents[id];
+
+/** Its settings and what it has going on, each from where it changed last (see mergeAgents). Only the device it lives on runs it. */
+const agents: Source = {
+  store: useAgent,
+  items: () => useAgent.getState().agents,
+  changedAt: (id) => {
+    const a = agentOf(id);
+    return a && Math.max(a.configAt, a.stateAt);
+  },
+  read: (id) => agentOf(id),
+  write: (id, a: Agent) => {
+    if (!isAgent(a) || a.id !== id) return;
+    const put = { ...a, config: { ...a.config, endpointId: resolveEndpoint(a.config.endpointId) } };
+    useAgent.setState((s) => ({ agents: { ...s.agents, [id]: put } }));
+  },
+  remove: (id) => useAgent.getState().remove(id),
+  merge: (here: Agent, there: Agent) => mergeAgents(here, there),
 };
 
 // ---- Providers -------------------------------------------------------------------------------
@@ -340,6 +364,12 @@ async function repoint(from: string, to: string) {
     if (Object.values(all).some((x) => x.endpointId === from)) {
       useSchedules.setState({
         schedules: Object.fromEntries(Object.entries(all).map(([id, x]) => [id, x.endpointId === from ? { ...x, endpointId: to } : x])),
+      });
+    }
+    const { agents: living } = useAgent.getState();
+    if (Object.values(living).some((a) => a.config.endpointId === from)) {
+      useAgent.setState({
+        agents: Object.fromEntries(Object.entries(living).map(([id, a]) => [id, a.config.endpointId === from ? { ...a, config: { ...a.config, endpointId: to } } : a])),
       });
     }
   });
@@ -652,6 +682,8 @@ export const SOURCES: Record<string, Source> = {
   // Not "w": that's workspaces' files (see ./sync).
   g: widgets,
   n: boards,
+  // After its chats.
+  a: agents,
 };
 
 export const kindOf = (key: string) => key.slice(0, key.indexOf(':'));

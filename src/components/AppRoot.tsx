@@ -225,6 +225,8 @@ export function AppRoot() {
               {/* A popup on a desktop, as its form is short; a page on a phone. */}
               <Stack.Screen name="projects/edit" options={{ title: 'Edit project', ...dialog }} />
               <Stack.Screen name="projects/instructions" options={{ title: 'Instructions' }} />
+              <Stack.Screen name="agent/index" options={{ title: 'Agent', ...top }} />
+              <Stack.Screen name="agent/edit" options={{ title: 'Agent settings', ...dialog }} />
               <Stack.Screen name="schedules/index" options={{ title: 'Schedules', ...top }} />
               {/* A popup on a desktop, as the project form is. */}
               <Stack.Screen name="schedules/edit" options={{ title: 'New schedule', ...dialog }} />

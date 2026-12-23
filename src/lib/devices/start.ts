@@ -1,3 +1,4 @@
+import { startAgent } from '@/lib/agent/runner';
 import { startBoards } from '@/lib/board/auto';
 import { startSchedules } from '@/lib/schedules/runner';
 import { startHosted } from './hosted';
@@ -16,4 +17,5 @@ export async function startDevices() {
   watchDevices();
   startSchedules();
   startBoards();
+  startAgent();
 }

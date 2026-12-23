@@ -53,6 +53,8 @@ export function shouldReviewSkills(calls: ToolPart[]) {
 // and in whatever the prompt quotes around them (the request, the reply, a result), before any of
 // it is cut short. The skill texts are left whole, since a patch has to quote them exactly.
 const TYPED = new Set(['browser_type', 'computer_type', 'phone_type']);
+/** Types as some of its steps. */
+const BATCH = 'computer_batch';
 const MASK = '[typed text]';
 
 /** The tool a call runs and its arguments, whether it came direct or wrapped in tool_call. */
@@ -60,30 +62,40 @@ function targetOf(name: string, input: Record<string, unknown>) {
   return name === TOOL_CALL ? callTarget(input) : { name, input };
 }
 
+const isStep = (step: unknown): step is Record<string, unknown> => !!step && typeof step === 'object';
+
+/** A call's arguments with the text it types replaced. */
+function hideText(asked: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (asked !== BATCH) return { ...args, text: MASK };
+  const { actions } = args;
+  return { ...args, actions: Array.isArray(actions) ? actions.map((s) => (isStep(s) && s.text != null ? { ...s, text: MASK } : s)) : MASK };
+}
+
 function maskTyped(name: string, input: Record<string, unknown>): Record<string, unknown> {
   const wrapped = name === TOOL_CALL;
   const target = targetOf(name, input);
   // Even a wrapper that doesn't parse names the tool it was after, and may carry the text.
   const asked = 'error' in target ? (typeof input.name === 'string' ? input.name.trim() : '') : target.name;
-  if (!TYPED.has(asked)) return input;
+  if (!TYPED.has(asked) && asked !== BATCH) return input;
   if ('error' in target) {
     const masked = { ...input };
     if ('arguments' in masked) masked.arguments = MASK;
     if ('text' in masked) masked.text = MASK;
+    if ('actions' in masked) masked.actions = MASK;
     return masked;
   }
-  if (target.input.text == null) return input;
-  if (!wrapped) return { ...input, text: MASK };
+  if ((asked === BATCH ? target.input.actions : target.input.text) == null) return input;
+  if (!wrapped) return hideText(asked, input);
   // A tool_call carries its arguments three ways (an object, JSON text, or spread alongside name).
-  if (input.arguments && typeof input.arguments === 'object') return { ...input, arguments: { ...(input.arguments as object), text: MASK } };
+  if (input.arguments && typeof input.arguments === 'object') return { ...input, arguments: hideText(asked, input.arguments as Record<string, unknown>) };
   if (typeof input.arguments === 'string') {
     try {
-      return { ...input, arguments: JSON.stringify({ ...(JSON.parse(input.arguments) as object), text: MASK }) };
+      return { ...input, arguments: JSON.stringify(hideText(asked, JSON.parse(input.arguments) as Record<string, unknown>)) };
     } catch {
       return { ...input, arguments: MASK };
     }
   }
-  return { ...input, text: MASK };
+  return hideText(asked, input);
 }
 
 /** What was typed in this reply, which may be a password: long enough to be worth masking. */
@@ -91,9 +103,13 @@ function typedTexts(calls: ToolPart[]) {
   const texts: string[] = [];
   for (const c of calls) {
     const target = targetOf(c.name, (c.input ?? {}) as Record<string, unknown>);
-    if ('error' in target || !TYPED.has(target.name)) continue;
-    const text = typeof target.input.text === 'string' ? target.input.text.trim() : '';
-    if (text.length >= 4) texts.push(text);
+    if ('error' in target) continue;
+    const { actions } = target.input;
+    const typed = TYPED.has(target.name) ? [target.input] : target.name === BATCH && Array.isArray(actions) ? actions.filter(isStep) : [];
+    for (const { text: value } of typed) {
+      const text = typeof value === 'string' ? value.trim() : '';
+      if (text.length >= 4) texts.push(text);
+    }
   }
   // The longest first, so one secret inside another is masked whole.
   return [...new Set(texts)].sort((a, b) => b.length - a.length);

@@ -11,6 +11,7 @@ import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 're
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { attachmentUri } from '@/lib/attachments';
+import { useUploads } from '@/lib/uploads';
 import { approvalsIn, pendingApprovals, type PendingApproval } from '@/lib/chatIndex';
 import { answerNow } from '@/lib/chat';
 import type { ContentPart, FilePart, ImagePart, ToolPart } from '@/lib/providers';
@@ -125,7 +126,7 @@ function Files({ files, align }: { files: FilePart[]; align: 'flex-end' | 'flex-
   if (!files.length) return null;
   return (
     <View style={[styles.images, { justifyContent: align }]}>
-      {files.map((f, i) => (
+      {files.map((f, i) => f.uploading ? <UploadingFile key={f.uploading} id={f.uploading} name={f.name} /> : (
         <View
           key={`${f.file ?? f.name}-${i}`}
           style={[styles.fileChip, { backgroundColor: colors.surface, borderColor: colors.border }]}
@@ -136,6 +137,30 @@ function Files({ files, align }: { files: FilePart[]; align: 'flex-end' | 'flex-
           </Text>
         </View>
       ))}
+    </View>
+  );
+}
+
+/** An attachment the message was sent with before it had finished uploading (see lib/uploads). */
+function UploadingFile({ id, name }: { id: string; name: string }) {
+  const { colors } = useTheme();
+  const uploading = useUploads((s) => !!s[id]);
+  return (
+    <View
+      accessible
+      accessibilityLabel={uploading ? `Uploading ${name}` : `${name} was not uploaded`}
+      style={[styles.fileChip, { maxWidth: '100%', backgroundColor: colors.surface, borderColor: colors.border }]}
+    >
+      <View style={styles.uploadIcon}>
+        {uploading ? (
+          <ActivityIndicator size="small" color={colors.textSecondary} />
+        ) : (
+          <Feather name="alert-circle" size={18} color={colors.textTertiary} />
+        )}
+      </View>
+      <Text numberOfLines={1} style={[styles.fileName, { flexShrink: 0, color: colors.textSecondary }]}>
+        {uploading ? 'Uploading…' : 'Not uploaded'}
+      </Text>
     </View>
   );
 }
@@ -591,6 +616,16 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   // Subagents' reports, brought in by the app: folded, as they're for the model.
   if (message.role === 'user' && message.auto === 'agents') return <AgentReports text={text} />;
 
+  // What woke the always-on agent, above what it did or said.
+  if (message.role === 'user' && message.auto === 'wake') {
+    return (
+      <View style={styles.autoRow} accessibilityRole="text">
+        <Feather name="radio" size={13} color={colors.textTertiary} />
+        <Text numberOfLines={6} style={[styles.autoText, { color: colors.textTertiary, flexShrink: 1 }]}>{text}</Text>
+      </View>
+    );
+  }
+
   if (message.role === 'user' && message.auto === 'goal') {
     return (
       <View style={styles.autoRow} accessibilityRole="text">
@@ -1032,6 +1067,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   fileName: { fontSize: 15, flexShrink: 1 },
+  uploadIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   assistantRow: { paddingHorizontal: 16, marginVertical: 6, gap: 2 },
   thoughts: { maxHeight: 260, marginVertical: 4 },
   thoughtsInner: { borderLeftWidth: 3, paddingLeft: 12, paddingRight: 4 },

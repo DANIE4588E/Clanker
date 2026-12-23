@@ -11,9 +11,10 @@ import { useTextSelection } from './SelectionArea';
 /**
  * A command waiting for the user's permission (Accept edits mode, see lib/permissions). Like a
  * question or a plan, it shows under the reply's work rather than in it, where folded steps would
- * hide it and leave the reply waiting on nothing the user can see.
+ * hide it and leave the reply waiting on nothing the user can see. `onAnswer` takes the answer
+ * instead, for one no reply waits on (see AgentCards), and resolves to whether it went through.
  */
-function ApprovalCardInner({ part, from }: { part: ToolPart; from?: string }) {
+function ApprovalCardInner({ part, from, onAnswer }: { part: ToolPart; from?: string; onAnswer?: (allow: boolean) => Promise<boolean> }) {
   const { colors } = useTheme();
   const textSelects = useTextSelection();
   const [sent, setSent] = useState(false);
@@ -31,6 +32,13 @@ function ApprovalCardInner({ part, from }: { part: ToolPart; from?: string }) {
     run();
   };
 
+  const decide = (allow: boolean) =>
+    answer(() => {
+      if (onAnswer) void onAnswer(allow).then((ok) => !ok && setSent(false));
+      else if (allow) approveToolCall(id, 'once');
+      else denyToolCall(id);
+    });
+
   return (
     <View style={[styles.card, { borderColor: colors.border }]} accessibilityLiveRegion="polite">
       <View style={styles.header}>
@@ -45,18 +53,20 @@ function ApprovalCardInner({ part, from }: { part: ToolPart; from?: string }) {
       </NestedScroll>
       <Text style={[styles.reason, { color: colors.textSecondary }]}>{approval.reason}</Text>
       <View style={styles.actions}>
-        <Pressable
-          onPress={() => answer(() => approveToolCall(id, 'always'))}
-          disabled={sent}
-          hitSlop={6}
-          accessibilityRole="button"
-          style={({ pressed }) => [styles.always, (sent || pressed) && { opacity: 0.5 }]}
-        >
-          <Text style={[styles.alwaysText, { color: colors.textSecondary }]}>Always allow “{approval.key}” in this chat</Text>
-        </Pressable>
+        {!approval.once && (
+          <Pressable
+            onPress={() => answer(() => approveToolCall(id, 'always'))}
+            disabled={sent}
+            hitSlop={6}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.always, (sent || pressed) && { opacity: 0.5 }]}
+          >
+            <Text style={[styles.alwaysText, { color: colors.textSecondary }]}>Always allow “{approval.key}” in this chat</Text>
+          </Pressable>
+        )}
         <View style={styles.buttons}>
           <Pressable
-            onPress={() => answer(() => denyToolCall(id))}
+            onPress={() => decide(false)}
             disabled={sent}
             accessibilityRole="button"
             style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
@@ -69,7 +79,7 @@ function ApprovalCardInner({ part, from }: { part: ToolPart; from?: string }) {
             <Text style={[styles.buttonText, { color: colors.text }]}>{other ? 'Don’t allow' : 'Don’t run'}</Text>
           </Pressable>
           <Pressable
-            onPress={() => answer(() => approveToolCall(id, 'once'))}
+            onPress={() => decide(true)}
             disabled={sent}
             accessibilityRole="button"
             style={({ pressed }) => [

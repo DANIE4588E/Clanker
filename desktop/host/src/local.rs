@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -28,37 +28,13 @@ pub(crate) fn file_router() -> Router<AppState> {
         .route("/local/fs/read", get(read))
         .route("/local/files/scope", post(scope))
         .route("/local/fs/write", put(write))
+        .route("/local/fs/save", put(save))
         .route("/local/fs/{op}", post(fs_json))
         .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
 }
 
-pub fn router(shared: AppState) -> Router {
-    file_router()
-        .route("/local/ping", get(ping))
-        .route("/local/files/{scope}/{*rest}", get(scoped_file))
-        .route("/local/download", post(download))
-        .route("/local/proxy", post(proxy))
-        .route("/local/image/info", post(image_info))
-        .route("/local/image/convert", post(image_convert))
-        .route("/local/secrets/{op}", post(secret))
-        .route("/local/exec", post(run))
-        .route("/local/exec/kill", post(kill))
-        .route("/local/term/shells", get(term_shells))
-        .route("/local/term/list", get(term_list))
-        .route("/local/term/open", post(term_open))
-        .route("/local/term/{id}/stream", get(term_stream))
-        .route("/local/term/{id}/input", post(term_input))
-        .route("/local/term/{id}/resize", post(term_resize))
-        .route("/local/term/{id}/cwd", get(term_cwd))
-        .route("/local/term/{id}/close", post(term_close))
-        .route("/local/speech/status", get(speech_status))
-        .route("/local/speech/models/install", post(speech_install))
-        .route("/local/speech/models/delete", post(speech_delete))
-        .route("/local/speech/record/start", post(speech_record_start))
-        .route("/local/speech/record/poll", post(speech_record_poll))
-        .route("/local/speech/record/stop", post(speech_record_stop))
-        .route("/local/speech/record/cancel", post(speech_record_cancel))
-        .route("/local/speech/transcribe", post(speech_transcribe))
+pub(crate) fn computer_router() -> Router<AppState> {
+    Router::new()
         .route("/local/computer/status", get(computer_status))
         .route("/local/computer/windows", get(computer_windows))
         .route("/local/computer/session", post(computer_session))
@@ -74,6 +50,40 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/computer/orb", get(computer_orb))
         .route("/local/computer/ui", post(computer_ui))
         .route("/local/computer/command", post(computer_command))
+}
+
+pub(crate) fn proxy_router() -> Router<AppState> {
+    Router::new()
+        .route("/local/proxy", post(proxy))
+        .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
+}
+
+pub fn router(shared: AppState) -> Router {
+    file_router()
+        .merge(computer_router())
+        .merge(proxy_router())
+        .route("/local/ping", get(ping))
+        .route("/local/files/{scope}/{*rest}", get(scoped_file))
+        .route("/local/download", post(download))
+        .route("/local/image/info", post(image_info))
+        .route("/local/image/convert", post(image_convert))
+        .route("/local/secrets/{op}", post(secret))
+        .route("/local/exec", post(run))
+        .route("/local/exec/socket", get(run_socket))
+        .route("/local/exec/kill", post(kill))
+        .route("/local/term/shells", get(term_shells))
+        .route("/local/term/list", get(term_list))
+        .route("/local/term/open", post(term_open))
+        .route("/local/term/{id}/socket", get(term_socket))
+        .route("/local/term/{id}/close", post(term_close))
+        .route("/local/speech/status", get(speech_status))
+        .route("/local/speech/models/install", post(speech_install))
+        .route("/local/speech/models/delete", post(speech_delete))
+        .route("/local/speech/record/start", post(speech_record_start))
+        .route("/local/speech/record/poll", post(speech_record_poll))
+        .route("/local/speech/record/stop", post(speech_record_stop))
+        .route("/local/speech/record/cancel", post(speech_record_cancel))
+        .route("/local/speech/transcribe", post(speech_transcribe))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))
@@ -164,6 +174,9 @@ async fn about(s: &Shared) -> Value {
         "ok": true,
         "readToken": s.read_token,
         "syncPort": s.sync_port,
+        "computerPort": s.computer_port,
+        "proxyPort": s.proxy_port,
+        "devicesPort": s.devices_port,
         "deviceId": st.device_id,
         "name": st.name,
         "os": std::env::consts::OS,
@@ -187,6 +200,39 @@ async fn write(State(s): State<AppState>, Query(q): Query<PathQuery>, headers: H
         .await
         .map_err(|e| ApiError::internal(e.to_string()))??;
     Ok(Json(json!({ "bytes": bytes })))
+}
+
+/// The newest save of each file, as the page that sent it and its number there. Held while one is
+/// written, so they land one at a time.
+static SAVED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (String, u64)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Writes a file of the app's own stores, or with `X-Clanker-Gone` deletes it. The page sends these in
+/// the background and numbers them, and may send one again while the first try is still on its way:
+/// one that isn't newer than what that page last saved there changes nothing, so an old copy never
+/// replaces a newer one. The path is in a header, which spares each one a preflight request.
+async fn save(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let given = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).ok_or_else(|| ApiError::bad(format!("Missing {name}.")));
+    let path = self_access().resolve(&percent_encoding::percent_decode_str(given("x-clanker-path")?).decode_utf8_lossy())?;
+    let (page, number) = given("x-clanker-save")?.split_once('.').ok_or_else(|| ApiError::bad("Bad save number."))?;
+    let (page, number) = (page.to_string(), number.parse::<u64>().map_err(|_| ApiError::bad("Bad save number."))?);
+    let gone = headers.contains_key("x-clanker-gone");
+    tokio::task::spawn_blocking(move || {
+        let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        if saved.get(&path).is_some_and(|(by, last)| *by == page && number <= *last) {
+            return Ok(());
+        }
+        if !gone {
+            fsops::write(&path, &body, false)?;
+        } else if path.exists() {
+            fsops::remove(&path)?;
+        }
+        saved.insert(path, (page, number));
+        Ok::<(), ApiError>(())
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn fs_json(State(s): State<AppState>, UrlPath(op): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
@@ -359,14 +405,39 @@ async fn secret(State(s): State<AppState>, UrlPath(op): UrlPath<String>, headers
     Ok(Json(result))
 }
 
-async fn run(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
-    check(&s, &headers, &uri)?;
-    let req: exec::ExecRequest = parse(&body)?;
+async fn run_command(s: &Shared, body: &[u8]) -> ApiResult<Value> {
+    let req: exec::ExecRequest = parse(body)?;
     let cwd = self_access().resolve(&req.cwd)?;
     if !cwd.is_dir() {
         return Err(ApiError::not_found(format!("No such folder: {}", cwd.display())));
     }
-    Ok(Json(json!(s.exec.run(req, &cwd).await?)))
+    Ok(json!(s.exec.run(req, &cwd).await?))
+}
+
+async fn run(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(run_command(&s, &body).await?))
+}
+
+/// `run` over a socket: the request as the first message, `{ ok }` or `{ error, status }` back. A
+/// command holds its request for as long as it runs, and a web view has six connections in all, so
+/// a few agents' commands as plain requests left everything else waiting on them. A socket that
+/// closes early ends the command, as a dropped request does.
+async fn run_socket(State(s): State<AppState>, headers: HeaderMap, uri: Uri, ws: WebSocketUpgrade) -> ApiResult<Response> {
+    check(&s, &headers, &uri)?;
+    Ok(ws.on_upgrade(move |mut socket| async move {
+        let Some(Ok(Message::Text(body))) = socket.recv().await else { return };
+        let result = tokio::select! {
+            r = run_command(&s, body.as_bytes()) => r,
+            _ = async { while let Some(Ok(m)) = socket.recv().await { if matches!(m, Message::Close(_)) { break } } } => return,
+        };
+        let reply = match result {
+            Ok(v) => json!({ "ok": v }),
+            Err(e) => json!({ "error": e.message, "status": e.status.as_u16() }),
+        };
+        let _ = socket.send(Message::Text(reply.to_string().into())).await;
+        let _ = socket.send(Message::Close(None)).await;
+    }))
 }
 
 async fn kill(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
@@ -411,46 +482,20 @@ async fn term_open(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body
     Ok(Json(json!({ "id": term.id, "shell": term.shell, "cwd": crate::paths::display(&term.folder()) })))
 }
 
-/// Where a terminal's shell is working now: its own view, which `cd` moves and which the tab is
-/// named after. Asking is also what keeps it noted as this chat or project's last folder.
-async fn term_cwd(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+/// A view of a terminal: its output so far, then live, with keystrokes and sizes back (see
+/// `terminal::serve`).
+async fn term_socket(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri, ws: WebSocketUpgrade) -> ApiResult<Response> {
     check(&s, &headers, &uri)?;
-    let term = s.terminals.get(&id)?;
-    Ok(Json(json!({ "cwd": crate::paths::display(&term.locate()) })))
-}
-
-/// The terminal's output so far, then live until it exits, as one streamed response.
-async fn term_stream(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri) -> ApiResult<Response> {
-    check(&s, &headers, &uri)?;
-    let term = s.terminals.get(&id)?;
-    let (replayed, stream) = crate::terminal::stream(&term);
-    let mut res = axum::body::Body::from_stream(stream).into_response();
-    let h = res.headers_mut();
-    h.insert("content-type", axum::http::HeaderValue::from_static("application/octet-stream"));
-    // How many of the first bytes are history rather than new output.
-    h.insert("x-clanker-replay", axum::http::HeaderValue::from(replayed));
-    h.insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
-    Ok(res)
-}
-
-/// Keystrokes and pasted text, as raw bytes.
-async fn term_input(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
-    check(&s, &headers, &uri)?;
-    let term = s.terminals.get(&id)?;
-    tokio::task::spawn_blocking(move || term.write(&body)).await.map_err(|e| ApiError::internal(e.to_string()))??;
-    Ok(Json(json!({ "ok": true })))
-}
-
-async fn term_resize(State(s): State<AppState>, UrlPath(id): UrlPath<String>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
-    check(&s, &headers, &uri)?;
-    #[derive(Deserialize)]
-    struct R {
-        cols: u16,
-        rows: u16,
-    }
-    let r: R = parse(&body)?;
-    s.terminals.get(&id)?.resize(r.cols, r.rows)?;
-    Ok(Json(json!({ "ok": true })))
+    let term = s.terminals.get(&id).ok();
+    Ok(ws.on_upgrade(move |mut socket| async move {
+        match term {
+            Some(term) => crate::terminal::serve(term, socket).await,
+            // Said over the socket, since a page can't see why one was refused.
+            None => {
+                let _ = socket.send(Message::Text(r#"{"gone":true}"#.into())).await;
+            }
+        }
+    }))
 }
 
 // ---- On-device dictation ------------------------------------------------------------------------

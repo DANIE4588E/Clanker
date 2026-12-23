@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { mirror } from '@/lib/mirror';
 import type { Endpoint } from '@/lib/providers';
+import type { SubscriptionUsage } from '@/lib/subscriptions/usage';
 import { pendingApprovals } from '@/lib/chatIndex';
 import { jsonFileStorage } from '@/lib/storage';
 import { useBackends } from '@/store/backends';
@@ -69,6 +70,9 @@ interface HostModels {
   offers: Record<string, { endpoints: Endpoint[]; active: ModelRef | null }>;
   /** The model picked on this device for new chats there. */
   picked: Record<string, ModelRef>;
+  /** What's left of each device's subscriptions, by endpoint, as last heard since the app started. */
+  usage: Record<string, Record<string, SubscriptionUsage>>;
+  usageLoading: Record<string, boolean>;
   pick: (deviceId: string, ref: ModelRef) => void;
 }
 
@@ -77,6 +81,8 @@ export const useHostModels = create<HostModels>()(
     (set) => ({
       offers: {},
       picked: {},
+      usage: {},
+      usageLoading: {},
       pick: (deviceId, ref) => set((s) => ({ picked: { ...s.picked, [deviceId]: ref } })),
     }),
     { name: 'host-models', storage: jsonFileStorage, partialize: ({ offers, picked }) => ({ offers, picked }) }

@@ -353,9 +353,9 @@ function chatDigest(conversationId: string): string {
     .join('\n\n');
 }
 
-function workspaceList(conversationId: string): string {
+async function workspaceList(conversationId: string): Promise<string> {
   try {
-    const entries = workspaceFor(conversationId).walk('', 81);
+    const entries = await workspaceFor(conversationId).walkAsync('', 81);
     if (!entries.length) return '(empty workspace)';
     return entries.slice(0, 60).map((e) => e.path).join('\n') + (entries.length > 60 ? '\n… (use list_files for more)' : '');
   } catch {
@@ -369,7 +369,7 @@ function modelPort(): SwarmModelPort {
     async plan(run, signal) {
       const pick = pickModel(run, 'planner');
       const system = buildPlannerSystem(run);
-      const prompt = buildPlannerPrompt(run, chatDigest(run.conversationId), workspaceList(run.conversationId));
+      const prompt = buildPlannerPrompt(run, chatDigest(run.conversationId), await workspaceList(run.conversationId));
       const out = await runLoop({
         run,
         ...pick,

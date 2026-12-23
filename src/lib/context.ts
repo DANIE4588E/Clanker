@@ -329,7 +329,9 @@ ${part.context}`;
     } else if (part.type === 'file') {
       const path = !part.path && part.file && opts.attachmentPath?.(part.file);
       const saved = part.path ? ` (saved in the workspace as "${part.path}")` : path ? ` (chat-only, read with read_file at "${path}")` : '';
-      if (part.text != null) {
+      if (part.uploading) {
+        text += '\n\n[An attachment of this message did not finish uploading, so it is not included.]';
+      } else if (part.text != null) {
         // Text-like file: inline it so every provider can read it.
         text += `\n\nAttached file "${part.name}"${saved}:\n\n${part.text}`;
       } else if (part.file) {

@@ -12,8 +12,10 @@ import { hashKey, useStudyReply } from './study/shared';
 /**
  * An ask_user call waiting on the user: options to pick and a box for answers in their own words.
  * Once answered, an AnswerBubble takes its place; skipped, the call's row shows like any other.
+ * `onAnswer` takes the answers (null: skipped) instead, for a question no reply waits on (see
+ * AgentCards), and resolves to whether they went through.
  */
-function QuestionCardInner({ part, chat }: { part: ToolPart; chat?: string }) {
+function QuestionCardInner({ part, chat, onAnswer }: { part: ToolPart; chat?: string; onAnswer?: (answers: string[] | null) => Promise<boolean> }) {
   const { colors } = useTheme();
   const textSelects = useTextSelection();
   const questions = useMemo(() => questionsOf(part.input), [part.input]);
@@ -37,6 +39,7 @@ function QuestionCardInner({ part, chat }: { part: ToolPart; chat?: string }) {
   const send = (list: string[]) => {
     if (sent) return;
     setSent(true);
+    if (onAnswer) return void onAnswer(list).then((ok) => (ok ? clearEntry() : setSent(false)));
     clearEntry();
     answerQuestions(part.id, list);
   };
@@ -109,6 +112,7 @@ function QuestionCardInner({ part, chat }: { part: ToolPart; chat?: string }) {
         <Pressable
           onPress={() => {
             setSent(true);
+            if (onAnswer) return void onAnswer(null).then((ok) => (ok ? clearEntry() : setSent(false)));
             clearEntry();
             skipQuestions(part.id);
           }}

@@ -76,11 +76,16 @@ export function libraryItemActions(item: LibraryItem): MenuItem[] {
 /** The menu on a file's preview. */
 export function previewActions(item: LibraryItem, onRemoved: () => void): MenuItem[] {
   const favorite = !!useLibrary.getState().favorites[item.key];
-  return [
+  const actions: MenuItem[] = [
     { label: 'Share', icon: { feather: 'share-2' }, onPress: () => shareItem(item).catch(reportLibraryError) },
     { label: saveLabel, icon: { feather: 'download' }, onPress: () => save(item) },
     { label: 'Open with…', icon: { feather: 'external-link' }, onPress: () => openItemExternally(item).catch(reportLibraryError) },
     { label: 'View chat', icon: { feather: 'message-circle' }, onPress: () => viewChat(item) },
+  ];
+  // A copy from the device the chat runs on isn't in the Library here.
+  if (item.workspace?.startsWith('host:')) return actions;
+  return [
+    ...actions,
     {
       label: favorite ? 'Remove from Favorites' : 'Add to Favorites',
       icon: { mci: favorite ? 'bookmark-remove-outline' : 'bookmark-outline' },

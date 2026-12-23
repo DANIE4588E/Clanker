@@ -1,4 +1,3 @@
-import * as Clipboard from 'expo-clipboard';
 import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
@@ -81,6 +80,8 @@ export function attachmentDevicePath(handle: string, file: string) {
 
 /** Only Clanker-managed workspaces get working copies. Drop stale paths on edits in linked folders. */
 export function prepareAttachment(ws: Workspace, part: AttachmentPart): AttachmentPart {
+  // An upload that never finished has nothing to copy.
+  if (part.type === 'file' && part.uploading) return part;
   if (ws.external) {
     const { path: _, ...upload } = part;
     return upload;
@@ -149,7 +150,8 @@ export async function importAsset(asset: { uri: string; width?: number; height?:
   return { type: 'image', file: name, mimeType: 'image/jpeg', width: saved.width, height: saved.height };
 }
 
-async function launchPicker(source: 'library' | 'camera', mediaTypes: ImagePicker.MediaType[]) {
+/** `picked` is called once something has been chosen, before it's brought in. */
+async function launchPicker(source: 'library' | 'camera', mediaTypes: ImagePicker.MediaType[], picked?: () => void) {
   const perm =
     source === 'camera'
       ? await ImagePicker.requestCameraPermissionsAsync()
@@ -161,7 +163,9 @@ async function launchPicker(source: 'library' | 'camera', mediaTypes: ImagePicke
     source === 'camera'
       ? await ImagePicker.launchCameraAsync(options)
       : await ImagePicker.launchImageLibraryAsync({ ...options, allowsMultipleSelection: true, selectionLimit: 4 });
-  return result.canceled ? [] : result.assets;
+  if (result.canceled || !result.assets.length) return [];
+  picked?.();
+  return result.assets;
 }
 
 export async function pickImages(source: 'library' | 'camera'): Promise<ImagePart[]> {
@@ -169,9 +173,9 @@ export async function pickImages(source: 'library' | 'camera'): Promise<ImagePar
 }
 
 /** Like pickImages, but the library also offers videos, which come in as file attachments. */
-export async function pickMedia(source: 'library' | 'camera'): Promise<AttachmentPart[]> {
+export async function pickMedia(source: 'library' | 'camera', picked?: () => void): Promise<AttachmentPart[]> {
   // The camera stays on photos: Android's capture intent takes one kind or the other.
-  const assets = await launchPicker(source, source === 'camera' ? ['images'] : ['images', 'videos']);
+  const assets = await launchPicker(source, source === 'camera' ? ['images'] : ['images', 'videos'], picked);
   return Promise.all(
     assets.map((a) =>
       a.type === 'video' || a.mimeType?.startsWith('video/')
@@ -208,18 +212,6 @@ function importVideo(video: { uri: string; name?: string; mimeType?: string | nu
   const ext = Object.entries(VIDEO_TYPES).find(([, type]) => type === mimeType)?.[0] ?? mimeType.split('/')[1];
   const name = video.name || (videoMimeType(fromUri) ? fromUri : `video.${ext}`);
   return importFile({ uri: video.uri, name, mimeType, size: video.size ?? undefined });
-}
-
-/** Brings in an image that has no file of its own, through a cache file the image tools can read. */
-async function importImageData(data: { base64: string }, mimeType: string): Promise<ImagePart> {
-  if (!Paths.cache.exists) Paths.cache.create({ intermediates: true });
-  const temp = new File(Paths.cache, `paste-${uid()}.${mimeType.replace(/^image\//, '')}`);
-  try {
-    temp.writeSync(data.base64, { encoding: 'base64' });
-    return await importAsset({ uri: temp.uri });
-  } finally {
-    if (temp.exists) temp.delete();
-  }
 }
 
 /** Browser blobs: upload directly, then move the converted JPEG on the host. No synchronous
@@ -311,26 +303,13 @@ export function importCopied(files: { uri: string; name: string; size: number }[
   return Promise.all(files.map((f) => importLocal({ uri: f.uri, name: f.name, size: f.size })));
 }
 
-/**
- * Brings in the images and videos on a phone's clipboard: every one copied on Android, the first
- * image on iOS (which has no way to read a copied video here).
- */
-export async function pasteMedia(): Promise<AttachmentPart[]> {
-  const copied = (await ClankerPhone?.clipboardFiles?.())?.filter(
-    (f) => f.mimeType?.startsWith('image/') || f.mimeType?.startsWith('video/') || (!f.mimeType && videoMimeType(f.name))
-  );
-  if (copied?.length) {
-    return Promise.all(
-      copied.map((f) =>
-        f.mimeType?.startsWith('image/')
-          ? importAsset({ uri: f.uri })
-          : importVideo({ uri: f.uri, name: f.name, mimeType: f.mimeType, size: f.size })
-      )
-    );
-  }
-  const image = await Clipboard.getImageAsync({ format: 'jpeg' });
-  if (!image) throw new Error('There’s no image or video on the clipboard.');
-  return [await importImageData({ base64: image.data.slice(image.data.indexOf(',') + 1) }, 'image/jpeg')];
+/** Resolve the actual item delivered by Android, not a later clipboard value. */
+export async function importPastedMedia(id: string, index: number): Promise<AttachmentPart> {
+  const file = await ClankerPhone?.pastedFile?.(id, index);
+  if (!file) throw new Error('The pasted item is no longer available.');
+  if (file.mimeType?.startsWith('video/') || (!file.mimeType && videoMimeType(file.name))) return importVideo(file);
+  if (!file.mimeType || file.mimeType.startsWith('image/')) return importAsset({ uri: file.uri });
+  throw new Error('Only images and videos can be pasted here.');
 }
 
 // Extensions whose contents are worth reading as plain text, whatever the system reports as MIME.
@@ -396,14 +375,15 @@ export async function importFile(asset: { uri: string; name: string; mimeType?: 
   return { type: 'file', file: stored, name, mimeType, size: asset.size ?? new File(dir, stored).size ?? undefined };
 }
 
-/** Picks documents (and any file type) and brings each in with importFile. */
-export async function pickFiles(): Promise<(FilePart | ImagePart)[]> {
+/** Picks documents (and any file type) and brings each in with importFile. `picked` is called in between. */
+export async function pickFiles(picked?: () => void): Promise<(FilePart | ImagePart)[]> {
   // No cache copy: on Android expo-file-system rejected reads of the picker's cached file:// copy
   // with "Missing 'READ' permission", while the provider's content:// URI skips that path check and
   // is read through the content resolver. Everything below reads it immediately, so the temporary
   // grant the picker gives us is enough.
   const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: false });
   if (result.canceled) return [];
+  picked?.();
   return Promise.all(
     result.assets.map((asset) => importLocal({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size }))
   );

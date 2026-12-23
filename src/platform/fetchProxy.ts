@@ -14,17 +14,22 @@ const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding']);
  * streamed chat works, and aborting the fetch closes the host's request too.
  *
  * Requests to the page's own server and to the host itself go straight through.
+ *
+ * Calls to paired devices go through a port of their own. One that's away holds its connections for
+ * seconds, and a web view opens only six per port, so they would keep everything else waiting.
  */
 export function installFetchProxy() {
   const config = desktopConfig();
   if (!config || typeof globalThis.fetch !== 'function' || typeof location === 'undefined') return;
   const direct = globalThis.fetch.bind(globalThis);
-  const endpoint = `http://127.0.0.1:${config.port}/local/proxy`;
+  const endpoint = (headers: Headers) =>
+    `http://127.0.0.1:${(headers.has('X-Clanker-Peer') ? config.devicesPort : config.proxyPort) ?? config.port}/local/proxy`;
+  const hostPorts = new Set([config.port, config.syncPort, config.computerPort, config.proxyPort, config.devicesPort].filter(Boolean).map(String));
 
   const passThrough = (url: URL) =>
     !/^https?:$/.test(url.protocol) ||
     url.origin === location.origin ||
-    ((url.hostname === '127.0.0.1' || url.hostname === 'localhost') && url.port === String(config.port));
+    ((url.hostname === '127.0.0.1' || url.hostname === 'localhost') && hostPorts.has(url.port));
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     let url: URL;
@@ -44,7 +49,7 @@ export function installFetchProxy() {
     headers.forEach((value, name) => pairs.push([name, value]));
     const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
 
-    const res = await direct(endpoint, {
+    const res = await direct(endpoint(headers), {
       method: 'POST',
       headers: {
         'X-Clanker-Local': config.token,

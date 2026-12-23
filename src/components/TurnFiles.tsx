@@ -1,14 +1,15 @@
 import { memo, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { looksScratch, presentedIn, touchedIn } from '@/lib/library';
 import { openWorkspaceFile, shareWorkspaceFile } from '@/lib/openFile';
 import type { ContentPart } from '@/lib/providers';
 import { useTheme } from '@/lib/theme';
+import { reachFile, useHostFiles, useReplyHost } from '@/lib/useReplyHost';
 import { useWorkspace } from '@/lib/useWorkspace';
 import { formatSize, type Workspace } from '@/lib/workspace';
 import { FileIcon } from './FileIcon';
 import { OpenWithButton } from './OpenWithButton';
-import { openWorkspacePreview, WebPreview } from './WebPreview';
+import { HostPreview, openWorkspacePreview, WebPreview } from './WebPreview';
 
 // A script or shell command can touch many files; past this many the rest wait behind a toggle.
 const SHOWN = 4;
@@ -35,12 +36,12 @@ function uriOf(ws: Workspace | null, path: string) {
   }
 }
 
-function detail(ws: Workspace | null, path: string) {
+function detail(ws: Workspace | null, path: string, bytes?: number) {
   const name = path.split('/').pop() ?? path;
   const ext = name.includes('.') ? name.split('.').pop()!.toUpperCase() : 'File';
   const folder = path.includes('/') ? `${path.slice(0, path.lastIndexOf('/'))}/ · ` : '';
-  let size = '';
-  try {
+  let size = bytes === undefined ? '' : ` · ${formatSize(bytes)}`;
+  if (!size) try {
     const file = ws?.fileAt(path);
     if (file?.exists) size = ` · ${formatSize(file.size)}`;
   } catch {
@@ -59,40 +60,56 @@ const embeds = (text: string, path: string) => new RegExp(`\\]\\((\\.?/)?${escap
  * workbench beside the chat), long-press to share, and the button at the right to open in another
  * app. A web
  * page among them also shows live above them, to use in place, unless the reply's text (`text`)
- * already shows it.
+ * already shows it. In a chat that runs on another device, files that aren't here are listed as they
+ * are there, and brought over when they're opened.
  */
 export const TurnFiles = memo(function TurnFiles({ files, text = '', autoPreview }: { files: string[]; text?: string; autoPreview: boolean }) {
   const { colors } = useTheme();
   const ws = useWorkspace();
+  const host = useReplyHost();
+  const [bringing, setBringing] = useState<string>();
   const [offset, setOffset] = useState(0);
   const [preview, setPreview] = useState<boolean>();
   // Desktop file stats are synchronous host requests. Slice BEFORE checking the disk, even
   // when all paths are gone. A tool can report thousands of temporary browser files.
   const start = offset < files.length ? offset : 0;
   const end = Math.min(start + SHOWN, files.length);
-  const exists = (p: string) => {
+  const here = (p: string) => {
     try {
       return !ws || ws.fileAt(p).exists;
     } catch {
       return false;
     }
   };
-  const shown = files.slice(start, end).filter(exists);
   const main = ws ? mainPage(files) : undefined;
+  const listed = files.slice(start, end);
+  const away = host ? [...new Set(main ? [...listed, main] : listed)].filter((p) => !here(p)) : [];
+  const there = useHostFiles(host, away);
+  const exists = (p: string) => (away.includes(p) ? !!there(p) : here(p));
+  const shown = listed.filter(exists);
   const page = main && !embeds(text, main) && exists(main) ? main : undefined;
   const live = preview ?? autoPreview;
   if (!shown.length && !page && files.length <= SHOWN) return null;
 
-  const run = (fn: (ws: Workspace, p: string) => Promise<void>, path: string) =>
-    (ws ? fn(ws, path) : Promise.reject(new Error('This chat has no workspace.'))).catch((e) =>
-      Alert.alert('Could not open file', e instanceof Error ? e.message : String(e))
-    );
+  /** The file, brought here first if it's on another device; its card says so meanwhile. */
+  const reach = async (path: string) => {
+    if (away.includes(path)) setBringing(path);
+    try {
+      return await reachFile(ws, host, path);
+    } finally {
+      setBringing((p) => (p === path ? undefined : p));
+    }
+  };
+  const run = (fn: (ws: Workspace, p: string) => void | Promise<void>, path: string) =>
+    reach(path)
+      .then((at) => fn(at.ws, at.path))
+      .catch((e) => Alert.alert('Could not open file', e instanceof Error ? e.message : String(e)));
 
   return (
     <View style={styles.list}>
       {page && ws && (
         <>
-          {live && <WebPreview ws={ws} path={page} />}
+          {live && (host && away.includes(page) ? <HostPreview host={host} path={page} /> : <WebPreview ws={ws} path={page} />)}
           <Pressable accessibilityRole="button" onPress={() => setPreview(!live)} style={styles.more}>
             <Text style={[styles.moreText, { color: colors.accentText }]}>{live ? 'Close preview' : `Preview ${page}`}</Text>
           </Pressable>
@@ -101,14 +118,17 @@ export const TurnFiles = memo(function TurnFiles({ files, text = '', autoPreview
       {!shown.length && files.length > SHOWN && <Text style={{ color: colors.textSecondary }}>Files on this page are no longer available.</Text>}
       {shown.map((path) => {
         const name = path.split('/').pop() ?? path;
-        const uri = uriOf(ws, path);
+        const remote = away.includes(path);
+        const uri = remote ? undefined : uriOf(ws, path);
+        const busy = bringing === path;
         return (
           <View key={path} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <Pressable
               // Pages open in the app's own viewer, where their scripts and styles load; the
               // system's would show them without.
-              onPress={() => (ws && isPage(path) ? openWorkspacePreview(ws, path) : run(openWorkspaceFile, path))}
-              onLongPress={() => run(shareWorkspaceFile, path)}
+              onPress={() => void run(isPage(path) ? openWorkspacePreview : openWorkspaceFile, path)}
+              disabled={busy}
+              onLongPress={() => void run(shareWorkspaceFile, path)}
               accessibilityRole="button"
               accessibilityLabel={`Open ${name}`}
               accessibilityHint="Long-press to share"
@@ -123,13 +143,17 @@ export const TurnFiles = memo(function TurnFiles({ files, text = '', autoPreview
                   {name}
                 </Text>
                 <Text numberOfLines={1} style={[styles.detail, { color: colors.textSecondary }]}>
-                  {detail(ws, path)}
+                  {busy ? `Getting it from ${host?.name}…` : detail(ws, path, remote ? there(path)?.size : undefined)}
                 </Text>
               </View>
             </Pressable>
-            {uri && (
+            {(uri || remote) && (
               <View style={styles.actions}>
-                <OpenWithButton uri={uri} name={name} />
+                {busy ? (
+                  <ActivityIndicator color={colors.textTertiary} style={styles.busy} />
+                ) : (
+                  <OpenWithButton uri={uri} name={name} bring={remote ? () => reach(path).then((at) => at.ws.fileAt(at.path).uri) : undefined} />
+                )}
               </View>
             )}
           </View>
@@ -168,6 +192,7 @@ const styles = StyleSheet.create({
     padding: 10,
   },
   actions: { paddingLeft: 2, paddingRight: 10 },
+  busy: { width: 36, height: 36 },
   text: { flex: 1, gap: 2 },
   name: { fontSize: 16, fontWeight: '600' },
   detail: { fontSize: 13 },

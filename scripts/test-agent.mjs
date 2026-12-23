@@ -1,0 +1,511 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const nodeRequire = createRequire(path.join(root, 'package.json'));
+const ts = nodeRequire('typescript');
+
+/** Loads a TypeScript module from src/ with its imports answered from `stubs`. */
+function load(file, stubs = {}) {
+  const source = readFileSync(path.join(root, 'src', file), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const module = { exports: {} };
+  const require = (name) => {
+    if (name in stubs) return stubs[name];
+    throw new Error(`${file} imports ${name}, which the test doesn't stub`);
+  };
+  vm.runInThisContext(`(function(require,module,exports){${code}\n})`, { filename: file })(require, module, module.exports);
+  return module.exports;
+}
+
+const cron = load('lib/schedules/cron.ts');
+const core = load('lib/agent/core.ts', { '../schedules/cron': cron });
+const policy = load('lib/agent/policy.ts');
+
+let ids = 0;
+const uid = () => `id${++ids}`;
+const TZ = 'Asia/Singapore';
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const at = (text) => Date.parse(`${text}:00+08:00`);
+const make = (config = {}, state = {}) => ({
+  id: 'main',
+  createdAt: at('2026-12-01T00:00'),
+  configAt: 1,
+  stateAt: 1,
+  config: { ...core.AGENT_DEFAULTS, watch: { apps: true, clanker: true }, endpointId: 'e', model: 'm', runOn: 'pc', timezone: TZ, ...config },
+  state: { ...core.emptyState(), ...state },
+});
+const event = (kind, over = {}) => ({ id: uid(), kind, at: at('2026-12-23T09:00'), text: kind, ...over });
+
+// ---- When ----------------------------------------------------------------------------------------
+
+test('checks in every so often through the active hours, and never outside them', () => {
+  let a = make();
+  const times = [];
+  for (let t = at('2026-12-23T00:00'); t < at('2026-12-24T00:00'); t += 5 * MIN) {
+    a = { ...a, state: core.collectDue(a, t, uid) };
+    if (a.state.inbox.length) {
+      times.push(new Date(t + 8 * HOUR).toISOString().slice(11, 16));
+      a.state = { ...a.state, inbox: [] };
+    }
+  }
+  assert.deepEqual(times, ['08:00', '11:00', '14:00', '17:00', '20:00']);
+});
+
+test('active hours can go past midnight, or cover all day', () => {
+  const night = { from: '22:00', to: '02:00', timezone: TZ };
+  assert.equal(core.inActiveHours(night, at('2026-12-23T23:30')), true);
+  assert.equal(core.inActiveHours(night, at('2026-12-24T01:30')), true);
+  assert.equal(core.inActiveHours(night, at('2026-12-24T03:00')), false);
+  assert.equal(core.inActiveHours({ from: '08:00', to: '08:00', timezone: TZ }, at('2026-12-24T03:00')), true);
+  assert.equal(core.checkTimes({ from: '22:30', to: '02:30', everyHours: 2 }).cron, '30 0,2,22 * * *');
+  assert.equal(core.checkTimes({ from: '08:00', to: '22:00', everyHours: 0 }), null);
+});
+
+test('waking late catches up once, and one check-in waiting is enough', () => {
+  let a = make({}, { lastCheck: at('2026-12-20T08:00') });
+  const now = at('2026-12-23T12:40');
+  a = { ...a, state: core.collectDue(a, now, uid) };
+  assert.equal(a.state.inbox.length, 1);
+  a = { ...a, state: core.collectDue(a, at('2026-12-23T17:00'), uid) };
+  assert.equal(a.state.inbox.length, 1);
+});
+
+test('a morning brief comes at its time, and not hours late', () => {
+  const a = make({ brief: '07:30', everyHours: 0 }, { lastBrief: at('2026-12-22T07:30') });
+  assert.equal(core.collectDue(a, at('2026-12-23T07:29'), uid), a.state);
+  assert.equal(core.collectDue(a, at('2026-12-23T07:31'), uid).inbox[0].kind, 'brief');
+  assert.equal(core.collectDue(a, at('2026-12-23T15:00'), uid).inbox.length, 0);
+});
+
+test('nothing comes due while paused, but asks still expire', () => {
+  const a = make({ paused: true }, { followUps: [{ id: 'f', at: 1, text: 'x', createdAt: 1 }], asks: [{ id: 'q', status: 'pending', at: at('2026-12-10T09:00') }] });
+  const s = core.collectDue(a, at('2026-12-23T11:00'), uid);
+  assert.equal(s.inbox.length, 0);
+  assert.equal(s.followUps.length, 1);
+  assert.equal(s.asks[0].status, 'expired');
+  assert.equal(core.nextBatch({ ...a, state: { ...s, inbox: [event('manual')] } }, at('2026-12-23T11:00')), null);
+});
+
+// ---- Inbox ---------------------------------------------------------------------------------------
+
+test('the first look at Clanker is no news; later ones are, once', () => {
+  let s = core.noteHappenings(core.emptyState(), [{ key: 'a', text: 'A' }], 1, uid);
+  assert.equal(s.inbox.length, 0);
+  s = core.noteHappenings(s, [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }], 2, uid);
+  assert.deepEqual(s.inbox.map((e) => e.text), ['B']);
+  assert.equal(core.noteHappenings(s, [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }], 3, uid), s);
+  // Turned off, then on again: what happened meanwhile is old news.
+  s = core.noteHappenings(s, null, 4, uid);
+  assert.equal(core.noteHappenings(s, [{ key: 'c', text: 'C' }], 5, uid).inbox.length, 1);
+});
+
+test('what waits goes as one run, held back by hours and the daily limit unless the user asked', () => {
+  const day = at('2026-12-23T11:00');
+  const night = at('2026-12-23T23:30');
+  const both = make({}, { inbox: [event('check'), event('followup')] });
+  assert.equal(core.nextBatch(both, day).events.length, 2);
+  assert.equal(core.nextBatch(both, night), null);
+  assert.equal(core.nextBatch(make({}, { inbox: [event('followup', { byUser: true })] }), night).counted, false);
+  const used = Array.from({ length: 12 }, () => ({ id: uid(), at: day - HOUR, status: 'done', counted: true, woke: [] }));
+  assert.equal(core.nextBatch(make({}, { inbox: [event('check')], runs: used }), day), null);
+  assert.equal(core.nextBatch(make({}, { inbox: [event('manual')], runs: used }), day).counted, false);
+  // Clanker's events wait for things to settle.
+  const fresh = make({}, { inbox: [event('clanker', { at: day - MIN })] });
+  assert.equal(core.nextBatch(fresh, day), null);
+  assert.ok(core.nextBatch(fresh, day + 2 * MIN));
+});
+
+test('an answer goes first, on its own, in the chat that asked, at any hour', () => {
+  const asks = [{ id: 'q', status: 'done', chatId: 'run1', at: 1 }];
+  const b = core.nextBatch(make({}, { asks, inbox: [event('check'), event('answer', { askId: 'q' })] }), at('2026-12-23T23:30'));
+  assert.equal(b.chatId, 'run1');
+  assert.deepEqual(b.events.map((e) => e.kind), ['answer']);
+});
+
+test('one run at a time; a failed one is tried again once, then the user hears of it', () => {
+  const now = at('2026-12-23T11:00');
+  let a = make({}, { inbox: [event('followup')] });
+  for (const round of [1, 2]) {
+    const t = now + round * 10 * MIN;
+    const batch = core.nextBatch(a, t);
+    a = { ...a, state: core.beginRun(a.state, batch, { id: `r${round}`, at: t, deviceId: 'pc' }) };
+    assert.equal(core.nextBatch(a, t), null);
+    const { state, lost } = core.finishRun(a.state, `r${round}`, { error: 'no network' }, t);
+    a = { ...a, state };
+    assert.equal(lost.length, round === 2 ? 1 : 0);
+    assert.equal(core.nextBatch(a, t), null);
+  }
+  assert.equal(a.state.inbox.length, 0);
+  assert.equal(a.state.problem, 'no network');
+});
+
+test('pausing mid-run keeps its work for later; stopping it drops it', () => {
+  const begun = core.beginRun(make({}, { inbox: [event('followup')] }).state, { events: [{ id: `id${ids}`, kind: 'followup', text: 'x' }], counted: true }, { id: 'r', at: 1, deviceId: 'pc' });
+  assert.equal(core.finishRun(begun, 'r', { stopped: 'paused' }, 2).state.inbox[0].run, undefined);
+  assert.equal(core.finishRun(begun, 'r', { stopped: 'user' }, 2).state.inbox.length, 0);
+});
+
+test('after closing mid-way, runs start over and an allowed action is never run again', () => {
+  const state = {
+    ...core.emptyState(),
+    inbox: [event('check', { run: 'r' })],
+    runs: [{ id: 'r', at: 1, status: 'running', counted: true, woke: [] }],
+    asks: [{ id: 'q', kind: 'approval', status: 'running', title: 'Send mail', at: 1, chatId: 'c' }],
+  };
+  const { state: s } = core.recover(state, 10, uid);
+  assert.equal(s.runs[0].status, 'error');
+  assert.equal(s.inbox[0].run, undefined);
+  assert.equal(s.asks[0].status, 'unsure');
+  assert.match(s.inbox[1].text, /may or may not have happened/);
+});
+
+test('old runs go with their chats, except those an open ask still needs', () => {
+  const runs = Array.from({ length: 45 }, (_, i) => ({ id: `r${i}`, at: 100 - i, status: 'done', chatId: `c${i}`, woke: [] }));
+  const { state, dropped } = core.prune({ ...core.emptyState(), runs, asks: [{ id: 'q', status: 'pending', chatId: 'c42', at: 1 }] });
+  assert.equal(state.runs.length, 40);
+  assert.deepEqual(dropped, ['c40', 'c41', 'c43', 'c44']);
+});
+
+test('two devices: settings from the later change, state from the device that ran it', () => {
+  const pc = { ...make(), configAt: 5, stateAt: 50, state: { ...core.emptyState(), lastCheck: 1 } };
+  const phone = { ...make({ paused: true }), configAt: 9, stateAt: 2 };
+  for (const m of [core.mergeAgents(pc, phone), core.mergeAgents(phone, pc)]) {
+    assert.equal(m.config.paused, true);
+    assert.equal(m.state.lastCheck, 1);
+    assert.equal(core.isAgent(JSON.parse(JSON.stringify(m))), true);
+  }
+  assert.equal(core.isAgent({ id: 'x' }), false);
+});
+
+// ---- What it may do ------------------------------------------------------------------------------
+
+test('in the background only reading and its own folder go without asking', () => {
+  const ask = (name, input = {}, about = {}) => policy.needsUser(name, input, about, 'run');
+  for (const name of ['read_file', 'web_search', 'write_file', 'agent_message', 'read_chat', 'board_view']) assert.equal(ask(name), null, name);
+  for (const name of ['run_shell', 'run_python', 'run_javascript', 'delete_path', 'schedule_create', 'workflow_run', 'board_start', 'memory_save', 'spawn_agent', 'agent_instructions', 'made_up_tool']) {
+    assert.ok(ask(name), name);
+  }
+  assert.equal(ask('gmail_search', {}, { appWrites: false }), null);
+  assert.ok(ask('gmail_send', {}, { appWrites: true }));
+  assert.ok(ask('write_file', {}, { elsewhere: true }));
+  assert.ok(ask('read_file', {}, { elsewhere: true }));
+});
+
+test('the web is fine, the network around the computer is not', () => {
+  for (const url of ['http://localhost:8081', 'http://127.1/', 'http://2130706433/', '192.168.1.4', 'http://user@10.0.0.2/x', 'http://[::1]/', 'http://[fd00::1]/', 'http://router/', 'http://169.254.169.254/latest', 'http://nas.local']) {
+    assert.equal(policy.isPrivateUrl(url), true, url);
+  }
+  for (const url of ['https://example.com/a', 'https://8.8.8.8/', 'example.com', 'https://fd.io/']) assert.equal(policy.isPrivateUrl(url), false, url);
+  assert.ok(policy.needsUser('web_fetch', { url: 'http://192.168.0.1' }, {}, 'run'));
+});
+
+test('its tools stay in its chats, and background runs get none that need a screen', () => {
+  assert.equal(policy.offered('agent_message', undefined), false);
+  assert.equal(policy.offered('agent_message', 'thread'), false);
+  assert.equal(policy.offered('agent_message', 'run'), true);
+  assert.equal(policy.offered('agent_instructions', 'run'), false);
+  for (const name of ['browser_click', 'computer_type', 'phone_tap', 'spawn_agent', 'goal_start', 'memory_save', 'skill_manage']) {
+    assert.equal(policy.offered(name, 'run'), false, name);
+    assert.equal(policy.offered(name, undefined), true, name);
+  }
+  assert.equal(policy.offered('ask_user', 'run'), true);
+});
+
+test('the user sees a call whole, without its command twice', () => {
+  assert.equal(policy.askText('$ dir', { command: 'dir' }), '$ dir');
+  assert.equal(policy.askText('$ dir', { command: 'dir\ndel x' }), '$ dir\n\ncommand: \ndir\ndel x');
+  assert.equal(policy.askText('$ dir', { command: 'dir', device: 'pc' }), '$ dir\n\ndevice: pc');
+});
+
+// ---- Saving a call for the user ------------------------------------------------------------------
+
+function bridge(state = {}) {
+  let agent = make({}, { runs: [{ id: 'r', at: 1, status: 'running', chatId: 'run', counted: true, woke: [] }], ...state });
+  const conversations = { run: { id: 'run', agent: { id: 'main', role: 'run', thread: 't' } }, t: { id: 't', agent: { id: 'main', role: 'thread' } }, other: { id: 'other' } };
+  const b = load('lib/agent/bridge.ts', {
+    '@/store/agent': { theAgent: () => agent, patchAgent: (fn) => (agent = { ...agent, state: fn(agent.state, agent) }) },
+    '@/store/chats': { useChats: { getState: () => ({ conversations }) } },
+    '../plugins/catalog': { pluginOfTool: (n) => (n.startsWith('gmail_') ? 'gmail' : undefined), pluginTools: () => [{ name: 'gmail_search', write: false }, { name: 'gmail_send', write: true }] },
+    '../storage': { uid },
+    '../tools/questions': { questionsOf: (input) => (input.question ? [{ question: input.question, options: [] }] : []) },
+    './core': core,
+    './policy': policy,
+  });
+  return { ...b, agent: () => agent, conversations };
+}
+
+test('a call that needs the user is saved whole, and the same one only once', () => {
+  const b = bridge();
+  const ctx = { conversationId: 'run', messageId: 'm', elsewhere: false, title: 'Send “Hi”' };
+  assert.equal(b.deferCall({ id: '1', name: 'gmail_search', input: {} }, ctx), undefined);
+  const saved = b.deferCall({ id: '2', name: 'gmail_send', input: { to: 'a', body: 'b' } }, ctx);
+  assert.match(saved.output, /Not run yet/);
+  assert.equal(saved.isError, undefined);
+  assert.match(b.deferCall({ id: '3', name: 'gmail_send', input: { body: 'b', to: 'a' } }, ctx).output, /Already waiting/);
+  const [ask] = b.agent().state.asks;
+  assert.deepEqual([b.agent().state.asks.length, ask.tool, ask.input, ask.runId], [1, 'gmail_send', { to: 'a', body: 'b' }, 'r']);
+  // An app tool the catalog no longer has counts as changing things.
+  assert.match(b.deferCall({ id: '4', name: 'gmail_new_thing', input: {} }, ctx).output, /Not run yet/);
+  b.deferCall({ id: '5', name: 'ask_user', input: { question: 'Which?' } }, ctx);
+  assert.equal(b.agent().state.asks.at(-1).kind, 'question');
+});
+
+test('a run that is over saves nothing more', () => {
+  const b = bridge({ runs: [] });
+  assert.equal(b.deferCall({ id: '1', name: 'run_shell', input: {} }, { conversationId: 'run', elsewhere: false, title: '' }).isError, true);
+  assert.equal(b.agent().state.asks.length, 0);
+});
+
+// ---- The gate ------------------------------------------------------------------------------------
+
+function gate(role, over = {}) {
+  const chat = { id: 'c', ...(role ? { agent: { role } } : {}), ...over };
+  const deferred = [];
+  const approvals = [];
+  const state = { conversations: { c: chat }, patchTool: (_c, _m, _t, p) => p.approval && approvals.push(p.approval) };
+  const p = load('lib/permissions.ts', {
+    '@/lib/devices/runs': { whereCallRuns: (_n, fn) => fn },
+    '@/platform/link': { engineSync: (_n, fn) => fn },
+    '@/store/chats': { useChats: { getState: () => state } },
+    './agent/bridge': {
+      agentRole: () => role,
+      deferCall: (call) => (deferred.push(call.name), { output: 'saved' }),
+      threadAsk: (call) => (policy.needsUser(call.name, call.input, {}, 'thread') ? { reason: 'why', key: policy.grantKey(call.name) } : null),
+    },
+    './agent/policy': policy,
+    './commands': { changesThings: (n) => n !== 'read_file' },
+    './notifications': { notifyQuestion: async () => {} },
+    './storage': { uid },
+  });
+  const c = new AbortController();
+  const run = (name, input = {}, ctx = {}) => p.gateToolCall({ id: uid(), name, input }, { conversationId: 'c', messageId: 'm', signal: c.signal, ...ctx });
+  return { run, deferred, approvals, stop: () => c.abort() };
+}
+
+test('a background run saves what needs the user, whatever the chat’s mode or grants', async () => {
+  const g = gate('run', { mode: 'auto', grants: ['run_shell'] });
+  assert.deepEqual(await g.run('run_shell', { command: 'dir' }), { output: 'saved' });
+  assert.deepEqual(g.deferred, ['run_shell']);
+});
+
+test('the agent’s chat asks before acting; Auto doesn’t, except for its instructions', async () => {
+  const settle = async (g, name) => {
+    const done = g.run(name).catch(() => 'aborted');
+    await new Promise((r) => setTimeout(r, 5));
+    g.stop();
+    await done;
+    return g.approvals;
+  };
+  assert.equal((await settle(gate('thread'), 'schedule_create')).length, 1);
+  assert.equal((await settle(gate('thread'), 'read_file')).length, 0);
+  assert.equal((await settle(gate('thread', { mode: 'auto' }), 'schedule_create')).length, 0);
+  assert.equal((await settle(gate('thread', { mode: 'auto' }), 'agent_instructions'))[0].once, true);
+  assert.equal((await settle(gate(undefined), 'schedule_create')).length, 0);
+});
+
+// ---- The worker ----------------------------------------------------------------------------------
+
+/** The runner with a small app around it: `finish` ends the run under way. */
+function app(config = {}, state = {}, features = {}) {
+  let agent = make(config, state);
+  const chats = { ...(features.chats ?? {}) };
+  const log = { runs: [], removed: [], tools: [], stopped: [], notified: [], flushes: 0 };
+  let self = features.self ?? 'pc';
+  let finish;
+  const store = (value) => ({ getState: () => value, persist: { hasHydrated: () => true, onFinishHydration() {} }, subscribe() {} });
+  const chatsApi = {
+    conversations: chats,
+    create: (_e, _m, opts) => {
+      const id = `chat${Object.keys(chats).length + 1}`;
+      chats[id] = { id, messages: [], ...opts };
+      return id;
+    },
+    rename: (id, title) => (chats[id].title = title),
+    setRunsOn: (id, d) => (chats[id].runsOn = d),
+    addMessage: (id, m) => (chats[id].messages.push(m), 'mid'),
+    markReplyUnread() {},
+    remove: (id) => (log.removed.push(id), delete chats[id]),
+  };
+  const agents = {
+    theAgent: () => agent,
+    patchAgent: (fn) => {
+      const next = fn(agent.state, agent);
+      if (next !== agent.state) agent = { ...agent, state: next, stateAt: agent.stateAt + 1 };
+    },
+    useAgent: store({}),
+  };
+  const settings = { endpoints: [{ id: 'e', models: ['m'] }], tools: true };
+  const runner = load('lib/agent/runner.ts', {
+    'react-native': { AppState: { currentState: 'active', addEventListener() {} } },
+    '@/lib/chat': {
+      startAgentRun: (r) => {
+        const chatId = r.chatId ?? chatsApi.create('e', 'm', { agent: { id: 'main', role: 'run', thread: r.threadId } });
+        log.runs.push({ ...r, ran: chatId });
+        return { chatId, done: new Promise((resolve) => (finish = resolve)) };
+      },
+      stopStreaming: (id) => (log.stopped.push(id), finish?.({ stopped: 'user' })),
+    },
+    '@/lib/devices/client': { RemoteDevice: class { constructor(d) { this.d = d; } app(method, body) { log.remote = { to: this.d.id, method, body }; } } },
+    '@/lib/devices/reach': { isOnline: () => true, onReached() {} },
+    '@/lib/notifications': { notifyQuestion: (_c, t) => log.notified.push(t), notifyReplyFinished: () => log.notified.push('reply') },
+    '@/lib/schedules/claims': { canDo: () => true },
+    '@/lib/storage': { flushJsonStorage: () => log.flushes++, uid },
+    '@/lib/tools': {
+      executeTool: async (call, ctx) => {
+        log.tools.push({ call, ctx, status: agent.state.asks.find((q) => `ask_${q.id}` === call.id)?.status });
+        return { output: 'sent' };
+      },
+    },
+    '@/lib/tools/questions': { ANSWERED: 'A: ', answerHeading: () => '', NO_ANSWER: '(none)', questionsOf: () => [{}] },
+    '@/platform/desktop': { isDesktop: () => true, isWebClient: () => false },
+    '@/platform/link': { engineAsync: (_n, fn) => fn, engineSync: (_n, fn) => fn },
+    '@/store/agent': agents,
+    '@/store/boards': { useBoards: store({}) },
+    '@/store/chats': { useChats: store(chatsApi), chatWaiting: () => false, isWorking: (c) => !!c.busy },
+    '@/store/devices': { selfDeviceId: () => self, useDevices: store({ devices: [{ id: 'pc', name: 'PC', permission: 'full' }] }) },
+    '@/store/plugins': { usePlugins: store({}) },
+    '@/store/schedules': { useSchedules: store({}) },
+    '@/store/settings': { useSettings: store(settings) },
+    '@/store/workflows': { useFlowHistory: store({}) },
+    './bridge': { AGENT_FEATURE: 'agent', setActHere() {} },
+    './core': core,
+    './happenings': { happenings: () => features.happenings ?? [] },
+    './prompt': { runNote: () => 'note', wokeText: () => 'woke', wokeTitle: () => 'title' },
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  return {
+    runner, log, chats, settle, settings,
+    agent: () => agent,
+    set: (patch) => (agent = { ...agent, config: { ...agent.config, ...patch } }),
+    patch: agents.patchAgent,
+    move: (id) => (self = id),
+    finish: async (r = {}) => (finish(r), settle()),
+  };
+}
+const quiet = { everyHours: 0 };
+
+test('sets its chat up and says hello, then stays asleep', () => {
+  const a = app(quiet);
+  a.runner.tick();
+  a.runner.tick();
+  const [thread] = Object.values(a.chats);
+  assert.equal(thread.agent.role, 'thread');
+  assert.deepEqual(thread.messages.map((m) => m.role), ['user', 'assistant']);
+  assert.equal(a.log.runs.length, 0);
+});
+
+test('Check now runs once, in a chat of its own; what it says waits until the chat is free', async () => {
+  const a = app(quiet);
+  a.runner.tick();
+  const thread = a.agent().state.threadId;
+  await a.runner.agentAct({ type: 'check' });
+  await a.runner.agentAct({ type: 'check' });
+  assert.equal(a.log.runs.length, 1);
+  a.chats[thread].busy = true;
+  a.patch((s) => ({ ...s, outbox: [{ id: 'o', at: 1, text: 'News', woke: 'Check-in', model: 'm' }] }));
+  await a.finish();
+  assert.equal(a.agent().state.runs[0].status, 'done');
+  assert.equal(a.chats[thread].messages.length, 2);
+  a.chats[thread].busy = false;
+  a.runner.tick();
+  a.runner.tick();
+  assert.equal(a.chats[thread].messages.length, 4);
+});
+
+test('allowing runs exactly the saved call, once, saved as running first; the run that asked goes on', async () => {
+  const ask = { id: 'q', kind: 'approval', status: 'pending', tool: 'gmail_send', input: { to: 'a' }, chatId: 'r1', title: 'Send', at: Date.now(), runId: 'r' };
+  const a = app(quiet, { asks: [ask] }, { chats: { r1: { id: 'r1', messages: [], agent: { role: 'run' } } } });
+  a.runner.tick();
+  await a.runner.agentAct({ type: 'allow', id: 'q' });
+  await assert.rejects(a.runner.agentAct({ type: 'allow', id: 'q' }), /already answered/);
+  await a.settle();
+  assert.equal(a.log.tools.length, 1);
+  assert.deepEqual(a.log.tools[0].call, { id: 'ask_q', name: 'gmail_send', input: { to: 'a' } });
+  assert.deepEqual([a.log.tools[0].ctx.approved, a.log.tools[0].status], [true, 'running']);
+  assert.equal(a.agent().state.asks[0].status, 'done');
+  assert.equal(a.log.runs[0].chatId, 'r1');
+});
+
+test('declining runs nothing, and the agent hears about it', async () => {
+  const ask = { id: 'q', kind: 'approval', status: 'pending', tool: 'x', input: {}, chatId: 'gone', title: 'Send', at: Date.now(), runId: 'r' };
+  const a = app(quiet, { asks: [ask] });
+  a.runner.tick();
+  await a.runner.agentAct({ type: 'deny', id: 'q' });
+  assert.equal(a.log.tools.length, 0);
+  assert.equal(a.agent().state.asks[0].status, 'denied');
+  // The chat that asked is gone, so it goes on in a new one.
+  assert.equal(a.log.runs.length, 1);
+  assert.equal(a.log.runs[0].chatId, undefined);
+});
+
+test('pausing stops the run and keeps what it was on', async () => {
+  const a = app(quiet);
+  a.runner.tick();
+  await a.runner.agentAct({ type: 'check' });
+  a.set({ paused: true });
+  a.runner.tick();
+  await a.settle();
+  assert.equal(a.agent().state.runs[0].status, 'stopped');
+  assert.equal(a.agent().state.inbox.length, 1);
+  assert.equal(a.log.runs.length, 1);
+  a.set({ paused: false });
+  a.runner.tick();
+  assert.equal(a.log.runs.length, 2);
+});
+
+test('only the device it lives on runs it; others ask that one', async () => {
+  const a = app(quiet, { threadId: 't', inbox: [event('manual')] }, { self: 'phone' });
+  a.runner.tick();
+  assert.equal(a.log.runs.length, 0);
+  assert.equal(Object.keys(a.chats).length, 0);
+  await a.runner.agentAct({ type: 'check' });
+  assert.deepEqual(a.log.remote, { to: 'pc', method: 'agent.act', body: { type: 'check' } });
+});
+
+test('moved here before its chat has synced, it waits rather than starting another', () => {
+  const a = app(quiet, { threadId: 't', inbox: [event('manual')] });
+  a.runner.tick();
+  assert.equal(Object.keys(a.chats).length, 0);
+  a.chats.t = { id: 't', messages: [], agent: { role: 'thread' } };
+  a.runner.tick();
+  assert.equal(a.log.runs[0].threadId, 't');
+});
+
+test('moved away mid-run, what it saved is left to the other device', async () => {
+  const a = app(quiet);
+  a.runner.tick();
+  await a.runner.agentAct({ type: 'check' });
+  a.set({ runOn: 'laptop' });
+  const before = a.agent().state;
+  a.runner.tick();
+  await a.settle();
+  assert.equal(a.log.stopped.length, 1);
+  assert.equal(a.agent().state, before);
+});
+
+test('without its model it says so and starts nothing', () => {
+  const a = app({ ...quiet, model: 'other' }, { inbox: [event('manual')] });
+  a.runner.tick();
+  assert.match(a.agent().state.problem, /model/);
+  assert.equal(a.log.runs.length, 0);
+});
+
+// ---- What it hears about in Clanker ----------------------------------------------------------------
+
+test('hears of failures and cards in review, but not of its own', () => {
+  const s = (v) => ({ getState: () => v });
+  const { happenings } = load('lib/agent/happenings.ts', {
+    '@/store/boards': { useBoards: s({ boards: { 'project:p': { tasks: { a: { id: 'a', title: 'Fix', column: 'review' }, b: { id: 'b', title: 'Mine', column: 'review', chatId: 'mine' }, c: { id: 'c', title: 'Open', column: 'ready' } } } } }) },
+    '@/store/chats': { useChats: s({ conversations: { mine: { agent: {} } } }) },
+    '@/store/schedules': { useSchedules: s({ schedules: { x: { id: 'x', title: 'News', lastRun: { status: 'error', slot: 5, error: 'offline' } }, y: { id: 'y', title: 'Ok', lastRun: { status: 'done', slot: 5 } } } }) },
+    '@/store/workflows': { useFlowHistory: s({ runs: { w: { id: 'w', status: 'error', workflow: { name: 'Ship' } }, v: { id: 'v', status: 'error', parent: {}, workflow: { name: 'Inner' } } } }) },
+  });
+  assert.deepEqual(happenings().map((h) => h.key), ['s:x:5', 'w:w', 'c:project:p:a']);
+});

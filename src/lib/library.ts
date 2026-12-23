@@ -248,13 +248,15 @@ const uploadName = (part: AttachmentPart) =>
  * touched but didn't hand over, say), for the full-screen preview.
  */
 export function workspaceItem(key: string, conversations: Record<string, Conversation>): LibraryItem | undefined {
-  const match = key.match(/^f:((?:chat|project):[^:]+|shared):(.+)$/);
+  const match = key.match(/^f:((?:chat|project|host):[^:]+|shared):(.+)$/);
   if (!match) return undefined;
   const [, workspace, path] = match;
   try {
     const file = new Workspace(workspace).fileAt(path);
     if (!file.exists) return undefined;
-    const chat = Object.values(conversations).find((c) => workspaceKeyOf(c) === workspace);
+    const chat = workspace.startsWith('host:')
+      ? conversations[workspace.slice('host:'.length)]
+      : Object.values(conversations).find((c) => workspaceKeyOf(c) === workspace);
     const name = path.split('/').pop() ?? path;
     return {
       key,

@@ -100,10 +100,12 @@ function ProjectContent({ id }: { id: string }) {
         useDrafts.getState().update(box, (b) => ({ ...b, text: '' }));
         openProjectChat(id, chatId, true);
       } catch (e) {
+        // The box was emptied on send.
+        setAttachments((prev) => [...attachments, ...prev]);
         reportSendError(e);
       }
     },
-    [box, id]
+    [box, id, setAttachments]
   );
 
   // Pinned chats first and archived ones (when shown at all) last, the latest first within each.
@@ -260,6 +262,7 @@ function ProjectContent({ id }: { id: string }) {
             progress={composerProgress}
             onBaseHeight={setComposerBase}
             model={wide ? { title: modelTitle, brand: modelBrand, backend: run?.name, onPress: () => setPickerOpen(true) } : undefined}
+            onOpenModels={() => setPickerOpen(true)}
           />
         </View>
       </Animated.View>

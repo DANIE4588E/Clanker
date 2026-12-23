@@ -13,6 +13,7 @@ import { questionsOf } from '@/lib/tools/ask';
 import { todosOf } from '@/lib/tools/plan';
 import { todoText } from '@/lib/planning';
 import type { Workspace } from '@/lib/workspace';
+import { reachFile, useReplyHost } from '@/lib/useReplyHost';
 import { useWorkspace } from '@/lib/useWorkspace';
 import { CodeBlock } from './CodeBlock';
 import { SubagentCall } from './Subagents';
@@ -160,8 +161,9 @@ function CallInput({ part }: { part: ToolPart }) {
 export function FileChips({ files }: { files: string[] }) {
   const { colors } = useTheme();
   const ws = useWorkspace();
+  const host = useReplyHost();
   const run = (fn: (ws: Workspace, p: string) => Promise<void>, path: string) =>
-    (ws ? fn(ws, path) : Promise.reject(new Error('This chat has no workspace.'))).catch((e) => Alert.alert('Could not open file', e instanceof Error ? e.message : String(e)));
+    reachFile(ws, host, path).then((at) => fn(at.ws, at.path)).catch((e) => Alert.alert('Could not open file', e instanceof Error ? e.message : String(e)));
   return (
     <View style={styles.chips}>
       {files.map((path) => (

@@ -1,4 +1,4 @@
-import { desktopConfig, localJson } from '../../src/platform/desktop';
+import { desktopConfig, localExec, localJson } from '../../src/platform/desktop';
 import type { ShellResult } from './index';
 
 export type { ShellResult } from './index';
@@ -25,7 +25,8 @@ export const ClankerShell: ClankerShellModule | null = desktopConfig()
             .map(([k, v]) => [k, nativePath(v)])
         );
         if (clean.TMPDIR && desktopConfig()!.os === 'windows') clean.TEMP = clean.TMP = clean.TMPDIR;
-        return localJson<ShellResult>('/local/exec', { id, command, cwd: nativePath(cwd), timeoutMs, env: clean });
+        const request = { id, command, cwd: nativePath(cwd), timeoutMs, env: clean };
+        return localExec<ShellResult>(request);
       },
       kill(id) {
         void localJson('/local/exec/kill', { id }).catch(() => {});

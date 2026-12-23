@@ -44,6 +44,8 @@ import { mainView, useUI } from '@/store/ui';
 import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag';
 import { deviceIcon, useChatMenu } from './ChatMenu';
 import type { MenuAnchor } from './ContextMenu';
+import { useAgent } from '@/store/agent';
+import { AgentBadge } from '@/components/AgentCards';
 import { ItemSync } from '@/components/ItemSync';
 import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
@@ -176,7 +178,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     const matches = (c: Conversation) =>
       !q || c.title.toLowerCase().includes(q) || (!unloadedSummary(c) && c.messages.some((m) => lowerText(m).includes(q)));
     const shown = Object.values(conversations)
-      .filter((c) => hasSomething(c) && (showArchived || !c.archivedAt))
+      // The always-on agent's chats have a row of their own above, and its runs are listed on its page.
+      .filter((c) => !c.agent && hasSomething(c) && (showArchived || !c.archivedAt))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const chats = q ? shown.filter(matches) : shown;
     const projectMatches = (p: Project) => !q || p.name.toLowerCase().includes(q);
@@ -276,6 +279,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         | '/skills'
         | '/plugins'
         | '/usage'
+        | '/agent'
         | '/schedules'
         | '/schedules/edit'
         | '/workflows'
@@ -291,6 +295,13 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     },
     [closeDrawer, desktop, openSection]
   );
+
+  /** The always-on agent's chat, or its page while there's none. */
+  const openAgent = useCallback(() => {
+    const threadId = Object.values(useAgent.getState().agents)[0]?.state.threadId;
+    if (threadId && useChats.getState().conversations[threadId]) select(threadId);
+    else goTo('/agent');
+  }, [select, goTo]);
 
   const openProject = useCallback(
     (p: Project) => {
@@ -493,6 +504,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
                 </Pressable>
               )}
               {([
+                ['radio', 'Agent', '/agent'],
                 ['clock', 'Schedules', '/schedules'],
                 ['activity', 'Workflows', '/workflows'],
                 ['layers', 'Library', '/library'],
@@ -500,13 +512,14 @@ export function Sidebar({ navigation, desktop = false }: Props) {
                 ['grid', 'Plugins', '/plugins'],
                 ['bar-chart-2', 'Usage', '/usage'],
               ] as const).map(([icon, label, href]) => (
-                <Pressable key={href} accessibilityRole="button" onPress={() => goTo(href)}
+                <Pressable key={href} accessibilityRole="button" onPress={() => (href === '/agent' ? openAgent() : goTo(href))}
                   style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
                     styles.item, styles.row, desktop && styles.itemDesktop,
                     (pressed || hovered) && { backgroundColor: colors.surfaceHover },
                   ]}>
                   <Feather name={icon} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
                   <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{label}</Text>
+                  {href === '/agent' && <AgentBadge />}
                   {href === '/workflows' && <WorkflowsBadge />}
                 </Pressable>
               ))}

@@ -2,7 +2,7 @@ import { useChats, type Conversation } from '@/store/chats';
 import type { Schedule } from '@/store/schedules';
 
 /** Chats a schedule can write into; hosted chats must also run on their owning device. */
-export const acceptsSchedule = (c: Conversation) => !c.remote && (c.backendId ?? 'local') === 'local';
+export const acceptsSchedule = (c: Conversation) => !c.remote && c.agent?.role !== 'run' && (c.backendId ?? 'local') === 'local';
 
 /**
  * The chat to continue, if any. A chosen existing chat is never silently replaced: it may be deleted,

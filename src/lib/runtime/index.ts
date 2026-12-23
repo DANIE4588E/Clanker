@@ -40,6 +40,12 @@ const MAX_SYNC_FILE = 25 * 1024 * 1024;
 const MAX_SYNC_TOTAL = 60 * 1024 * 1024;
 
 let inject: ((js: string) => void) | null = null;
+/**
+ * Hands a run to the page as it is, on the desktop, where the page shares the window's process and
+ * thread: files go as bytes. As code to inject, tens of megabytes of workspace became several
+ * base64 copies in the window's memory, and froze it while they were built and parsed.
+ */
+let direct: ((payload: object) => void) | null = null;
 let ready = false;
 let readyWaiters: (() => void)[] = [];
 const pending = new Map<string, Pending>();
@@ -132,9 +138,10 @@ export function onRuntimeBusy(listener: () => void) {
   return () => void busyListeners.delete(listener);
 }
 
-/** Called by the host component with a function that runs JS in the page, or null on unmount. */
-export function attachRuntime(fn: ((js: string) => void) | null) {
+/** Called by the host component with a function that runs JS in the page (and one that hands it a run whole, where it can), or null on unmount. */
+export function attachRuntime(fn: ((js: string) => void) | null, run?: (payload: object) => void) {
   inject = fn;
+  direct = (fn && run) || null;
   if (!fn) {
     ready = false;
     failAll(null, 'The script runtime was closed.');
@@ -215,9 +222,9 @@ export function forgetSynced(ws: Workspace, paths: string[]) {
 async function collectChanges(worker: string, ws: Workspace, inputs?: string[], signal?: AbortSignal) {
   const { files: known, reset } = syncedFor(worker, ws);
   const selected = inputs && new Set(inputs.map((path) => ws.normalizePath(path)));
-  const entries = selected?.size === 0 ? [] : ws.walk();
+  const entries = selected?.size === 0 ? [] : await ws.walkAsync();
   const present = new Set<string>();
-  const files: Record<string, string> = Object.create(null);
+  const files: Record<string, string | Uint8Array> = Object.create(null);
   const skipped: string[] = [];
   let total = 0;
   for (const e of entries) {
@@ -237,7 +244,8 @@ async function collectChanges(worker: string, ws: Workspace, inputs?: string[], 
     total += e.size;
     if (unchanged) continue;
     try {
-      files[e.path] = await ws.fileAt(e.path).base64();
+      const file = ws.fileAt(e.path);
+      files[e.path] = direct ? await file.bytes() : await file.base64();
     } catch (error) {
       // A build or another program may delete a file after it was listed: then it is simply gone,
       // which must not fail a script that never asked for it.
@@ -380,7 +388,13 @@ async function execute(worker: string, opts: RunOptions, source: string): Promis
       type: 'run', id, worker, lang, snapshot: source === JOB_INPUTS,
       code: opts.code, packages: opts.packages ?? [], files, deleted, reset,
     };
-    inject!(`window.__clanker.run(${JSON.stringify(payload)}); true;`);
+    try {
+      if (direct) direct(payload);
+      else inject!(`window.__clanker.run(${JSON.stringify(payload)}); true;`);
+    } catch (e) {
+      pending.delete(id);
+      finish(() => reject(e));
+    }
   });
 
   if (msg.fatal) releaseWorker(worker);

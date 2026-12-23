@@ -1,0 +1,403 @@
+import { AppState } from 'react-native';
+import { startAgentRun, stopStreaming } from '@/lib/chat';
+import { RemoteDevice } from '@/lib/devices/client';
+import { isOnline, onReached } from '@/lib/devices/reach';
+import { notifyQuestion, notifyReplyFinished } from '@/lib/notifications';
+import { canDo } from '@/lib/schedules/claims';
+import { flushJsonStorage, uid } from '@/lib/storage';
+import { executeTool } from '@/lib/tools';
+import { ANSWERED, answerHeading, NO_ANSWER, questionsOf } from '@/lib/tools/questions';
+import { isDesktop, isWebClient } from '@/platform/desktop';
+import { engineAsync, engineSync } from '@/platform/link';
+import { patchAgent, theAgent, useAgent } from '@/store/agent';
+import { useBoards } from '@/store/boards';
+import { chatWaiting, isWorking, useChats } from '@/store/chats';
+import { selfDeviceId, useDevices } from '@/store/devices';
+import { usePlugins } from '@/store/plugins';
+import { useSchedules } from '@/store/schedules';
+import { useSettings } from '@/store/settings';
+import { useFlowHistory } from '@/store/workflows';
+import { AGENT_FEATURE, setActHere, type AgentAction } from './bridge';
+import {
+  beginRun,
+  collectDue,
+  finishRun,
+  nextBatch,
+  noteHappenings,
+  pendingAsks,
+  prune,
+  recover,
+  settleAsk,
+  type Agent,
+  type AgentEvent,
+  type Batch,
+} from './core';
+import { happenings } from './happenings';
+import { runNote, wokeText, wokeTitle } from './prompt';
+
+/**
+ * Keeps the always-on agent going on the device it lives on: every few seconds, and when something
+ * changes, it puts what has come up into the inbox and, once the agent is free, starts a run on it.
+ * One run at a time. What it takes on is saved first, so a run cut short by closing the app is
+ * started over rather than lost.
+ */
+
+const TICK_MS = 15_000;
+/** How long a chat that isn't here yet is given to sync, after the agent moved to this device. */
+const CHAT_WAIT_MS = 10 * 60_000;
+/** What works on the chat it's called in, so it runs in the agent's own rather than a background run's. */
+const OF_THE_CHAT = /^(schedule|workflow|board)_/;
+
+let timer: ReturnType<typeof setInterval> | undefined;
+/** The run under way here. `end`: why it's being stopped, when that's not the user's Stop. */
+let current: { runId: string; chatId?: string; end?: 'paused' } | null = null;
+/** Whether this device had the agent at the last look; on taking it over, what was cut short is settled. */
+let hosting = false;
+/** Since when the agent's chat has been missing here. */
+let missingSince: number | undefined;
+/** Allowed actions under way here, by ask id, to end them if the agent goes. */
+const acting = new Map<string, AbortController>();
+
+const awake = () => isDesktop() || AppState.currentState === 'active' || useDevices.getState().stayReachable;
+
+const loaded = () =>
+  [useAgent, useChats, useDevices, useSettings, useSchedules, useBoards, useFlowHistory, usePlugins].every((s) => s.persist.hasHydrated());
+
+const isHost = (a: Agent) => a.config.runOn === selfDeviceId();
+const livesHere = (a: Agent | undefined): a is Agent => !!a && isHost(a);
+
+/** Why it can't run on this device, or null. */
+function cantRun(a: Agent): string | null {
+  const { endpoints, tools } = useSettings.getState();
+  const endpoint = endpoints.find((e) => e.id === a.config.endpointId);
+  if (!endpoint?.models.includes(a.config.model)) return 'Its model isn’t set up on this device. Pick another one in its settings.';
+  return tools ? null : 'Tools are turned off in Settings → Agent, and it can’t do anything without them.';
+}
+
+/** The agent's chat with the user, made when there's none; null while one that should come by sync is waited for. */
+function ensureThread(a: Agent): string | null {
+  const chats = useChats.getState();
+  const { config: c } = a;
+  const old = a.state.threadId ? chats.conversations[a.state.threadId] : undefined;
+  if (old) {
+    missingSince = undefined;
+    if (old.title !== c.name) chats.rename(old.id, c.name, true);
+    if (old.runsOn !== c.runOn) chats.setRunsOn(old.id, c.runOn);
+    return old.id;
+  }
+  if (a.state.threadId && Date.now() - (missingSince ??= Date.now()) < CHAT_WAIT_MS) return null;
+  missingSince = undefined;
+  const id = chats.create(c.endpointId, c.model, { agent: { id: a.id, role: 'thread' } });
+  chats.rename(id, c.name, true);
+  chats.setRunsOn(id, c.runOn);
+  const looks = c.everyHours ? `I’ll check in ${c.everyHours === 1 ? 'every hour' : `every ${c.everyHours} hours`} between ${c.from} and ${c.to}` : 'I’ll look into things when you ask or when a follow-up is due';
+  patchAgent((s) => ({
+    ...s,
+    threadId: id,
+    outbox: [
+      ...s.outbox,
+      {
+        id: uid(),
+        at: Date.now(),
+        model: c.model,
+        woke: 'Set up',
+        text: `${looks}, and stay quiet unless something needs you. On my own I only read and draft: anything else waits here for you to allow it.\n\nTell me what to keep an eye on, or what you don’t want to hear about.`,
+      },
+    ],
+  }));
+  return id;
+}
+
+/** Whether the agent's chat is taken: a reply is being written there, and not just waiting on the user. */
+function threadBusy(threadId: string) {
+  const c = useChats.getState().conversations[threadId];
+  return !!c && isWorking(c) && !chatWaiting(c);
+}
+
+/** Posts what waits to be said, once no reply is being written in the chat. */
+function sendOutbox() {
+  const a = theAgent();
+  const threadId = a?.state.threadId;
+  const thread = threadId ? useChats.getState().conversations[threadId] : undefined;
+  if (!a?.state.outbox.length || !thread || isWorking(thread)) return;
+  for (const m of a.state.outbox) {
+    const chats = useChats.getState();
+    chats.addMessage(thread.id, { role: 'user', content: [{ type: 'text', text: m.woke }], status: 'done', auto: 'wake' });
+    const messageId = chats.addMessage(thread.id, { role: 'assistant', content: [{ type: 'text', text: m.text }], status: 'done', model: m.model });
+    chats.markReplyUnread(thread.id);
+    void notifyReplyFinished(thread.id, messageId);
+  }
+  const last = a.state.outbox[a.state.outbox.length - 1];
+  const sent = new Set(a.state.outbox.map((m) => m.id));
+  patchAgent((s) => ({ ...s, outbox: s.outbox.filter((m) => !sent.has(m.id)), told: { id: last.id, at: Date.now(), text: last.text.slice(0, 400) } }));
+  // Both are saved together, so closing now can't post it twice.
+  flushJsonStorage();
+}
+
+/** Says what it gave up on; a check-in just comes again. */
+function tellLost(lost: AgentEvent[], error: string) {
+  if (!lost.length) return;
+  patchAgent((s, a) => ({
+    ...s,
+    outbox: [...s.outbox, { id: uid(), at: Date.now(), model: a.config.model, woke: wokeText(lost).slice(0, 600), text: `I couldn’t finish this after trying twice: ${error}` }],
+  }));
+}
+
+function tidy() {
+  const a = theAgent();
+  if (!a) return;
+  const { state, dropped } = prune(a.state);
+  if (state === a.state) return;
+  patchAgent(() => state);
+  for (const id of dropped) if (useChats.getState().conversations[id]?.agent?.role === 'run') useChats.getState().remove(id);
+}
+
+async function run(a: Agent, batch: Batch, threadId: string) {
+  const runId = uid();
+  const { config: c } = a;
+  const mine = (current = { runId } as NonNullable<typeof current>);
+  const asked = new Set(a.state.asks.map((q) => q.id));
+  patchAgent((s) => beginRun(s, batch, { id: runId, at: Date.now(), deviceId: selfDeviceId() }));
+  flushJsonStorage();
+  let end: Parameters<typeof finishRun>[2];
+  try {
+    const resumed = batch.chatId && useChats.getState().conversations[batch.chatId] ? batch.chatId : undefined;
+    const started = startAgentRun({
+      agentId: a.id,
+      threadId,
+      chatId: resumed,
+      title: wokeTitle(batch.events),
+      text: wokeText(batch.events),
+      note: runNote(a, threadId, batch.events, !!resumed),
+      model: { endpointId: c.endpointId, model: c.model },
+      maxSteps: c.maxSteps,
+    });
+    mine.chatId = started.chatId;
+    patchAgent((s) => ({ ...s, runs: s.runs.map((r) => (r.id === runId ? { ...r, chatId: started.chatId } : r)) }));
+    const result = await started.done;
+    end = { ...result, ...(result.stopped ? { stopped: mine.end ?? 'user' } : {}) };
+  } catch (e) {
+    end = { error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    if (current === mine) current = null;
+  }
+  // Moved to another device (or deleted) meanwhile: what's saved is that one's to change now.
+  if (!livesHere(theAgent())) return;
+  const { state, lost } = finishRun(theAgent()!.state, runId, end, Date.now());
+  patchAgent(() => state);
+  tellLost(lost, end.error ?? '');
+  const asks = pendingAsks(theAgent()!.state).filter((q) => !asked.has(q.id));
+  const spoke = theAgent()!.state.runs.find((r) => r.id === runId)?.message;
+  if (asks.length && !spoke) void notifyQuestion(threadId, asks.length > 1 ? `${asks.length} things need you: ${asks[0].title}` : `Needs you: ${asks[0].title}`);
+  tidy();
+  flushJsonStorage();
+  tick();
+}
+
+/** Looks at what has come up and starts a run on it when it can (exported for tests). */
+export function tick() {
+  if (!loaded()) return;
+  const a = theAgent();
+  if (!livesHere(a)) {
+    hosting = false;
+    if (current?.chatId) {
+      current.end = 'paused';
+      stopStreaming(current.chatId);
+    }
+    for (const c of acting.values()) c.abort();
+    return;
+  }
+  if (!awake()) return;
+  const now = Date.now();
+  if (!hosting) {
+    // Back before what it left here has ended.
+    if (current || acting.size) return;
+    hosting = true;
+    const { state, lost } = recover(a.state, now, uid);
+    patchAgent(() => state);
+    tellLost(lost, 'Clanker closed while I was working on it.');
+  }
+  const threadId = ensureThread(theAgent()!);
+  if (!threadId) return;
+  patchAgent((s, it) => noteHappenings(collectDue(it, now, uid), it.config.watch.clanker ? happenings() : null, now, uid));
+  sendOutbox();
+  const after = theAgent()!;
+  if (current) {
+    if (after.config.paused && current.chatId && !current.end) {
+      current.end = 'paused';
+      stopStreaming(current.chatId);
+    }
+    return;
+  }
+  if (threadBusy(threadId)) return;
+  const batch = nextBatch(after, now);
+  if (!batch) return;
+  const problem = cantRun(after);
+  if (problem) {
+    if (after.state.problem !== problem) patchAgent((s) => ({ ...s, problem }));
+    return;
+  }
+  void run(after, batch, threadId);
+}
+
+// ---- What the user does ---------------------------------------------------------------------------
+
+/** Runs a saved action the user allowed: exactly as saved, once. */
+async function carryOut(id: string) {
+  const ask = theAgent()?.state.asks.find((q) => q.id === id);
+  if (!ask) return;
+  const controller = new AbortController();
+  acting.set(id, controller);
+  // On disk before it starts: closed halfway, it's known that it may have run (see recover).
+  patchAgent((s) => ({ ...s, asks: s.asks.map((q) => (q.id === id ? { ...q, status: 'running', answeredAt: Date.now() } : q)) }));
+  flushJsonStorage();
+  let outcome: { output: string; isError?: boolean };
+  try {
+    outcome = await executeTool(
+      { id: `ask_${id}`, name: ask.tool, input: ask.input },
+      { signal: controller.signal, conversationId: (OF_THE_CHAT.test(ask.tool) && theAgent()?.state.threadId) || ask.chatId, messageId: ask.messageId ?? '', budget: 0, unattended: true, approved: true }
+    );
+  } catch (e) {
+    outcome = { output: e instanceof Error ? e.message : String(e), isError: true };
+  } finally {
+    acting.delete(id);
+  }
+  if (!livesHere(theAgent())) return;
+  patchAgent((s) => settleAsk(s, id, { status: outcome.isError ? 'failed' : 'done', result: outcome.output }, Date.now(), uid));
+  flushJsonStorage();
+  tick();
+}
+
+/** Does what the user asked of the agent, on the device it lives on. */
+function act(action: AgentAction) {
+  const a = theAgent();
+  if (!livesHere(a)) throw new Error('The agent doesn’t live on this device. Try again once your devices have synced.');
+  const now = Date.now();
+  const waiting = (id: string) => {
+    const q = a.state.asks.find((x) => x.id === id);
+    if (q?.status !== 'pending') throw new Error('That was already answered.');
+    return q;
+  };
+  switch (action?.type) {
+    case 'check': {
+      if (a.config.paused) throw new Error('The agent is paused. Resume it first.');
+      const problem = cantRun(a);
+      if (problem) throw new Error(problem);
+      if (!a.state.inbox.some((e) => e.kind === 'manual' && !e.run)) {
+        patchAgent((s) => ({ ...s, inbox: [...s.inbox, { id: uid(), kind: 'manual', at: now, text: 'Check-in' }] }));
+      }
+      break;
+    }
+    case 'stop':
+      if (current?.chatId) stopStreaming(current.chatId);
+      return;
+    case 'allow':
+      if (waiting(action.id).kind !== 'approval') throw new Error('That’s a question. Answer it instead.');
+      void carryOut(action.id);
+      return;
+    case 'deny':
+      waiting(action.id);
+      patchAgent((s) => settleAsk(s, action.id, { status: 'denied', ...(action.words ? { result: String(action.words) } : {}) }, now, uid));
+      break;
+    case 'answer': {
+      const questions = questionsOf(waiting(action.id).input);
+      const answers = Array.isArray(action.answers) ? action.answers : [];
+      const result = ANSWERED + questions.map((_, i) => `${answerHeading(questions, i)}${String(answers[i] ?? '').trim() || NO_ANSWER}`).join('\n\n');
+      patchAgent((s) => settleAsk(s, action.id, { status: 'done', result }, now, uid));
+      break;
+    }
+    case 'cancel':
+      patchAgent((s) => ({ ...s, followUps: s.followUps.filter((f) => f.id !== action.id) }));
+      break;
+    default:
+      throw new Error('Clanker doesn’t know that action. Update it on both devices.');
+  }
+  flushJsonStorage();
+  tick();
+}
+
+/** Why the agent can't be asked to do something from here, or null. */
+export function cantReachAgent(a: Agent): string | null {
+  if (isHost(a)) return null;
+  const d = useDevices.getState().devices.find((x) => x.id === a.config.runOn);
+  if (!d) return 'The device it lives on is no longer paired. Pick another one in its settings.';
+  if (!canDo(d, AGENT_FEATURE)) return `${d.name} runs a Clanker without the always-on agent. Update it there.`;
+  if (d.permission !== 'full') return `${d.name} only syncs with this device, so this has to be done there.`;
+  if (!isOnline(d.id)) return `${d.name} can’t be reached right now.`;
+  return null;
+}
+
+/** Does something with the agent from any device: here, or by asking the one it lives on. */
+export const agentAct = engineAsync('agentAct', async (action: AgentAction) => {
+  const a = theAgent();
+  if (!a) throw new Error('There is no agent.');
+  const why = cantReachAgent(a);
+  if (why) throw new Error(why);
+  if (isHost(a)) return act(action);
+  await new RemoteDevice(useDevices.getState().devices.find((d) => d.id === a.config.runOn)!).app('agent.act', action);
+});
+
+/** Deletes the agent with its chat, its runs and its notes. */
+export const deleteAgent = engineSync('deleteAgent', () => {
+  const a = theAgent();
+  if (!a) return;
+  if (current?.chatId) {
+    current.end = 'paused';
+    stopStreaming(current.chatId);
+  }
+  for (const c of acting.values()) c.abort();
+  useAgent.getState().remove(a.id);
+  for (const c of Object.values(useChats.getState().conversations)) {
+    if (c.agent?.id !== a.id) continue;
+    stopStreaming(c.id);
+    useChats.getState().remove(c.id);
+  }
+});
+
+// ---- Starting -------------------------------------------------------------------------------------
+
+/** On a device it doesn't live on: announces what it said or asked for there, once that syncs. */
+function announce() {
+  let told: string | undefined;
+  let asks = new Set<string>();
+  let ready = false;
+  return () => {
+    if (!loaded()) return;
+    const a = theAgent();
+    const pending = a ? pendingAsks(a.state) : [];
+    const fresh = pending.filter((q) => !asks.has(q.id));
+    const said = a?.state.told;
+    const news = ready && a?.state.threadId && !isHost(a);
+    if (news && said && said.id !== told) void notifyQuestion(a.state.threadId!, said.text);
+    else if (news && fresh.length) void notifyQuestion(a.state.threadId!, `Needs you: ${fresh[0].title}`);
+    told = said?.id;
+    asks = new Set(pending.map((q) => q.id));
+    ready = true;
+  };
+}
+
+/** Starts looking after the agent, once the app has; not in the desktop app's web version. */
+export function startAgent() {
+  if (timer || isWebClient()) return;
+  setActHere(act);
+  const look = announce();
+  let soon: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    if (soon) clearTimeout(soon);
+    soon = setTimeout(tick, 1_000);
+  };
+  if (useAgent.persist.hasHydrated()) check();
+  else useAgent.persist.onFinishHydration(check);
+  timer = setInterval(() => {
+    tick();
+    look();
+  }, TICK_MS);
+  useAgent.subscribe(() => {
+    check();
+    look();
+  });
+  onReached(check);
+  AppState.addEventListener('change', (state) => {
+    if (state === 'active') check();
+  });
+}

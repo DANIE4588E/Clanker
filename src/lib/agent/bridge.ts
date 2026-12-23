@@ -1,0 +1,108 @@
+import { patchAgent, theAgent } from '@/store/agent';
+import { useChats } from '@/store/chats';
+import { pluginOfTool, pluginTools } from '../plugins/catalog';
+import { uid } from '../storage';
+import { questionsOf } from '../tools/questions';
+import { MAX_ASKS, pendingAsks, sameAsk, type AgentAsk } from './core';
+import { grantKey, needsUser, offered, type AgentRole } from './policy';
+
+/**
+ * Where the rest of the app meets the always-on agent: which chats are its, which tools they get,
+ * and what happens to a call that needs the user. Free of the tool loop and the runner, which
+ * import it.
+ */
+
+/** The chat's part in the always-on agent: its chat with the user, or one of its background runs. */
+export function agentRole(conversationId: string | null | undefined): AgentRole | undefined {
+  return conversationId ? useChats.getState().conversations[conversationId]?.agent?.role : undefined;
+}
+
+/** Whether the chat gets the tool, as far as the always-on agent goes. */
+export function agentToolOffered(name: string, conversationId: string | null | undefined): boolean {
+  const role = agentRole(conversationId);
+  if (!offered(name, role)) return false;
+  return role !== 'run' || theAgent()?.config.watch.apps !== false || !pluginOfTool(name);
+}
+
+const appWrites = (name: string) => {
+  const plugin = pluginOfTool(name);
+  // One the app doesn't describe any more counts as changing things.
+  return plugin ? (pluginTools(plugin).find((t) => t.name === name)?.write ?? true) : undefined;
+};
+
+export type AgentCall = { id: string; name: string; input: Record<string, unknown> };
+
+/** Why the user has to allow the call in the agent's chat, and the word "always allow" goes by; null when they needn't. */
+export function threadAsk(call: AgentCall, elsewhere: boolean): { reason: string; key: string } | null {
+  const reason = needsUser(call.name, call.input, { appWrites: appWrites(call.name), elsewhere }, 'thread');
+  return reason ? { reason, key: elsewhere ? `${call.name} on devices` : grantKey(call.name) } : null;
+}
+
+const SAVED =
+  'Not run yet: saved for the user, who may answer much later. You can’t wait for it here. Don’t try it again or another way. ' +
+  'Finish what doesn’t depend on it, then end the run; you are woken with the answer.';
+
+/**
+ * A call in a background run. One that needs the user is saved with its exact arguments, and the run
+ * goes on without it. Undefined lets the call run.
+ */
+export function deferCall(
+  call: AgentCall,
+  ctx: { conversationId: string; messageId?: string; elsewhere: boolean; title: string }
+): { output: string; isError?: true } | undefined {
+  const questions = call.name === 'ask_user' ? questionsOf(call.input) : null;
+  // One without a question gets the tool's own error.
+  if (questions && !questions.length) return undefined;
+  const reason = questions ? undefined : needsUser(call.name, call.input, { appWrites: appWrites(call.name), elsewhere: ctx.elsewhere }, 'run');
+  if (!questions && !reason) return undefined;
+
+  const a = theAgent();
+  const run = a?.state.runs.find((r) => r.status === 'running' && r.chatId === ctx.conversationId);
+  if (!a || !run) return { output: 'Not run: this needs the user, and the run it belongs to is over.', isError: true };
+  if (sameAsk(a.state, call.name, call.input)) return { output: 'Already waiting for the user from before. Don’t ask again; you are woken with the answer.' };
+  if (pendingAsks(a.state).length >= MAX_ASKS) {
+    return { output: `Not saved: ${MAX_ASKS} things already wait for the user. Leave this for a later run.`, isError: true };
+  }
+  const ask: AgentAsk = {
+    id: uid(),
+    kind: questions ? 'question' : 'approval',
+    at: Date.now(),
+    runId: run.id,
+    chatId: ctx.conversationId,
+    ...(ctx.messageId ? { messageId: ctx.messageId } : {}),
+    tool: call.name,
+    input: call.input,
+    title: questions ? questions[0].question : ctx.title,
+    ...(reason ? { reason } : {}),
+    status: 'pending',
+  };
+  patchAgent((s) => ({ ...s, asks: [...s.asks, ask] }));
+  return { output: SAVED };
+}
+
+// ---- From other devices ---------------------------------------------------------------------------
+
+/** What the user can have the agent do from any device; the one it lives on carries it out. */
+export type AgentAction =
+  | { type: 'check' }
+  | { type: 'stop' }
+  | { type: 'allow'; id: string }
+  | { type: 'deny'; id: string; words?: string }
+  | { type: 'answer'; id: string; answers: string[] }
+  | { type: 'cancel'; id: string };
+
+/** What a device has to announce in `features` for the agent to live on it. */
+export const AGENT_FEATURE = 'agent';
+
+let actHere: ((action: AgentAction) => void) | null = null;
+/** Set by ./runner, which this can't import. */
+export const setActHere = (fn: (action: AgentAction) => void) => void (actHere = fn);
+
+export const agentHandlers = {
+  /** Needs full access here (see devices/rpc): allowing an action runs it with this device's sign-ins. */
+  'agent.act': (body: AgentAction) => {
+    if (!actHere) throw new Error('The agent hasn’t started on this device yet. Try again in a moment.');
+    actHere(body);
+    return { ok: true };
+  },
+};

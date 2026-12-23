@@ -4,9 +4,9 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View, type HostInstance } from 'react-native';
 import { useTheme } from '@/lib/theme';
-import { openTerminal, resizeTerminal, streamTerminal, terminalCwd, terminalInput } from '@/lib/terminals';
+import { attachTerminal, openTerminal } from '@/lib/terminals';
 import { desktopConfig } from '@/platform/desktop';
-import { useWorkbench, type WorkbenchTab } from '@/store/workbench';
+import { allWorkbenchTabs, useWorkbench, type WorkbenchTab } from '@/store/workbench';
 
 const DARK: ITheme = {
   background: '#0c0c0c',
@@ -54,6 +54,9 @@ const LIGHT: ITheme = {
   brightWhite: '#a5a5a5',
 };
 
+/** How long the pane has to keep its size before the terminal takes it on. */
+const SETTLE_MS = 60;
+
 /** Windows' build number, which xterm.js uses to wrap lines as the pseudo-console does. */
 function windowsBuild() {
   const m = typeof navigator !== 'undefined' ? navigator.userAgent.match(/Windows NT 10\.0/) : null;
@@ -84,7 +87,7 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
       fontSize: 13,
       lineHeight: 1.15,
       cursorBlink: true,
-      scrollback: 10000,
+      scrollback: 5000,
       allowProposedApi: true,
       theme: scheme === 'dark' ? DARK : LIGHT,
       ...(desktopConfig()?.os === 'windows' ? { windowsPty: { backend: 'conpty' as const, buildNumber: windowsBuild() } } : {}),
@@ -115,17 +118,23 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
     } catch {
       // Not laid out yet; the resize observer fits it.
     }
+    // Once it has settled: each new size rewraps the whole scrollback and has the shell redraw, which
+    // on every frame of a drag or of the sidebar sliding open made both stutter.
+    let settle: ReturnType<typeof setTimeout> | undefined;
     const observer = new ResizeObserver(() => {
-      if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        if (!el.offsetWidth || !el.offsetHeight) return;
         try {
           f.fit();
         } catch {
           // Mid-teardown.
         }
-      }
+      }, SETTLE_MS);
     });
     observer.observe(el);
     return () => {
+      clearTimeout(settle);
       observer.disconnect();
       t.dispose();
       term.current = null;
@@ -143,7 +152,8 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
   useEffect(() => {
     const t = term.current;
     if (!t) return;
-    const abort = new AbortController();
+    let left = false;
+    let shell: ReturnType<typeof attachTerminal> | undefined;
     const subs: { dispose: () => void }[] = [];
     let ended = false;
     // Replayed history still being parsed. The emulator answers the queries in it (Windows' console
@@ -165,12 +175,44 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
           return;
         }
       }
-      if (abort.signal.aborted) return;
-      const send = terminalInput(session);
+      if (left) return;
+      let fresh = !reattached;
+      const live = (shell = attachTerminal(session, {
+        onReplay: () => t.reset(),
+        onData: (bytes, replay, drawn) => {
+          // A new shell's own first output isn't history: its queries need their answers.
+          if (!replay || fresh) {
+            fresh = false;
+            return t.write(bytes, drawn);
+          }
+          replaying++;
+          // Called once these bytes are parsed, after any answers they drew.
+          t.write(bytes, () => {
+            replaying--;
+            drawn();
+          });
+        },
+        // The tab is named after the folder. What it says already isn't written again.
+        onCwd: (cwd) => {
+          const now = allWorkbenchTabs().find((x) => x.id === tab.id);
+          if (now && now.cwd !== cwd) useWorkbench.getState().updateTab(tab.id, { cwd });
+        },
+        onEnd: (why) => {
+          // The host no longer has it (the app restarted): start a new one.
+          if (why === 'gone') {
+            useWorkbench.getState().updateTab(tab.id, { session: undefined });
+            setGeneration((g) => g + 1);
+            return;
+          }
+          ended = true;
+          if (why === 'lost') t.write('\r\n\x1b[31mLost the connection to the terminal.\x1b[0m\r\n');
+          t.write('\x1b[2mPress any key to start a new terminal.\x1b[0m');
+        },
+      }));
       subs.push(
         t.onData((data) => {
           if (replaying > 0) return;
-          if (!ended) send(data);
+          if (!ended) live.type(data);
           else {
             // A key after the shell ended starts a new one here.
             t.reset();
@@ -179,75 +221,21 @@ export function TerminalTab({ tab, visible }: { tab: WorkbenchTab; visible: bool
           }
         }),
         t.onBinary((data) => {
-          if (!ended && replaying === 0) send(data);
+          if (!ended && replaying === 0) live.type(data);
         }),
-        t.onResize(({ cols, rows }) => void resizeTerminal(session!, cols, rows))
+        t.onResize(({ cols, rows }) => live.resize(cols, rows))
       );
-      void resizeTerminal(session, t.cols, t.rows);
-      // A replay starts from the very beginning, so the screen starts clean.
-      t.reset();
-      try {
-        await streamTerminal(
-          session,
-          (bytes, replay) => {
-            // A new shell's own first output isn't history: its queries need their answers.
-            if (!replay || !reattached) return t.write(bytes);
-            replaying++;
-            // Called once these bytes are parsed, after any answers they drew.
-            t.write(bytes, () => replaying--);
-          },
-          abort.signal
-        );
-        if (abort.signal.aborted) return;
-        ended = true;
-        t.write('\x1b[2mPress any key to start a new terminal.\x1b[0m');
-      } catch (e) {
-        if (abort.signal.aborted) return;
-        // The host no longer has it (the app restarted): start a new one.
-        if ((e as { status?: number }).status === 404) {
-          useWorkbench.getState().updateTab(tab.id, { session: undefined });
-          setGeneration((g) => g + 1);
-          return;
-        }
-        ended = true;
-        t.write(`\r\n\x1b[31m${e instanceof Error ? e.message : String(e)}\x1b[0m\r\n\x1b[2mPress any key to start a new terminal.\x1b[0m`);
-      }
+      live.resize(t.cols, t.rows);
     })();
 
     return () => {
-      abort.abort();
+      left = true;
+      shell?.detach();
       for (const s of subs) s.dispose();
     };
     // A session saved by this effect itself doesn't restart it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, generation]);
-
-  // The folder the shell is working in, asked for while the tab is shown: its prompt moves there with
-  // `cd`, and the tab is named after it.
-  useEffect(() => {
-    const session = tab.session;
-    if (!session || !visible) return;
-    // What the tab says already, so the name is only rewritten when the shell has moved.
-    let last = tab.cwd ?? '';
-    let stop = false;
-    const ask = async () => {
-      try {
-        const where = await terminalCwd(session);
-        if (stop || !where || where === last) return;
-        last = where;
-        useWorkbench.getState().updateTab(tab.id, { cwd: where });
-      } catch {
-        // The host no longer has the shell: the tab keeps the folder it last had.
-      }
-    };
-    void ask();
-    const timer = setInterval(() => void ask(), 2000);
-    return () => {
-      stop = true;
-      clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.session, visible]);
 
   useEffect(() => {
     if (!visible) return;

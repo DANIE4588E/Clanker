@@ -16,16 +16,18 @@ const failed = (e: unknown) => Alert.alert('Could not open file', e instanceof E
  * beside it, a menu of the apps that can open it, Windows' own chooser, and the file in Explorer.
  * On a phone it hands the file to the system, which opens its default app or asks which to use.
  */
-export function OpenWithButton({ uri, name }: { uri: string | undefined; name: string }) {
+export function OpenWithButton({ uri, name, bring }: { uri: string | undefined; name: string; /** Gets the file from another device first, and says where it is. */ bring?: () => Promise<string> }) {
+  if (bring) return <PhoneOpenWith uri={bring} name={name} />;
   if (!uri) return null;
   return isDesktop() ? <DesktopOpenWith uri={uri} name={name} /> : <PhoneOpenWith uri={uri} name={name} />;
 }
 
-function PhoneOpenWith({ uri, name }: { uri: string; name: string }) {
+function PhoneOpenWith({ uri, name }: { uri: string | (() => Promise<string>); name: string }) {
   const { colors } = useTheme();
+  const open = async () => openFileExternally(new File(typeof uri === 'string' ? uri : await uri()), name);
   return (
     <Pressable
-      onPress={() => void openFileExternally(new File(uri), name).catch(failed)}
+      onPress={() => void open().catch(failed)}
       hitSlop={6}
       accessibilityRole="button"
       accessibilityLabel={`Open ${name} in another app`}

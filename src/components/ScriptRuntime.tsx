@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { attachRuntime, handleRuntimeMessage, onRuntimeBusy, resetRuntime, runtimeBusy } from '@/lib/runtime';
+import { isDesktop } from '@/platform/desktop';
 import { RUNTIME_HTML } from '@/lib/runtime/page';
 
 // The web view is a process of its own, and Python in it takes well over a hundred megabytes. It's
@@ -37,7 +38,18 @@ function RuntimeView() {
   };
 
   useEffect(() => {
-    attachRuntime((js) => ref.current?.injectJavaScript(js));
+    attachRuntime(
+      (js) => ref.current?.injectJavaScript(js),
+      isDesktop()
+        ? (payload) => {
+            // Only the desktop's own WebView has page().
+            const view = ref.current as unknown as { page(): (Window & { __clanker?: { run(m: object): void } }) | null } | null;
+            const page = view?.page()?.__clanker;
+            if (!page) throw new Error('The script runtime was closed.');
+            page.run(payload);
+          }
+        : undefined
+    );
     return () => attachRuntime(null);
   }, []);
 

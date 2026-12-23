@@ -10,12 +10,15 @@ import { resolveTaskModel, useSettings, type ModelRef } from '@/store/settings';
  * lib/chat; this file doesn't, so lib/chat can call it.
  */
 
-type BoardRef = Pick<Conversation, 'id' | 'projectId' | 'task'>;
+type BoardRef = Pick<Conversation, 'id' | 'projectId' | 'task' | 'agent'>;
 
-/** The board a chat works on: its card's when it was started from one, else its project's, else its own. */
+/**
+ * The board a chat works on: its card's when it was started from one, else its project's, else its own.
+ * The always-on agent's background runs use that of its chat.
+ */
 export function boardKeyFor(c: BoardRef): string {
   if (c.task) return c.task.board;
-  return c.projectId ? `project:${c.projectId}` : `chat:${c.id}`;
+  return c.projectId ? `project:${c.projectId}` : `chat:${c.agent?.thread ?? c.id}`;
 }
 
 /** The board key of a chat by id; for a chat not (yet) in the store, its own. */

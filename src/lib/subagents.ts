@@ -358,18 +358,35 @@ const PUBLISH_MS = 200;
 const KEPT_OUTPUT = 4000;
 const KEPT_THOUGHT = 8000;
 
-/** Its work as kept with the chat: long outputs clipped, provider-only fields left out. */
+/** The start of a long text, as a string of its own: a slice keeps the whole of what it was cut from in memory. */
+const head = (text: string, length: number): string => JSON.parse(JSON.stringify(text.slice(0, length)));
+
+/** What `kept` made of a part, and the nested run it had then. */
+const keptParts = new WeakMap<ContentPart, { agent?: AgentRun; part: ContentPart }>();
+
+/**
+ * Its work as kept with the chat: long outputs clipped, provider-only fields left out. A part that
+ * hasn't changed gives the same object each time, so a long run publishing five times a second
+ * doesn't copy all of its work, or have everything showing it draw again.
+ */
 function kept(rt: Runtime): ContentPart[] {
   return rt.content.map((p): ContentPart => {
-    if (p.type === 'thought') return p.text.length > KEPT_THOUGHT ? { ...p, text: p.text.slice(0, KEPT_THOUGHT) + '…' } : p;
-    if (p.type !== 'tool') return p;
-    const { thinking: _, signature: __, reasoningField: ___, ...rest } = p;
-    const agent = rt.children.get(p.id) ?? p.agent;
-    return {
-      ...rest,
-      ...(p.output && p.output.length > KEPT_OUTPUT ? { output: p.output.slice(0, KEPT_OUTPUT) + '\n…' } : {}),
-      ...(agent ? { agent } : {}),
-    };
+    if (p.type === 'thought' ? p.text.length <= KEPT_THOUGHT : p.type !== 'tool') return p;
+    const agent = p.type === 'tool' ? rt.children.get(p.id) ?? p.agent : undefined;
+    const before = keptParts.get(p);
+    if (before && before.agent === agent) return before.part;
+    let part: ContentPart = p;
+    if (p.type === 'thought') part = { ...p, text: head(p.text, KEPT_THOUGHT) + '…' };
+    else if (p.type === 'tool') {
+      const { thinking: _, signature: __, reasoningField: ___, ...rest } = p;
+      part = {
+        ...rest,
+        ...(p.output && p.output.length > KEPT_OUTPUT ? { output: head(p.output, KEPT_OUTPUT) + '\n…' } : {}),
+        ...(agent ? { agent } : {}),
+      };
+    }
+    keptParts.set(p, { agent, part });
+    return part;
   });
 }
 

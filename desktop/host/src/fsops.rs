@@ -64,6 +64,53 @@ pub fn list(path: &Path) -> ApiResult<Vec<Entry>> {
     Ok(out)
 }
 
+#[derive(Serialize)]
+pub struct Walked {
+    /// Relative to the folder walked, with forward slashes.
+    pub path: String,
+    pub size: u64,
+    pub mtime: f64,
+}
+
+/// Every file under `root`, hidden ones too, in the order `list` would come across them, up to
+/// `limit`: a chat's own workspace, in one request rather than one per folder. Folders that can't be
+/// read are passed over, and a link back to a folder it's in isn't followed.
+pub fn walk(root: &Path, limit: usize) -> ApiResult<Vec<Walked>> {
+    fn visit(dir: &Path, prefix: &str, limit: usize, out: &mut Vec<Walked>) -> std::io::Result<()> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e)).collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, entry) in entries {
+            if out.len() >= limit {
+                break;
+            }
+            let path = entry.path();
+            // The listing already has these on Windows, where asking again opens every file.
+            let Ok(mut meta) = entry.metadata() else { continue };
+            let link = meta.is_symlink();
+            if link {
+                let Ok(target) = std::fs::metadata(&path) else { continue };
+                meta = target;
+            }
+            let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            if meta.is_dir() {
+                let looped = link && match (std::fs::canonicalize(&path), std::fs::canonicalize(dir)) {
+                    (Ok(target), Ok(here)) => here.starts_with(target),
+                    _ => true,
+                };
+                if !looped {
+                    let _ = visit(&path, &rel, limit, out);
+                }
+            } else {
+                out.push(Walked { path: rel, size: meta.len(), mtime: millis(meta.modified()) });
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    visit(root, "", limit, &mut out)?;
+    Ok(out)
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CreateOptions {
@@ -215,4 +262,26 @@ pub fn write(path: &Path, bytes: &[u8], append: bool) -> ApiResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walks_a_folder_in_order_hidden_files_too_up_to_the_limit() {
+        let dir = std::env::temp_dir().join(format!("clanker-walk-{}", crate::auth::random_hex(6)));
+        std::fs::create_dir_all(dir.join("b/.deep")).unwrap();
+        for (path, text) in [("a.txt", "12"), ("b/.deep/x", "1"), ("b/z.txt", ""), ("c.txt", "123")] {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        let all = walk(&dir, 100).unwrap();
+        assert_eq!(all.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt", "b/.deep/x", "b/z.txt", "c.txt"]);
+        assert_eq!(all[3].size, 3);
+        // The same time a stat gives, since the two are compared to tell whether a file changed.
+        assert_eq!(all[0].mtime, stat(&dir.join("a.txt")).mtime);
+        assert_eq!(walk(&dir, 2).unwrap().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(walk(&dir, 2).is_err());
+    }
 }

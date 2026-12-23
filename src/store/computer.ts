@@ -39,7 +39,8 @@ interface ComputerSessionState {
   note(text: string): void;
   pushRecord(record: ActionRecord): void;
   observe(screenshot?: boolean, opts?: { conversationId?: string | null; driver?: ComputerDriver }): Promise<ComputerObservation>;
-  run(action: ComputerAction, opts?: { screenshot?: boolean; conversationId?: string | null; driver?: ComputerDriver }): Promise<{ status: string; observation: ComputerObservation }>;
+  /** `light`: more actions follow, so only the window and focus are read back, and the last listing stays. */
+  run(action: ComputerAction, opts?: { screenshot?: boolean; light?: boolean; conversationId?: string | null; driver?: ComputerDriver }): Promise<{ status: string; observation: ComputerObservation }>;
 }
 
 let eventGen = 0;
@@ -300,17 +301,22 @@ export const useComputerSession = create<ComputerSessionState>()((set, get) => (
     // The host says so too once it's rebuilt; until then the text it returns is kept out of here.
     const said = (raw: string) => (secretField ? 'Typed the password or code.' : raw);
     try {
-      const res = await host.hostComputerAct(sent, { screenshot: !!opts?.screenshot });
+      const res = await host.hostComputerAct(sent, { screenshot: !!opts?.screenshot, light: !!opts?.light });
       const st = get();
       if (st.sessionId !== before.sessionId || st.phase === 'stopped') throw new Error('Computer session ended.');
       const status = said(res.status);
+      // A glance has no listing: the last one still numbers this window's elements, but no other's.
+      const seen: ComputerObservation =
+        res.observation.light && obs?.app.windowId === res.observation.app.windowId
+          ? { ...res.observation, listing: obs.listing, elements: obs.elements }
+          : res.observation;
       if (res.observation.takeover || st.phase === 'paused_takeover') {
-        set({ phase: 'paused_takeover', observation: res.observation, caption: pauseMessage });
-      } else set({ caption: status, observation: res.observation });
+        set({ phase: 'paused_takeover', observation: seen, caption: pauseMessage });
+      } else set({ caption: status, observation: seen });
       if (action.kind === 'annotate') showMarks(action, res.observation.screen);
       st.pushRecord({ at: Date.now(), status, kind: action.kind });
       if (res.observation.stopRequested) await st.stop('Stopped by the user (Stop button or Esc Esc).');
-      return { status, observation: res.observation };
+      return { status, observation: seen };
     } catch (e) {
       const message = host.computerErrorText(e);
       get().pushRecord({ at: Date.now(), status: message, kind: action.kind, blocked: true });

@@ -1,6 +1,8 @@
 import { whereCallRuns } from '@/lib/devices/runs';
 import { engineSync } from '@/platform/link';
 import { useChats, type PermissionMode } from '@/store/chats';
+import { agentRole, deferCall, threadAsk } from './agent/bridge';
+import { askText } from './agent/policy';
 import { changesThings } from './commands';
 import { notifyQuestion } from './notifications';
 import { uid } from './storage';
@@ -9,7 +11,7 @@ export type { PermissionMode };
 
 /**
  * Permission modes: what the chat's model may do without asking. One per chat, cycled in the
- * composer with Shift+Tab (see MODES); plan mode used to be the /plan command.
+ * composer with Shift+Tab (see MODES); /plan switches to plan mode too (see lib/commands).
  * - accept: file edits and scripts run, but a shell command that looks destructive asks first (the default);
  * - auto: every tool runs without asking;
  * - plan: nothing that changes anything runs; the model researches and proposes a plan to approve.
@@ -54,9 +56,9 @@ const RISKY_FIRST = new Set([
  * What a permission ask carries: why it stopped, and the word "always allow this chat" grants.
  * `id` is what to answer it by where the call's own id won't do (a subagent's, which another
  * agent's call may share). `what` is what is asked about when that isn't a command in the call
- * (a click in the browser, say).
+ * (a click in the browser, say). `once`: it's asked every time, with no "always" to answer.
  */
-export type ApprovalAsk = { reason: string; key: string; id?: string; what?: string };
+export type ApprovalAsk = { reason: string; key: string; id?: string; what?: string; once?: true };
 
 /** The risky word in a command line, or null when it looks safe. Checked per statement, quoted parts included. */
 export function riskyCommand(text: string): string | null {
@@ -130,6 +132,9 @@ const markApproval = (conversationId: string, messageId: string | undefined, cal
  * The permission gate every tool call passes through (see executeTool): plan mode refuses anything
  * that changes something, Accept edits waits for the user on a risky shell command, and everything
  * else runs. Returns the refusal outcome, or undefined to let the call go on.
+ *
+ * The always-on agent's chats go by a stricter rule on top (see lib/agent/policy): in a background
+ * run what needs the user is saved for them and the run goes on; in its chat they're asked.
  */
 export async function gateToolCall(
   call: { id: string; name: string; input: Record<string, unknown> },
@@ -141,10 +146,27 @@ export async function gateToolCall(
     onApproval?: (approval: ApprovalAsk | undefined) => void;
     /** Nothing can show an ask for this caller: it's refused rather than left waiting unseen. */
     unattended?: boolean;
+    /** The call works on a device rather than in the chat's folder. */
+    elsewhere?: boolean;
+    /** The call in a few words, for an ask. */
+    title?: () => string;
   }
-): Promise<{ output: string; isError: true } | undefined> {
+): Promise<{ output: string; isError?: true } | undefined> {
   const chat = useChats.getState().conversations[ctx.conversationId];
-  const asked = decideToolPermission(call.name, call.input, chat?.mode ?? DEFAULT_MODE, chat?.grants ?? []);
+  const mode = chat?.mode ?? DEFAULT_MODE;
+  let asked = decideToolPermission(call.name, call.input, mode, chat?.grants ?? []);
+  // A workflow's steps (unattended) go by what the user trusted. Arguments that didn't parse get the tool's own error.
+  const role = ctx.unattended || '_raw' in call.input ? undefined : agentRole(ctx.conversationId);
+  const title = ctx.title?.() ?? call.name;
+  if (role === 'run') return deferCall(call, { conversationId: ctx.conversationId, messageId: ctx.messageId, elsewhere: !!ctx.elsewhere, title });
+  if (role && asked === 'allow') {
+    const ask = threadAsk(call, !!ctx.elsewhere);
+    // What every run goes by is confirmed each time, also in Auto.
+    const once = call.name === 'agent_instructions';
+    if (ask && (once || (mode === 'accept' && !chat?.grants?.includes(ask.key)))) {
+      asked = { ask: { ...ask, what: askText(title, call.input), ...(once ? { once: true } : {}) } };
+    }
+  }
   if (asked === 'allow') return undefined;
   if ('block' in asked) return { output: asked.block, isError: true };
   if (ctx.unattended) return { output: UNATTENDED, isError: true };

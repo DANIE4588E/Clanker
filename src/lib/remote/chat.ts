@@ -5,6 +5,7 @@ import { useSettings } from '@/store/settings';
 import { engineAsync } from '@/platform/link';
 import type { AttachmentPart } from '@/lib/providers';
 import { firstLine } from '@/lib/quotes';
+import { resolveUploads, stillUploading, uploadOf } from '@/lib/uploads';
 import { flushJsonStorage } from '@/lib/storage';
 import { notifyReplyFinished } from '@/lib/notifications';
 import { currentView } from '@/lib/view';
@@ -70,6 +71,13 @@ export function sendRemoteMessage(id: string | null, text: string, attachments: 
   if (chat.remote?.submissionId) throw new Error('The previous remote turn must settle before another starts.');
   adapterForChat(id);
   const userMessageId = chats.addMessage(id, { role: 'user', status: 'done', content: [...attachments, ...(text ? [{ type: 'text' as const, text }] : [])] });
+  if (attachments.length && stillUploading(attachments)) {
+    // Its place in the message is taken once it's in; resumeRemoteChat waits for that before sending.
+    const chatId = id;
+    void resolveUploads(attachments).then(({ attachments: parts }) =>
+      useChats.getState().updateMessage(chatId, userMessageId, { content: [...parts, ...(text ? [{ type: 'text' as const, text }] : [])] })
+    );
+  }
   const replyId = chats.addMessage(id, { role: 'assistant', status: 'streaming', content: [], model: chat.model });
   const effort = options ? options.effort : remoteEffortForChat(id);
   chats.setRemote(id, { ...(!options && chat.remote?.effort === undefined ? { effort } : {}), submissionEffort: effort, submissionModel: chat.model, submissionId: userMessageId, userMessageId, replyId, cursor: 0, runId: undefined });
@@ -97,9 +105,15 @@ export const resumeRemoteChat = engineAsync('resumeRemoteChat', async (id: strin
     }
     let runId = initial.remote.runId;
     if (!runId) {
-      const user = initial.messages.find((m) => m.id === initial.remote!.userMessageId);
+      const message = () => useChats.getState().conversations[id]?.messages.find((m) => m.id === initial.remote!.userMessageId);
+      const uploading = () => !!message()?.content.some((p) => uploadOf(p) && stillUploading([p]));
+      if (uploading()) {
+        while (uploading() && !useChats.getState().conversations[id]?.remote?.stopRequested) await wait(100);
+        if (!uploading() && message()?.content.some(uploadOf)) throw new Error('An attachment could not be uploaded, so the message wasn’t sent. Reconnecting sends it without the attachment.');
+      }
+      const user = message() ?? initial.messages.find((m) => m.id === initial.remote!.userMessageId);
       if (!user) throw new Error('The original message is unavailable.');
-      const attachments = user.content.filter((p): p is AttachmentPart => p.type === 'file' || p.type === 'image');
+      const attachments = user.content.filter((p): p is AttachmentPart => (p.type === 'file' || p.type === 'image') && !uploadOf(p));
       const files = [];
       for (let index = 0; index < attachments.length; index++) {
         if (useChats.getState().conversations[id]?.remote?.stopRequested) break;

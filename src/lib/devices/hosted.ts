@@ -4,8 +4,12 @@ import { notifyReplyFinished } from '@/lib/notifications';
 import { diff, patched, type Step } from '@/lib/patch';
 import { deleteProject } from '@/lib/projects';
 import type { AttachmentPart, Endpoint } from '@/lib/providers';
+import { isSubscriptionType } from '@/lib/providers/types';
+import { stillUploading, trackQueue, uploaded, uploadFailed, uploadOf } from '@/lib/uploads';
 import { sha256Hex } from '@/lib/remote/signing';
 import { loadStub } from '@/lib/storage';
+import { primaryDisplayAccount } from '@/lib/subscriptions/router';
+import type { SubscriptionUsage } from '@/lib/subscriptions/usage';
 import { currentView, underView } from '@/lib/view';
 import { isDesktop } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
@@ -14,12 +18,14 @@ import { isWorking, messageCount, messageText, useChats, type Conversation, type
 import { selfDeviceId, useDevices, type PairedDevice } from '@/store/devices';
 import { useProjects, type Project } from '@/store/projects';
 import { resolveEffort, useSettings, type ModelRef } from '@/store/settings';
+import { useSubscriptionUsage } from '@/store/subscriptionUsage';
 import { DeviceError, RemoteDevice } from './client';
 import type { Call } from './files';
 import { canonical, mergeChats } from './merge';
 import { chatHost, projectHost, staysHere } from './owner';
 import { CHAT_ACTIONS, PROJECT_ACTIONS, setTelling } from './passing';
 import { isOnline, onReached } from './reach';
+import { replyFileHandlers } from './replyFiles';
 import { chatActions, runOf, setPassing, useHostModels, type Run } from './runs';
 import { doneSending, outgoingOf, setSending, startsTurn } from './sending';
 import { exportChat, putChat, resolveEndpoint } from './sources';
@@ -84,18 +90,45 @@ const LOOK_MS = 40_000;
 /** How long to go on trying when the device can't be reached: a phone drops off Wi-Fi for a moment. */
 const LOST_MS = 60_000;
 
+/**
+ * Chats whose reply was still being written there when this device lost sight of it: its connection
+ * went, or Clanker was closed here. They're followed again once the device is reached.
+ */
+const lostSight = new Set<string>();
+export const pickUpThere = (id: string) => void lostSight.add(id);
+
 /** Messages the other device took, until its version of the chat shows them. */
 const taken = new Set<string>();
+
+/**
+ * Finds waiting messages the other device did get, though its answer never came (Clanker was closed
+ * here just after sending, say): its version of the chat has them, sent or queued, since then.
+ */
+function takeArrived(local: Conversation | undefined, chat: Shown['chat']) {
+  const unsent = (local?.queue ?? []).filter((m) => m.unsent && !taken.has(m.id));
+  if (!local || !unsent.length) return;
+  const known = new Set([...local.messages, ...(local.queue ?? [])].map((m) => m.id));
+  const arrived = [
+    ...chat.messages.filter((m) => m.role === 'user' && !m.auto && !known.has(m.id)).map((m) => ({ text: messageText(m), at: m.createdAt })),
+    ...(chat.queue ?? []).filter((m) => !known.has(m.id)).map((m) => ({ text: m.text, at: Infinity })),
+  ];
+  const outgoing = outgoingOf(local);
+  for (const m of unsent) {
+    // Its id says when it was written. The clocks may differ some; the one on its way has only just been sent.
+    const since = m === outgoing ? 0 : Number(m.id.split('-')[1]) - CLOCKS_MS;
+    const at = arrived.findIndex((x) => x.text === m.text && x.at >= since);
+    if (at < 0) continue;
+    arrived.splice(at, 1);
+    taken.add(m.id);
+  }
+}
+const CLOCKS_MS = 5 * 60_000;
 
 function show(id: string, { chat, compaction }: Shown, hosted: boolean) {
   const local = chatOf(id);
   const { queue, unread: _, ...rest } = chat;
   // Its version can have the message before it's said to have taken it; shown twice otherwise.
-  const outgoing = outgoingOf(local);
-  if (outgoing) {
-    const known = new Set(local!.messages.map((m) => m.id));
-    if (chat.messages.some((m) => m.role === 'user' && !known.has(m.id) && messageText(m) === outgoing.text)) taken.add(outgoing.id);
-  }
+  takeArrived(local, chat);
   const waiting = [...(queue ?? []), ...(local?.queue ?? []).filter((m) => m.unsent && !taken.has(m.id))];
   for (const m of local?.queue ?? []) taken.delete(m.id);
   quietly(() =>
@@ -169,6 +202,8 @@ async function follow(id: string, device: PairedDevice, live: boolean) {
 }
 
 function finished(id: string) {
+  // The always-on agent's background runs end unseen; what it has to say comes in its own chat.
+  if (chatOf(id)?.agent?.role === 'run') return;
   const messages = chatOf(id)?.messages ?? [];
   const last = messages[messages.length - 1];
   if (last?.role !== 'assistant') return;
@@ -181,6 +216,7 @@ function loseTouch(id: string, device: PairedDevice) {
   const messages = chatOf(id)?.messages ?? [];
   const last = messages[messages.length - 1];
   if (last?.status !== 'streaming') return;
+  lostSight.add(id);
   useChats.getState().updateMessage(id, last.id, {
     status: 'error',
     error: `Lost touch with ${device.name}. The reply may still be going there; it shows here once both are connected again.`,
@@ -259,7 +295,8 @@ setPassing((run, id, name, args, offline) => {
 
 /**
  * Sends a message in a chat that runs elsewhere. It shows as sent straight away, or as queued while
- * a reply runs (see ./sending). When it doesn't get there it waits as queued, to send again.
+ * a reply runs (see ./sending). When it doesn't get there it waits as queued, to send again. It goes
+ * once its attachments have finished uploading; sent again, it goes without one that couldn't be.
  */
 export function sendThere(id: string, run: Run, text: string, attachments: AttachmentPart[], again?: string) {
   needReachable(run);
@@ -269,7 +306,18 @@ export function sendThere(id: string, run: Run, text: string, attachments: Attac
   const direct = !!c && startsTurn(c, text, attachments);
   if (direct) setSending(id, queued.id);
   if (!again) useChats.getState().setQueue(id, [...queueOf(), queued]);
-  doThere(run, id, 'submitMessage', [text, attachments]).then(
+  const deliver = (parts: AttachmentPart[]) => doThere(run, id, 'submitMessage', [text, parts]);
+  const uploading = attachments.length > 0 && stillUploading(attachments);
+  if (uploading) trackQueue(id, attachments);
+  const delivery = uploading
+    ? uploaded(attachments).then(() => {
+        // The files took their place in the queued message; one deleted from there isn't sent.
+        const parts = queueOf().find((m) => m.id === queued.id)?.attachments;
+        if (!parts || parts.some(uploadOf)) throw new Error('An attachment could not be uploaded.');
+        return deliver(parts);
+      })
+    : deliver(attachments.filter((p) => !uploadFailed(p)));
+  delivery.then(
     () => {
       // Its place is taken by the message itself when that arrives.
       taken.add(queued.id);
@@ -312,6 +360,7 @@ async function refreshProjects(device: PairedDevice) {
   const list = await call<List>('projects.list', { print: prints.get(device.id) });
   if (!list.projects || !list.chats) return;
   const { projects, chats } = list;
+  const adopted: string[] = [];
   quietly(() => {
     const own = useProjects.getState().projects;
     const next = { ...own };
@@ -337,12 +386,17 @@ async function refreshProjects(device: PairedDevice) {
       const local = chatOf(c.id);
       if (chatHost(c)?.id !== device.id || follows.has(c.id)) continue;
       if (!local) useChats.getState().insert({ ...c, messages: [], snapshot: 0 });
-      else if (local.snapshot !== undefined && (Object.keys(c) as (keyof Listed)[]).some((k) => local[k] !== c[k])) {
+      else if (local.snapshot === undefined && !messageCount(local)) {
+        // Started from here, and Clanker was closed before it showed what came of it there.
+        useChats.getState().insert({ ...local, ...c, snapshot: 0 });
+        adopted.push(c.id);
+      } else if (local.snapshot !== undefined && (Object.keys(c) as (keyof Listed)[]).some((k) => local[k] !== c[k])) {
         useChats.getState().insert({ ...local, pinnedAt: undefined, archivedAt: undefined, ...c });
       }
     }
   });
   prints.set(device.id, list.print);
+  for (const id of adopted) void follow(id, device, true);
   // Chats from here that the computer doesn't have yet: from before the project was its own.
   for (const c of Object.values(useChats.getState().conversations)) {
     if (c.snapshot !== undefined || !messageCount(c) || isWorking(c) || chatHost(c)?.id !== device.id) continue;
@@ -361,6 +415,21 @@ export const refreshHostModels = engineAsync('refreshHostModels', async (deviceI
   }
 });
 
+/** Asks a device what's left of its subscriptions. One that doesn't know how to say (an older version) shows none. */
+export const refreshHostUsage = engineAsync('refreshHostUsage', async (deviceId: string, force = false): Promise<void> => {
+  const device = deviceOf(deviceId);
+  if (!device || device.permission !== 'full' || useHostModels.getState().usageLoading[deviceId]) return;
+  const loading = (on: boolean) => useHostModels.setState((s) => ({ usageLoading: { ...s.usageLoading, [deviceId]: on } }));
+  loading(true);
+  try {
+    const { usage } = await callTo(device)<{ usage: Record<string, SubscriptionUsage> }>('usage.list', { force });
+    // It may have been unpaired meanwhile.
+    if (deviceOf(deviceId)) useHostModels.setState((s) => ({ usage: { ...s.usage, [deviceId]: usage } }));
+  } finally {
+    loading(false);
+  }
+});
+
 const EVERY_MS = 15_000;
 let started = false;
 
@@ -376,7 +445,10 @@ export function startHosted() {
     refresh(device);
     void refreshHostModels(device.id).catch(() => {});
     for (const c of Object.values(useChats.getState().conversations)) {
-      if ((c.runsOn || c.projectId) && isWorking(c) && runOf(c)?.id === device.id) void follow(c.id, device, true);
+      if ((c.runsOn || c.projectId) && (lostSight.has(c.id) || isWorking(c)) && runOf(c)?.id === device.id) {
+        lostSight.delete(c.id);
+        void follow(c.id, device, true);
+      }
     }
   };
   onReached(reached);
@@ -409,7 +481,8 @@ function keepWhatWasSeen(deviceId: string) {
       else deleteProject(p.id);
     }
   });
-  useHostModels.setState((s) => ({ offers: Object.fromEntries(Object.entries(s.offers).filter(([id]) => id !== deviceId)) }));
+  const others = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== deviceId));
+  useHostModels.setState((s) => ({ offers: others(s.offers), usage: others(s.usage) }));
 }
 
 // ---- Answering ---------------------------------------------------------------------------------
@@ -456,13 +529,44 @@ const offer = ({ id, name, type, baseUrl, models, efforts, contexts, budgets, mo
   id, name, type, baseUrl, models, efforts, contexts, budgets, modelOptions, headers: {},
 });
 
+/** How long another device waits for fresh usage before it gets what's known. */
+const USAGE_MS = 10_000;
+
 type From = { id: string };
 const mine = (p: Project | undefined) => !!p && projectHost(p) === selfDeviceId();
 
 export const hostedHandlers = {
+  ...replyFileHandlers,
+
   'models.list': () => {
     const { endpoints, active } = useSettings.getState();
     return { endpoints: endpoints.filter((e) => e.models.length).map(offer), active };
+  },
+
+  /** What's left of each subscription here, for the account a reply would use: not whose it is, or what went wrong. */
+  'usage.list': async ({ force }: { force?: boolean }): Promise<{ usage: Record<string, SubscriptionUsage> }> => {
+    const subs = () => useSettings.getState().endpoints.filter((e) => e.models.length && isSubscriptionType(e.type));
+    const soon = sleep(USAGE_MS);
+    await Promise.race([Promise.all(subs().map((e) => useSubscriptionUsage.getState().refresh(e, { force }))), soon]);
+    soon.stop();
+    const { byAccount } = useSubscriptionUsage.getState();
+    return {
+      usage: Object.fromEntries(
+        subs().map((e) => {
+          const { account, usage } = primaryDisplayAccount(e, byAccount);
+          const plan = usage?.plan ?? account.plan ?? e.subscriptionPlan;
+          return [
+            e.id,
+            {
+              ...(plan ? { plan } : {}),
+              windows: usage?.windows ?? [],
+              fetchedAt: usage?.fetchedAt ?? 0,
+              ...(!usage || usage.error ? { error: 'Usage unavailable' } : {}),
+            },
+          ];
+        })
+      ),
+    };
   },
 
   'projects.list': ({ print }: { print?: string }): List => {

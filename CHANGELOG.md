@@ -1,7 +1,28 @@
 # Unreleased
 
+## Always-on agent
+- **An agent that stays on.** **Agent** in the sidebar is one lasting chat with an agent that also works between your messages. Every few hours it looks at your connected apps, its own follow-ups, and what failed or is ready for review in Clanker, and writes to you only when something new needs you. You choose how often, between which hours, and on which device and model. A morning brief is there if you want one.
+- **It asks before it acts.** On its own it only reads, and drafts in its own folder. Sending, changing something in an app, running a command or deleting is saved for you as a card, in its chat and on your other devices. Allowing it runs exactly what the card shows, once.
+- **See what it did.** Its page lists what waits for you, its follow-ups, and each background run with what came of it and the tokens it used. **Check now** has it look at once, and **Pause** stops it until you resume. It runs at most 12 times a day unless you change that.
+- **It remembers.** It keeps notes between runs, and you can tell it in its chat what to watch or leave out. It shows you any change to its standing instructions first.
+- It works while Clanker is open on the device it lives on, and not while that device sleeps.
+
+## Performance
+- **Agents' scripts use far less memory on desktop.** Each script run copied the workspace's files, up to 60 MB, through the app's window as text several times over. A few runs in a 40 MB workspace could take the window past 2 GB; the same runs now stay under 1 GB, take about half as long and no longer hold up the window.
+- **Fewer freezes on desktop while agents work.** Saving chats, listing a project's files and starting commands made the window wait, for over half a second at worst. They now run in the background, and what subagents have done so far is no longer copied again at every update.
+- **Terminals stay responsive while agents work.** Each terminal and each running command now has its own connection, so a few of them at once no longer hold up typing or opening another terminal. Heavy output is paced to what the terminal can draw, and resizing the panel no longer redraws the terminal at every step.
+- **Dictation frees its memory.** The on-device speech model, about 400 MB, stayed loaded until the app closed. It's now unloaded after five minutes without use.
+- **Computer use is much faster.** Actions no longer hang for up to 8 seconds while Clanker looks for a paired device that's away. On Windows, apps open without starting PowerShell first, and reading a window's controls takes about half as long in many apps.
+- **Several computer actions in one go.** When the agent knows its next steps, such as filling in a form or drawing, it can send them together instead of stopping to think after each. The batch stops if another window comes to the front or a button is gone, and passwords and risky clicks are still checked at every step.
+- **Shorter screen listings.** After an action, the agent gets only what changed on screen when little did, and on Windows a button's own label is no longer listed twice.
+
 ## Chat
+- **Paste images and videos directly into Android chats.** Long-press the message box and choose Paste, or tap an image suggestion on a compatible keyboard. The media appears as an attachment without replacing your draft. This replaces the separate paste button in the + menu.
+- **Send while a file or image is still uploading.** Your message shows at once with its attachment marked “Uploading…”, and nothing goes to the model until the upload finishes. It works for queued messages, edits and side chats too. If an upload fails, the message isn't sent and the reply says why. You can also cancel an upload with the × on it.
+- **`/plan` and `/model` commands.** `/plan` followed by a task switches the chat to plan mode and sends it. `/plan` alone just switches the mode, and `/plan off` leaves it. `/model` opens the model selector.
+- **Pick a model with the keyboard.** On desktop, the up and down arrows move through the model selector and Enter picks one, in the message box's menu and in the Models window. Clicking still works.
 - **Favorite models.** Tap the star beside a model or Orchestrator in the Models window and it's listed under **Favorites** at the top, there and in the message box's model menu. Favorites have an order of their own and follow you to your paired devices. Two favorites with the same name say which provider each one came from.
+- **The model selector shows usage for chats that run on another device.** On your phone, a chat that runs on your PC now lists the PC's subscriptions with their plan and what's left, and a button to refresh them. The desktop's Models window does the same. Only the plan and the remaining usage are sent, never the account or its sign-in. Update both devices to see it.
 
 ## Files
 - **Edit text files in the phone's side panel.** Tapping a text, code or Markdown file under **Files** in the right panel now opens it there, where you can change and save it. Markdown shows rendered first, with a pencil to edit it. Long-press a file to open it in another app instead, or to edit a web page.
@@ -11,6 +32,10 @@
 - **A `+build.N` tag builds newer work under a version already out.** Pushing `v1.3.0-beta.41+build.1` puts the result on a release of its own instead of being refused for not matching app.json, and its notes lead with what's under Unreleased above that version's own. What follows the `+` doesn't count when the app compares versions, so a real bump still outranks it.
 
 ## Fixes
+- **Close Clanker while another computer works on your prompt.** In a project whose folder is on another computer, the agent works on that computer and carries on when you close Clanker on the device you asked from. Reopening it used to show the reply as interrupted until you opened the chat. Now the reply picks up live by itself, also after a lost connection. A new chat no longer goes missing if you close Clanker right after sending, and a message that did arrive no longer comes back as unsent. New chats there also start in the permission mode you picked, instead of always Accept edits.
+- **Files in replies work for chats that run on another device.** When a chat ran on a computer, its images were blank boxes on the phone, and its file cards and web pages didn't show at all. The phone now gets images and web pages from the computer when they're shown, a page along with the scripts, styles and images it loads, and other files when you open them. It keeps copies for while the computer is away. Both devices need this version.
+- **Even spacing in the phone's message box.** The context bar, effort gauge, microphone and Send button now sit the same distance apart.
+- **The model selector is centered on phones.** The space between it and the buttons on its left and right is now equal.
 - **Saving a file on desktop keeps its Windows line endings.** An edit in the file tab used to change every line ending in the file.
 - **Cleaning up the chat list keeps your changes.** When the app trimmed a chat's oversized file list at launch, a rename, archive, pin or model change made while that chat wasn't open could be undone, and a chat whose file couldn't be read at that moment dropped out of the list. Now only the file list is redone.
 - **More oversized chats are cleaned up.** Any chat with over 100 files listed for one reply is now trimmed, not only the very largest, and none is read again at every launch.

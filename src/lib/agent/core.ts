@@ -1,0 +1,450 @@
+import { dueSlot, instantToWall, nextRun, wallToInstant, type When } from '../schedules/cron';
+
+/**
+ * The always-on agent's rules, apart from the app so the tests can run every case: what wakes it,
+ * when it may run, and how its saved state changes. ./runner does the work, store/agent keeps it.
+ *
+ * It sleeps most of the time. What wakes it (a check-in, a follow-up it set itself, something that
+ * happened in Clanker, the user's answer) goes into its inbox, and one worker takes what's waiting
+ * as one run. A run ends with a message in the agent's chat, something for the user to approve, or
+ * nothing at all.
+ */
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+export type AgentEventKind = 'check' | 'manual' | 'brief' | 'followup' | 'clanker' | 'answer';
+
+export type AgentEvent = {
+  id: string;
+  kind: AgentEventKind;
+  /** When it came in, or was due. */
+  at: number;
+  /** What happened, for the model and the list of runs. */
+  text: string;
+  /** An answer: the ask it answers. */
+  askId?: string;
+  /** The user asked for it, so active hours and the daily limit don't hold it back. */
+  byUser?: true;
+  /** The run handling it now. */
+  run?: string;
+  /** Runs that failed with it. */
+  attempts?: number;
+  /** After a failure: not before then. */
+  after?: number;
+};
+
+export type FollowUp = { id: string; at: number; text: string; createdAt: number; byUser?: true };
+
+export type AskStatus = 'pending' | 'running' | 'done' | 'failed' | 'denied' | 'expired' | 'unsure';
+
+/** Something a background run wants from the user: an action to allow, or a question. */
+export type AgentAsk = {
+  id: string;
+  kind: 'approval' | 'question';
+  at: number;
+  runId: string;
+  chatId: string;
+  messageId?: string;
+  /** The saved call. Allowing it runs exactly this, once. */
+  tool: string;
+  input: Record<string, unknown>;
+  title: string;
+  reason?: string;
+  status: AskStatus;
+  answeredAt?: number;
+  /** What came of it: the tool's output, or what the user said. */
+  result?: string;
+};
+
+export type AgentRun = {
+  id: string;
+  at: number;
+  endedAt?: number;
+  status: 'running' | 'done' | 'error' | 'stopped';
+  /** What woke it, in words. */
+  woke: { kind: AgentEventKind; text: string }[];
+  chatId?: string;
+  deviceId: string;
+  /** Counts toward the daily limit. */
+  counted: boolean;
+  error?: string;
+  /** What it told the user, if anything. */
+  message?: string;
+  tokens?: number;
+};
+
+/** A message for the user that waits for the agent's chat to be free. */
+export type Outgoing = { id: string; at: number; text: string; woke: string; model: string };
+
+export type AgentConfig = {
+  name: string;
+  instructions: string;
+  endpointId: string;
+  model: string;
+  /** The device it lives on. Only that one runs it. */
+  runOn: string;
+  paused: boolean;
+  /** Hours between check-ins (0: none). */
+  everyHours: number;
+  /** Active hours, "HH:MM" in `timezone`. The same time twice means all day. */
+  from: string;
+  to: string;
+  timezone: string;
+  /** When the morning brief goes out, "HH:MM"; unset: there is none. */
+  brief?: string;
+  /** Background runs a day. */
+  maxRuns: number;
+  /** Rounds of tool calls a run. */
+  maxSteps: number;
+  watch: { apps: boolean; clanker: boolean };
+};
+
+/** What the agent has going on. Only the device it lives on changes it. */
+export type AgentState = {
+  threadId?: string;
+  inbox: AgentEvent[];
+  followUps: FollowUp[];
+  asks: AgentAsk[];
+  runs: AgentRun[];
+  outbox: Outgoing[];
+  lastCheck?: number;
+  lastBrief?: number;
+  /** What was already wrong or in review in Clanker at the last look; unset: nothing looked at yet. */
+  seen?: string[];
+  /** Why it can't work now, for the user. */
+  problem?: string;
+  /** Its latest message, so other devices can announce it. */
+  told?: { id: string; at: number; text: string };
+};
+
+export type Agent = {
+  id: string;
+  createdAt: number;
+  config: AgentConfig;
+  configAt: number;
+  state: AgentState;
+  stateAt: number;
+};
+
+export const CHECK_HOURS = [1, 2, 3, 4, 6, 12, 24] as const;
+export const AGENT_DEFAULTS = {
+  name: 'Agent',
+  instructions: '',
+  paused: false,
+  everyHours: 3,
+  from: '08:00',
+  to: '22:00',
+  maxRuns: 12,
+  maxSteps: 40,
+  watch: { apps: true, clanker: true },
+} as const satisfies Partial<AgentConfig>;
+
+export const MAX_INSTRUCTIONS = 8_000;
+export const MAX_MESSAGE = 8_000;
+export const MAX_FOLLOW_UPS = 20;
+export const MAX_ASKS = 20;
+export const MAX_ATTEMPTS = 2;
+export const RETRY_MS = 5 * MIN;
+export const ASK_EXPIRES_MS = 7 * DAY;
+/** Clanker's events wait for things to settle, so several come as one run. */
+export const SETTLE_MS = 2 * MIN;
+export const KEEP_RUNS = 40;
+export const KEEP_ASKS = 40;
+const MAX_RESULT = 6_000;
+
+export const emptyState = (): AgentState => ({ inbox: [], followUps: [], asks: [], runs: [], outbox: [] });
+
+// ---- When ----------------------------------------------------------------------------------------
+
+/** Minutes after midnight of "HH:MM", or null. */
+export function minutesOf(time: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
+  const at = m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+  return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? at : null;
+}
+
+/** How long the active hours last, in minutes. */
+function activeSpan(c: Pick<AgentConfig, 'from' | 'to'>) {
+  const span = ((minutesOf(c.to) ?? 0) - (minutesOf(c.from) ?? 0) + 1440) % 1440;
+  return span || 1440;
+}
+
+export function inActiveHours(c: Pick<AgentConfig, 'from' | 'to' | 'timezone'>, now: number) {
+  const wall = Math.floor(instantToWall(now, c.timezone) / MIN) % 1440;
+  return (wall - (minutesOf(c.from) ?? 0) + 1440) % 1440 <= activeSpan(c);
+}
+
+/** The check-in times as a schedule: from the start of the active hours, every so often; null without any. */
+export function checkTimes(c: Pick<AgentConfig, 'from' | 'to' | 'everyHours'>): When | null {
+  if (!c.everyHours) return null;
+  const start = minutesOf(c.from) ?? 0;
+  const span = activeSpan(c);
+  const hours = new Set<number>();
+  for (let t = 0; t <= span && t < 1440; t += c.everyHours * 60) hours.add(Math.floor((start + t) / 60) % 24);
+  return { cron: `${start % 60} ${[...hours].sort((a, b) => a - b).join(',')} * * *` };
+}
+
+const briefTime = (c: Pick<AgentConfig, 'brief'>): When | null => {
+  const at = c.brief ? minutesOf(c.brief) : null;
+  return at === null ? null : { cron: `${at % 60} ${Math.floor(at / 60)} * * *` };
+};
+
+/** When the current day began in the agent's time zone. */
+export function dayStart(timezone: string, now: number) {
+  return wallToInstant(Math.floor(instantToWall(now, timezone) / DAY) * DAY, timezone);
+}
+
+export const runsToday = (a: Pick<Agent, 'config' | 'state'>, now: number) => {
+  const since = dayStart(a.config.timezone, now);
+  return a.state.runs.filter((r) => r.counted && r.at >= since).length;
+};
+
+/** When it next looks by itself: a check-in, the brief or a follow-up. Null while paused or with nothing set. */
+export function nextWake(a: Pick<Agent, 'config' | 'state'>, now: number): number | null {
+  if (a.config.paused) return null;
+  const times = [checkTimes(a.config), briefTime(a.config)].flatMap((w) => (w ? [nextRun(w, a.config.timezone, now)] : []));
+  const all = [...times, ...a.state.followUps.map((f) => Math.max(f.at, now))].filter((t): t is number => t !== null);
+  return all.length ? Math.min(...all) : null;
+}
+
+// ---- Inbox ---------------------------------------------------------------------------------------
+
+const RESULT_CUT = '\n… (cut)';
+export const clipResult = (text: string) => (text.length > MAX_RESULT ? text.slice(0, MAX_RESULT) + RESULT_CUT : text);
+
+/** Puts what has come due into the inbox and drops what's out of date. The same object when nothing changed. */
+export function collectDue(a: Agent, now: number, id: () => string): AgentState {
+  const { config: c } = a;
+  let s = a.state;
+  const waiting = (kind: AgentEventKind) => s.inbox.some((e) => e.kind === kind && !e.run);
+
+  if (s.asks.some((q) => q.status === 'pending' && now - q.at >= ASK_EXPIRES_MS)) {
+    s = { ...s, asks: s.asks.map((q) => (q.status === 'pending' && now - q.at >= ASK_EXPIRES_MS ? { ...q, status: 'expired', answeredAt: now } : q)) };
+  }
+  if (c.paused) return s;
+
+  const due = s.followUps.filter((f) => f.at <= now);
+  if (due.length) {
+    s = {
+      ...s,
+      followUps: s.followUps.filter((f) => f.at > now),
+      inbox: [...s.inbox, ...due.map((f): AgentEvent => ({ id: id(), kind: 'followup', at: f.at, text: f.text, ...(f.byUser ? { byUser: true } : {}) }))],
+    };
+  }
+
+  const brief = briefTime(c);
+  // One more than a few hours late is no morning brief any more.
+  const briefSlot = brief && dueSlot(brief, c.timezone, Math.max(s.lastBrief ?? 0, a.createdAt), now, 4 * HOUR);
+  if (briefSlot) {
+    s = { ...s, lastBrief: briefSlot, ...(waiting('brief') ? {} : { inbox: [...s.inbox, { id: id(), kind: 'brief', at: briefSlot, text: 'Morning brief' }] }) };
+  }
+
+  const check = checkTimes(c);
+  if (check && inActiveHours(c, now)) {
+    // After waking late, a check-in that comes soon after the one it caught up is left out.
+    const since = Math.max(a.createdAt, s.lastCheck ? s.lastCheck + (c.everyHours * HOUR) / 2 : 0);
+    const slot = dueSlot(check, c.timezone, since, now, DAY);
+    if (slot) s = { ...s, lastCheck: now, ...(waiting('check') ? {} : { inbox: [...s.inbox, { id: id(), kind: 'check', at: now, text: 'Check-in' }] }) };
+  }
+  return s;
+}
+
+/** What Clanker itself has to report, by a key that stays the same while it's the case. */
+export type Happening = { key: string; text: string };
+
+/** Notes new happenings. The first look only learns what's there, so turning this on isn't a flood of old news. */
+export function noteHappenings(s: AgentState, found: Happening[] | null, now: number, id: () => string): AgentState {
+  if (!found) return s.seen ? { ...s, seen: undefined } : s;
+  const keys = found.map((h) => h.key);
+  if (s.seen && s.seen.length === keys.length && keys.every((k) => s.seen!.includes(k))) return s;
+  const fresh = s.seen ? found.filter((h) => !s.seen!.includes(h.key)) : [];
+  return {
+    ...s,
+    seen: keys,
+    ...(fresh.length ? { inbox: [...s.inbox, ...fresh.map((h): AgentEvent => ({ id: id(), kind: 'clanker', at: now, text: h.text }))] } : {}),
+  };
+}
+
+export type Batch = {
+  events: AgentEvent[];
+  counted: boolean;
+  /** The run chat to go on in, when it's the answer to what a run asked. */
+  chatId?: string;
+};
+
+/** What the next run takes on, or null when nothing may run now. */
+export function nextBatch(a: Agent, now: number): Batch | null {
+  const { config: c, state: s } = a;
+  if (c.paused || s.inbox.some((e) => e.run)) return null;
+  const free = s.inbox.filter((e) => !e.after || e.after <= now);
+
+  // The user is likely waiting on these, so they go first, in the chat that asked.
+  const answer = free.find((e) => e.kind === 'answer');
+  if (answer) {
+    const chatOf = (e: AgentEvent) => s.asks.find((q) => q.id === e.askId)?.chatId;
+    const chatId = chatOf(answer);
+    return { events: free.filter((e) => e.kind === 'answer' && chatOf(e) === chatId), counted: false, ...(chatId ? { chatId } : {}) };
+  }
+
+  const active = inActiveHours(c, now);
+  const under = runsToday(a, now) < c.maxRuns;
+  const clanker = free.filter((e) => e.kind === 'clanker');
+  const settled = clanker.every((e) => e.at + SETTLE_MS <= now);
+  const ready = free.filter((e) => {
+    if (e.byUser || e.kind === 'manual') return true;
+    if (!under) return false;
+    // The brief has a time of its own, which may be before the active hours.
+    if (e.kind === 'brief') return true;
+    return active && (e.kind !== 'clanker' || settled);
+  });
+  if (!ready.length) return null;
+  return { events: ready, counted: !ready.some((e) => e.byUser || e.kind === 'manual') };
+}
+
+export const atLimit = (a: Agent, now: number) => runsToday(a, now) >= a.config.maxRuns;
+
+// ---- Runs ----------------------------------------------------------------------------------------
+
+export function beginRun(s: AgentState, batch: Batch, run: Pick<AgentRun, 'id' | 'at' | 'deviceId'>): AgentState {
+  const ids = new Set(batch.events.map((e) => e.id));
+  return {
+    ...s,
+    problem: undefined,
+    ...(batch.events.some((e) => e.kind === 'check' || e.kind === 'manual') ? { lastCheck: run.at } : {}),
+    inbox: s.inbox.map((e) => (ids.has(e.id) ? { ...e, run: run.id } : e)),
+    runs: [
+      { ...run, status: 'running', counted: batch.counted, woke: batch.events.map((e) => ({ kind: e.kind, text: e.text.slice(0, 300) })) },
+      ...s.runs,
+    ],
+  };
+}
+
+export type RunEnd = { error?: string; stopped?: 'user' | 'paused'; note?: string; tokens?: number };
+
+/**
+ * Ends a run. What it was handling is done with, unless it failed or was paused: a background run
+ * can't have changed anything outside its own folder, so it's safe to start over. After failing
+ * twice it's given up on; `lost` is what the user should hear about.
+ */
+export function finishRun(s: AgentState, runId: string, end: RunEnd, now: number): { state: AgentState; lost: AgentEvent[] } {
+  const lost: AgentEvent[] = [];
+  const again = !!end.error || end.stopped === 'paused';
+  const inbox = s.inbox.flatMap((e): AgentEvent[] => {
+    if (e.run !== runId) return [e];
+    if (!again) return [];
+    const { run: _r, ...rest } = e;
+    if (!end.error) return [rest];
+    const attempts = (e.attempts ?? 0) + 1;
+    if (attempts < MAX_ATTEMPTS) return [{ ...rest, attempts, after: now + RETRY_MS }];
+    // Another check-in comes by itself.
+    if (e.kind !== 'check' && e.kind !== 'clanker') lost.push(rest);
+    return [];
+  });
+  const status = end.error ? 'error' : end.stopped ? 'stopped' : 'done';
+  return {
+    lost,
+    state: {
+      ...s,
+      inbox,
+      ...(end.error ? { problem: end.error } : {}),
+      runs: s.runs.map((r) =>
+        r.id === runId
+          ? {
+              ...r,
+              status,
+              endedAt: now,
+              ...(end.error || end.note ? { error: end.error ?? end.note } : {}),
+              ...(end.tokens ? { tokens: end.tokens } : {}),
+            }
+          : r
+      ),
+    },
+  };
+}
+
+/** What closing the app cut short: runs start over, and an action that may have run isn't tried again. */
+export function recover(s: AgentState, now: number, id: () => string): { state: AgentState; lost: AgentEvent[] } {
+  let state = s;
+  const lost: AgentEvent[] = [];
+  for (const r of s.runs) {
+    if (r.status !== 'running') continue;
+    const ended = finishRun(state, r.id, { error: 'Clanker closed before the run finished.' }, now);
+    // Not something for the user to fix.
+    state = { ...ended.state, problem: undefined };
+    lost.push(...ended.lost);
+  }
+  for (const q of s.asks) if (q.status === 'running') state = settleAsk(state, q.id, { status: 'unsure' }, now, id);
+  return { state, lost };
+}
+
+/** Drops the oldest runs and answered asks. `dropped`: run chats nothing refers to any more. */
+export function prune(s: AgentState): { state: AgentState; dropped: string[] } {
+  const open = new Set(['pending', 'running']);
+  const answered = s.asks.filter((q) => !open.has(q.status)).sort((a, b) => (b.answeredAt ?? b.at) - (a.answeredAt ?? a.at));
+  const waiting = new Set(s.inbox.flatMap((e) => (e.askId ? [e.askId] : [])));
+  const goes = new Set(answered.slice(KEEP_ASKS).filter((q) => !waiting.has(q.id)).map((q) => q.id));
+  if (s.runs.length <= KEEP_RUNS && !goes.size) return { state: s, dropped: [] };
+  const asks = goes.size ? s.asks.filter((q) => !goes.has(q.id)) : s.asks;
+  const needed = new Set(asks.filter((q) => open.has(q.status) || waiting.has(q.id)).map((q) => q.chatId));
+  const kept = s.runs.filter((r, i) => i < KEEP_RUNS || r.status === 'running');
+  const used = new Set([...needed, ...kept.map((r) => r.chatId)]);
+  const dropped = [...new Set(s.runs.flatMap((r) => (r.chatId && !used.has(r.chatId) ? [r.chatId] : [])))];
+  return { state: { ...s, asks, runs: kept }, dropped };
+}
+
+// ---- Asks ----------------------------------------------------------------------------------------
+
+const canonical = (v: unknown): string =>
+  JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+
+/** An open ask for the very same call, so a run that asks again doesn't make a second one. */
+export const sameAsk = (s: AgentState, tool: string, input: Record<string, unknown>) =>
+  s.asks.find((q) => (q.status === 'pending' || q.status === 'running') && q.tool === tool && canonical(q.input) === canonical(input));
+
+export const pendingAsks = (s: AgentState) => s.asks.filter((q) => q.status === 'pending');
+
+const ANSWER: Partial<Record<AskStatus, (q: AgentAsk) => string>> = {
+  done: (q) => (q.kind === 'question' ? `The user answered your question:\n${q.result}` : `The user approved this and it ran: ${q.title}\nResult:\n${q.result || '(no output)'}`),
+  failed: (q) => `The user approved this, but it failed: ${q.title}\nError:\n${q.result}`,
+  denied: (q) =>
+    q.kind === 'question' ? `The user skipped your question: ${q.title}` : `The user declined this, so it did not run: ${q.title}${q.result ? `\nThey said: ${q.result}` : ''}`,
+  unsure: (q) => `The user approved this, but Clanker closed while it ran, so it may or may not have happened: ${q.title}\nCheck by reading before you say or do anything about it. Don’t ask to run it again unless you confirmed it didn’t happen.`,
+};
+
+/** Records what came of an ask, and has the agent hear about it. */
+export function settleAsk(s: AgentState, askId: string, to: { status: AskStatus; result?: string }, now: number, id: () => string): AgentState {
+  const old = s.asks.find((q) => q.id === askId);
+  if (!old) return s;
+  const q: AgentAsk = { ...old, status: to.status, answeredAt: now, ...(to.result != null ? { result: clipResult(to.result) } : {}) };
+  const text = ANSWER[to.status]?.(q);
+  return {
+    ...s,
+    asks: s.asks.map((x) => (x.id === askId ? q : x)),
+    ...(text ? { inbox: [...s.inbox, { id: id(), kind: 'answer', at: now, text, askId }] } : {}),
+  };
+}
+
+// ---- Two devices' copies ---------------------------------------------------------------------------
+
+/** Settings from whichever changed last, and what's going on from the device that runs it: each by its own time. */
+export function mergeAgents(a: Agent, b: Agent): Agent {
+  const config = a.configAt >= b.configAt ? a : b;
+  const state = a.stateAt >= b.stateAt ? a : b;
+  if (config === state) return config;
+  return { ...config, state: state.state, stateAt: state.stateAt };
+}
+
+/** A copy from another device, if it could be an agent. */
+export function isAgent(v: any): v is Agent {
+  const s = v?.state;
+  const c = v?.config;
+  return (
+    typeof v?.id === 'string' &&
+    [v.createdAt, v.configAt, v.stateAt].every(Number.isFinite) &&
+    !!c && [c.name, c.instructions, c.endpointId, c.model, c.runOn, c.from, c.to, c.timezone].every((x) => typeof x === 'string') &&
+    [c.everyHours, c.maxRuns, c.maxSteps].every(Number.isFinite) && !!c.watch && typeof c.watch === 'object' &&
+    !!s && [s.inbox, s.followUps, s.asks, s.runs, s.outbox].every(Array.isArray)
+  );
+}

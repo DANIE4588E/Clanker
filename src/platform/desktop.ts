@@ -10,6 +10,13 @@ export type DesktopConfig = {
   port: number;
   /** Separate connection pool for blocking file calls. Older hosts have only port. */
   syncPort?: number;
+  /**
+   * Separate connection pools too, since a web view opens at most six connections per port:
+   * computer use, web requests (see ./fetchProxy) and calls to paired devices. Older hosts have only port.
+   */
+  computerPort?: number;
+  proxyPort?: number;
+  devicesPort?: number;
   token: string;
   /** Reads files only: for URLs that end up in the page (<img src>), where the full token mustn't. */
   readToken: string;
@@ -184,7 +191,8 @@ export function localSync(
   method: string,
   path: string,
   body?: string | Uint8Array | null,
-  binary = false
+  /** true for a file's bytes, 'text' for its contents read as UTF-8 whatever its type; false for JSON. */
+  binary: boolean | 'text' = false
 ): { status: number; text: string; bytes?: Uint8Array } {
   const c = need();
   const xhr = new XMLHttpRequest();
@@ -194,14 +202,40 @@ export function localSync(
   xhr.setRequestHeader('X-Clanker-Local', c.token);
   if (typeof body === 'string') xhr.setRequestHeader('Content-Type', 'application/json');
   // A synchronous XHR can't ask for an ArrayBuffer; this charset hands back each byte as a char.
-  if (binary) xhr.overrideMimeType('text/plain; charset=x-user-defined');
+  if (binary) xhr.overrideMimeType(`text/plain; charset=${binary === 'text' ? 'utf-8' : 'x-user-defined'}`);
   xhr.send((body ?? null) as XMLHttpRequestBodyInit | null);
   if (xhr.status < 200 || xhr.status >= 300) throw errorOf(xhr.status, xhr.responseText);
-  if (!binary) return { status: xhr.status, text: xhr.responseText };
+  if (binary !== true) return { status: xhr.status, text: xhr.responseText };
   const raw = xhr.responseText;
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i) & 0xff;
   return { status: xhr.status, text: '', bytes };
+}
+
+/** A file of the app's own to write (or with null, delete), numbered: the host ignores one older than this page's last. */
+export type FileSave = { uri: string; text: string | null; number: number };
+
+const page = Math.random().toString(36).slice(2);
+
+const saveHeaders = (s: FileSave) => ({
+  'X-Clanker-Local': need().token,
+  'X-Clanker-Path': encodeURIComponent(s.uri),
+  'X-Clanker-Save': `${page}.${s.number}`,
+  ...(s.text === null ? { 'X-Clanker-Gone': '1' } : {}),
+});
+const saveUrl = () => `http://127.0.0.1:${need().syncPort ?? need().port}/local/fs/save`;
+
+export async function saveFile(s: FileSave) {
+  const res = await fetch(saveUrl(), { method: 'PUT', body: s.text ?? '', headers: saveHeaders(s) });
+  if (!res.ok) throw errorOf(res.status, await res.text());
+}
+
+export function saveFileSync(s: FileSave) {
+  const xhr = new XMLHttpRequest();
+  xhr.open('PUT', saveUrl(), false);
+  for (const [name, value] of Object.entries(saveHeaders(s))) xhr.setRequestHeader(name, value);
+  xhr.send(s.text ?? '');
+  if (xhr.status < 200 || xhr.status >= 300) throw errorOf(xhr.status, xhr.responseText);
 }
 
 export function localJsonSync<T = any>(path: string, body?: unknown): T {
@@ -211,12 +245,50 @@ export function localJsonSync<T = any>(path: string, body?: unknown): T {
 
 export async function localFetch(path: string, init: RequestInit = {}) {
   const c = need();
-  const res = await fetch(`http://127.0.0.1:${c.port}${path}`, {
+  const port = path.startsWith('/local/computer/') ? c.computerPort ?? c.port : c.port;
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     ...init,
     headers: { 'X-Clanker-Local': c.token, ...(init.headers as Record<string, string> | undefined) },
   });
   if (!res.ok) throw errorOf(res.status, await res.text());
   return res;
+}
+
+/**
+ * A WebSocket to the host, for what lasts: a web view opens at most six connections per port for
+ * HTTP requests, and a request held open (a terminal, a running command) uses one up until it ends.
+ * Sockets don't count toward those.
+ */
+export function localSocket(path: string) {
+  const c = need();
+  const socket = new WebSocket(`ws://127.0.0.1:${c.port}${path}?t=${encodeURIComponent(c.token)}`);
+  socket.binaryType = 'arraybuffer';
+  return socket;
+}
+
+/** Runs a command in the host (its /local/exec), for as long as it takes. Aborting ends the command. */
+export function localExec<T>(request: { id: string; command: string }, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+    const socket = localSocket('/local/exec/socket');
+    const stop = () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+      socket.close();
+    };
+    signal?.addEventListener('abort', stop);
+    socket.onopen = () => socket.send(JSON.stringify(request));
+    socket.onmessage = (e) => {
+      const reply = JSON.parse(e.data as string) as { ok?: T; error?: string; status?: number };
+      if (reply.error === undefined) resolve(reply.ok as T);
+      else reject(new LocalError(reply.error, reply.status ?? 500));
+      socket.close();
+    };
+    // After a reply, or an abort, these change nothing: it's settled.
+    socket.onclose = () => {
+      signal?.removeEventListener('abort', stop);
+      reject(new LocalError('Lost the connection to the desktop app while the command ran.', 0));
+    };
+  });
 }
 
 export async function localJson<T = any>(path: string, body?: unknown, method = 'POST'): Promise<T> {

@@ -3,8 +3,10 @@
 //!
 //! A terminal outlives the view showing it. Its output goes to a replay buffer as well as to
 //! whoever is watching, so a view that comes back (the pane was split, the sidebar reopened, the page
-//! reloaded) picks up the session with its history. The page reads output as one long streamed
-//! response and sends keystrokes and size changes as small requests.
+//! reloaded) picks up the session with its history. Each view has a WebSocket of its own, which
+//! carries output one way and keystrokes and size changes the other. As HTTP requests they shared the
+//! web view's six connections with everything else, so a few open terminals or running commands left
+//! typing waiting for one of those to end.
 //!
 //! A terminal also says where its shell is working, and follows it there (`cd`, `pushd`): from the
 //! operating system for shells that move their process folder, from the prompt for PowerShell, which
@@ -13,18 +15,25 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket};
+use futures_util::{SinkExt, StreamExt};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 use crate::{ApiError, ApiResult};
 
 /// How much output a terminal keeps for views that attach later.
 const REPLAY_BYTES: usize = 512 * 1024;
+/// Output sent to a view that it hasn't said it has drawn. Past this the view is behind (a flood of
+/// output), and gets no more until it catches up, rather than having it pile up in the page.
+const WINDOW_BYTES: usize = 1024 * 1024;
+/// How much output goes to a view in one message: a console writes in many small pieces.
+const MESSAGE_BYTES: usize = 64 * 1024;
 /// Terminals open at once, so a runaway page can't fill the machine with shells.
 const MAX_TERMINALS: usize = 32;
 
@@ -270,7 +279,9 @@ impl LastFolders {
     }
 }
 
-/// What a PowerShell's prompt is pointed at as it starts. Its `cd` moves its own location and leaves
+/// What a PowerShell runs as it starts, after its profiles, given as `-Command` so there's no script
+/// file for an execution policy to refuse and nothing typed into the terminal. It has no double
+/// quotes, which the way arguments reach a Windows program would need escaped. Its `cd` moves its own location and leaves
 /// the process's folder where it was, so nothing outside it could say where it has gone; this has the
 /// prompt say it, which `announced_dir` reads. Whatever prompt its profiles set up is kept and still
 /// run, so a themed prompt goes on working.
@@ -283,17 +294,6 @@ function global:prompt {
     if ($global:clankerPrompt) { & $global:clankerPrompt } else { 'PS ' + (Get-Location) + '> ' }
 }
 "#;
-
-/// Writes that prompt into `dir` and gives back the line that runs it. The file is written every time
-/// a PowerShell starts, so it can't go stale; the line is short, since it's typed into the terminal
-/// and stays in its scrollback.
-fn powershell_hook(dir: &Path) -> ApiResult<String> {
-    let path = dir.join("powershell-prompt.ps1");
-    std::fs::create_dir_all(dir).map_err(|e| ApiError::internal(format!("Couldn't make a folder for the terminal's prompt: {e}")))?;
-    std::fs::write(&path, POWERSHELL_PROMPT).map_err(|e| ApiError::internal(format!("Couldn't write the terminal's prompt: {e}")))?;
-    // Single quotes, since a folder is a path here and not something to substitute into.
-    Ok(format!(". '{}'\r", crate::paths::display(&path).replace('\'', "''")))
-}
 
 /// The start of an OSC 7 sequence: a program saying which folder it is in, as terminals like this one
 /// and iTerm have long used it.
@@ -514,8 +514,6 @@ pub struct Terminals {
     open: Mutex<HashMap<String, Arc<Terminal>>>,
     /// Where each chat or project's terminals were last working.
     folders: Arc<LastFolders>,
-    /// Where the prompt a PowerShell is pointed at gets written.
-    hooks: PathBuf,
 }
 
 impl Terminals {
@@ -524,7 +522,6 @@ impl Terminals {
         Self {
             open: Mutex::new(HashMap::new()),
             folders: Arc::new(LastFolders::load(data_dir.join("terminals.json"))),
-            hooks: data_dir.join("shell-hooks"),
         }
     }
 
@@ -550,12 +547,13 @@ impl Terminals {
         // Where this chat or project's last terminal left off, when that folder is still there.
         let cwd = self.folders.start(&req.remember).unwrap_or_else(|| cwd.to_path_buf());
         // A PowerShell keeps its folder to itself, so it gets a prompt that says where it is.
-        let hook = (req.shell == "powershell").then(|| powershell_hook(&self.hooks)).transpose()?;
+        let hook = (req.shell == "powershell").then_some(["-NoExit", "-Command", POWERSHELL_PROMPT]);
         let size = PtySize { rows: req.rows.unwrap_or(24).clamp(2, 1000), cols: req.cols.unwrap_or(80).clamp(2, 1000), pixel_width: 0, pixel_height: 0 };
         let pair = native_pty_system().openpty(size).map_err(|e| ApiError::internal(format!("Couldn't open a terminal: {e}")))?;
 
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(&args);
+        cmd.args(hook.into_iter().flatten());
         cmd.cwd(&cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -567,12 +565,7 @@ impl Terminals {
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| ApiError::internal(format!("Couldn't start {}: {e}", program.display())))?;
         drop(pair.slave);
         let reader = pair.master.try_clone_reader().map_err(|e| ApiError::internal(e.to_string()))?;
-        let mut writer = pair.master.take_writer().map_err(|e| ApiError::internal(e.to_string()))?;
-        // Typed in, as though the first thing anyone typed, since PowerShell only takes its prompt
-        // from what it reads; it waits in the console's input until the prompt is up for it.
-        if let Some(line) = &hook {
-            let _ = writer.write_all(line.as_bytes()).and_then(|_| writer.flush());
-        }
+        let writer = pair.master.take_writer().map_err(|e| ApiError::internal(e.to_string()))?;
         let killer = child.clone_killer();
         let pid = child.process_id();
 
@@ -659,33 +652,149 @@ impl Terminals {
     }
 }
 
-/// A terminal's output as a byte stream: its history first, then what it writes until it exits.
-/// Also the history's length, so the page can tell the replay from what's new: replayed queries
-/// (where's the cursor, what terminal is this) mustn't be answered again into the live shell.
-pub fn stream(term: &Terminal) -> (usize, impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static) {
-    let (replay, rx) = term.attach();
-    let len = replay.len();
-    let replay = (len > 0).then_some(replay);
-    (len, futures_util::stream::unfold((replay, rx), |(replay, rx)| async move {
-        if let Some(r) = replay {
-            return Some((Ok(r), (None, rx)));
-        }
-        let mut rx = rx?;
-        loop {
-            match rx.recv().await {
-                Ok(Event::Data(b)) => return Some((Ok(b), (None, Some(rx)))),
-                Ok(Event::Exit) | Err(broadcast::error::RecvError::Closed) => return None,
-                // A watcher that fell far behind skips ahead rather than stalling the terminal.
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+/// What a view tells its terminal: a new size, or how many bytes of output it has drawn since the last
+/// time it said.
+#[derive(Deserialize)]
+struct Said {
+    #[serde(default)]
+    resize: Option<(u16, u16)>,
+    #[serde(default)]
+    drawn: usize,
+}
+
+/// Runs a view's socket. Binary messages are the terminal's bytes, both ways. Text ones are JSON: from
+/// the page as in `Said`; to it, `{ replay }` ahead of the history (its length, and the view starts
+/// clean), `{ cwd }` when the shell has moved, and `{ exit: true }` at the end. The page needs the
+/// history told apart since the queries in it (where's the cursor, what terminal is this) mustn't be
+/// answered again into the live shell.
+pub async fn serve(term: Arc<Terminal>, socket: WebSocket) {
+    let (mut out, mut inbox) = socket.split();
+    let unread = Arc::new(AtomicUsize::new(0));
+    let caught_up = Arc::new(Notify::new());
+    // Something happened since the folder was last looked up: only then can it have changed.
+    let stirred = Arc::new(AtomicBool::new(true));
+
+    let listen = {
+        let (term, unread, caught_up) = (term.clone(), unread.clone(), caught_up.clone());
+        async move {
+            while let Some(Ok(message)) = inbox.next().await {
+                match message {
+                    // Waited for, so keys go in in the order they were pressed; off the async threads,
+                    // since a shell that isn't reading blocks the write.
+                    Message::Binary(keys) => {
+                        let t = term.clone();
+                        let _ = tokio::task::spawn_blocking(move || t.write(&keys)).await;
+                    }
+                    Message::Text(text) => {
+                        let Ok(said) = serde_json::from_str::<Said>(&text) else { continue };
+                        if let Some((cols, rows)) = said.resize {
+                            let _ = term.resize(cols, rows);
+                        }
+                        if said.drawn > 0 {
+                            // Only this side takes from it, so it can't have shrunk in between.
+                            unread.fetch_sub(said.drawn.min(unread.load(Ordering::SeqCst)), Ordering::SeqCst);
+                            caught_up.notify_one();
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
             }
         }
-    }))
+    };
+
+    let speak = async move {
+        let mut told = String::new();
+        let mut look = tokio::time::interval(std::time::Duration::from_millis(700));
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Again from the history when the view fell so far behind that output was dropped: a screen
+        // with a hole in it stays garbled.
+        'attach: loop {
+            let (replay, rx) = term.attach();
+            out.send(Message::Text(serde_json::json!({ "replay": replay.len() }).to_string().into())).await?;
+            unread.fetch_add(replay.len(), Ordering::SeqCst);
+            if !replay.is_empty() {
+                out.send(Message::Binary(replay)).await?;
+            }
+            let Some(mut rx) = rx else { break };
+            loop {
+                let ready = unread.load(Ordering::SeqCst) < WINDOW_BYTES;
+                tokio::select! {
+                    event = rx.recv(), if ready => {
+                        let mut data = match event {
+                            Ok(Event::Data(b)) => b,
+                            Ok(Event::Exit) | Err(broadcast::error::RecvError::Closed) => break 'attach,
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue 'attach,
+                        };
+                        // Whatever else is waiting goes along.
+                        let mut end = false;
+                        let mut behind = false;
+                        let mut more = Vec::new();
+                        while data.len() + more.len() < MESSAGE_BYTES {
+                            match rx.try_recv() {
+                                Ok(Event::Data(b)) => more.extend_from_slice(&b),
+                                Ok(Event::Exit) => { end = true; break }
+                                Err(broadcast::error::TryRecvError::Lagged(_)) => { behind = true; break }
+                                Err(_) => break,
+                            }
+                        }
+                        if behind {
+                            continue 'attach;
+                        }
+                        if !more.is_empty() {
+                            data = Bytes::from([&data[..], &more[..]].concat());
+                        }
+                        unread.fetch_add(data.len(), Ordering::SeqCst);
+                        stirred.store(true, Ordering::Relaxed);
+                        out.send(Message::Binary(data)).await?;
+                        if end {
+                            break 'attach;
+                        }
+                    }
+                    _ = caught_up.notified(), if !ready => {}
+                    _ = look.tick() => {
+                        if !stirred.swap(false, Ordering::Relaxed) {
+                            continue;
+                        }
+                        let t = term.clone();
+                        let Ok(dir) = tokio::task::spawn_blocking(move || t.locate()).await else { continue };
+                        let dir = crate::paths::display(&dir);
+                        if dir != told {
+                            out.send(Message::Text(serde_json::json!({ "cwd": dir }).to_string().into())).await?;
+                            told = dir;
+                        }
+                    }
+                }
+            }
+        }
+        out.send(Message::Text(r#"{"exit":true}"#.into())).await?;
+        out.close().await
+    };
+
+    tokio::select! {
+        _ = listen => {}
+        _ = speak => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt;
+
+    /// A terminal's output from its start until it exits, as a view is sent it.
+    fn stream(term: &Terminal) -> impl futures_util::Stream<Item = Bytes> {
+        let (replay, rx) = term.attach();
+        futures_util::stream::unfold((Some(replay), rx), |(replay, rx)| async move {
+            if let Some(r) = replay {
+                return Some((r, (None, rx)));
+            }
+            let mut rx = rx?;
+            match rx.recv().await {
+                Ok(Event::Data(b)) => Some((b, (None, Some(rx)))),
+                _ => None,
+            }
+        })
+    }
 
     /// A folder under the temp folder, new for this test.
     fn scratch(name: &str) -> PathBuf {
@@ -700,7 +809,7 @@ mod tests {
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
         let t = terms.open(&OpenRequest { owner: String::new(), shell: shell.into(), cols: Some(80), rows: Some(24), remember: String::new() }, &std::env::temp_dir()).unwrap();
         let mut all = Vec::new();
-        let mut s = Box::pin(stream(&t).1);
+        let mut s = Box::pin(stream(&t));
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut sent = false;
         loop {
@@ -716,7 +825,7 @@ mod tests {
                 sent = true;
             }
             match tokio::time::timeout_at(deadline, s.next()).await {
-                Ok(Some(Ok(chunk))) => all.extend_from_slice(&chunk),
+                Ok(Some(chunk)) => all.extend_from_slice(&chunk),
                 _ => break,
             }
         }
@@ -727,8 +836,6 @@ mod tests {
         let (replay, rx) = t.attach();
         assert!(String::from_utf8_lossy(&replay).contains("clanker-term-test"));
         assert!(rx.is_none());
-        // And is told how much of what it's sent is that history.
-        assert_eq!(stream(&t).0, replay.len());
         assert!(terms.close(&t.id));
     }
 
@@ -758,7 +865,7 @@ mod tests {
         };
         let t = open(&terms).unwrap();
         let mut all = Vec::new();
-        let mut s = Box::pin(stream(&t).1);
+        let mut s = Box::pin(stream(&t));
         let mut sent = false;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut moved = false;
@@ -777,7 +884,7 @@ mod tests {
             if moved {
                 break;
             }
-            if let Ok(Some(Ok(chunk))) = tokio::time::timeout(std::time::Duration::from_millis(100), s.next()).await {
+            if let Ok(Some(chunk)) = tokio::time::timeout(std::time::Duration::from_millis(100), s.next()).await {
                 all.extend_from_slice(&chunk);
             }
         }
@@ -818,12 +925,12 @@ mod tests {
             .open(&OpenRequest { owner: String::new(), shell: "powershell".into(), cols: Some(100), rows: Some(30), remember: String::new() }, &start)
             .unwrap();
         let mut all = Vec::new();
-        let mut s = Box::pin(stream(&t).1);
+        let mut s = Box::pin(stream(&t));
         let mut sent = false;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut moved = false;
         while !moved && tokio::time::Instant::now() < deadline {
-            // The cd waits behind the line the host typed for the prompt, so both run in order.
+            // The cd waits in the console's input until the prompt is up for it.
             let asked = all.windows(4).any(|w| w == b"\x1b[6n");
             if !sent && (asked || !cfg!(windows)) {
                 if asked {
@@ -836,7 +943,7 @@ mod tests {
             if moved {
                 break;
             }
-            if let Ok(Some(Ok(chunk))) = tokio::time::timeout(std::time::Duration::from_millis(200), s.next()).await {
+            if let Ok(Some(chunk)) = tokio::time::timeout(std::time::Duration::from_millis(200), s.next()).await {
                 all.extend_from_slice(&chunk);
             }
         }

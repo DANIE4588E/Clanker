@@ -1,9 +1,10 @@
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
-import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import Animated, { FadeIn, type SharedValue } from 'react-native-reanimated';
 import { firstLine } from '@/lib/quotes';
 import { useTheme } from '@/lib/theme';
+import { uploadOf, useUploads } from '@/lib/uploads';
 import type { QueuedMessage } from '@/store/chats';
 import { useComposerMargins } from './Composer';
 
@@ -36,6 +37,7 @@ function summary(message: QueuedMessage) {
 /** Messages sent while a reply runs, stacked above the composer until they go out. */
 export function QueuedMessages({ messages, streaming, progress, onEdit, onDelete, onSendNow, allowSteer = true }: Props) {
   const { colors } = useTheme();
+  const uploads = useUploads();
   const cardStyle = useComposerMargins(progress, INSET);
 
   const press = (fn: (id: string) => void, id: string) => () => {
@@ -63,8 +65,10 @@ export function QueuedMessages({ messages, streaming, progress, onEdit, onDelete
             <Text numberOfLines={1} style={[styles.text, { color: colors.text }]}>
               {summary(m)}
             </Text>
-            {m.attachments.length > 0 && m.text.trim() !== '' && (
-              <Feather name="paperclip" size={13} color={colors.textTertiary} />
+            {m.attachments.some((a) => uploads[uploadOf(a) ?? '']) ? (
+              <ActivityIndicator size="small" color={colors.textTertiary} accessibilityLabel="Uploading attachments" />
+            ) : (
+              m.attachments.length > 0 && m.text.trim() !== '' && <Feather name="paperclip" size={13} color={colors.textTertiary} />
             )}
             {m.steer && <Text style={[styles.tag, { color: colors.accentText }]}>Steering</Text>}
             <Action icon="edit" label="Edit queued message" onPress={press(onEdit, m.id)} />

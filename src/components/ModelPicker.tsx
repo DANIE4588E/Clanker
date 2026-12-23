@@ -1,8 +1,8 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,14 +12,15 @@ import { isSubscriptionType, PROVIDER_LABELS, type Endpoint } from '@/lib/provid
 import { BrandIcon, type BrandId } from './BrandIcon';
 import { AccountChips } from './AccountChips';
 import { ModelDialog } from './desktop/ModelDialog';
+import { useChoiceKeys } from './useChoiceKeys';
 import { QuotaLines } from './SubscriptionUsageCard';
 import { brandOfBackendKind, brandOfEndpoint, brandOfModel, friendlyModelName } from '@/lib/modelNames';
-import { accountsOf, accountUsageKey, primaryDisplayAccount } from '@/lib/subscriptions/router';
 import { favoriteModelKey, favoritePairKey, withFavorites } from '@/lib/favoriteModels';
 import { useWideLayout } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
+import { useSectionUsage } from '@/lib/useSectionUsage';
 import { groupByProvider, groupLabel, isModelHidden, modelGroup, modelInGroup, modelProvider } from '@/lib/remote/types';
-import { refreshHostModels } from '@/lib/devices/hosted';
+import { refreshHostModels, refreshHostUsage } from '@/lib/devices/hosted';
 import { useReach } from '@/lib/devices/reach';
 import { canRunOn, useRun } from '@/lib/devices/runs';
 import { useBackends } from '@/store/backends';
@@ -69,6 +70,8 @@ export type ModelSection = {
   title: string;
   brand?: BrandId;
   subscriptionEndpoint?: Endpoint;
+  /** A subscription on the paired device the chat runs on, which tells what's left of it. */
+  hostSubscription?: { deviceId: string; endpoint: Endpoint };
   data: Choice[];
   /** Puts the provider where another one is, by its section's key. */
   moveTo?: (target: string) => void;
@@ -213,8 +216,9 @@ export function useModelSections(conversationId: string | null, query = '', loca
         key: e.id,
         title: friendly ? e.name : `${e.name} · ${PROVIDER_LABELS[e.type]}`,
         brand: friendly ? brandOfEndpoint(e) : undefined,
-        // Another device's accounts and quota are its own business.
+        // Another device's accounts are its own business; it only tells what's left.
         subscriptionEndpoint: !runId && isSubscriptionType(e.type) ? e : undefined,
+        hostSubscription: runId && isSubscriptionType(e.type) ? { deviceId: runId, endpoint: e } : undefined,
         moveTo: orderable ? (target: string) => useSettings.getState().moveEndpoint(e.id, target) : undefined,
         data: e.models
           .filter((m) => !q || m.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (friendly && friendlyModelName(m).toLowerCase().includes(q)))
@@ -345,6 +349,10 @@ function usePicker({ visible, onClose, conversationId, local }: Props, query: st
 
   const model = useModelSections(conversationId, query, local);
   const { backendId, backend, run, remote, canSwitch, remoteStarted, remoteLocked, note } = model;
+  const hostId = run && reach[run.id]?.online ? run.id : undefined;
+  useEffect(() => {
+    if (visible && hostId) void refreshHostUsage(hostId).catch(() => {});
+  }, [visible, hostId]);
   const places: Place[] = [
     {
       id: 'local',
@@ -466,8 +474,6 @@ function ModelSheet(props: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const byAccount = useSubscriptionUsage((s) => s.byAccount);
-  const usageLoading = useSubscriptionUsage((s) => s.loading);
   const [query, setQuery] = useState('');
   // Whether it rests full screen. It only sets how much of the list sits off the bottom, so it
   // changes once the sheet settles rather than on every frame of a drag.
@@ -572,6 +578,25 @@ function ModelSheet(props: Props) {
   // can still scroll into view.
   const hiddenBottom = footerHeight + (expanded ? 0 : full - mid);
 
+  // A narrow desktop window shows this sheet too, where the arrows and Enter pick from it.
+  const items = useMemo(() => sections.flatMap((s) => s.data), [sections]);
+  const starts = new Map(sections.map((s, i) => [s.key, sections.slice(0, i).reduce((n, o) => n + o.data.length, 0)]));
+  const list = useRef<SectionList<Choice, ModelSection>>(null);
+  const listBox = useRef<ComponentRef<typeof View>>(null);
+  const choose = (item: Choice) => {
+    item.onPress();
+    onClose();
+  };
+  const { marked, rowProps } = useChoiceKeys({
+    active: visible && mounted && !locked && !reordering,
+    items,
+    onPick: choose,
+    query,
+    scroller: list as RefObject<{ getScrollableNode?: () => unknown } | null>,
+    container: listBox,
+    hiddenBottom,
+  });
+
   if (!mounted) return null;
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
@@ -644,7 +669,7 @@ function ModelSheet(props: Props) {
               {locked}
             </ScrollView>
           ) : (
-            <>
+            <View ref={listBox} style={styles.fill}>
               {totalModels > 8 && !reordering && (
                 <View style={[styles.search, { backgroundColor: colors.surface }]}>
                   <Feather name="search" size={16} color={colors.textTertiary} />
@@ -660,73 +685,26 @@ function ModelSheet(props: Props) {
                 </View>
               )}
 
-              <SectionList
+              <SectionList<Choice, ModelSection>
+                ref={list}
                 sections={sections}
+                extraData={marked}
+                // The keys can only move to rows that are there, so a desktop draws them all.
+                initialNumToRender={Platform.OS === 'web' ? items.length + sections.length * 2 : undefined}
                 keyExtractor={(item) => item.key}
                 keyboardShouldPersistTaps="handled"
                 stickySectionHeadersEnabled={false}
                 style={styles.list}
                 contentContainerStyle={{ paddingBottom: hiddenBottom }}
-                renderSectionHeader={({ section }) => {
-                  const sub = section.subscriptionEndpoint;
-                  const subAccounts = sub ? accountsOf(sub) : [];
-                  const primary = sub ? primaryDisplayAccount(sub, byAccount) : undefined;
-                  const subUsage = primary?.usage;
-                  const subLoading = sub
-                    ? subAccounts.some((a) => !!usageLoading[accountUsageKey(sub.id, a.id)])
-                    : false;
-                  const plan = sub ? (subUsage?.plan ?? sub.subscriptionPlan) : undefined;
-
-                  return (
-                    <View>
-                      <View style={styles.sectionRow}>
-                        {section.brand && <BrandIcon brand={section.brand} size={14} />}
-                        <Text numberOfLines={1} style={[styles.section, styles.sectionTitle, { color: colors.textTertiary }]}>
-                          {section.title}
-                        </Text>
-                        {!!plan && (
-                          <View style={[styles.planBadge, { backgroundColor: colors.surface }]}>
-                            <Text style={[styles.planText, { color: colors.textSecondary }]}>{plan}</Text>
-                          </View>
-                        )}
-                        {sub && !reordering && (
-                          <Pressable
-                            onPress={() => void useSubscriptionUsage.getState().refresh(sub, { force: true })}
-                            disabled={subLoading}
-                            hitSlop={10}
-                            accessibilityLabel={`Refresh ${sub.name} usage`}
-                            style={({ pressed }) => [styles.sectionRefresh, pressed && { opacity: 0.5 }]}
-                          >
-                            {subLoading ? (
-                              <ActivityIndicator size="small" color={colors.textTertiary} />
-                            ) : (
-                              <Feather name="refresh-cw" size={13} color={colors.textTertiary} />
-                            )}
-                          </Pressable>
-                        )}
-                        {reordering && section.moveTo && (
-                          <MoveArrows
-                            name={section.title}
-                            index={movable.indexOf(section)}
-                            count={movable.length}
-                            onMove={(to) => section.moveTo?.(movable[to].key)}
-                          />
-                        )}
-                      </View>
-                      {sub && <AccountChips endpoint={sub} />}
-                      {sub && <QuotaLines usage={subUsage} loading={subLoading} />}
-                    </View>
-                  );
-                }}
+                renderSectionHeader={({ section }) => (
+                  <SheetHeading section={section} movable={movable} reordering={reordering} />
+                )}
                 renderItem={({ item, index, section }) => (
-                  <View style={styles.rowLine}>
+                  <View {...rowProps((starts.get(section.key) ?? 0) + index)} style={styles.rowLine}>
                     <Pressable
-                      onPress={() => {
-                        item.onPress();
-                        onClose();
-                      }}
+                      onPress={() => choose(item)}
                       disabled={reordering}
-                      style={({ pressed }) => [styles.row, styles.fill, reordering ? styles.rowReordering : item.favoriteKey && styles.rowStarred, pressed && { backgroundColor: colors.surface }]}
+                      style={({ pressed }) => [styles.row, styles.fill, reordering ? styles.rowReordering : item.favoriteKey && styles.rowStarred, (pressed || marked === (starts.get(section.key) ?? 0) + index) && { backgroundColor: colors.surface }]}
                     >
                       {item.detail && <Feather name="repeat" color={colors.link} size={17} />}
                       {item.detail ? (
@@ -780,7 +758,7 @@ function ModelSheet(props: Props) {
                 }
                 ListFooterComponent={<>{footer}</>}
               />
-            </>
+            </View>
           )}
 
         </Animated.View>
@@ -814,6 +792,53 @@ function ModelSheet(props: Props) {
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>
+  );
+}
+
+/** A provider's name in the sheet and, for a subscription, its plan and what's left of it. */
+function SheetHeading({ section, movable, reordering }: { section: ModelSection; movable: ModelSection[]; reordering: boolean }) {
+  const { colors } = useTheme();
+  const sub = section.subscriptionEndpoint;
+  const quota = useSectionUsage(section);
+  return (
+    <View>
+      <View style={styles.sectionRow}>
+        {section.brand && <BrandIcon brand={section.brand} size={14} />}
+        <Text numberOfLines={1} style={[styles.section, styles.sectionTitle, { color: colors.textTertiary }]}>
+          {section.title}
+        </Text>
+        {!!quota?.plan && (
+          <View style={[styles.planBadge, { backgroundColor: colors.surface }]}>
+            <Text style={[styles.planText, { color: colors.textSecondary }]}>{quota.plan}</Text>
+          </View>
+        )}
+        {quota && !reordering && (
+          <Pressable
+            onPress={quota.refresh}
+            disabled={quota.loading}
+            hitSlop={10}
+            accessibilityLabel={`Refresh ${quota.name} usage`}
+            style={({ pressed }) => [styles.sectionRefresh, pressed && { opacity: 0.5 }]}
+          >
+            {quota.loading ? (
+              <ActivityIndicator size="small" color={colors.textTertiary} />
+            ) : (
+              <Feather name="refresh-cw" size={13} color={colors.textTertiary} />
+            )}
+          </Pressable>
+        )}
+        {reordering && section.moveTo && (
+          <MoveArrows
+            name={section.title}
+            index={movable.indexOf(section)}
+            count={movable.length}
+            onMove={(to) => section.moveTo?.(movable[to].key)}
+          />
+        )}
+      </View>
+      {sub && <AccountChips endpoint={sub} />}
+      {quota && <QuotaLines usage={quota.usage} loading={quota.loading} />}
+    </View>
   );
 }
 

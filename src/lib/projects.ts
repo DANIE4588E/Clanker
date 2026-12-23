@@ -22,17 +22,20 @@ export function projectOf(conversationId: string | null | undefined): Project | 
   return projectId ? useProjects.getState().projects[projectId] : undefined;
 }
 
-type WorkspaceRef = Pick<Conversation, 'id' | 'projectId' | 'workspace'>;
+type WorkspaceRef = Pick<Conversation, 'id' | 'projectId' | 'workspace' | 'agent'>;
+
+/** The chat whose folder it is: the always-on agent's background runs work in that of its own chat. */
+const folderChat = (c: WorkspaceRef) => c.agent?.thread ?? c.id;
 
 /** The key of a chat's workspace (see Workspace), cheap enough to compute in a store selector. */
 export function workspaceKeyOf(c: WorkspaceRef) {
   if (c.projectId) return `project:${c.projectId}`;
-  return c.workspace === 'shared' ? 'shared' : `chat:${c.id}`;
+  return c.workspace === 'shared' ? 'shared' : `chat:${folderChat(c)}`;
 }
 
 export function workspaceOf(c: WorkspaceRef): Workspace {
   if (c.projectId) return projectWorkspace(c.projectId);
-  return c.workspace === 'shared' ? sharedWorkspace : chatWorkspace(c.id);
+  return c.workspace === 'shared' ? sharedWorkspace : chatWorkspace(folderChat(c));
 }
 
 /** The folder a chat's tools work in: the project's for a chat in one, otherwise its own. */
@@ -52,9 +55,11 @@ export function memoryPool(conversationId: string | null | undefined) {
 
 /**
  * Whether search_chats and read_chat may show `target` to the chat `fromId`. Temporary chats are
- * hidden from all, and a project with project-only memory is walled off in both directions.
+ * hidden from all, and a project with project-only memory is walled off in both directions. The
+ * always-on agent's background runs are for the agent itself.
  */
 export function canSee(fromId: string, target: Conversation) {
+  if (target.agent?.role === 'run' && !useChats.getState().conversations[fromId]?.agent) return false;
   return target.memory !== false && memoryPool(fromId) === memoryPool(target.id);
 }
 

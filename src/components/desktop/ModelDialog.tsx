@@ -1,18 +1,17 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance, type ViewStyle } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { AccountChips } from '@/components/AccountChips';
 import { BrandIcon } from '@/components/BrandIcon';
 import type { Choice, ModelSection, Place } from '@/components/ModelPicker';
+import { useChoiceKeys } from '@/components/useChoiceKeys';
 import { usageToneColor } from '@/components/SubscriptionUsageCard';
-import type { Endpoint } from '@/lib/providers';
-import { accountsOf, accountUsageKey, primaryDisplayAccount } from '@/lib/subscriptions/router';
 import { formatResetTime, glanceWindows, shortWindowLabel } from '@/lib/subscriptions/usage';
 import { popupRadius, useTheme } from '@/lib/theme';
+import { useSectionUsage, type SectionUsage } from '@/lib/useSectionUsage';
 import { useSettings } from '@/store/settings';
-import { useSubscriptionUsage } from '@/store/subscriptionUsage';
 import { DesktopPopup } from './DesktopDialog';
 
 type HoverState = { pressed: boolean; hovered?: boolean };
@@ -41,7 +40,8 @@ const HEIGHT = 680;
 /**
  * Every model a chat can use, as a desktop shows it: a dialog with the places to run down its left
  * side and the models by provider on its right, under the ones starred as favorites. Rows drag into another order within their provider
- * (or move with Alt+Up and Alt+Down), and a provider moves with the arrows in its heading.
+ * (or move with Alt+Up and Alt+Down), and a provider moves with the arrows in its heading. The up and
+ * down keys go through the models and Enter picks one, from the search box too.
  */
 export function ModelDialog({ title, places, sections, query, onQuery, empty, locked, footer, manage, onClose }: Props) {
   const { colors } = useTheme();
@@ -52,6 +52,9 @@ export function ModelDialog({ title, places, sections, query, onQuery, empty, lo
     item.onPress();
     onClose();
   };
+  const items = useMemo(() => sections.flatMap((s) => s.data), [sections]);
+  const listBox = useRef<ComponentRef<typeof View>>(null);
+  const keys = useChoiceKeys({ active: !locked, items, onPick: choose, query, scroller, container: listBox });
 
   return (
     <Modal visible transparent animationType="none" onRequestClose={onClose}>
@@ -101,7 +104,7 @@ export function ModelDialog({ title, places, sections, query, onQuery, empty, lo
               </ScrollView>
             )}
 
-            <View style={styles.main}>
+            <View ref={listBox} style={styles.main}>
               {!locked && onQuery && (
                 <View style={[styles.search, { backgroundColor: colors.surface }]}>
                   <Feather name="search" size={15} color={colors.textTertiary} />
@@ -109,10 +112,6 @@ export function ModelDialog({ title, places, sections, query, onQuery, empty, lo
                     autoFocus
                     value={query}
                     onChangeText={onQuery}
-                    onSubmitEditing={() => {
-                      const first = query.trim() ? sections[0]?.data[0] : undefined;
-                      if (first) choose(first);
-                    }}
                     placeholder="Search models"
                     accessibilityLabel="Search models"
                     placeholderTextColor={colors.textTertiary}
@@ -126,10 +125,10 @@ export function ModelDialog({ title, places, sections, query, onQuery, empty, lo
               <ScrollView ref={scroller} style={styles.list} contentContainerStyle={locked ? undefined : styles.listContent} keyboardShouldPersistTaps="handled">
                 {locked ??
                   (sections.length ? (
-                    sections.map((section) => (
+                    sections.map((section, i) => (
                       <View key={section.key} style={styles.group}>
                         <GroupHeading section={section} movable={movable} />
-                        <Rows items={section.data} scroller={scroller} onChoose={choose} />
+                        <Rows items={section.data} start={sections.slice(0, i).reduce((n, s) => n + s.data.length, 0)} keys={keys} scroller={scroller} onChoose={choose} />
                       </View>
                     ))
                   ) : (
@@ -184,6 +183,7 @@ function GroupHeading({ section, movable }: { section: ModelSection; movable: Mo
   const { colors } = useTheme();
   const at = movable.indexOf(section);
   const sub = section.subscriptionEndpoint;
+  const quota = useSectionUsage(section);
   return (
     <View style={styles.heading}>
       <View style={styles.headingRow}>
@@ -195,7 +195,7 @@ function GroupHeading({ section, movable }: { section: ModelSection; movable: Mo
         <Text numberOfLines={1} style={[styles.groupTitle, { color: colors.textSecondary }]}>
           {section.title}
         </Text>
-        {sub && <Plan endpoint={sub} />}
+        {!!quota?.plan && <Plan plan={quota.plan} />}
         <View style={styles.headingActions}>
           {at >= 0 && movable.length > 1 && (
             <>
@@ -208,28 +208,17 @@ function GroupHeading({ section, movable }: { section: ModelSection; movable: Mo
               />
             </>
           )}
-          {sub && <RefreshUsage endpoint={sub} />}
+          {quota && <RefreshUsage {...quota} />}
         </View>
       </View>
       {sub && <AccountChips endpoint={sub} wrap />}
-      {sub && <Usage endpoint={sub} />}
+      {quota && <Usage {...quota} />}
     </View>
   );
 }
 
-function useUsage(endpoint: Endpoint) {
-  const byAccount = useSubscriptionUsage((s) => s.byAccount);
-  const busy = useSubscriptionUsage((s) => s.loading);
-  return {
-    usage: primaryDisplayAccount(endpoint, byAccount)?.usage,
-    loading: accountsOf(endpoint).some((a) => !!busy[accountUsageKey(endpoint.id, a.id)]),
-  };
-}
-
-function Plan({ endpoint }: { endpoint: Endpoint }) {
+function Plan({ plan }: { plan: string }) {
   const { colors } = useTheme();
-  const plan = useUsage(endpoint).usage?.plan ?? endpoint.subscriptionPlan;
-  if (!plan) return null;
   return (
     <View style={[styles.plan, { backgroundColor: colors.surface }]}>
       <Text style={[styles.planText, { color: colors.textSecondary }]}>{plan}</Text>
@@ -237,9 +226,8 @@ function Plan({ endpoint }: { endpoint: Endpoint }) {
   );
 }
 
-function RefreshUsage({ endpoint }: { endpoint: Endpoint }) {
+function RefreshUsage({ name, loading, refresh }: SectionUsage) {
   const { colors } = useTheme();
-  const { loading } = useUsage(endpoint);
   if (loading) {
     return (
       <View style={[styles.iconButton, styles.spinner]}>
@@ -247,13 +235,12 @@ function RefreshUsage({ endpoint }: { endpoint: Endpoint }) {
       </View>
     );
   }
-  return <IconButton icon="refresh-cw" size={13} label={`Refresh ${endpoint.name} usage`} onPress={() => void useSubscriptionUsage.getState().refresh(endpoint, { force: true })} />;
+  return <IconButton icon="refresh-cw" size={13} label={`Refresh ${name} usage`} onPress={refresh} />;
 }
 
 /** What's left in each of the subscription's windows, side by side. */
-function Usage({ endpoint }: { endpoint: Endpoint }) {
+function Usage({ usage, loading }: SectionUsage) {
   const { colors } = useTheme();
-  const { usage, loading } = useUsage(endpoint);
   const windows = glanceWindows(usage);
   if (!windows.length) {
     if (!loading && !usage?.error) return null;
@@ -291,7 +278,20 @@ const GRIP = { touchAction: 'none', cursor: 'grab' } as unknown as ViewStyle;
  * A provider's models. The one being dragged follows the pointer up and down its own list while the
  * rows it passes step aside. The order changes once, when it's dropped.
  */
-function Rows({ items, scroller, onChoose }: { items: Choice[]; scroller: RefObject<ScrollViewInstance | null>; onChoose: (item: Choice) => void }) {
+function Rows({
+  items,
+  start: offset,
+  keys,
+  scroller,
+  onChoose,
+}: {
+  items: Choice[];
+  /** Where its first row is among all the models. */
+  start: number;
+  keys: ReturnType<typeof useChoiceKeys>;
+  scroller: RefObject<ScrollViewInstance | null>;
+  onChoose: (item: Choice) => void;
+}) {
   const { colors } = useTheme();
   const [drag, setDrag] = useState<{ from: number; to: number; size: number } | null>(null);
   const rows = useRef<unknown[]>([]);
@@ -397,6 +397,7 @@ function Rows({ items, scroller, onChoose }: { items: Choice[]; scroller: RefObj
         ref={(node) => {
           rows.current[index] = node;
         }}
+        {...(drag ? undefined : keys.rowProps(offset + index))}
         {...(grip ? ({ onPointerDown: (e: unknown) => start(e, index), onKeyDown: (e: unknown) => nudge(e, index) } as object) : undefined)}
         style={[lifted && styles.lifted, drag && !lifted && [SHIFT, { transform: [{ translateY: shift }] }]]}
       >
@@ -406,11 +407,11 @@ function Rows({ items, scroller, onChoose }: { items: Choice[]; scroller: RefObj
           }}
           accessibilityRole="button"
           accessibilityState={{ selected: item.selected }}
-          style={({ pressed, hovered }: HoverState) => [
+          style={({ pressed }: HoverState) => [
             styles.row,
             tall && styles.tallRow,
             item.selected && { backgroundColor: colors.sidebar },
-            (lifted || (!drag && (hovered || pressed))) && { backgroundColor: colors.surface },
+            (lifted || (!drag && (pressed || keys.marked === offset + index))) && { backgroundColor: colors.surface },
           ]}
         >
           {({ hovered }: HoverState) => (

@@ -1,7 +1,7 @@
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { fetch } from '@/lib/net';
 import { bridgeTime, clockOffset, EMPTY_SHA256, setClockOffset, sha256Hex, signRequest, UNSIGNED_PAYLOAD, verifyResponseSignature } from '@/lib/remote/signing';
-import { desktopConfig, localFetch } from '@/platform/desktop';
+import { desktopConfig, localExec, localFetch } from '@/platform/desktop';
 import { devicesReady, useDevices, type DeviceFolder, type DevicePermission, type PairedDevice } from '@/store/devices';
 import { foundUrls, isTunnel } from './host';
 import { isSealed, openReply, sealRequest } from './seal';
@@ -411,7 +411,9 @@ export class LocalDevice implements DeviceClient {
     return (await this.json<{ path: string }>('/local/fs/resolve', { path })).path;
   }
   exec(req: Parameters<DeviceClient['exec']>[0], signal?: AbortSignal) {
-    return this.json<ExecResult>('/local/exec', req, signal);
+    return localExec<ExecResult>(req, signal).catch((e) => {
+      throw new DeviceError(e instanceof Error ? e.message : String(e), (e as { status?: number }).status ?? 0);
+    });
   }
   async kill(id: string) {
     await this.json('/local/exec/kill', { id }).catch(() => {});

@@ -26,6 +26,7 @@ function load(file, stubs = {}) {
 
 const types = load('computer/types.ts');
 const policy = load('computer/policy.ts', { './types': types });
+const batch = load('computer/batch.ts', { './types': types });
 
 const listing = [
   'App: Untitled - Notepad (notepad.exe) · 1920×1200 px at (0, 0)',
@@ -281,6 +282,7 @@ test('computer_stop disarms only the owning session, without observing or restar
   });
   const { COMPUTER_TOOLS } = load('tools/computer.ts', {
     '@/lib/computer/host': host,
+    '@/lib/computer/batch': batch,
     '@/lib/attachments': {},
     '@/lib/storage': {},
     // No desktop config: the OS-specific examples fall back to their neutral wording.
@@ -345,4 +347,153 @@ test('chat, dictation and live sessions minimize only the main window when reque
   await store.getState().begin('chat', 'voice');
   await store.getState().end();
   assert.deepEqual(calls, ['orb_show']);
+});
+
+/** A session on a made-up screen: `after(action, screen)` returns the screen each action leads to. */
+async function batchOn(first, after = (_, screen) => screen, { given = () => true, mode = 'auto', ask } = {}) {
+  let screen = first;
+  const acts = [];
+  const looks = [];
+  const host = {
+    hostComputerSession: async () => ({ since: 0 }),
+    hostComputerEvents: () => new Promise(() => {}),
+    hostComputerObserve: async () => (looks.push('observe'), screen),
+    hostComputerStop: async () => ({}),
+    hostComputerCaption: async () => ({}),
+    hostComputerAct: async (action, o) => {
+      acts.push(action);
+      looks.push(o.light ? 'glance' : 'full');
+      screen = after(action, screen);
+      return { status: action.kind, observation: o.light ? { ...screen, listing: '', elements: 0, light: true } : screen };
+    },
+    computerErrorText: (e) => e.message,
+  };
+  const session = load('../store/computer.ts', {
+    zustand: nodeRequire('zustand'),
+    '@/lib/computer/host': host,
+    '@/lib/computer/orb': { startOrb() {}, stopOrb() {} },
+    '@/lib/computer/overlay': { hideOrb() {}, hideOverlay() {}, orbShowing: () => true, showOrb() {}, syncOverlay() {}, hideMainForRun() {} },
+    '@/lib/computer/policy': policy,
+    '@/lib/computer/types': types,
+    '@/lib/credentials': { NOT_GIVEN: 'The user never gave that text in this chat.', givenByUser: (_, text) => given(text) },
+    '@/lib/storage': { uid: () => 'session' },
+    '@/platform/desktop': { isDesktop: () => true },
+    '@/store/asks': { askEverywhere: ask },
+    '@/store/settings': { useSettings: { getState: () => ({ computer: { mode, limitMinutes: 10 } }) } },
+  });
+  const { COMPUTER_TOOLS } = load('tools/computer.ts', {
+    '@/lib/computer/host': host,
+    '@/lib/computer/batch': batch,
+    '@/lib/attachments': {},
+    '@/lib/storage': {},
+    '@/platform/desktop': { desktopConfig: () => null },
+    '@/store/computer': session,
+  });
+  const store = session.useComputerSession;
+  const tool = (name, input = {}, signal = new AbortController().signal) =>
+    COMPUTER_TOOLS.find((t) => t.name === name).run(input, { conversationId: 'a', signal });
+  await tool('computer_observe');
+  looks.length = 0;
+  return { acts, looks, tool, end: () => store.getState().stop(), run: (...actions) => tool('computer_batch', { actions }) };
+}
+
+test('a batch runs its steps with one full look at the end', async () => {
+  const s = await batchOn(obs());
+  const { output } = await s.run({ action: 'click', x: 5, y: 5 }, { action: 'type', text: 'hello' }, { action: 'key', combo: 'enter' });
+  assert.deepEqual(s.acts.map((a) => a.kind), ['click', 'type', 'key']);
+  assert.deepEqual(s.looks, ['glance', 'glance', 'full']);
+  assert.match(output, /1\. click\n2\. type\n3\. key/);
+  assert.match(output, /\[1\] Button "Save"/);
+  await s.end();
+});
+
+test('a batch is checked whole before anything runs', async () => {
+  const s = await batchOn(obs());
+  await assert.rejects(s.run({ action: 'key', combo: 'tab' }, { action: 'type' }), /Step 2.*Nothing was done/);
+  await assert.rejects(s.run({ action: 'key', combo: 'tab' }, { action: 'constructor' }), /Step 2: action must be/);
+  await assert.rejects(s.run({ action: 'open', app: 'x' }, { action: 'click', element: 1 }), /don't carry over/);
+  await assert.rejects(s.run(), /at least one/);
+  assert.deepEqual(s.acts, []);
+  await s.end();
+});
+
+test('a batch stops when another window comes to the front', async () => {
+  const other = obs({ app: { title: 'Chat', process: 'chat.exe', pid: 5, windowId: 77 } });
+  const s = await batchOn(obs(), () => other);
+  const { output } = await s.run({ action: 'key', combo: 'ctrl+s' }, { action: 'type', text: 'secret plans' });
+  assert.deepEqual(s.acts.map((a) => a.kind), ['key']);
+  assert.match(output, /Stopped before step 2 of 2: another window came to the front \(Chat\)/);
+  // Switching on purpose is fine.
+  const t = await batchOn(obs(), () => other);
+  await t.run({ action: 'focus', title: 'Chat' }, { action: 'type', text: 'hi' });
+  assert.deepEqual(t.acts.map((a) => a.kind), ['focus', 'type']);
+  await s.end();
+  await t.end();
+});
+
+test('a batch clicks the element the model saw, not whatever has its number now', async () => {
+  const shifted = obs({ listing: '[1] Button "Delete" @(340,220)\n[2] Button "Save" @(340,260)' });
+  const s = await batchOn(obs(), () => shifted);
+  await s.run({ action: 'key', combo: 'tab' }, { action: 'click', element: 1 });
+  assert.equal(s.acts[1].element, 2, 'Save moved and got another number');
+  const gone = await batchOn(obs(), () => obs({ listing: '[1] Button "Delete" @(340,220)' }));
+  const { output } = await gone.run({ action: 'key', combo: 'tab' }, { action: 'click', element: 1 });
+  assert.equal(gone.acts.length, 1);
+  assert.match(output, /element 1 \(Button "Save"\) is no longer/);
+  await s.end();
+  await gone.end();
+});
+
+test('passwords and consequential clicks are checked at each step of a batch', async () => {
+  const pw = obs({ focused: { role: 'Edit', name: 'Password', isPassword: true } });
+  const guess = await batchOn(obs(), () => pw, { given: (t) => t === 'hunter2' });
+  const { output } = await guess.run({ action: 'click', element: 3 }, { action: 'type', text: 'guess123' });
+  assert.deepEqual(guess.acts.map((a) => a.kind), ['click']);
+  assert.match(output, /never gave/);
+  await guess.run({ action: 'click', element: 3 }, { action: 'type', text: 'hunter2' });
+  assert.equal(guess.acts.at(-1).secret, true);
+  let asked = 0;
+  const risky = await batchOn(obs(), undefined, { mode: 'ask', ask: async () => (asked++, 'no') });
+  const declined = await risky.run({ action: 'key', combo: 'tab' }, { action: 'click', element: 4 }, { action: 'key', combo: 'enter' });
+  assert.equal(asked, 1);
+  assert.deepEqual(risky.acts.map((a) => a.kind), ['key']);
+  assert.match(declined.output, /didn't allow/);
+  await guess.end();
+  await risky.end();
+});
+
+test('stopping the reply ends a batch between steps', async () => {
+  const stop = new AbortController();
+  const s = await batchOn(obs(), (_, screen) => (stop.abort(), screen));
+  await assert.rejects(s.tool('computer_batch', { actions: [{ action: 'key', combo: 'a' }, { action: 'key', combo: 'b' }] }, stop.signal), /1\. key/);
+  assert.equal(s.acts.length, 1);
+  await s.end();
+});
+
+const many = (n, name = (i) => `Item ${i}`) =>
+  ['App: List', ...Array.from({ length: n }, (_, i) => `[${i + 1}] Button "${name(i + 1)}" @(10,${(i + 1) * 20})`)].join('\n');
+
+test('an action returns only what changed in the listing, and observing returns all of it', async () => {
+  let n = 0;
+  const s = await batchOn(obs({ listing: many(40) }), () => obs({ listing: many(40, (i) => (i === 7 ? `Changed ${++n}` : `Item ${i}`)) }));
+  const first = (await s.tool('computer_key', { combo: 'a' })).output;
+  assert.match(first, /App: List/);
+  assert.match(first, /\[7\] Button "Changed \d+"/);
+  assert.doesNotMatch(first, /Item 8"/);
+  assert.match(first, /other 39 have the same number/);
+  assert.match((await s.tool('computer_observe')).output, /Item 8"/);
+  // A whole one comes back now and then without asking.
+  const outputs = [];
+  for (let i = 0; i < 9; i++) outputs.push((await s.tool('computer_key', { combo: 'a' })).output);
+  assert.equal(outputs.filter((o) => /Item 8"/.test(o)).length, 1);
+  await s.end();
+});
+
+test('changedListing falls back to the whole listing when much changed or the window did', () => {
+  const at = (listing, over = {}) => obs({ listing, ...over });
+  assert.match(batch.changedListing(at(many(40)), at(many(40))), /All 40 elements/);
+  assert.match(batch.changedListing(at(many(40)), at(many(38))), /Gone: 39 to 40/);
+  assert.equal(batch.changedListing(at(many(40)), at(many(40, (i) => `New ${i}`))), null);
+  assert.equal(batch.changedListing(at(many(40)), at(many(40), { app: { title: '', process: '', pid: 1, windowId: 9 } })), null);
+  assert.equal(batch.changedListing(at(many(5)), at(many(5))), null);
 });

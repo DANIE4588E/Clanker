@@ -1,9 +1,14 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { desktopConfig, isWebClient, localJson, localJsonSync } from '@/platform/desktop';
+import { desktopConfig, isDesktop, isWebClient, localJson, localJsonSync } from '@/platform/desktop';
 import { isEngine, onMessage, post, toClients } from '@/platform/link';
 import { useProjects } from '@/store/projects';
 
 export type WorkspaceEntry = { path: string; size: number; modified: number };
+
+/** The most files the desktop host lists at once. */
+const MAX_LISTED = 20000;
+type Listed = { entries: { path: string; size: number; mtime: number }[] };
+const fromHost = (root: string, e: Listed['entries'][number]): WorkspaceEntry => ({ path: root ? `${root}/${e.path}` : e.path, size: e.size, modified: e.mtime });
 
 /**
  * The folder a project keeps its files in on this computer, or undefined: on a phone, and for a
@@ -17,7 +22,8 @@ export function projectFolder(projectId: string): string | undefined {
 /**
  * A folder the agent works in. Tools resolve every path against it and can't reach outside.
  * Each chat has its own, except chats in a project, which share the project's. `key` names it:
- * "chat:<id>", "project:<id>", or "shared" for the one folder chats used before that.
+ * "chat:<id>", "project:<id>", or "shared" for the one folder chats used before that. "host:<chat id>"
+ * is no workspace of an agent's: it has the copies of files from a chat that runs on another device.
  *
  * In the desktop app a project's workspace is a real folder the user chose on their computer
  * (`external`): the app never deletes it, and lists it as git would, leaving out ignored and hidden
@@ -49,7 +55,9 @@ export class Workspace {
         ? new Directory(Paths.document, 'workspaces', 'chats', id)
         : kind === 'project'
           ? new Directory(Paths.document, 'workspaces', 'projects', id)
-          : new Directory(Paths.document, 'workspace');
+          : kind === 'host'
+            ? new Directory(Paths.cache, 'reply-files', id)
+            : new Directory(Paths.document, 'workspace');
     this.cached = { folder, dir };
     return dir;
   }
@@ -62,6 +70,15 @@ export class Workspace {
       throw new Error(`The project's folder ${this.folder} is missing. Choose its folder again in the project's settings.`);
     }
     this.dir.create({ intermediates: true });
+  }
+
+  /** ensure, without holding up the window on the desktop when the folder is there, as it nearly always is. */
+  async ready() {
+    if (isDesktop()) {
+      const at = await localJson<{ exists: boolean; dir: boolean }>('/local/fs/stat', { path: this.dir.uri });
+      if (at.exists && at.dir) return;
+    }
+    this.ensure();
   }
 
   /** Plain filesystem path of the workspace, for the shell's working directory. */
@@ -136,16 +153,21 @@ export class Workspace {
   walk(path = '', limit = 20000): WorkspaceEntry[] {
     if (!this.dir.exists) return [];
     const root = this.normalizePath(path);
-    if (this.external) {
+    if (isDesktop()) {
       const dir = this.dirAt(root);
       if (!dir.exists) return [];
-      return this.listed(dir.uri, limit).map((e) => ({
-        path: root ? `${root}/${e.path}` : e.path,
-        size: e.size,
-        modified: e.mtime,
-      }));
+      const { entries } = localJsonSync<Listed>(this.lister, { path: dir.uri, limit: Math.min(limit, MAX_LISTED) });
+      return entries.map((e) => fromHost(root, e));
     }
     return [...this.internalFiles(root, limit)];
+  }
+
+  /**
+   * The desktop host's way of listing this workspace in one request: a folder of the user's own as
+   * git would, as it may hold a project's dependencies; one of the app's in full, hidden files too.
+   */
+  private get lister() {
+    return this.external ? '/local/fs/glob' : '/local/fs/walk';
   }
 
   private *internalFiles(root: string, limit: number) {
@@ -165,19 +187,27 @@ export class Workspace {
     if (dir.exists) yield* visit(dir, root);
   }
 
-  /** Same order and cap as walk, but give input and painting time between batches of file stats. */
+  /**
+   * walk without holding up the app: on the desktop the host lists it in the background, on a phone
+   * input and painting get time between batches of file stats. Anything that runs while an agent
+   * works uses this one, since a big folder takes the best part of a second.
+   */
   async walkAsync(path = '', limit = 20000, signal?: AbortSignal): Promise<WorkspaceEntry[]> {
-    if (signal?.aborted || !this.dir.exists) return [];
-    const root = this.normalizePath(path);
-    if (this.external) {
+    if (signal?.aborted) return [];
+    if (isDesktop()) {
+      const root = this.normalizePath(path);
       const dir = this.dirAt(root);
-      if (!dir.exists) return [];
-      const { entries } = await localJson<{ entries: { path: string; size: number; mtime: number }[] }>('/local/fs/glob', {
-        path: dir.uri,
-        limit: Math.min(limit, 20000),
-      });
-      return entries.map((e) => ({ path: root ? `${root}/${e.path}` : e.path, size: e.size, modified: e.mtime }));
+      try {
+        const { entries } = await localJson<Listed>(this.lister, { path: dir.uri, limit: Math.min(limit, MAX_LISTED) });
+        return signal?.aborted ? [] : entries.map((e) => fromHost(root, e));
+      } catch (e) {
+        // Nothing there to list, rather than something wrong.
+        if (!dir.exists) return [];
+        throw e;
+      }
     }
+    if (!this.dir.exists) return [];
+    const root = this.normalizePath(path);
     const files: WorkspaceEntry[] = [];
     let start = Date.now();
     for (const entry of this.internalFiles(root, limit)) {
@@ -199,7 +229,7 @@ export class Workspace {
     const out: { path: string; folder: boolean; modified: number }[] = [];
     if (this.external) {
       const folders = new Set<string>();
-      for (const e of this.listed(this.dir.uri, limit)) {
+      for (const e of this.walk('', limit)) {
         const parts = e.path.split('/');
         for (let i = 1; i < parts.length; i++) {
           const folder = parts.slice(0, i).join('/');
@@ -208,7 +238,7 @@ export class Workspace {
             out.push({ path: folder, folder: true, modified: 0 });
           }
         }
-        out.push({ path: e.path, folder: false, modified: e.mtime });
+        out.push({ path: e.path, folder: false, modified: e.modified });
         if (out.length >= limit) break;
       }
       return out.slice(0, limit);
@@ -249,17 +279,6 @@ export class Workspace {
       const candidate = `${base}${i ? `${stem} (${i})` : stem}${ext}`;
       if (!this.fileAt(candidate).exists) return candidate;
     }
-  }
-
-  /**
-   * Every file under a folder of the user's own, in one request to the desktop host, skipping
-   * what git ignores and hidden files, as their folder may hold a project's dependencies.
-   */
-  private listed(uri: string, limit: number) {
-    return localJsonSync<{ entries: { path: string; size: number; mtime: number }[] }>('/local/fs/glob', {
-      path: uri,
-      limit: Math.min(limit, 20000),
-    }).entries;
   }
 
   /** Deletes the workspace and everything in it; never a folder of the user's own. */
@@ -323,6 +342,8 @@ onMessage('files', (m) => {
 
 export const chatWorkspace = (conversationId: string) => new Workspace(`chat:${conversationId}`);
 export const projectWorkspace = (projectId: string) => new Workspace(`project:${projectId}`);
+/** Copies of files that replies name in a chat that runs on another device (see devices/replyFiles). */
+export const hostWorkspace = (conversationId: string) => new Workspace(`host:${conversationId}`);
 /** The one folder every chat shared before workspaces were per chat; those chats keep using it. */
 export const sharedWorkspace = new Workspace('shared');
 

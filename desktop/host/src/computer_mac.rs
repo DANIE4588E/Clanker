@@ -918,6 +918,12 @@ pub struct WalkOut {
     pub truncated: bool,
 }
 
+/// Only the Windows side can tell the focus without reading the window; here the caller takes a full
+/// look instead.
+pub fn focused() -> Result<Option<FocusedInfo>, String> {
+    Err("Not read on its own on macOS.".into())
+}
+
 /// Iterative AX walk of the app's focused window with the same budgets as the Windows walk: at
 /// most MAX_ELEMENTS listed, DURATION_BUDGET_MS spent, depth 18, 1600 nodes visited, 250 children
 /// per node, stack of 4000. Hitting any of them sets `truncated`.

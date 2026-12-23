@@ -469,8 +469,15 @@ impl Processes {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn()?;
-        let tree = Arc::new(Tree::of(&child));
+        // On a thread for blocking work: starting a program takes a while on Windows (a virus scanner
+        // looks at it first), and requests waiting on the same async thread would wait along. Dropped
+        // meanwhile, the child is killed as it's handed back.
+        let (mut child, tree) = tokio::task::spawn_blocking(move || cmd.spawn().map(|child| {
+            let tree = Arc::new(Tree::of(&child));
+            (child, tree)
+        }))
+        .await
+        .map_err(std::io::Error::other)??;
         let killed = Arc::new(AtomicBool::new(false));
         self.running.lock().unwrap().insert(req.id.clone(), Run { tree: Arc::clone(&tree), killed: Arc::clone(&killed) });
         // After `child`, so it's dropped first: the shell must still be there to find its children by.

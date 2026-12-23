@@ -79,7 +79,7 @@ function fileSystem(base) {
 }
 
 /** A fresh copy of lib/storage on its own temp folder. */
-function load() {
+function load(desktop) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'clanker-storage-'));
   const files = fileSystem(base);
   const source = fs.readFileSync(path.join(root, 'src/lib/storage.ts'), 'utf8');
@@ -88,6 +88,7 @@ function load() {
   }).outputText;
   const stubs = {
     ...onePage,
+    ...(desktop ? { '@/platform/desktop': { ...onePage['@/platform/desktop'], isDesktop: () => true, ...desktop(base) } } : {}),
     'expo-file-system': files.module,
     'expo-secure-store': {},
     'react-native': { AppState: { addEventListener: () => {} } },
@@ -1092,4 +1093,88 @@ test('the chats read last are kept, and all of them while something reads throug
   release(app, 1);
   assert.equal(app.storage.stubLoaded(conversations[a]), false);
   assert.equal(app.storage.stubLoaded(conversations[b]), true);
+});
+
+// ---- the desktop app: saves go out in the background ---------------------------------------------
+
+/** The desktop host's side of saving, which each test lets through one at a time. */
+function savingHost() {
+  const waiting = [];
+  const sent = [];
+  const last = new Map();
+  const write = ({ uri, text, number }) => {
+    if (number <= (last.get(uri) ?? 0)) return;
+    last.set(uri, number);
+    if (text === null) fs.rmSync(uri, { force: true });
+    else fs.writeFileSync(uri, text);
+  };
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  return {
+    sent,
+    waiting,
+    module: () => ({
+      saveFile: (s) => new Promise((resolve, reject) => waiting.push({ s, resolve, reject })),
+      saveFileSync: (s) => {
+        sent.push(['sync', path.basename(s.uri)]);
+        write(s);
+      },
+    }),
+    async next(fail) {
+      const { s, resolve, reject } = waiting.shift();
+      if (fail) reject(new Error('disk busy'));
+      else {
+        write(s);
+        sent.push(['background', path.basename(s.uri)]);
+        resolve();
+      }
+      await tick();
+    },
+  };
+}
+
+const lazyChats = { heavy: ['messages'], summarize: (c) => c.messages.length };
+
+test('on the desktop a save is sent in the background, the listing after the chats it lists', async (t) => {
+  const host = savingHost();
+  const s = load(host.module);
+  t.after(s.cleanup);
+  const storage = s.lib.splitJsonFileStorage('conversations', lazyChats);
+  storage.setItem('chats', { version: 1, state: { conversations: { a: chat('a', 'hi'), b: chat('b', 'yo') } } });
+  s.lib.flushJsonStorage();
+  assert.deepEqual(s.writes, [], 'nothing was written while the page waited');
+  assert.equal(host.waiting.length, 1, 'one write at a time');
+  while (host.waiting.length) await host.next();
+  assert.deepEqual(host.sent.map(([, name]) => name).filter((n) => n !== 'chats.json'), ['a.json', 'b.json', 'chats.meta.json']);
+  assert.equal(s.read('chats/a.json').messages[0].content[0].text, 'hi');
+});
+
+test('a read, or another forced save, finds what was still on its way written, and the late one changes nothing', async (t) => {
+  const host = savingHost();
+  const s = load(host.module);
+  t.after(s.cleanup);
+  const storage = s.lib.splitJsonFileStorage('conversations', lazyChats);
+  const save = (text) => {
+    storage.setItem('chats', { version: 1, state: { conversations: { a: chat('a', text) } } });
+    s.lib.flushJsonStorage();
+  };
+  save('old');
+  save('new');
+  assert.equal(storage.getItem('chats').state.conversations.a.messages[0].content[0].text, 'new');
+  // The first save's own request gets there last.
+  while (host.waiting.length) await host.next();
+  assert.equal(s.read('chats/a.json').messages[0].content[0].text, 'new');
+});
+
+test('a background save that fails is sent again before the ones after it', async (t) => {
+  const host = savingHost();
+  const s = load(host.module);
+  t.after(s.cleanup);
+  s.lib.jsonFileStorage.setItem('one', { state: { n: 1 } });
+  s.lib.jsonFileStorage.setItem('two', { state: { n: 2 } });
+  s.lib.flushJsonStorage();
+  await host.next(true);
+  assert.equal(host.waiting.length, 0);
+  while (!host.waiting.length) await new Promise((resolve) => setTimeout(resolve, 50));
+  while (host.waiting.length) await host.next();
+  assert.deepEqual(host.sent.map(([, name]) => name), ['one.json', 'two.json']);
 });

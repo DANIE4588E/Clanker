@@ -8,12 +8,14 @@ import { studyAvailable } from './study';
  * Slash commands: typed at the start of a message, they change how the chat handles it rather
  * than pointing the model at something (that is "@", in lib/mentions).
  */
-export type CommandName = 'goal' | 'study' | 'computeruse' | 'compact' | 'btw' | 'megaswarm';
+export type CommandName = 'goal' | 'plan' | 'model' | 'study' | 'computeruse' | 'compact' | 'btw' | 'megaswarm';
 
 export type Command = { name: CommandName; description: string; icon: keyof typeof Feather.glyphMap };
 
 export const COMMANDS: Command[] = [
   { name: 'goal', description: 'Set a goal and keep working on it until it’s done', icon: 'target' },
+  { name: 'plan', description: 'Look into it and propose a plan to approve before changing anything', icon: 'map' },
+  { name: 'model', description: 'Choose the model for this chat', icon: 'cpu' },
   { name: 'study', description: 'Learn step by step: guided answers, quizzes and flashcards', icon: 'book-open' },
   { name: 'computeruse', description: 'Do this on my computer: see the screen, click, type and open apps', icon: 'mouse-pointer' },
   { name: 'compact', description: 'Summarise the chat so far to free up context', icon: 'minimize-2' },
@@ -55,6 +57,34 @@ export const goalControl = (text: string) => {
   const command = goalCommand(text);
   return !!command && !('goal' in command);
 };
+
+const PLAN_ON = /^(on|start|enable)$/i;
+const PLAN_OFF = /^(off|exit|stop|cancel|end|quit|disable|leave)$/i;
+
+export type PlanCommand = { on: true } | { off: true } | { task: string };
+
+/**
+ * What a message starting with /plan asks for: a task to plan first (which also switches the chat to
+ * plan mode, see lib/permissions), nothing after it to just switch to plan mode, or "off", "exit" and
+ * the like to leave it. Null for any other message.
+ */
+export function planCommand(text: string): PlanCommand | null {
+  const m = /^\/plan(?=\s|$)([\s\S]*)$/i.exec(body(text));
+  if (!m) return null;
+  const rest = m[1].trim();
+  if (!rest || PLAN_ON.test(rest)) return { on: true };
+  if (PLAN_OFF.test(rest)) return { off: true };
+  return { task: rest };
+}
+
+/**
+ * Whether a message starting with /model asks for the model selector, which the composer opens. It is
+ * never sent: what follows the command is `rest`, to stay in the box as the message to send next.
+ */
+export function modelCommand(text: string): { rest: string } | null {
+  const m = /^\/model(?=\s|$)([\s\S]*)$/i.exec(body(text));
+  return m ? { rest: m[1].trim() } : null;
+}
 
 const END_STUDY = /^(exit|off|cancel|stop|done|end|clear|none|reset|quit)$/i;
 
@@ -150,6 +180,9 @@ const CHANGING_TOOLS = new Set([
   'schedule_create',
   'schedule_update',
   'schedule_delete',
+  'agent_instructions',
+  'agent_follow_up',
+  'agent_follow_up_cancel',
 ]);
 const PHONE_LOOKING = new Set(['phone_screen', 'phone_list_apps']);
 

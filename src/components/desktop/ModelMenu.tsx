@@ -1,12 +1,13 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ScrollViewInstance } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { BrandIcon } from '@/components/BrandIcon';
 import { ComposerPopover } from '@/components/ComposerPopover';
 import { EffortAmbient } from '@/components/EffortAmbient';
 import { EffortSlider } from '@/components/EffortSlider';
-import { useModelSections } from '@/components/ModelPicker';
+import { useModelSections, type Choice } from '@/components/ModelPicker';
+import { useChoiceKeys } from '@/components/useChoiceKeys';
 import type { EffortTier } from '@/lib/effortTheme';
 import { friendlyModelName } from '@/lib/modelNames';
 import { useSettings } from '@/store/settings';
@@ -33,6 +34,8 @@ export type MenuEffort = {
 
 type Props = {
   visible: boolean;
+  /** What it opens on: the effort level, or straight on the models (for /model). */
+  start?: 'effort' | 'models';
   /** Distance from the right of the window to the button's right edge, which the card lines up with. */
   right: number;
   /** The card drops down from here (room below the button) ... */
@@ -63,7 +66,7 @@ type Props = {
  * its slider, and under the level the model, which leads on to the list of models. A model without
  * effort levels opens straight on the list.
  */
-export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationId, local, modelTitle, orchestrator, effort, onMore, onClose }: Props) {
+export function ModelMenu({ visible, start = 'effort', right, top, bottom, maxWidth, conversationId, local, modelTitle, orchestrator, effort, onMore, onClose }: Props) {
   const { colors } = useTheme();
   const { height } = useWindowDimensions();
   // A short window shortens the list, so the row under it stays in view.
@@ -73,13 +76,23 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
   const friendly = useSettings((s) => s.friendlyModelNames);
   const shown = (model: string) => (friendly ? friendlyModelName(model) || model : model);
   const [view, setView] = useState<'effort' | 'models'>('effort');
-  // Each opening starts on the effort card.
   const [wasVisible, setWasVisible] = useState(visible);
   if (visible !== wasVisible) {
     setWasVisible(visible);
-    if (visible) setView('effort');
+    if (visible) setView(start);
   }
   const showing = effort && view === 'effort' ? 'effort' : 'models';
+  const choose = (item: Choice) => {
+    item.onPress();
+    onClose();
+  };
+  // The arrows and Enter pick from the list while it shows.
+  const items = useMemo(() => sections.flatMap((s) => s.data), [sections]);
+  const scroller = useRef<ScrollViewInstance>(null);
+  const listBox = useRef<ComponentRef<typeof View>>(null);
+  const { marked, rowProps } = useChoiceKeys({ active: visible && showing === 'models', items, onPick: choose, scroller, container: listBox });
+  // Where each section's rows begin among them all.
+  const starts = sections.map((_, i) => sections.slice(0, i).reduce((n, s) => n + s.data.length, 0));
   const canReset = !!effort?.defaultLevel && effort.level !== effort.defaultLevel;
   // The card takes the night-sky backdrop while the effort view is showing max.
   const [shownTier, setShownTier] = useState<EffortTier>(0);
@@ -118,7 +131,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
   }));
 
   const list = (
-    <View>
+    <View ref={listBox}>
       <View style={styles.listHead}>
         {effort && (
           <Pressable
@@ -131,7 +144,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
         )}
         <Text style={[styles.listTitle, { color: colors.textTertiary }]}>Select model</Text>
       </View>
-      <ScrollView style={{ maxHeight: listMax }} contentContainerStyle={styles.list}>
+      <ScrollView ref={scroller} style={{ maxHeight: listMax }} contentContainerStyle={styles.list}>
         {remoteLocked && (
           <Text style={[styles.note, { color: colors.textTertiary }]}>
             This chat stays on the model it started with. Start a new chat to use another.
@@ -139,7 +152,7 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
         )}
         {note && <Text style={[styles.note, { color: colors.textTertiary }]}>{note}</Text>}
         {orchestrator?.note && <Text style={[styles.note, { color: colors.danger }]}>{orchestrator.note}</Text>}
-        {sections.map((section) => (
+        {sections.map((section, at) => (
           <View key={section.key}>
             {sections.length > 1 && (
               <View style={styles.sectionRow}>
@@ -149,16 +162,14 @@ export function ModelMenu({ visible, right, top, bottom, maxWidth, conversationI
                 </Text>
               </View>
             )}
-            {section.data.map((item) => (
+            {section.data.map((item, i) => (
               <Pressable
                 key={item.key}
-                onPress={() => {
-                  item.onPress();
-                  onClose();
-                }}
+                {...rowProps(starts[at] + i)}
+                onPress={() => choose(item)}
                 accessibilityRole="menuitem"
                 accessibilityState={{ selected: item.selected }}
-                style={({ pressed, hovered }: HoverState) => [styles.row, item.detail && { minHeight: 50 }, (pressed || hovered) && { backgroundColor: colors.popoverHover }]}
+                style={({ pressed }: HoverState) => [styles.row, item.detail && { minHeight: 50 }, (pressed || marked === starts[at] + i) && { backgroundColor: colors.popoverHover }]}
               >
                 {item.detail && <Feather name="repeat" color={colors.link} size={16} />}
                 {item.brand && <BrandIcon brand={item.brand} size={16} />}

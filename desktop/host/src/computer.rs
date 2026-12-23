@@ -20,6 +20,8 @@ use tokio::sync::Notify;
 pub const MAX_ELEMENTS: usize = 300;
 const MAX_NAME: usize = 90;
 const DURATION_BUDGET_MS: u128 = 1100;
+/// How long an app gets to react to input before the screen is read back.
+const SETTLE: Duration = Duration::from_millis(60);
 
 // ---- Shared types ----------------------------------------------------------------------------
 
@@ -117,6 +119,8 @@ struct Inner {
     armed: bool,
     seq: u64,
     elements: Vec<Element>,
+    /// The window `elements` were read from.
+    elements_window: isize,
     caption: String,
     busy: bool,
     cursor_target: Option<(i32, i32)>,
@@ -156,6 +160,10 @@ pub struct ObserveOpts {
     pub screenshot: bool,
     pub max_edge: Option<u32>,
     pub quality: Option<u8>,
+    /// Between the steps of a batch: only the window in front and what has the focus. The elements
+    /// of the last full listing keep their numbers.
+    #[serde(default)]
+    pub light: bool,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +236,7 @@ impl Computer {
                 armed: false,
                 seq: 0,
                 elements: Vec::new(),
+                elements_window: 0,
                 caption: String::new(),
                 busy: false,
                 cursor_target: None,
@@ -551,6 +560,7 @@ impl Computer {
             let mut inner = self.inner.lock().unwrap();
             inner.seq += 1;
             inner.elements = walk.elements.clone();
+            inner.elements_window = fg.hwnd;
             inner.active_monitor = Some(monitor.clone());
             inner.frame_seq = frame_seq_out;
             inner.caption = format!("Looking at {}", if fg.title.is_empty() { fg.process.clone() } else { fg.title.clone() });
@@ -571,6 +581,49 @@ impl Computer {
             "stopRequested": stop,
             "takeover": false,
             "screenshot": frame_payload,
+        }))
+    }
+
+    /// After an action: a full observation, or just a glance when that's all the caller needs.
+    fn look(&self, opts: &ObserveOpts) -> Result<Value, String> {
+        if opts.light && !opts.screenshot {
+            if let Some(seen) = self.glance() {
+                return Ok(seen);
+            }
+        }
+        self.observe(opts.screenshot, opts.max_edge.unwrap_or(1280), opts.quality.unwrap_or(70))
+    }
+
+    /// The window in front and the focused control, without listing the window. None when that
+    /// can't be told quickly and surely, so the caller takes a full look instead.
+    fn glance(&self) -> Option<Value> {
+        if platform::secure_desktop() {
+            return None;
+        }
+        let fg = self.work_window()?;
+        let focused = platform::focused().ok()?;
+        let cursor = platform::cursor_pos().unwrap_or((0, 0));
+        let mut inner = self.inner.lock().unwrap();
+        let monitor = inner.active_monitor.clone()?;
+        // Numbers from another window's listing must not be clickable in this one.
+        if inner.elements_window != fg.hwnd {
+            inner.elements.clear();
+        }
+        Some(json!({
+            "seq": inner.seq,
+            "app": { "title": fg.title, "process": fg.process, "pid": fg.pid, "windowId": fg.hwnd as u64 },
+            "screen": monitor,
+            "listing": "",
+            "elements": inner.elements.len(),
+            "truncated": false,
+            "focused": focused,
+            "cursor": { "x": cursor.0, "y": cursor.1 },
+            "locked": false,
+            "secureDesktop": false,
+            "stopRequested": inner.stop_requested,
+            "takeover": false,
+            "screenshot": Value::Null,
+            "light": true,
         }))
     }
 
@@ -637,21 +690,19 @@ impl Computer {
             }
         }
         let opts = ar.observe.clone().unwrap_or_default();
-        let max_edge = opts.max_edge.unwrap_or(1280);
-        let quality = opts.quality.unwrap_or(70);
 
         // Annotations and waits don't send input.
         match &ar.action {
             Action::Annotate { marks } => {
                 let status = self.add_annotations(marks)?;
                 self.caption(&status);
-                let observation = self.observe(opts.screenshot, max_edge, quality)?;
+                let observation = self.look(&opts)?;
                 return Ok(json!({ "status": status, "observation": observation }));
             }
             Action::Wait { ms } => {
                 let ms = (*ms).min(30_000);
                 std::thread::sleep(Duration::from_millis(ms));
-                let observation = self.observe(opts.screenshot, max_edge, quality)?;
+                let observation = self.look(&opts)?;
                 return Ok(json!({ "status": format!("Waited {ms} ms."), "observation": observation }));
             }
             _ => {}
@@ -683,7 +734,10 @@ impl Computer {
         }
         let (status, _) = result?;
         self.push_event("caption", Some(json!({ "text": status })));
-        let observation = self.observe(opts.screenshot, max_edge, quality)?;
+        if injecting {
+            std::thread::sleep(SETTLE);
+        }
+        let observation = self.look(&opts)?;
         Ok(json!({ "status": status, "observation": observation }))
     }
 
@@ -728,6 +782,11 @@ impl Computer {
             Action::Type { text, secret } => {
                 if text.is_empty() {
                     return Err("Nothing to type.".into());
+                }
+                // The focus may have reached a password field after the app last looked, and then its
+                // check that the user gave this text hasn't run.
+                if !*secret && platform::focused().ok().flatten().is_some_and(|f| f.is_password) {
+                    return Err("The focus is in a password field now. Observe the screen, then type again.".into());
                 }
                 platform::type_text(text)?;
                 if *secret {
@@ -819,6 +878,30 @@ impl Computer {
             .cloned()
             .ok_or_else(|| format!("Element {index} isn't in the latest listing. Call computer_observe first."))
     }
+}
+
+type Rect = (i32, i32, i32, i32);
+
+/// Whether an element only repeats the control it sits in: a button's own label or icon, listed
+/// again as a Text or Image of the same name. `kept` is what's listed so far, parents first.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn repeats_parent(kept: &[(String, String, Rect)], role: &str, name: &str, rect: Rect) -> bool {
+    if !matches!(role, "Text" | "Image") {
+        return false;
+    }
+    if name.is_empty() {
+        return role == "Text";
+    }
+    kept.iter().rev().take(8).any(|(r, n, p)| {
+        matches!(
+            r.as_str(),
+            "Button" | "CheckBox" | "RadioButton" | "Hyperlink" | "ListItem" | "MenuItem" | "TabItem" | "SplitButton" | "TreeItem" | "DataItem"
+        ) && n == name
+            && p.0 <= rect.0
+            && p.1 <= rect.1
+            && p.2 >= rect.2
+            && p.3 >= rect.3
+    })
 }
 
 fn quote(s: &str) -> String {
@@ -1135,6 +1218,9 @@ mod platform {
     pub fn focus_hwnd(hwnd: isize) -> Result<(), String> {
         unsafe {
             let hwnd = HWND(hwnd as *mut c_void);
+            if GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() {
+                return Ok(());
+            }
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
@@ -1146,21 +1232,47 @@ mod platform {
             let _ = BringWindowToTop(hwnd);
             let _ = AttachThreadInput(me, fg_thread, false);
         }
-        for _ in 0..10 {
-            std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
             if unsafe { GetForegroundWindow().0 as isize } == hwnd {
+                // It's in front; let it take the keyboard focus too.
+                std::thread::sleep(Duration::from_millis(30));
                 return Ok(());
             }
+            std::thread::sleep(Duration::from_millis(10));
         }
         Err("Windows did not bring the window to the front. List windows and check for a dialog. Do not launch another copy.".into())
     }
 
-    fn ps_quote(s: &str) -> String {
-        format!("'{}'", s.replace('\'', "''"))
+    /// Opens an app, document or link the way the Run box does, without its error dialogs.
+    /// (Going through PowerShell's Start-Process took a second or more for PowerShell alone.)
+    fn launch(target: &str) -> Result<(), String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+        use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let file: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+        // On a thread of its own, since shell extensions want COM set up their way.
+        std::thread::spawn(move || unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+                lpFile: PCWSTR(file.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            let opened = ShellExecuteExW(&mut info).map_err(|e| e.message());
+            if com.is_ok() {
+                CoUninitialize();
+            }
+            opened
+        })
+        .join()
+        .unwrap_or_else(|_| Err("the launch failed".into()))
     }
 
     pub fn open_app(app: &str, check: impl Fn() -> Result<(), String>) -> Result<String, String> {
-        use std::os::windows::process::CommandExt;
         let app = app.trim();
         if app.is_empty() {
             return Err("Name an app to open.".into());
@@ -1176,28 +1288,37 @@ mod platform {
             return Ok(format!("Focused existing window {:?}", win.title));
         }
         check()?;
-        let script = format!("Start-Process -ErrorAction Stop -FilePath {}", ps_quote(app));
-        let status = std::process::Command::new("powershell.exe")
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW for the PowerShell helper only
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
-            .status()
-            .map_err(|e| format!("Couldn't run Start-Process: {e}"))?;
-        if !status.success() {
-            return Err(format!("Windows couldn't open \"{app}\". Check the app's name or path."));
-        }
+        let own = std::process::id();
+        let known: std::collections::HashSet<isize> = list_windows().into_iter().map(|w| w.hwnd).collect();
+        let front_before = foreground().map(|w| w.hwnd).unwrap_or(0);
+        launch(app).map_err(|e| format!("Windows couldn't open \"{app}\": {e} Check the app's name or path."))?;
+        // The app's window by its program's name. Some apps show theirs under another program
+        // (Calculator), so a new window that came to the front counts too; for a document or link,
+        // so does an existing one that did.
+        let find_opened = || {
+            find().or_else(|| foreground().ok().filter(|w| w.pid != own && w.hwnd != front_before && !w.title.is_empty() && (exe.is_none() || !known.contains(&w.hwnd))))
+        };
         // A splash screen can be replaced between enumeration and activation. Wait for
-        // a stable handle and re-enumerate on failure, without repeating Start-Process.
+        // a stable handle and re-enumerate on failure, without launching again.
         let start = Instant::now();
-        let mut candidate = None;
+        let limit = Duration::from_secs(if exe.is_some() { 5 } else { 2 });
+        let mut candidate: Option<(isize, Instant)> = None;
         let mut failed = None;
-        while exe.is_some() && start.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(180));
+        while start.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(40));
             check()?;
-            let Some(win) = find() else {
+            let Some(win) = find_opened() else {
                 candidate = None;
                 continue;
             };
-            if candidate.replace(win.hwnd) != Some(win.hwnd) || failed == Some(win.hwnd) {
+            let since = match candidate {
+                Some((hwnd, since)) if hwnd == win.hwnd => since,
+                _ => {
+                    candidate = Some((win.hwnd, Instant::now()));
+                    continue;
+                }
+            };
+            if since.elapsed() < Duration::from_millis(160) || failed == Some(win.hwnd) {
                 continue;
             }
             check()?;
@@ -1205,7 +1326,7 @@ mod platform {
                 failed = Some(win.hwnd);
                 continue;
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(100));
             check()?;
             if foreground().is_ok_and(|fg| fg.hwnd == win.hwnd) {
                 return Ok(format!("Opened {app} and focused {:?}", win.title));
@@ -1519,11 +1640,12 @@ mod platform {
         UIA.get_or_init(|| std::sync::Mutex::new(spawn_uia_worker()))
     }
 
-    pub fn uia_observe(hwnd: isize, _pid: u32) -> Result<WalkOut, String> {
+    /// Runs a job on the worker and waits for its answer.
+    fn on_uia<T: Send + 'static>(run: impl FnOnce(&UIAutomation) -> Result<T, String> + Send + 'static) -> Result<T, String> {
         let unavailable = || "UI Automation is unavailable.".to_string();
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let job: Job = Box::new(move |automation: &UIAutomation| {
-            let _ = reply_tx.send(walk_window(automation, hwnd));
+            let _ = reply_tx.send(run(automation));
         });
         {
             let mut sender = uia_sender().lock().unwrap_or_else(|e| e.into_inner());
@@ -1543,6 +1665,23 @@ mod platform {
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(unavailable()),
         }
+    }
+
+    pub fn uia_observe(hwnd: isize, _pid: u32) -> Result<WalkOut, String> {
+        on_uia(move |automation| walk_window(automation, hwnd))
+    }
+
+    /// Just the control with the keyboard focus.
+    pub fn focused() -> Result<Option<FocusedInfo>, String> {
+        on_uia(|automation| Ok(focused_info(automation)))
+    }
+
+    fn focused_info(automation: &UIAutomation) -> Option<FocusedInfo> {
+        automation.get_focused_element().ok().map(|f| FocusedInfo {
+            role: f.get_control_type().map(|t| format!("{t:?}")).unwrap_or_else(|_| "Element".into()),
+            name: f.get_name().unwrap_or_default().chars().take(60).collect(),
+            is_password: f.is_password().unwrap_or(false),
+        })
     }
 
     /// Control types worth listing, or any element with a non-empty name.
@@ -1593,17 +1732,13 @@ mod platform {
         use super::{MAX_ELEMENTS, MAX_NAME, DURATION_BUDGET_MS};
         let handle = UiaHandle::from(windows_uia::Win32::Foundation::HWND(hwnd as *mut c_void));
         let root = automation.element_from_handle(handle).map_err(|e| e.to_string())?;
-        let focused = automation.get_focused_element().ok().map(|f| FocusedInfo {
-            role: f.get_control_type().map(|t| format!("{t:?}")).unwrap_or_else(|_| "Element".into()),
-            name: f.get_name().unwrap_or_default().chars().take(60).collect(),
-            is_password: f.is_password().unwrap_or(false),
-        });
+        let focused = focused_info(automation);
         let walker = automation.get_control_view_walker().map_err(|e| e.to_string())?;
         // One cross-process round trip per batch instead of five per element.
         let cache = match automation.create_cache_request() {
             Ok(c) => {
                 use uiautomation::types::UIProperty;
-                for p in [UIProperty::Name, UIProperty::ControlType, UIProperty::BoundingRectangle, UIProperty::IsOffscreen, UIProperty::IsPassword, UIProperty::IsEnabled] {
+                for p in [UIProperty::Name, UIProperty::ControlType, UIProperty::BoundingRectangle, UIProperty::IsOffscreen, UIProperty::IsPassword] {
                     let _ = c.add_property(p);
                 }
                 Some(c)
@@ -1619,20 +1754,27 @@ mod platform {
         if let Some(cache) = &cache {
             if let Ok(condition) = listing_condition(automation) {
                 if let Ok(found) = root.find_all_build_cache(uiautomation::types::TreeScope::Descendants, &condition, cache) {
+                    // Read from what came with the query: asking each element again took as long
+                    // as the query itself.
+                    let mut kept: Vec<(String, String, super::Rect)> = Vec::new();
                     for el in found {
                         if elements.len() >= MAX_ELEMENTS {
                             truncated = true;
                             break;
                         }
-                        let Ok(r) = el.get_bounding_rectangle() else { continue };
+                        let Ok(r) = el.get_cached_bounding_rectangle() else { continue };
                         let (l, t, rr, b) = (r.get_left(), r.get_top(), r.get_right(), r.get_bottom());
-                        if rr - l <= 0 || b - t <= 0 || el.is_offscreen().unwrap_or(false) {
+                        if rr - l <= 0 || b - t <= 0 || el.is_cached_offscreen().unwrap_or(false) {
                             continue;
                         }
-                        let role = el.get_control_type().map(|c| format!("{c:?}")).unwrap_or_else(|_| "Element".into());
-                        let name = el.get_name().unwrap_or_default();
-                        let is_password = if matches!(role.as_str(), "Edit" | "Document" | "Custom") { el.is_password().unwrap_or(false) } else { false };
+                        let role = el.get_cached_control_type().map(|c| format!("{c:?}")).unwrap_or_else(|_| "Element".into());
+                        let name = el.get_cached_name().unwrap_or_default();
+                        let is_password = matches!(role.as_str(), "Edit" | "Document" | "Custom") && el.is_cached_password().unwrap_or(false);
                         let shown: String = name.trim().chars().take(MAX_NAME).collect();
+                        if super::repeats_parent(&kept, &role, &shown, (l, t, rr, b)) {
+                            continue;
+                        }
+                        kept.push((role.clone(), shown.clone(), (l, t, rr, b)));
                         elements.push(Element { cx: (l + rr) / 2, cy: (t + b) / 2, role, name: shown, is_password });
                     }
                     if std::env::var_os("CLANKER_COMPUTER_TIMING").is_some() {
@@ -1782,6 +1924,9 @@ mod platform {
         pub note: Option<String>,
         pub truncated: bool,
     }
+    pub fn focused() -> Result<Option<FocusedInfo>, String> {
+        Err("Computer use isn't supported on this system.".into())
+    }
     pub fn uia_observe(_hwnd: isize, _pid: u32) -> Result<WalkOut, String> {
         Err("Computer use isn't supported on this system.".into())
     }
@@ -1808,6 +1953,18 @@ mod computer_tests {
         host.stop();
         assert!(host.ensure_control().unwrap_err().contains("stopped"));
         host.arm(false);
+    }
+
+    #[test]
+    fn a_controls_own_label_is_listed_once() {
+        let kept = [("Button".to_string(), "Save".to_string(), (0, 0, 100, 40)), ("Text".to_string(), "Title".to_string(), (0, 50, 100, 90))];
+        assert!(repeats_parent(&kept, "Text", "Save", (10, 10, 60, 30)));
+        assert!(repeats_parent(&kept, "Image", "Save", (10, 10, 60, 30)));
+        assert!(repeats_parent(&kept, "Text", "", (10, 10, 60, 30)), "text that says nothing");
+        assert!(!repeats_parent(&kept, "Text", "Save", (200, 10, 260, 30)), "the same words elsewhere");
+        assert!(!repeats_parent(&kept, "Text", "Title", (10, 55, 60, 80)), "not inside a control");
+        assert!(!repeats_parent(&kept, "Button", "Save", (10, 10, 60, 30)), "a control is always listed");
+        assert!(!repeats_parent(&kept, "Image", "", (10, 10, 60, 30)));
     }
 
     #[test]

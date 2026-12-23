@@ -1,18 +1,22 @@
 import Feather from '@expo/vector-icons/Feather';
+import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
-import { memo, useMemo, useState } from 'react';
-import { Alert, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { openWorkspaceFile } from '@/lib/openFile';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { fetchHostImage, isHostImage } from '@/lib/devices/replyFiles';
+import { openFileExternally, openInWorkbench, openWorkspaceFile } from '@/lib/openFile';
 import { useTheme } from '@/lib/theme';
 import type { Workspace } from '@/lib/workspace';
+import { reachFile, useReplyHost, type ReplyHost } from '@/lib/useReplyHost';
 import { useWorkspace } from '@/lib/useWorkspace';
 import { REPLY_GUTTER } from './Chart';
 import { HorizontalScroll } from './HorizontalScroll';
-import { WebPreview } from './WebPreview';
+import { HostPreview, openWorkspacePreview, WebPreview } from './WebPreview';
 
 export type ImageCard = { url: string; title?: string; subtitle?: string; link?: string; fit?: 'cover' | 'contain' };
 
 const REMOTE = /^(https?:|data:)/i;
+const PAGE = /\.html?$/i;
 // Cards in a row of three or more scroll sideways, each this share of the screen wide.
 const SCROLL_CARD = 0.62;
 const CARD_GAP = 12;
@@ -31,10 +35,59 @@ function resolve(src: string, ws: Workspace | null): { uri: string; workspace?: 
   return { uri: src };
 }
 
-function openTarget(link: string | undefined, src: string, ws: Workspace | null) {
+// Images already brought from another device, so one that remounts shows at once.
+const brought = new Map<string, string>();
+
+type Shown = {
+  /** Undefined while it's on its way from another device, null when that has none to give. */
+  uri: string | null | undefined;
+  workspace?: string;
+  /** A copy from the device the chat runs on, rather than a file of the workspace here. */
+  copy?: boolean;
+};
+
+/** Where to show an image from: here, or for a chat that runs on another device, the copy that one sends. */
+function useImage(src: string, ws: Workspace | null, host: ReplyHost | null): Shown {
+  // Resolving a workspace path checks the file, so it is done once, not on every streamed token.
+  const local = useMemo(() => resolve(src, ws), [src, ws]);
+  const id = host?.id;
+  const online = host?.online;
+  const away = !!id && !local.workspace && isHostImage(src);
+  const key = `${id}\n${src}`;
+  const [got, setGot] = useState<{ key: string; uri: string | null }>();
+  // Asked again once the device is back.
+  useEffect(() => {
+    if (!away) return;
+    let gone = false;
+    const done = (uri: string | null) => {
+      if (uri) brought.set(key, uri);
+      if (!gone) setGot({ key, uri });
+    };
+    fetchHostImage(id, src).then(done, () => done(null));
+    return () => {
+      gone = true;
+    };
+  }, [away, id, src, key, online]);
+  return useMemo(
+    () => (away ? { uri: got?.key === key ? got.uri : brought.get(key), copy: true } : local),
+    [away, got, key, local]
+  );
+}
+
+function openTarget(link: string | undefined, src: string, ws: Workspace | null, host: ReplyHost | null, shown: Shown) {
   const target = link || src;
+  if (shown.copy && shown.uri && (!link || link === src)) {
+    if (openInWorkbench(shown.uri)) return;
+    openFileExternally(new File(shown.uri), src.split('/').pop()).catch((e) => Alert.alert('Could not open', e instanceof Error ? e.message : String(e)));
+    return;
+  }
   const { workspace } = resolve(target, ws);
-  const run = workspace && ws ? openWorkspaceFile(ws, workspace) : /^https?:/i.test(target) ? Linking.openURL(target) : null;
+  const theirs = async () => {
+    const at = await reachFile(ws, host, target);
+    if (PAGE.test(at.path)) openWorkspacePreview(at.ws, at.path);
+    else await openWorkspaceFile(at.ws, at.path);
+  };
+  const run = workspace && ws ? openWorkspaceFile(ws, workspace) : /^https?:/i.test(target) ? Linking.openURL(target) : host && !/^[a-z][\w+.-]+:/i.test(target) ? theirs() : null;
   run?.catch((e) => Alert.alert('Could not open', e instanceof Error ? e.message : String(e)));
 }
 
@@ -61,11 +114,12 @@ export function parseImages(json: string): ImageCard[] | null {
   return cards.length ? cards : null;
 }
 
-function Broken({ height }: { height?: number }) {
+/** In an image's place: that it can't be shown, or is still on its way. */
+function Broken({ height, loading }: { height?: number; loading?: boolean }) {
   const { colors } = useTheme();
   return (
     <View style={[styles.broken, { height: height ?? 120, backgroundColor: colors.surface }]}>
-      <Feather name="image" size={22} color={colors.textTertiary} />
+      {loading ? <ActivityIndicator color={colors.textTertiary} /> : <Feather name="image" size={22} color={colors.textTertiary} />}
     </View>
   );
 }
@@ -76,29 +130,30 @@ function Broken({ height }: { height?: number }) {
  */
 function ChatImageInner({ src, alt, title, link, fit = 'cover' }: Pick<ImageCard, 'title' | 'link' | 'fit'> & { src: string; alt?: string }) {
   const { colors } = useTheme();
-  // Resolving a workspace path checks the file, so it is done once, not on every streamed token.
   const ws = useWorkspace();
-  const resolved = useMemo(() => resolve(src, ws), [src, ws]);
-  const source = useMemo(() => ({ uri: resolved.uri }), [resolved]);
-  const uri = source.uri;
+  const host = useReplyHost();
+  const resolved = useImage(src, ws, host);
+  const uri = resolved.uri ?? '';
+  const source = useMemo(() => ({ uri }), [uri]);
   // Whether the image was seen before, fixed at mount so the fade setting doesn't change under a loading image.
   const [known] = useState(() => ratios.has(uri));
   const [ratio, setRatio] = useState(ratios.get(uri) ?? 16 / 10);
-  const [failed, setFailed] = useState(false);
-  if (ws && resolved.workspace && /\.html?$/i.test(resolved.workspace)) {
+  const [failed, setFailed] = useState<string>();
+  const page = PAGE.test(src) && !REMOTE.test(src) && !src.startsWith('file:');
+  if (page && ((ws && resolved.workspace) || host)) {
     return (
       <View style={styles.inline}>
-        <WebPreview ws={ws} path={resolved.workspace} />
+        {ws && resolved.workspace ? <WebPreview ws={ws} path={resolved.workspace} /> : <HostPreview host={host!} path={src} />}
         {!!(title || alt) && <Text style={[styles.inlineCaption, { color: colors.textTertiary }]}>{title || alt}</Text>}
       </View>
     );
   }
   return (
     <View style={styles.inline}>
-      {failed ? (
-        <Broken />
+      {!uri || failed === uri ? (
+        <Broken loading={resolved.uri === undefined} />
       ) : (
-        <Pressable onPress={() => openTarget(link, src, ws)} accessibilityRole="imagebutton" accessibilityLabel={alt || title || 'Image'}>
+        <Pressable onPress={() => openTarget(link, src, ws, host, resolved)} accessibilityRole="imagebutton" accessibilityLabel={alt || title || 'Image'}>
           <Image
             source={source}
             // Cap the height so a tall image can't take over the reply.
@@ -112,7 +167,7 @@ function ChatImageInner({ src, alt, title, link, fit = 'cover' }: Pick<ImageCard
               ratios.set(uri, r);
               setRatio(r);
             }}
-            onError={() => setFailed(true)}
+            onError={() => setFailed(uri)}
           />
         </Pressable>
       )}
@@ -125,22 +180,24 @@ export const ChatImage = memo(ChatImageInner);
 
 function Card({ card, width }: { card: ImageCard; width: number }) {
   const { colors } = useTheme();
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string>();
   const height = Math.round(width * 0.8);
   const ws = useWorkspace();
-  const source = useMemo(() => ({ uri: resolve(card.url, ws).uri }), [card.url, ws]);
-  const uri = source.uri;
+  const host = useReplyHost();
+  const shown = useImage(card.url, ws, host);
+  const uri = shown.uri ?? '';
+  const source = useMemo(() => ({ uri }), [uri]);
   const [known] = useState(() => ratios.has(uri));
   const contain = card.fit === 'contain';
   return (
     <Pressable
-      onPress={() => openTarget(card.link, card.url, ws)}
+      onPress={() => openTarget(card.link, card.url, ws, host, shown)}
       accessibilityRole="imagebutton"
       accessibilityLabel={card.title || 'Image'}
       style={({ pressed }) => [{ width }, pressed && { opacity: 0.8 }]}
     >
-      {failed ? (
-        <Broken height={height} />
+      {!uri || failed === uri ? (
+        <Broken height={height} loading={shown.uri === undefined} />
       ) : (
         <Image
           source={source}
@@ -150,7 +207,7 @@ function Card({ card, width }: { card: ImageCard; width: number }) {
           contentPosition="center"
           transition={known ? 0 : 150}
           onLoad={(e) => e.source.width && e.source.height && ratios.set(uri, e.source.width / e.source.height)}
-          onError={() => setFailed(true)}
+          onError={() => setFailed(uri)}
         />
       )}
       {!!card.title && (

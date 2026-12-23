@@ -43,6 +43,8 @@ export type WebViewHandle = {
   goForward: () => void;
   stopLoading: () => void;
   requestFocus: () => void;
+  /** The page itself, when the app wrote it (it runs same-origin): objects reach it without being made into code. */
+  page?: () => Window | null;
 };
 
 let nextId = 0;
@@ -116,8 +118,9 @@ export const WebView = forwardRef<WebViewHandle, WebViewProps>(function WebView(
       goForward: () => {},
       stopLoading: () => {},
       requestFocus: () => frame.current?.focus(),
+      page: () => (trusted ? frame.current?.contentWindow ?? null : null),
     }),
-    [send]
+    [send, trusted]
   );
 
   useEffect(() => {

@@ -28,7 +28,9 @@ const PY_ALIASES: Record<string, string> = {
 };
 
 const SHARED = String.raw`
+// Files come as base64, or on the desktop as bytes.
 function b64ToBytes(b64) {
+  if (typeof b64 !== 'string') return b64;
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(b64);
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -268,9 +270,11 @@ const fs = {
     const k = norm(p);
     if (!store.has(k)) throw new Error('No such file: ' + k);
     const value = store.get(k);
-    if (value instanceof Uint8Array) return value;
+    if (ArrayBuffer.isView(value)) return value;
     // Decode only files the script opens. Blobs are immutable across worker boundaries.
-    const bytes = b64ToBytes(typeof value === 'string' ? value : new FileReaderSync().readAsText(value));
+    const bytes = typeof value === 'string' ? b64ToBytes(value)
+      : value.type ? new Uint8Array(new FileReaderSync().readAsArrayBuffer(value))
+      : b64ToBytes(new FileReaderSync().readAsText(value));
     store.set(k, bytes);
     return bytes;
   },
@@ -365,12 +369,16 @@ export const RUNTIME_HTML = `<!doctype html>
         if (m.reset) snapshot = Object.create(null);
         for (const path of m.deleted) delete snapshot[path];
         for (const [path, data] of Object.entries(m.files)) {
-          snapshot[path] = data.length > 65536 ? new Blob([data]) : data;
+          // The type tells bytes from base64.
+          const type = typeof data === 'string' ? '' : 'application/octet-stream';
+          snapshot[path] = data.length > 65536 ? new Blob([data], { type }) : data;
         }
         m.files = snapshot;
         m.reset = true;
       }
-      target.postMessage(m);
+      // Bytes move to the worker rather than being copied, unless they're the snapshot's to keep.
+      const moved = m.snapshot ? [] : Object.values(m.files).filter((data) => typeof data !== 'string').map((data) => data.buffer);
+      target.postMessage(m, moved);
     },
     kill(key) { if (workers[key]) { workers[key].terminate(); delete workers[key]; } },
   };

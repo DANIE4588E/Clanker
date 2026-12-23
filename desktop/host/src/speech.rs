@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,8 @@ use transcribe_rs::onnx::Quantization;
 use crate::nemotron::{self, NemotronModel};
 
 pub const SAMPLE_RATE: u32 = 16_000;
+/// How long a loaded speech model stays in memory unused: hundreds of megabytes, a few seconds to load.
+const KEEP_MODEL: Duration = Duration::from_secs(5 * 60);
 const MAX_RECORD_MS: usize = 10 * 60 * 1000;
 const MAX_SAMPLES: usize = (SAMPLE_RATE as usize / 1000) * MAX_RECORD_MS;
 
@@ -150,6 +153,8 @@ pub struct Speech {
     capture: Mutex<Capture>,
     downloads: Mutex<HashMap<String, DownloadInfo>>,
     engines: Mutex<HashMap<String, Engine>>,
+    /// Transcriptions so far, for telling whether the models have been idle since one.
+    uses: AtomicU64,
     client: reqwest::Client,
 }
 
@@ -205,6 +210,7 @@ impl Speech {
             capture: Mutex::new(Capture::default()),
             downloads: Mutex::new(HashMap::new()),
             engines: Mutex::new(HashMap::new()),
+            uses: AtomicU64::new(0),
             client: reqwest::Client::builder().timeout(Duration::from_secs(60 * 30)).build().unwrap_or_default(),
         })
     }
@@ -374,7 +380,34 @@ impl Speech {
 
     // ---- Transcription ---------------------------------------------------------------------
 
-    pub fn transcribe(&self, wav_b64: &str, model_id: &str, language: Option<&str>, _prompt: Option<&str>) -> Result<TranscribeResult, String> {
+    /// Transcribes, then lets the model go once nothing has used it for a while. Called on a thread of
+    /// the async runtime, which does the waiting.
+    pub fn transcribe(self: &Arc<Self>, wav_b64: &str, model_id: &str, language: Option<&str>, prompt: Option<&str>) -> Result<TranscribeResult, String> {
+        let result = self.run_model(wav_b64, model_id, language, prompt);
+        let use_no = self.uses.fetch_add(1, Ordering::SeqCst) + 1;
+        let speech = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(KEEP_MODEL).await;
+            let Some(speech) = speech.upgrade() else { return };
+            let _ = tokio::task::spawn_blocking(move || speech.release(use_no)).await;
+        });
+        result
+    }
+
+    /// Unloads the models, unless one was used since use `use_no`, along with the last recording.
+    fn release(&self, use_no: u64) {
+        let Ok(mut engines) = self.engines.lock() else { return };
+        if self.uses.load(Ordering::SeqCst) != use_no {
+            return;
+        }
+        engines.clear();
+        let mut capture = self.capture.lock().unwrap();
+        if !capture.recording {
+            capture.pcm = Vec::new();
+        }
+    }
+
+    fn run_model(&self, wav_b64: &str, model_id: &str, language: Option<&str>, _prompt: Option<&str>) -> Result<TranscribeResult, String> {
         let Some(model) = MODELS.iter().find(|m| m.id == model_id) else {
             return Err(format!("No on-device speech model \"{model_id}\" for this computer."));
         };

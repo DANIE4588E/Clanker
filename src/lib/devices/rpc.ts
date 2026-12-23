@@ -1,3 +1,4 @@
+import { agentHandlers } from '@/lib/agent/bridge';
 import { scheduleHandlers } from '@/lib/schedules/claims';
 import { devicesReady, useDevices, type PairedDevice } from '@/store/devices';
 import { hostedHandlers } from './hosted';
@@ -36,10 +37,11 @@ const handlers: Record<string, Handler> = {
   ...syncHandlers,
   ...hostedHandlers,
   ...scheduleHandlers,
+  ...agentHandlers,
 };
 
-/** Running chats here (a schedule's Run now among them) uses this device's files, shell and keys. */
-const needsFull = (method: string) => method in hostedHandlers || method === 'schedule.run';
+/** Running chats here (a schedule's Run now among them, and what the always-on agent asks to do) uses this device's files, shell and keys. */
+const needsFull = (method: string) => method in hostedHandlers || method in agentHandlers || method === 'schedule.run';
 
 const refuse = (status: number, error: string): AppAnswer => ({ status, body: { error } });
 

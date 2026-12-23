@@ -9,17 +9,19 @@ import { localToolsOn } from '@/store/localModels';
 import { useUI } from '@/store/ui';
 import { isWebClient } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
-import { needReachable, sendThere } from './devices/hosted';
+import { needReachable, pickUpThere, sendThere } from './devices/hosted';
 import { chatActions, newChatModel, newChatRun, runOf, setRunsHere, whereItRuns, type Run } from './devices/runs';
 import { untilAborted } from './abort';
 import { attachmentDevicePath, deleteAttachment, duplicateAttachment, duplicateImages, prepareAttachment, readAttachmentBase64 } from './attachments';
 import { selfHandle } from './devices/tools';
+import { resolveUploads, stillUploading, trackQueue, uploaded, uploadFailed, uploadOf } from './uploads';
+import { askEverywhere } from '@/store/asks';
 import { killChatJobs } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, tokensOf, unitsOf } from './context';
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
-import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, studyCommand, studyControl, type GoalCommand } from './commands';
+import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, planCommand, studyCommand, studyControl, type GoalCommand } from './commands';
 import { openBtw } from './btwBridge';
 import { useComputerSession } from '@/store/computer';
 import { resolveMentions } from './mentions';
@@ -128,21 +130,22 @@ function fallbackTitle(text: string) {
 
 /** Adds the user's message to the conversation, complete (see showUserMessage). */
 function postUserMessage(...args: Parameters<typeof showUserMessage>) {
-  showUserMessage(...args)();
+  void showUserMessage(...args)();
 }
 
 /**
  * Adds the user's message to the conversation as typed, or with `replacing`, a new version of that
  * message. `auto` marks a message the app sends for the user (see keepGoalGoing). Returns what
  * completes it, to run before the model is sent it: copying its attachments into the workspace and
- * looking up its @mentions can take a while, and the message shouldn't wait for that to show.
+ * looking up its @mentions can take a while, and the message shouldn't wait for that to show. With
+ * attachments still uploading, that's done once they're in, and rejects if one couldn't be.
  */
-function showUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm', note?: string): () => void {
+function showUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm' | 'wake', note?: string): () => void | Promise<void> {
   // /goal and permission modes change the chat's setup as they are sent; anything else the user
   // sends starts the count of automatic turns over and picks up a goal the app paused.
   const chats = useChats.getState();
-  // Subagents' reports and swarm goals are the app's, not commands, whatever they say.
-  const commands = auto !== 'agents' && auto !== 'task' && auto !== 'swarm';
+  // Subagents' reports, swarm goals and what woke the always-on agent are the app's, not commands, whatever they say.
+  const commands = auto !== 'agents' && auto !== 'task' && auto !== 'swarm' && auto !== 'wake';
   const goalCmd = commands ? goalCommand(text) : null;
   if (goalCmd) {
     applyGoalCommand(id, goalCmd);
@@ -166,6 +169,13 @@ function showUserMessage(id: string, text: string, attachments: AttachmentPart[]
     enableComputerUse();
     leavePlanIfNeeded(id);
   }
+  // /plan <task>: the reply to it plans first. A message the app sends has nobody waiting to approve one.
+  // (The composer handles /plan and "/plan off" itself, which send nothing.)
+  const planCmd = auto ? null : planCommand(text);
+  if (planCmd) {
+    if ('off' in planCmd) leavePlanIfNeeded(id);
+    else applyMode(id, 'plan');
+  }
   const goal = useChats.getState().conversations[id]?.goal;
 
   const message = {
@@ -175,13 +185,27 @@ function showUserMessage(id: string, text: string, attachments: AttachmentPart[]
     ...(auto ? { auto } : {}),
   };
   const messageId = replacing ? useChats.getState().branch(id, replacing, message) : useChats.getState().addMessage(id, message);
-  return () => completeUserMessage(id, messageId, text, attachments, auto, goal, note);
+  const complete = (parts: AttachmentPart[]) => completeUserMessage(id, messageId, text, parts, attachments, auto, goal, note);
+  if (!attachments.length || !stillUploading(attachments)) return () => complete(attachments);
+  const arriving = resolveUploads(attachments);
+  return () =>
+    arriving.then(({ attachments: parts, error }) => {
+      complete(parts);
+      if (error) throw new Error(`Could not attach: ${error}`);
+    });
 }
 
-/** Gives a message just shown what the model needs with it: workspace copies of its attachments, and what it mentions. */
-function completeUserMessage(id: string, messageId: string, text: string, attachments: AttachmentPart[], auto: Message['auto'], goal: Conversation['goal'], note?: string) {
+/**
+ * Gives a message just shown what the model needs with it: workspace copies of its attachments, and
+ * what it mentions. `shown` is what it has as attachments so far, some maybe still to arrive then.
+ */
+function completeUserMessage(id: string, messageId: string, text: string, attachments: AttachmentPart[], shown: AttachmentPart[], auto: Message['auto'], goal: Conversation['goal'], note?: string) {
   // The chat was deleted meanwhile.
-  if (!useChats.getState().conversations[id]) return;
+  if (!useChats.getState().conversations[id]) {
+    // What was uploading then wasn't deleted with it.
+    for (const a of attachments) if (a.file && !shown.includes(a)) deleteAttachment(a.file);
+    return;
+  }
   const { tools } = useSettings.getState();
   const ws = workspaceFor(id);
   const parts = tools || ws.external ? attachments.map((a) => prepareAttachment(ws, a)) : attachments;
@@ -199,7 +223,7 @@ function completeUserMessage(id: string, messageId: string, text: string, attach
     resolved =
       auto === 'goal' && goal
         ? { context: goalNudgeContext(goal, useChats.getState().conversations[id]?.todos, goalMaxTurns()), mentions: [], grants: [] }
-        : auto === 'agents'
+        : auto === 'agents' || auto === 'wake'
           ? { mentions: [], grants: [] }
           : resolveMentions(id, text, attached);
   } catch {
@@ -209,7 +233,7 @@ function completeUserMessage(id: string, messageId: string, text: string, attach
   const context = [note, resolved.context].filter(Boolean).join('\n\n') || undefined;
 
   // Most messages are complete as typed.
-  if (!context && !mentions.length && !grants.length && parts.every((p, i) => p === attachments[i])) return;
+  if (!context && !mentions.length && !grants.length && parts.length === shown.length && parts.every((p, i) => p === shown[i])) return;
   useChats.getState().updateMessage(id, messageId, {
     content: [
       ...parts,
@@ -344,6 +368,43 @@ export function startScheduledRun(s: Schedule): { chatId: string; done: Promise<
 }
 
 /**
+ * Runs the always-on agent in the background (see lib/agent/runner): in a new chat of its own, or on in
+ * the one of an earlier run (`chatId`) when the user answered what it asked there. Returns the chat at
+ * once, with `done` for how the run ended.
+ */
+export function startAgentRun(r: {
+  agentId: string;
+  threadId: string;
+  chatId?: string;
+  title: string;
+  text: string;
+  note: string;
+  model: ModelRef;
+  maxSteps: number;
+}): { chatId: string; done: Promise<{ error?: string; stopped?: 'user'; note?: string; tokens?: number }> } {
+  const chats = useChats.getState();
+  if (r.chatId && controllers.has(r.chatId)) throw new Error('That run is still going.');
+  const id = r.chatId ?? chats.create(r.model.endpointId, r.model.model, { agent: { id: r.agentId, role: 'run', thread: r.threadId } });
+  if (!r.chatId) chats.rename(id, r.title, true);
+  // Every device sees it's written here.
+  chats.setRunsOn(id, selfDeviceId());
+  chats.setModel(id, r.model.endpointId, r.model.model);
+  dismissCompactionError(id);
+  postUserMessage(id, r.text, [], undefined, 'wake', r.note);
+  const done = runCompletion(id, { scheduled: r.model, maxSteps: r.maxSteps }).then(() => {
+    const messages = useChats.getState().conversations[id]?.messages ?? [];
+    const last = messages[messages.length - 1];
+    const tokens = (last?.steps ?? []).reduce((n, s) => n + (s.input ?? 0) + s.tokens, 0);
+    const used = tokens ? { tokens } : {};
+    if (!last) return { stopped: 'user' as const };
+    if (last.status === 'error') return { ...used, error: last.error || 'The run failed.' };
+    if (last.interrupted === 'Stopped by user') return { ...used, stopped: 'user' as const };
+    return { ...used, ...(last.interrupted ? { note: last.interrupted } : {}) };
+  });
+  return { chatId: id, done };
+}
+
+/**
  * Starts a new chat working on the task `taskId` of the board `key` (see lib/board): in the board's
  * project, titled after the task, with the task as its first message and its goal, so it keeps going
  * until it's done. The card moves to In progress and links to the chat. The model it uses: `model`
@@ -411,7 +472,15 @@ export const regenerate = engineSync('regenerate', whereItRuns('regenerate', (co
  * Sends an edited version of the user's message `messageId` and gets a new reply to it. The
  * message as it was and everything after it stay behind as the version before.
  */
-export const editMessage = engineSync('editMessage', whereItRuns('editMessage', (conversationId: string, messageId: string, text: string, attachments: AttachmentPart[]) => {
+export const editMessage = engineSync('editMessage', (conversationId: string, messageId: string, text: string, attachments: AttachmentPart[]) => {
+  const chat = useChats.getState().conversations[conversationId];
+  if (!attachments.length || !stillUploading(attachments) || !chat || !runOf(chat)) return editWhereItRuns(conversationId, messageId, text, attachments);
+  // The device it runs on gets it once it's whole. (The composer says when an upload failed.)
+  void resolveUploads(attachments)
+    .then(({ attachments: parts }) => editWhereItRuns(conversationId, messageId, text, parts.filter((p) => !uploadOf(p))))
+    .catch((e) => askEverywhere({ title: 'Could not edit the message', message: e instanceof Error ? e.message : String(e) }));
+});
+const editWhereItRuns = whereItRuns('editMessage', (conversationId: string, messageId: string, text: string, attachments: AttachmentPart[]) => {
   if (isRemoteChat(conversationId)) throw new Error('Messages in remote chats can\u2019t be edited.');
   if (controllers.has(conversationId)) throw new Error('Wait for the reply to finish first.');
   const { active } = currentView();
@@ -422,7 +491,7 @@ export const editMessage = engineSync('editMessage', whereItRuns('editMessage', 
   chats.setModel(conversationId, active.endpointId, active.model, currentView().activeOrchestratorId);
   const complete = showUserMessage(conversationId, text, attachments, messageId);
   void runCompletion(conversationId, { complete });
-}));
+});
 
 /**
  * The attachments of the user's message `messageId`, as copies for an edit of it: removing one
@@ -431,7 +500,7 @@ export const editMessage = engineSync('editMessage', whereItRuns('editMessage', 
 export function attachmentsForEdit(conversationId: string, messageId: string): AttachmentPart[] {
   const message = useChats.getState().conversations[conversationId]?.messages.find((m) => m.id === messageId);
   return (message?.content ?? []).flatMap((p): AttachmentPart[] =>
-    p.type === 'image' || p.type === 'file' ? [p.file ? { ...p, file: duplicateAttachment(p.file) } : p] : []
+    (p.type === 'image' || p.type === 'file') && !uploadFailed(p) ? [p.file ? { ...p, file: duplicateAttachment(p.file) } : p] : []
   );
 }
 
@@ -542,11 +611,17 @@ export const continueReply = engineSync('continueReply', whereItRuns('continueRe
  */
 export function resumeInterruptedReplies() {
   for (const id of takeCutOffReplies()) {
-    // One being written on another device is picked up there (see devices/hosted).
-    if (controllers.has(id) || runOf(useChats.getState().conversations[id])) continue;
+    const chat = useChats.getState().conversations[id];
+    // One being written on another device went on there; it shows again once that's reached.
+    if (chat?.snapshot !== undefined && runOf(chat)) pickUpThere(id);
+    if (controllers.has(id) || runOf(chat)) continue;
+    // The always-on agent starts a run that was cut short over by itself (see lib/agent/runner).
+    if (chat?.agent?.role === 'run') continue;
     const messages = useChats.getState().conversations[id]?.messages;
     const last = messages?.[messages.length - 1];
     if (last?.role !== 'assistant' || last.status !== 'done' || !last.interrupted) continue;
+    // Closed before its attachments were in: they're lost, so whether to go on without them is the user's call.
+    if (messages?.findLast((m) => m.role === 'user')?.content.some(uploadOf)) continue;
     void runCompletion(id, { resumeMessageId: last.id, auto: true, scheduled: last.scheduledModel });
   }
 }
@@ -597,6 +672,7 @@ export const submitMessage = engineSync('submitMessage', (conversationId: string
       return id;
     }
   }
+  if (conversationId && attachments.length) trackQueue(conversationId, attachments);
   const { projectId, device } = currentView();
   const run = conversationId ? runOf(useChats.getState().conversations[conversationId]) : newChatRun(projectId, device);
   // A chat that runs on another device: Clanker there takes the message, commands included.
@@ -616,7 +692,11 @@ function startThere(run: Run, text: string): string {
   const model = newChatModel(run.id);
   if (!model) throw new Error(`${run.name} has no models to chat with yet. Add an endpoint there first.`);
   const chats = useChats.getState();
-  const id = chats.create(model.endpointId, model.model, { ...(memoryOff ? { memory: false as const } : {}), ...(projectId ? { projectId } : {}) });
+  const id = chats.create(model.endpointId, model.model, {
+    ...(memoryOff ? { memory: false as const } : {}),
+    ...(projectId ? { projectId } : {}),
+    mode: heroMode(),
+  });
   // A chat in that computer's folder project runs there anyway.
   if (!runOf(useChats.getState().conversations[id])) chats.setRunsOn(id, run.id);
   chats.rename(id, fallbackTitle(text), false);
@@ -1013,15 +1093,26 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
   }
 }, 'tell'));
 
+/** Waits for the attachments of a chat's messages that are still uploading, if any are. */
+function uploadsIn(id: string): Promise<void> | undefined {
+  const parts = (useChats.getState().conversations[id]?.messages ?? []).flatMap((m) => (m.role === 'user' ? m.content.filter(uploadOf) : []));
+  return parts.length && stillUploading(parts) ? uploaded(parts) : undefined;
+}
+
+/** Whether a queued message joins the running reply at its next step: once its attachments are in. */
+const steers = (m: QueuedMessage) => !!m.steer && !(m.attachments.length && stillUploading(m.attachments));
+
 /** Writes a reply. `complete` finishes the message it answers (see showUserMessage). */
 async function runCompletion(
   id: string,
-  opts?: { scheduled?: ModelRef; resumeMessageId?: string; auto?: boolean; branchFrom?: { messageId: string; replace?: boolean }; complete?: () => void }
+  opts?: { scheduled?: ModelRef; maxSteps?: number; resumeMessageId?: string; auto?: boolean; branchFrom?: { messageId: string; replace?: boolean }; complete?: () => void | Promise<void> }
 ) {
   const chats = useChats.getState();
   const conversation = chats.conversations[id];
   if (!conversation) return;
   const settings = useSettings.getState();
+  // A background run of the always-on agent: only what it messages the user is shown to them.
+  const unseen = conversation.agent?.role === 'run';
   // Snapshot both roles before streaming. A picker change cannot redirect a running step.
   const pairId = opts?.scheduled ? undefined : conversation.orchestratorId;
   const resolved = pairId ? resolveOrchestrator(settings, pairId) : null;
@@ -1066,12 +1157,12 @@ async function runCompletion(
 
   if (pairId && !resolved) {
     chats.updateMessage(id, replyId, { status: 'error', error: 'This Orchestrator or one of its models is missing. Repair it in Settings or pick another model.' });
-    opts?.complete?.();
+    void opts?.complete?.()?.catch(() => {});
     return;
   }
   if (!endpoint) {
     chats.updateMessage(id, replyId, { status: 'error', error: 'This endpoint no longer exists. Pick another model.' });
-    opts?.complete?.();
+    void opts?.complete?.()?.catch(() => {});
     return;
   }
 
@@ -1167,11 +1258,25 @@ async function runCompletion(
   // Deleted meanwhile.
   if (!useChats.getState().conversations[id]) return giveUp();
   try {
-    opts?.complete?.();
+    // Nothing goes to the model until the message's attachments have finished uploading.
+    const uploading = opts?.complete?.() ?? uploadsIn(id);
+    if (uploading) await untilAborted(uploading, controller.signal);
   } catch (e) {
-    // Its workspace can't be used, say.
-    chats.updateMessage(id, replyId, { status: 'error', error: e instanceof Error ? e.message : String(e) });
-    return giveUp();
+    const stopped = controller.signal.aborted;
+    // Its workspace can't be used, say, or an attachment couldn't be brought in.
+    useChats.getState().updateMessage(
+      id,
+      replyId,
+      stopped
+        ? { status: 'done', interrupted: 'Stopped by user', answerNow: undefined }
+        : { status: 'error', error: e instanceof Error ? e.message : String(e), answerNow: undefined }
+    );
+    giveUp();
+    const queue = queueOf(id);
+    if (queue.some((m) => m.steer)) useChats.getState().setQueue(id, queue.map(({ steer: _, ...m }) => m));
+    if (stopped) pauseGoal(id, 'You stopped the reply.');
+    flushJsonStorage();
+    return;
   }
 
   // With every tool turned off one by one, the chat runs as if tools were off altogether. On-device
@@ -1214,16 +1319,16 @@ async function runCompletion(
   // so far is closed, they follow it as one user turn, and a new reply picks up from there.
   const steer = () => {
     const queue = queueOf(id);
-    const steers = queue.filter((m) => m.steer);
-    if (!steers.length) return false;
+    const joining = queue.filter(steers);
+    if (!joining.length) return false;
     orchestration?.review('User correction');
     const chats = useChats.getState();
-    chats.setQueue(id, queue.filter((m) => !m.steer));
+    chats.setQueue(id, queue.filter((m) => !joining.includes(m)));
     chats.updateMessage(id, replyId, { status: 'done', answerNow: undefined, steered: true });
     postUserMessage(
       id,
-      steers.map((m) => m.text).filter(Boolean).join('\n\n'),
-      steers.flatMap((m) => m.attachments)
+      joining.map((m) => m.text).filter(Boolean).join('\n\n'),
+      joining.flatMap((m) => m.attachments)
     );
     replyId = startReply();
     return true;
@@ -1246,7 +1351,7 @@ async function runCompletion(
       useChats.getState().updateMessage(id, replyId, { awaitingAgents: true });
       const check = () => {
         const waiting = workingAgents(id) && !hasReports(id);
-        if (waiting && !wrapUp && !controller.signal.aborted && !queueOf(id).some((m) => m.steer)) return;
+        if (waiting && !wrapUp && !controller.signal.aborted && !queueOf(id).some(steers)) return;
         stopListening();
         unsubscribe();
         controller.signal.removeEventListener('abort', check);
@@ -1339,7 +1444,7 @@ async function runCompletion(
       autoCompress(id, replyId, historyAt(limits.trigger), historyAt(limits.target));
       // What changes between steps (time, workspace, jobs) goes after the newest history item and
       // stays there, so the system prompt and earlier history are a stable, cacheable prefix.
-      if (tools) writeNote();
+      if (tools) await untilAborted(writeNote(), controller.signal);
       // The response that answers now, once asked for; a step started before that gets cut short.
       const final = wrapUp || !!orchestration?.exhausted;
       stepController = new AbortController();
@@ -1428,7 +1533,7 @@ async function runCompletion(
           result = undefined;
           streamed = answered = false;
           firstChunkAt = streamedChars = 0;
-          if (tools) writeNote();
+          if (tools) await untilAborted(writeNote(), controller.signal);
         } catch (e) {
           // Cut short to answer now; the answer follows as the next response.
           if (!final && wrapUp && !controller.signal.aborted) break;
@@ -1506,8 +1611,8 @@ async function runCompletion(
         break;
       }
       // Read every step, so setting a limit mid-reply can rein in a model that's spinning.
-      const { maxSteps } = useSettings.getState();
-      if (maxSteps && step >= maxSteps) {
+      const maxSteps = Math.min(useSettings.getState().maxSteps || Infinity, opts?.maxSteps || Infinity);
+      if (step >= maxSteps) {
         settleDrafts([]);
         interrupted = `Stopped after ${maxSteps} rounds of tool calls`;
         break;
@@ -1582,7 +1687,7 @@ async function runCompletion(
     }
     const chats = useChats.getState();
     chats.updateMessage(id, replyId, { status: 'done', error: undefined, interrupted, answerNow: undefined });
-    if (!interrupted && !controller.signal.aborted) chats.markReplyUnread(id);
+    if (!interrupted && !controller.signal.aborted && !unseen) chats.markReplyUnread(id);
   } catch (e) {
     flush(true);
     markThoughtDone();
@@ -1605,7 +1710,7 @@ async function runCompletion(
         failedAt,
         answerNow: undefined,
       });
-      void notifyReplyFinished(id, replyId);
+      if (!unseen) void notifyReplyFinished(id, replyId);
       return;
     }
   } finally {
@@ -1633,12 +1738,13 @@ async function runCompletion(
   if (latest && !latest.titled && useSettings.getState().titleGeneration) void generateTitle(id, endpoint, apiKey, planner.model);
   // A reply where the model managed memory itself needs no second pass, nor does a stopped one.
   const managed = reply()?.content.some((p) => p.type === 'tool' && p.name.startsWith('memory_'));
-  if (latest && !stopped && !managed && memoryOn(id) && useSettings.getState().memoryAuto) {
+  // Nobody the user knows spoke in a background run, so there's nothing in it to remember of them.
+  if (latest && !stopped && !managed && !unseen && memoryOn(id) && useSettings.getState().memoryAuto) {
     void extractMemories(id, replyId, endpoint, apiKey, planner.model);
   }
   // A reply that did real work is reviewed for skills worth saving or fixing (see lib/skills/review).
   const calls = reply()?.content.filter((p): p is ToolPart => p.type === 'tool' && p.status !== 'writing') ?? [];
-  if (latest && !stopped && shouldReviewSkills(calls)) {
+  if (latest && !stopped && !unseen && shouldReviewSkills(calls)) {
     void reviewSkills(id, replyId, endpoint, apiKey, planner.model);
   }
   // The next queued message goes out as the following turn. A stopped reply holds the queue until
@@ -1659,7 +1765,7 @@ async function runCompletion(
   // A chat working on a task board card that has stopped for good hands its card over for review.
   if (!controller.signal.aborted && !controllers.has(id) && latest?.task) taskReplyEnded(id);
   // Unless a queued message went out as the next turn (or the user stopped it manually), notify.
-  if (!controller.signal.aborted && !controllers.has(id)) void notifyReplyFinished(id, replyId);
+  if (!controller.signal.aborted && !controllers.has(id) && !unseen) void notifyReplyFinished(id, replyId);
 }
 
 /**

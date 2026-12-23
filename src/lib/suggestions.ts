@@ -26,7 +26,7 @@ export type PromptSuggestion = { summary: string; prompt: string; icon: typeof S
 function suggestionChatVisible(
   chat: Conversation, projects: Record<string, Project>, currentId: string | null, projectId: string | null | undefined
 ) {
-  if (chat.id === currentId || chat.memory === false || chat.archivedAt || !messageCount(chat)) return false;
+  if (chat.id === currentId || chat.memory === false || chat.archivedAt || chat.agent?.role === 'run' || !messageCount(chat)) return false;
   if (projectId) return chat.projectId === projectId;
   // As with chat lookup, project-only memory must never escape into the shared pool.
   return !chat.projectId || projects[chat.projectId]?.memory !== 'project';

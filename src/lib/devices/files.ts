@@ -118,7 +118,7 @@ export function toBase64(bytes: Uint8Array): string {
   return out;
 }
 
-async function readPiece(file: File, offset: number): Promise<Uint8Array> {
+export async function readPiece(file: File, offset: number): Promise<Uint8Array> {
   if (desktopConfig()) {
     if (offset >= file.size) return new Uint8Array();
     const res = await localFetch(`/local/fs/read?path=${encodeURIComponent(file.uri)}`, { headers: { Range: `bytes=${offset}-${offset + CHUNK - 1}` } });

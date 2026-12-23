@@ -339,6 +339,9 @@ fn main() {
             let config = serde_json::json!({
                 "port": host.local_port(),
                 "syncPort": host.shared.sync_port,
+                "computerPort": host.shared.computer_port,
+                "proxyPort": host.shared.proxy_port,
+                "devicesPort": host.shared.devices_port,
                 "token": host.local_token(),
                 "readToken": host.read_token(),
                 "dataDir": data_dir.to_string_lossy(),

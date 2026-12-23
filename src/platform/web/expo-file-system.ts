@@ -223,7 +223,7 @@ export class File {
 
   textSync() {
     checkUri(this.uri);
-    return new TextDecoder().decode(this.bytesSync());
+    return localSync('GET', `/local/fs/read${pathQuery(this.uri)}`, null, 'text').text;
   }
   async text() {
     checkUri(this.uri);
@@ -257,7 +257,9 @@ export class File {
   }
   /** Synchronous underneath, as on a phone, so a read right after sees the new contents. */
   async write(content: string | Uint8Array | ArrayBuffer, options?: WriteOptions) {
-    this.writeSync(content, options);
+    checkUri(this.uri);
+    await localFetch(`/local/fs/write${pathQuery(this.uri, options?.append)}`, { method: 'PUT', body: toBody(content, options) as Uint8Array<ArrayBuffer> });
+    changed();
   }
 
   create(options?: { intermediates?: boolean; overwrite?: boolean }) {

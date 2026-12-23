@@ -75,6 +75,10 @@ pub struct Shared {
     pub scopes: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
     pub local_port: std::sync::atomic::AtomicU16,
     pub sync_port: u16,
+    /// Separate origins (connection pools) for computer use, web requests and calls to paired devices.
+    pub computer_port: u16,
+    pub proxy_port: u16,
+    pub devices_port: u16,
     pub state: RwLock<HostState>,
     pub replay: Mutex<auth::ReplayCache>,
     pub exec: exec::Processes,
@@ -145,9 +149,18 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
     // WebView2 limits HTTP/1 connections per origin. A synchronous file request queued
     // behind six streams blocks the entire UI until one finishes. Reserve a loopback
     // origin for these calls; keep the original routes for async and older clients.
-    let sync = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+    // The same limit made computer actions wait up to 8 seconds behind probes of paired devices
+    // that are away, so computer use, web requests and device calls each get their own as well.
+    let loopback = || tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)));
+    let sync = loopback().await?;
+    let computer = loopback().await?;
+    let proxy = loopback().await?;
+    let devices = loopback().await?;
     let shared = Arc::new(Shared {
         sync_port: sync.local_addr()?.port(),
+        computer_port: computer.local_addr()?.port(),
+        proxy_port: proxy.local_addr()?.port(),
+        devices_port: devices.local_addr()?.port(),
         local_token,
         read_token: auth::random_hex(24),
         scopes: Default::default(),
@@ -185,12 +198,20 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         }
     });
 
-    let files = local::file_router().with_state(shared.clone()).layer(cors());
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(sync, files).await {
-            eprintln!("clanker-host: synchronous file API stopped: {e}");
-        }
-    });
+    let lanes = [
+        ("synchronous file", sync, local::file_router()),
+        ("computer", computer, local::computer_router()),
+        ("web request", proxy, local::proxy_router()),
+        ("device request", devices, local::proxy_router()),
+    ];
+    for (name, listener, router) in lanes {
+        let app = router.with_state(shared.clone()).layer(cors());
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, app).await {
+                eprintln!("clanker-host: {name} API stopped: {e}");
+            }
+        });
+    }
     scratch::start(&shared.opts.cache_dir);
     restart_lan(&shared).await;
     Ok(Host { shared })

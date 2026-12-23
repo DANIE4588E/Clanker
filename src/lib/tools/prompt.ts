@@ -7,6 +7,8 @@ import { describeJob, jobsOf } from '../jobs';
 import { currentMemories, memoriesFor, memoryDiff, memoryOn, memorySection } from '../memory';
 import { PLAN_RULES, todoText } from '../planning';
 import { MODE_LABEL, chatMode } from '../permissions';
+import { agentRole } from '../agent/bridge';
+import { agentSection } from '../agent/prompt';
 import { boardNote } from '../board';
 import { projectSection, workspaceFor } from '../projects';
 import { skillsDiff, skillsFor, skillsSection } from '../skills';
@@ -34,9 +36,10 @@ const lines = (...items: (string | false)[]) => items.filter(Boolean).join('\n')
  * same from request to request, or no prompt caching can happen; what changes goes in context notes.
  * Tools the user turned off are left out, along with every instruction that names them.
  * `agentDepth`: the prompt of a subagent (see lib/subagents), which works for another agent rather
- * than the user, gets no context notes, and has fewer tools.
+ * than the user, gets no context notes, and has fewer tools. `chatId`: one of the always-on
+ * agent's chats, whose tools aren't every chat's.
  */
-export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>) {
+export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>, chatId?: string) {
   const subagent = agentDepth > 0;
   const os = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : Platform.OS;
   // The desktop app runs the web build on the user's computer, with its real shell and folders.
@@ -44,7 +47,7 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>)
   const desktopOs = desktop && ({ windows: 'Windows', macos: 'macOS', linux: 'Linux' }[desktop.os] ?? desktop.os);
   const where = desktop ? `the user's ${desktopOs} computer (the Clanker desktop app)` : Platform.OS === 'web' ? 'a web browser' : `the user's ${os} phone`;
   // The chat-independent tools; the memory ones are covered by the memory section.
-  const on = (name: string) => (!allowed || allowed.has(name)) && toolOn(name) && !(subagent && isSubagentExcluded(name));
+  const on = (name: string) => (!allowed || allowed.has(name)) && toolOn(name, chatId) && !(subagent && isSubagentExcluded(name));
   const has = (...names: string[]) => names.some(on);
   const python = has('run_python');
   const javascript = has('run_javascript');
@@ -172,7 +175,8 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>)
   const computerWhere = desktopOs ? `the user's ${desktopOs} computer` : "the user's computer";
   const computerSection = lines(
     '# Computer use',
-    `The computer_* tools operate ${computerWhere}: they see the screen, click, type, scroll and switch or open apps. Work in small steps: computer_observe, then act and check. Every action returns a fresh listing, so read it before the next step instead of assuming the action worked.`,
+    `The computer_* tools operate ${computerWhere}: they see the screen, click, type, scroll and switch or open apps. Start with computer_observe, then act and check. Every action returns the listing afterwards, or only what changed in it, so read that instead of observing again or assuming the action worked.`,
+    '- Work fast: when you already know the next few steps, send them together with computer_batch (fill in a form, run a series of shortcuts, draw a picture) rather than one call each. End the batch where you need to see the result to decide what comes next.',
     '- Act on elements by their number from the latest listing (preferred); numbers change when the screen does. Use screen coordinates only for things the listing lacks, and pass screenshot: true when the listing is sparse or the layout matters (games, canvases, custom-drawn apps). Coordinates in the listing are already screen pixels.',
     '- If something is still loading, use computer_wait or computer_observe with wait_seconds rather than acting on a half-drawn screen. For an app already launched, list and focus its window. Never keep opening copies.',
     "- The user watches the screen: an overlay shows what you are doing, and a Stop button or Esc Esc stops you. Mouse and keyboard input can change the target without pausing you. Check focus before typing. If the user asks to stop or exit computer use, call computer_stop immediately without observing first and end the turn. Never use shell commands, scripts or another agent to bypass computer controls or force-close apps.",
@@ -388,7 +392,8 @@ export function systemPrompt(conversationId: string | null, withTools: boolean, 
     customInstructions,
   );
   const devices = withTools ? devicesPromptSection() : '';
-  const parts = [withTools ? agentSystemPrompt(0, allowed) : '', devices, widgets, study, skills, custom, projectSection(conversationId, withTools, instructionSection), memory].filter(Boolean);
+  const always = agentRole(conversationId) ? conversationId! : undefined;
+  const parts = [withTools ? agentSystemPrompt(0, allowed, always) : '', agentSection(conversationId), devices, widgets, study, skills, custom, projectSection(conversationId, withTools, instructionSection), memory].filter(Boolean);
   return parts.length ? parts.join('\n\n') : undefined;
 }
 
@@ -428,7 +433,9 @@ function goalLine(goal: Goal) {
 /**
  * `used`: the size of the request in tokens, as near as it's known; the history's estimate without it.
  */
-export function writeContextNote(opts: { conversationId: string; replyId: string; budget: number; used?: number }) {
+export async function writeContextNote(opts: { conversationId: string; replyId: string; budget: number; used?: number }) {
+  // Before anything is read of the chat, which may change while the files are listed.
+  const entries = await workspaceFor(opts.conversationId).walkAsync('', 41);
   const conversation = useChats.getState().conversations[opts.conversationId];
   if (!conversation) return;
   const units = historyUnits(conversation, opts.replyId);
@@ -436,7 +443,6 @@ export function writeContextNote(opts: { conversationId: string; replyId: string
   // Closing assistant text units aren't attached to notes; leave prior notes untouched when continuing mid-text.
   if (!last || last.kind === 'text') return;
 
-  const entries = workspaceFor(opts.conversationId).walk('', 41);
   const workspace = entries.length
     ? entries
         .slice(0, 40)

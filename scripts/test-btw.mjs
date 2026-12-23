@@ -50,6 +50,23 @@ test('/megaswarm parses a goal and allows an empty one for the setup sheet', () 
   assert.equal(commands.megaSwarmCommand('/btw /megaswarm'), null);
 });
 
+test('/plan takes a task, or switches plan mode on and off', () => {
+  assert.deepEqual(commands.planCommand('/plan'), { on: true });
+  assert.deepEqual(commands.planCommand('/plan on'), { on: true });
+  assert.deepEqual(commands.planCommand(' /PLAN Exit '), { off: true });
+  assert.deepEqual(commands.planCommand('/plan off the record notes'), { task: 'off the record notes' });
+  assert.deepEqual(commands.planCommand('/plan rename\nthe files'), { task: 'rename\nthe files' });
+  assert.equal(commands.planCommand('/planet'), null);
+  assert.equal(commands.planCommand('see /plan'), null);
+});
+
+test('/model asks for the selector and keeps what follows it', () => {
+  assert.deepEqual(commands.modelCommand('/model'), { rest: '' });
+  assert.deepEqual(commands.modelCommand('/Model  explain this '), { rest: 'explain this' });
+  assert.equal(commands.modelCommand('/models'), null);
+  assert.equal(commands.modelCommand('use /model'), null);
+});
+
 test('both commands are offered with descriptions and icons', () => {
   const names = commands.availableCommands().map((c) => c.name);
   assert.ok(names.includes('btw'));
@@ -145,6 +162,7 @@ const sideChat = load('src/lib/sideChat.ts', {
   './btwBridge': { setBtwHooks: (h) => { hookAsk = h.ask; hookOpen = h.open; } },
   './abort': { untilAborted: (p) => p },
   './attachments': { readAttachmentBase64: async () => null },
+  './uploads': { uploadOf: () => undefined, stillUploading: () => false },
   './chat': { ANSWER_NOW: 'ANSWER_NOW', draftInput: () => ({}), withRequest: (m) => m },
   './chatIndex': { interruptContent: (c) => c, isDraft: () => false },
   './commands': { SIDE_TOOLS: ['read_file'] },

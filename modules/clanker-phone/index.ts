@@ -30,12 +30,14 @@ export type PhoneApp = { label: string; package: string };
 
 export type OverlayState = 'working' | 'done' | 'hidden';
 
-/** A file on the clipboard, readable at its content:// URI while it stays there. */
+/** A file delivered by Android, readable until the paste finishes. */
 export type ClipboardFile = { uri: string; name: string; mimeType: string | null; size: number | null };
 
 type ClankerPhoneModule = {
-  /** Files and images on the clipboard (not text). Missing in builds made before it was added. */
-  clipboardFiles?(): Promise<ClipboardFile[]>;
+  pastedFile?(id: string, index: number): Promise<ClipboardFile | null>;
+  setImagePaste?(tag: number, enabled: boolean): Promise<void>;
+  finishImagePaste?(id: string): void;
+  addListener(event: 'onImagePaste', listener: (paste: { tag: number; id: string; count: number }) => void): EventSubscription;
   isEnabled(): boolean;
   screen(): Promise<PhoneScreen>;
   /** Scaled so its long edge is at most `maxEdge` pixels. */

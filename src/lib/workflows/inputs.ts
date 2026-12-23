@@ -1,6 +1,6 @@
 import type { Values, Workflow } from './types';
 
-export const reserved = new Set(['goal', 'plan', 'study', 'computeruse', 'compact', 'btw', 'megaswarm']);
+export const reserved = new Set(['goal', 'plan', 'model', 'study', 'computeruse', 'compact', 'btw', 'megaswarm']);
 export function checkNames(w: Workflow) {
   if (!w.name?.trim() || !/^[a-z][a-z0-9-]{0,63}$/.test(w.slug) || reserved.has(w.slug))
     throw Error('Choose a name and a unique lowercase slash command, e.g. update-and-push.');

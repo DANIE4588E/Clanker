@@ -133,6 +133,16 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
     case 'workflow_status': return p('runId') ? 'Check workflow progress' : 'List workflow runs';
     case 'workflow_read': return `Read workflow step ${p('step')}`.trim();
     case 'workflow_stop': return 'Stop workflow';
+    case 'agent_message':
+      return p('text') ? `Message you: ${short(p('text'))}` : 'Message you';
+    case 'agent_follow_up':
+      return p('note') ? `Follow up: ${short(p('note'))}` : 'Set a follow-up';
+    case 'agent_follow_up_cancel':
+      return 'Cancel a follow-up';
+    case 'agent_status':
+      return 'Check its own state';
+    case 'agent_instructions':
+      return 'Change the agent’s standing instructions';
     case 'board_view':
       return 'Look at the task board';
     case 'board_add': {
@@ -209,6 +219,10 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return 'Stop computer use';
     case 'computer_observe':
       return input.screenshot ? 'Look at the screen (with a screenshot)' : 'Look at the screen';
+    case 'computer_batch': {
+      const n = Array.isArray(input.actions) ? input.actions.length : 0;
+      return `Do ${n} step${n === 1 ? '' : 's'} on the screen`;
+    }
     case 'computer_click': {
       const verb = input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click';
       return input.element != null ? `${verb} [${input.element}]` : `${verb} (${input.x ?? '?'}, ${input.y ?? '?'})`;
@@ -304,6 +318,11 @@ const DID: Record<string, [string, string]> = {
   enter_study_mode: ['switched study mode', 'switched study mode'],
   exit_study_mode: ['switched study mode', 'switched study mode'],
   todo_write: ['updated the todo list', 'updated the todo list'],
+  agent_message: ['messaged you', 'messaged you'],
+  agent_follow_up: ['set a follow-up', 'set follow-ups'],
+  agent_follow_up_cancel: ['cancelled a follow-up', 'cancelled follow-ups'],
+  agent_status: ['checked its own state', 'checked its own state'],
+  agent_instructions: ['changed its instructions', 'changed its instructions'],
   board_view: ['looked at the board', 'looked at the board'],
   board_add: ['updated the board', 'updated the board'],
   board_update: ['updated the board', 'updated the board'],

@@ -132,7 +132,7 @@ const pinAction = (c: Conversation): MenuItem => ({
 });
 
 const projectAction = (c: Conversation, more?: boolean): MenuItem | null =>
-  hostOfProject(c.projectId)
+  hostOfProject(c.projectId) || c.agent
     ? null
     : {
         label: c.projectId ? 'Move to project' : 'Add to project',
@@ -143,7 +143,7 @@ const projectAction = (c: Conversation, more?: boolean): MenuItem | null =>
 
 /** Keeps the chat from syncing with paired devices, or lets it again. For one that could. */
 const syncAction = (c: Conversation): MenuItem | null => {
-  if (!useDevices.getState().devices.length) return null;
+  if (!useDevices.getState().devices.length || c.agent) return null;
   if (c.sync?.off) {
     return { label: 'Sync this chat', icon: { mci: 'sync' }, onPress: () => setChatSync(c.id, true) };
   }
@@ -200,7 +200,7 @@ function chooseRunOn(c: Conversation) {
 }
 
 const runOnAction = (c: Conversation): MenuItem | null => {
-  if ((c.backendId ?? 'local') !== 'local' || hostOfProject(c.projectId)) return null;
+  if ((c.backendId ?? 'local') !== 'local' || hostOfProject(c.projectId) || c.agent) return null;
   const run = runOf(c);
   if (!run && !useDevices.getState().devices.length) return null;
   return { label: run ? `Runs on ${run.name}` : 'Run on…', icon: { feather: 'monitor' }, more: true, onPress: () => chooseRunOn(c) };
@@ -252,7 +252,7 @@ export function chatScreenActions(
         shareChat(latest).catch((e) => notify('Could not share the chat', e instanceof Error ? e.message : String(e)));
       },
     },
-    away ? null : pinAction(c),
+    away || c.agent ? null : pinAction(c),
     projectAction(c, true),
     runOnAction(c),
     syncAction(c),
@@ -266,7 +266,8 @@ export function chatScreenActions(
       : null,
     { label: 'Kanban board', icon: { feather: 'trello' }, onPress: () => useWorkbench.getState().openTab({ kind: 'board' }) },
     { label: 'Find in chat', icon: { feather: 'search' }, onPress: onFind },
-    ...(away ? [] : [archiveAction(c, onLeave), deleteAction(c, onLeave)]),
+    // The always-on agent's chats go with it (see app/agent).
+    ...(away || c.agent ? [] : [archiveAction(c, onLeave), deleteAction(c, onLeave)]),
   ]);
 }
 

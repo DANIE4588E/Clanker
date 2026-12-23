@@ -1,4 +1,4 @@
-import { isWebClient, localFetch, localJson } from '@/platform/desktop';
+import { isWebClient, localJson, localSocket } from '@/platform/desktop';
 import { uid } from './storage';
 
 /**
@@ -51,52 +51,76 @@ export async function terminalSessions() {
   return (await localJson<{ terminals: TerminalSession[] }>('/local/term/list', undefined, 'GET')).terminals;
 }
 
-/**
- * The terminal's output from the start, then as it comes, until it exits or `signal` aborts.
- * `replay` marks the history, sent first: what it had written before this attached.
- */
-export async function streamTerminal(id: string, onData: (bytes: Uint8Array, replay: boolean) => void, signal: AbortSignal) {
-  const res = await localFetch(`/local/term/${id}/stream`, { signal });
-  const reader = res.body?.getReader();
-  if (!reader) throw new Error('The terminal sent nothing back.');
-  // A host from before it said so counts nothing as history.
-  let history = Number(res.headers.get('x-clanker-replay')) || 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return;
-    if (!value?.length) continue;
-    if (history > 0) {
-      const old = value.subarray(0, Math.min(history, value.length));
-      history -= old.length;
-      onData(old, true);
-      if (old.length < value.length) onData(value.subarray(old.length), false);
-    } else onData(value, false);
-  }
-}
+export type TerminalView = {
+  /** Its output, as it comes. Call `drawn` once it's on screen: the host holds back a flood until then. */
+  onData: (bytes: Uint8Array, replay: boolean, drawn: () => void) => void;
+  /** Everything written so far follows, from the start: clear the screen. */
+  onReplay: () => void;
+  /** Where the shell is working, first and whenever `cd` moves it. */
+  onCwd: (cwd: string) => void;
+  /** It ended: the shell exited, the host has no such terminal (`gone`), or the connection was lost. */
+  onEnd: (why: 'exit' | 'gone' | 'lost') => void;
+};
 
-/** Sends keystrokes, one request after another so they arrive in order. */
-export function terminalInput(id: string) {
-  let chain = Promise.resolve();
-  return (data: string) => {
-    chain = chain
-      .then(() => localFetch(`/local/term/${id}/input`, { method: 'POST', body: new TextEncoder().encode(data) }))
-      .then(
-        () => {},
-        () => {}
-      );
+/** Watches a terminal and types into it, over a socket of its own (see the host's `terminal::serve`). */
+export function attachTerminal(id: string, view: TerminalView) {
+  const socket = localSocket(`/local/term/${id}/socket`);
+  const encoder = new TextEncoder();
+  let ended = false;
+  // What was typed or resized before it was connected.
+  let early: (string | Uint8Array<ArrayBuffer>)[] | null = [];
+  const post = (message: string | Uint8Array<ArrayBuffer>) => {
+    if (early) early.push(message);
+    else if (socket.readyState === WebSocket.OPEN) socket.send(message);
   };
-}
-
-export function resizeTerminal(id: string, cols: number, rows: number) {
-  return localJson(`/local/term/${id}/resize`, { cols, rows }).catch(() => {});
-}
-
-/**
- * Where the shell is working now: `cd` moves it, and the tab is named after it. Asking is also what
- * keeps it as the folder this chat or project's next terminal starts in.
- */
-export async function terminalCwd(id: string) {
-  return (await localJson<{ cwd: string }>(`/local/term/${id}/cwd`, undefined, 'GET')).cwd;
+  const end = (why: 'exit' | 'gone' | 'lost') => {
+    if (ended) return;
+    ended = true;
+    socket.close();
+    view.onEnd(why);
+  };
+  // Told in batches: a message back for every small piece of output would double the traffic.
+  let drawn = 0;
+  const DRAWN_BATCH = 128 * 1024;
+  let history = 0;
+  socket.onopen = () => {
+    const waiting = early ?? [];
+    early = null;
+    waiting.forEach(post);
+  };
+  socket.onmessage = (e) => {
+    if (ended) return;
+    if (typeof e.data === 'string') {
+      const m = JSON.parse(e.data) as { replay?: number; cwd?: string; exit?: true; gone?: true };
+      if (m.replay !== undefined) {
+        history = m.replay;
+        view.onReplay();
+      } else if (m.cwd) view.onCwd(m.cwd);
+      else if (m.exit) end('exit');
+      else if (m.gone) end('gone');
+      return;
+    }
+    const bytes = new Uint8Array(e.data as ArrayBuffer);
+    const replay = history > 0;
+    history -= Math.min(history, bytes.length);
+    view.onData(bytes, replay, () => {
+      drawn += bytes.length;
+      if (drawn < DRAWN_BATCH) return;
+      post(JSON.stringify({ drawn }));
+      drawn = 0;
+    });
+  };
+  socket.onclose = () => end('lost');
+  return {
+    /** Sends keystrokes. */
+    type: (data: string) => post(encoder.encode(data)),
+    resize: (cols: number, rows: number) => post(JSON.stringify({ resize: [cols, rows] })),
+    /** Stops watching; the shell carries on. */
+    detach() {
+      ended = true;
+      socket.close();
+    },
+  };
 }
 
 export function closeTerminal(id: string) {

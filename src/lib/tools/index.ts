@@ -1,7 +1,7 @@
 import { WORKFLOW_TOOLS } from './workflows';
 import { Directory, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
-import { desktopConfig, isDesktop } from '@/platform/desktop';
+import { desktopConfig, isDesktop, localJson } from '@/platform/desktop';
 import { hasDevices, reachableDevices, runOnDevice, targetsDevice, transferFileTool } from '@/lib/devices/tools';
 import { useMemory } from '@/store/memory';
 import { useSettings } from '@/store/settings';
@@ -65,6 +65,8 @@ import { STUDY_TOOLS } from './study';
 import { PLUGIN_TOOLS } from './plugins';
 import { SCHEDULE_TOOLS } from './schedules';
 import { BOARD_TOOLS } from './board';
+import { AGENT_TOOLS } from './agent';
+import { agentRole, agentToolOffered } from '../agent/bridge';
 import { SWARM_TOOLS, SWARM_TOOL_NAMES } from './swarm';
 import { forgetObserved, isObserved, markObserved, observeWrites, observerFor, requireObserved, signature } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
@@ -113,6 +115,8 @@ export type ToolContext = {
   /** Permission asks (see lib/permissions): where to show one, or that there is nowhere to. */
   onApproval?: (approval: ToolPart['approval']) => void;
   unattended?: boolean;
+  /** The user allowed this very call, saved from a background run of the always-on agent (see lib/agent). */
+  approved?: boolean;
   /** Whose reads count for read-before-write: the chat's model or the subagent (see ./observe). */
   observer: string;
   /** The folder the chat's file tools work in. */
@@ -137,13 +141,12 @@ function seconds(value: unknown, fallback: number, max: number) {
 }
 
 /** Snapshot of the workspace for spotting what a shell command or script changed. */
-function snapshot(ws: Workspace) {
-  return new Map(ws.walk().map((e) => [e.path, `${e.modified}:${e.size}`]));
+async function snapshot(ws: Workspace) {
+  return new Map((await ws.walkAsync()).map((e) => [e.path, `${e.modified}:${e.size}`]));
 }
 
-function changedSince(ws: Workspace, before: Map<string, string>) {
-  return ws
-    .walk()
+async function changedSince(ws: Workspace, before: Map<string, string>) {
+  return (await ws.walkAsync())
     .filter((e) => before.get(e.path) !== `${e.modified}:${e.size}`)
     .map((e) => e.path);
 }
@@ -324,7 +327,7 @@ const presentFiles: Tool = {
     for (const value of raw) {
       const path = ws.normalizePath(String(value));
       if (path && ws.dirAt(path).exists) {
-        for (const e of ws.walk(path, MAX_PRESENTED)) found.add(e.path);
+        for (const e of await ws.walkAsync(path, MAX_PRESENTED)) found.add(e.path);
       } else if (path && ws.fileAt(path).exists) found.add(path);
       else missing.push(String(value));
     }
@@ -409,7 +412,7 @@ const listFiles: Tool = {
       const re = globToRegex(String(input.pattern));
       // Matched against the path in the folder listed, as for the workspace's own.
       const base = own || !path ? '' : `${path}/`;
-      const matches = ws.walk(path).filter((e) => re.test(e.path.slice(base.length)));
+      const matches = (await ws.walkAsync(path)).filter((e) => re.test(e.path.slice(base.length)));
       if (!matches.length) return { output: `No files match ${input.pattern}.` };
       return { output: clip(matches.slice(0, 1000).map((e) => `${shown(e.path)}  (${formatSize(e.size)})`).join('\n')) };
     }
@@ -455,7 +458,7 @@ const searchFiles: Tool = {
     const single = ws.kindAt(path) === 'file';
     const found: WorkspaceEntry[] = single
       ? [{ path, size: ws.fileAt(path).size, modified: 0 }]
-      : ws.walk(path);
+      : await ws.walkAsync(path);
     const files = found.filter((e) => e.size <= MAX_TEXT_BYTES && !SKIP_SEARCH_EXT.test(e.path) && (!only || only.test(e.path)));
     const out: string[] = [];
     let total = 0;
@@ -683,17 +686,25 @@ const transferFile: Tool = {
   },
 };
 
+/** The folder commands get for their temporary files, made when it's not there. */
+async function shellTemp() {
+  const tmp = new Directory(Paths.cache, 'shell-tmp');
+  // Making one that exists is fine by the host, and unlike the calls below it doesn't block the window.
+  if (isDesktop()) await localJson('/local/fs/create', { path: tmp.uri, intermediates: true });
+  else if (!tmp.exists) tmp.create({ intermediates: true });
+  return tmp;
+}
+
 export async function shell(ws: Workspace, command: string, timeoutMs: number, signal: AbortSignal): Promise<ToolOutcome> {
   if (!ClankerShell) throw new ToolError('The shell is not available in this build of the app.');
-  ws.ensure();
+  await ws.ready();
   const id = uid();
-  const before = snapshot(ws);
+  const [before, tmp] = await Promise.all([snapshot(ws), shellTemp()]);
+  if (signal.aborted) throw new ToolError('Stopped.');
   const onAbort = () => ClankerShell!.kill(id);
   signal.addEventListener('abort', onAbort);
   let r;
   try {
-    const tmp = new Directory(Paths.cache, 'shell-tmp');
-    if (!tmp.exists) tmp.create({ intermediates: true });
     r = await ClankerShell.exec(id, command, ws.path(), timeoutMs, {
       HOME: ws.path(),
       TMPDIR: decodeURIComponent(tmp.uri.replace(/^file:\/\//, '')).replace(/\/+$/, ''),
@@ -706,7 +717,7 @@ export async function shell(ws: Workspace, command: string, timeoutMs: number, s
   if (r.stderr) parts.push(`[stderr]\n${r.stderr.replace(/\n$/, '')}`);
   if (r.truncated) parts.push('[output past 256 KB was dropped]');
   parts.push(r.timedOut ? '[timed out; the process was killed]' : `[exit code: ${r.exitCode}]`);
-  return { output: clip(parts.join('\n\n')), isError: r.timedOut || r.exitCode !== 0, files: changedSince(ws, before) };
+  return { output: clip(parts.join('\n\n')), isError: r.timedOut || r.exitCode !== 0, files: await changedSince(ws, before) };
 }
 
 // ---- background jobs -----------------------------------------------------------------------
@@ -1248,6 +1259,7 @@ const TOOLS: Tool[] = [
   ...WORKFLOW_TOOLS,
   ...SCHEDULE_TOOLS,
   ...BOARD_TOOLS,
+  ...AGENT_TOOLS,
   ...SWARM_TOOLS,
 ];
 
@@ -1275,6 +1287,8 @@ export const entryAvailable = (entry: ToolEntry) =>
 /** `conversationId` is the chat the tool is for; null is the chat about to be started. */
 function enabled(tool: Tool, conversationId?: string | null) {
   if (useSettings.getState().disabledTools.includes(tool.name)) return false;
+  // The always-on agent's own tools, and those its background runs go without.
+  if (!agentToolOffered(tool.name, conversationId)) return false;
   if (tool === runShell) return shellAvailable() || hasDevices();
   if (tool === transferFile) return hasDevices();
   if (tool === checkPageTool) return pageCheckSupported();
@@ -1335,7 +1349,7 @@ export function availableTools(conversationId: string | null, opts?: { agentDept
   const depth = opts?.agentDepth ?? 0;
   const agent = depth > 0;
   // Subagents can't collect background jobs, so their run tools have no background option.
-  const jobs = jobsOn() && !agent;
+  const jobs = jobsOn() && !agent && agentRole(conversationId) !== 'run';
   const direct = TOOLS.filter((t) => enabled(t, conversationId) && !(agent && isSubagentExcluded(t.name) && !(opts?.asks && t.name === askUser.name)) && !SWARM_TOOL_NAMES.includes(t.name)).flatMap(({ name, description, parameters }): ToolSpec[] => {
     if (name === SPAWN_AGENT) {
       const spec = spawnAgentSpec(depth);
@@ -1403,10 +1417,13 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
   }
   // Permission modes (see lib/permissions): plan mode refuses anything that changes something,
   // and Accept edits waits for the user on a shell command that looks hard to undo.
-  const gated = await gateToolCall(call, ctx).catch((e) => ({
-    output: e instanceof Error ? e.message : String(e),
-    isError: true as const,
-  }));
+  const elsewhere = targetsDevice(call);
+  const gated = ctx.approved
+    ? undefined
+    : await gateToolCall(call, { ...ctx, elsewhere, title: () => describeCall(call.name, call.input) }).catch((e) => ({
+        output: e instanceof Error ? e.message : String(e),
+        isError: true as const,
+      }));
   if (gated) return gated;
   if ('_raw' in call.input) {
     return { output: `The arguments were not valid JSON: ${String(call.input._raw).slice(0, 500)}`, isError: true };
@@ -1415,7 +1432,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
   const observer = observerFor(ctx.conversationId, ctx.agent?.id);
   // Stop doesn't wait for the call to notice: the reply (or subagent) moves on at once, and the
   // tool's own abort handler kills its command, script worker or request meanwhile.
-  if (targetsDevice(call)) {
+  if (elsewhere) {
     try {
       return await untilAborted(runOnDevice(call, { ...ctx, callId: call.id, workspace: workspaceFor(ctx.conversationId), observer }), ctx.signal);
     } catch (e) {
@@ -1423,7 +1440,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
     }
   }
   try {
-    const input = jobsOn() && !ctx.agent ? call.input : { ...call.input, background: undefined };
+    const input = jobsOn() && !ctx.agent && !ctx.approved ? call.input : { ...call.input, background: undefined };
     const workspace = workspaceFor(ctx.conversationId);
     const read = call.name === 'read_file' && !ctx.side && typeof input.path === 'string' && !grantedAt(ctx.conversationId, input.path)
       ? input.path : undefined;

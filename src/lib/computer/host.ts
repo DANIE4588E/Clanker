@@ -40,7 +40,7 @@ export const hostComputerWindows = () => localJson<{ windows: HostWindow[] }>('/
 
 export const hostComputerSession = (armed: boolean) => localJson<{ ok: true; since?: number }>('/local/computer/session', { armed });
 
-export type HostObserveOpts = { screenshot?: boolean; maxEdge?: number; quality?: number };
+export type HostObserveOpts = { screenshot?: boolean; maxEdge?: number; quality?: number; /** After an action: skip listing the window. */ light?: boolean };
 
 export const hostComputerObserve = (opts: HostObserveOpts = {}) =>
   localJson<ComputerObservation>('/local/computer/observe', {
@@ -57,7 +57,7 @@ export const hostComputerFrame = (maxEdge = 1024, quality = 60) => localJson<Hos
 export const hostComputerAct = (action: ComputerAction, observe?: HostObserveOpts) =>
   localJson<ComputerActResult>('/local/computer/act', {
     action,
-    observe: { screenshot: !!observe?.screenshot, maxEdge: observe?.maxEdge ?? 1280, quality: observe?.quality ?? 70 },
+    observe: { screenshot: !!observe?.screenshot, maxEdge: observe?.maxEdge ?? 1280, quality: observe?.quality ?? 70, light: !!observe?.light },
   });
 
 export const hostComputerCaption = (text: string) => localJson<{ ok: true }>('/local/computer/caption', { text });

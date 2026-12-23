@@ -64,6 +64,8 @@ export type ComputerObservation = {
   stopRequested: boolean;
   takeover: boolean;
   screenshot: ComputerScreenshot | null;
+  /** A glance between the steps of a batch: the window and focus are current, the listing is empty. */
+  light?: boolean;
 };
 
 export type ComputerActResult = { status: string; observation: ComputerObservation };

@@ -7,6 +7,7 @@ import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue } from 'rea
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { AgentBar, AgentRunFooter } from '@/components/AgentCards';
 import { ChatHeader } from '@/components/ChatHeader';
 import { chatScreenActions } from '@/components/ChatMenu';
 import { ChatSkeleton } from '@/components/ChatSkeleton';
@@ -149,6 +150,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         pendingRemote: !!c.remote?.submissionId,
         projectId: c.projectId,
         syncOff: c.sync?.off,
+        agentRun: c.agent?.role === 'run',
+        agentThread: c.agent?.thread,
         empty: messageCount(c) === 0,
         // On another computer, and not seen here yet: its messages are on their way.
         arriving: c.snapshot === 0,
@@ -292,6 +295,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         useDrafts.getState().update(boxKey, (box) => ({ ...box, text: '', quotes: [] }));
         if (id !== currentId) open(id);
       } catch (e) {
+        // The box was emptied on send.
+        setAttachments((prev) => [...sent, ...prev]);
         reportSendError(e);
       }
     },
@@ -513,6 +518,9 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
               />
             </Animated.View>
           )}
+          {conversation?.agentRun ? (
+            <AgentRunFooter thread={conversation.agentThread} onHeight={setComposerBase} />
+          ) : (
           <ColumnOverlay wide={wide}>
           <ComposerDock
             conversationId={currentId}
@@ -539,12 +547,14 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
             heroTop={hero ? heroTop : undefined}
             // On a desktop the model is picked in the composer, as in ChatGPT's desktop app.
             model={wide ? { title, brand: titleBrand, backend: elsewhere ? backendName : undefined, onPress: () => setPickerOpen(true) } : undefined}
+            onOpenModels={() => setPickerOpen(true)}
             onEffortTierChange={setPageTier}
             fadeBleed={fadeBleed}
             pageGlow={pageGlow}
             noFade={maskList}
           />
           </ColumnOverlay>
+          )}
           {swarmDock.docked ? <SwarmPanelDock chatId={currentId} top={headerHeight} /> : null}
         </View>
       </KeyboardAvoidingView>
@@ -585,6 +595,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
           />
         )}
         <ItemSync chatId={currentId} projectId={projectId} off={conversation?.syncOff} />
+        <AgentBar chatId={currentId} />
       </View>
 
       <ContextMenu anchor={menuAnchor} items={menuItems} onClose={() => setMenuAnchor(null)} />

@@ -78,9 +78,10 @@ export interface Message {
   /**
    * A user message the app sent on the user's behalf: 'goal' keeps a goal going, 'agents' brings
    * the reports of subagents that worked in the background, 'schedule' is a schedule's prompt sent
-   * when it came due (see lib/schedules), 'task' starts a chat on a task board card (see lib/board).
+   * when it came due (see lib/schedules), 'task' starts a chat on a task board card (see lib/board),
+   * 'wake' says what woke the always-on agent (see lib/agent).
    */
-  auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm';
+  auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm' | 'wake';
   /**
    * On a schedule's prompt, the model its run started on. A run cut off by the app closing is picked
    * up where it left off (see resumeInterruptedReplies in lib/chat), and an orchestrated chat runs
@@ -265,6 +266,11 @@ export interface Conversation {
   scheduleId?: string;
   /** The task board card it was started to work on, by board key and task id (see lib/board). */
   task?: { board: string; taskId: string };
+  /**
+   * Set on the always-on agent's chats (see lib/agent): the one it has with the user, and those of its
+   * background runs, which work in the folder of that one (`thread`). Chat lists leave both out.
+   */
+  agent?: { id: string; role: 'thread' | 'run'; thread?: string };
 }
 
 /** A goal: replies keep going on their own until the model calls goal_done (see lib/chat). */
@@ -308,7 +314,7 @@ export interface Todo {
 
 interface ChatsState {
   conversations: Record<string, Conversation>;
-  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession; scheduleId?: string; task?: Conversation['task']; orchestratorId?: string; mode?: PermissionMode }) => string;
+  create: (endpointId: string, model: string, opts?: { memory?: false; projectId?: string; backendId?: string; remote?: RemoteSession; scheduleId?: string; task?: Conversation['task']; agent?: Conversation['agent']; orchestratorId?: string; mode?: PermissionMode }) => string;
   setRemote: (id: string, patch: Partial<RemoteSession>) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string, titled?: boolean) => void;
@@ -452,7 +458,7 @@ const HEAVY = ['messages', 'forks', 'notes', 'compressions', 'observed', 'memory
  * A reply, tool call or background job that was running when the app was killed can never finish.
  * Settles a message so, or returns it as it is.
  */
-function settleMessage(m: Message, local: boolean): Message {
+function settleMessage(m: Message, local: boolean, cutText = 'Interrupted when the app closed'): Message {
   const lost = m.content.some((p) => p.type === 'tool' && p.background?.status === 'running');
   // A background subagent can be left asking on a reply that had already finished.
   const cut = local && (m.status === 'streaming' || approvalsIn(m.content).length > 0);
@@ -462,14 +468,14 @@ function settleMessage(m: Message, local: boolean): Message {
         p.type === 'tool' && p.background?.status === 'running' ? { ...p, background: { ...p.background, status: 'lost' as const } } : p
       )
     : m.content;
-  return cut ? { ...m, status: 'done', content: interruptContent(content), interrupted: 'Interrupted when the app closed' } : { ...m, content };
+  return cut ? { ...m, status: 'done', content: interruptContent(content), interrupted: cutText } : { ...m, content };
 }
 
 /** The list with its messages settled, or the very same list when none needed it. */
-function settleList(list: Message[], local: boolean): Message[] {
+function settleList(list: Message[], local: boolean, cutText?: string): Message[] {
   let out = list;
   for (let i = 0; i < list.length; i++) {
-    const m = settleMessage(list[i], local);
+    const m = settleMessage(list[i], local, cutText);
     if (m === list[i]) continue;
     if (out === list) out = list.slice();
     out[i] = m;
@@ -477,10 +483,13 @@ function settleList(list: Message[], local: boolean): Message[] {
   return out;
 }
 
+const GOES_ON_THERE = 'Clanker closed on this device. The reply goes on where the project’s folder is, and shows here once that computer is reached.';
+
 /** Settles a chat as read from disk, in place (see settleMessage); a remote reply carries on remotely. */
 function settleChat(c: Conversation) {
   const local = (c.backendId ?? 'local') === 'local';
-  c.messages = settleList(c.messages, local);
+  // Closing the app here didn't stop one written on another device.
+  c.messages = settleList(c.messages, local, c.snapshot !== undefined ? GOES_ON_THERE : undefined);
   if (!c.forks) return;
   let forks = c.forks;
   for (const [key, f] of Object.entries(c.forks)) {
@@ -572,6 +581,7 @@ export const useChats = create<ChatsState>()(
                 ...(opts?.projectId ? { projectId: opts.projectId } : {}),
                 ...(opts?.scheduleId ? { scheduleId: opts.scheduleId } : {}),
                 ...(opts?.task ? { task: opts.task } : {}),
+                ...(opts?.agent ? { agent: opts.agent } : {}),
                 ...(opts?.orchestratorId ? { orchestratorId: opts.orchestratorId } : {}),
                 // A new chat can start in a permission mode picked before it existed (the Opening screen).
                 ...(opts?.mode && opts.mode !== 'accept' ? { mode: opts.mode } : {}),

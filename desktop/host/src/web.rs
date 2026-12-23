@@ -219,6 +219,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn computer_use_and_requests_have_origins_of_their_own() {
+        let (host, dir) = host("lanes").await;
+        let s = &host.shared;
+        let ports = std::collections::HashSet::from([host.local_port(), s.sync_port, s.computer_port, s.proxy_port, s.devices_port]);
+        assert_eq!(ports.len(), 5);
+        let client = reqwest::Client::new();
+        let url = |port: u16, path: &str| format!("http://127.0.0.1:{port}/local/{path}");
+        for port in [host.local_port(), s.computer_port] {
+            assert_eq!(client.get(url(port, "computer/status")).send().await.unwrap().status(), 401);
+            let ok = client.get(url(port, "computer/status")).header("x-clanker-local", host.local_token()).send().await.unwrap();
+            assert_eq!(ok.status(), 200);
+        }
+        for port in [host.local_port(), s.proxy_port, s.devices_port] {
+            assert_eq!(client.post(url(port, "proxy")).send().await.unwrap().status(), 401);
+        }
+        // Nothing but its own routes on each.
+        assert_eq!(client.post(url(s.computer_port, "proxy")).send().await.unwrap().status(), 404);
+        assert_eq!(client.get(url(s.proxy_port, "computer/status")).send().await.unwrap().status(), 404);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn serves_the_app_and_nothing_else() {
         let (host, dir) = host("serve").await;
         let base = host.shared.web.status.lock().unwrap().url.clone().unwrap();

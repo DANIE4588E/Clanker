@@ -44,6 +44,8 @@ export type FilePart = {
   /** Extracted text for text-like files; omitted for binary. */
   text?: string;
   size?: number;
+  /** Stands for files still uploading: the upload's id (see lib/uploads). They take its place once they're in. */
+  uploading?: string;
 };
 
 /** A web page a tool found or read, shown with the reply as a source. */
@@ -88,9 +90,9 @@ export type ToolPart = {
   };
   /**
    * Set while the call waits for the user to allow it in Accept edits mode (see lib/permissions):
-   * why it stopped, and the word an "always allow" answer grants for the chat.
+   * why it stopped, and the word an "always allow" answer grants for the chat (`once`: there's no such answer).
    */
-  approval?: { reason: string; key: string; id?: string; what?: string };
+  approval?: { reason: string; key: string; id?: string; what?: string; once?: true };
   /** Identifies the model response that made this call; calls from one response replay together. */
   step?: string;
   /** Gemini's thought signature for this call; must be sent back with it. */

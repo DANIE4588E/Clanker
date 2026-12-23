@@ -155,7 +155,7 @@ function factsOf(m: Message): Facts {
   const uploads: UploadRef[] = [];
   if (m.role === 'user') {
     m.content.forEach((p, i) => {
-      if (p.type !== 'image' && p.type !== 'file') return;
+      if ((p.type !== 'image' && p.type !== 'file') || (p.type === 'file' && p.uploading)) return;
       uploads.push({ k: `${m.id}:${i}`, m: m.id, at: m.createdAt, part: p });
     });
   }

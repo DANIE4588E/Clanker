@@ -40,6 +40,8 @@ const stubs = {
   '@/lib/devices/runs': { whereCallRuns: (_name, fn) => fn },
   '@/platform/link': { engineSync: (_name, fn) => fn },
   '@/store/chats': { useChats: { getState: () => state } },
+  './agent/bridge': { agentRole: () => undefined, deferCall: () => undefined, threadAsk: () => null },
+  './agent/policy': { askText: (title) => title },
   './commands': { changesThings: (name) => CHANGING.has(name) },
   './notifications': { notifyQuestion: async () => {} },
   './storage': { uid: () => `u${++ids}` },

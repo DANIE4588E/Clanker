@@ -2,12 +2,18 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
 import type { PersistStorage, StorageValue } from 'zustand/middleware';
-import { isDesktop, isWebClient } from '@/platform/desktop';
+import { isDesktop, isWebClient, saveFile, saveFileSync, type FileSave } from '@/platform/desktop';
 
 const dataDir = new Directory(Paths.document, 'data');
 
+// Looked for once: on the desktop each look is a blocking request, and every save asked again.
+let dataDirMade = false;
+
 function fileFor(name: string) {
-  if (!isWebClient() && !dataDir.exists) dataDir.create({ intermediates: true });
+  if (!dataDirMade && !isWebClient()) {
+    if (!dataDir.exists) dataDir.create({ intermediates: true });
+    dataDirMade = true;
+  }
   return new File(dataDir, `${name}.json`);
 }
 
@@ -18,22 +24,87 @@ const pending = new Map<string, StorageValue<unknown>>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let scrollDeferCount = 0;
 
+// ---- saves in the background ---------------------------------------------------------------------
+//
+// On the desktop a synchronous write is a request the window waits for, and a disk or virus scanner
+// having a slow moment froze everything for as long. So there a flush only gathers its writes, and
+// they go out one after another in the background, in the order given: entries before the meta file
+// that lists them. The next flush waits for the last one to be done, and anything about to read a
+// file has what's left written first (settleSaves), so nothing sees files older than the stores.
+
+const SAVE_RETRY_MS = 1000;
+/** Writes not yet known to be on disk, oldest first. */
+let saves: FileSave[] = [];
+let gathering = false;
+let sending = false;
+let saveNumber = 0;
+
+/** Writes a file (null deletes it): right away, or during a desktop flush, in the background. */
+function put(file: File, text: string | null) {
+  if (gathering) saves.push({ uri: file.uri, text, number: ++saveNumber });
+  else if (text !== null) file.writeSync(text);
+  else if (file.exists) file.delete();
+}
+
+async function sendSaves() {
+  if (sending) return;
+  sending = true;
+  while (saves.length) {
+    const next = saves[0];
+    try {
+      await saveFile(next);
+      // settleSaves may have written it meanwhile, and others taken its place.
+      if (saves[0] === next) saves.shift();
+    } catch {
+      // Tried again until it works: the stores take it for saved.
+      await new Promise((resolve) => setTimeout(resolve, SAVE_RETRY_MS));
+    }
+  }
+  sending = false;
+}
+
+/**
+ * Has everything still waiting on disk before it returns. One already on its way is sent again, which
+ * the host ignores. Given files about to be read, only when one of them is waiting: opening a chat
+ * neither blocks on another's save nor fails with it.
+ */
+function settleSaves(...files: File[]) {
+  if (files.length && !saves.some((s) => files.some((f) => f.uri === s.uri))) return;
+  while (saves.length) {
+    saveFileSync(saves[0]);
+    saves.shift();
+  }
+}
+
 function flush(force = false) {
   if (timer) clearTimeout(timer);
   timer = null;
   if (!pending.size) return;
+  if (saves.length) {
+    if (force) settleSaves();
+    else {
+      timer = setTimeout(() => flush(false), DEFER_RETRY_MS);
+      return;
+    }
+  }
   if (!force && scrollDeferCount > 0) {
     // Avoid stalling the JS thread with JSON.stringify + sync disk writes mid-scroll.
     timer = setTimeout(() => flush(false), DEFER_RETRY_MS);
     return;
   }
-  for (const [name, value] of pending) {
-    const split = splits.get(name);
-    if (split?.lazy) writeLazySplit(split, value);
-    else if (split) writeSplit(split, value);
-    else fileFor(name).writeSync(JSON.stringify(value));
+  gathering = isDesktop();
+  try {
+    for (const [name, value] of pending) {
+      const split = splits.get(name);
+      if (split?.lazy) writeLazySplit(split, value);
+      else if (split) writeSplit(split, value);
+      else put(fileFor(name), JSON.stringify(value));
+    }
+    pending.clear();
+  } finally {
+    gathering = false;
+    if (saves.length) void sendSaves();
   }
-  pending.clear();
 }
 
 /**
@@ -97,6 +168,8 @@ type Split = {
   version: number | undefined;
   /** Everything needs writing, as when what's on disk is still the single file. */
   all: boolean;
+  /** Its folder is there. */
+  made?: boolean;
 };
 
 const splits = new Map<string, Split>();
@@ -127,7 +200,15 @@ function splitFor(name: string, field: string, lazy?: LazySplitOptions) {
   return split;
 }
 
+/** Looked for once, like dataDir. */
+function makeDir(split: Split) {
+  if (split.made) return;
+  if (!split.dir.exists) split.dir.create({ intermediates: true });
+  split.made = true;
+}
+
 function readSplit(split: Split): StorageValue<unknown> | null {
+  settleSaves();
   if (split.lazy) return readLazySplit(split);
   if (split.meta.exists && split.dir.exists) {
     const meta = JSON.parse(split.meta.textSync()) as { version?: number; state?: object; keys?: string[] };
@@ -159,22 +240,21 @@ function writeSplit(split: Split, value: StorageValue<unknown>) {
   const { [split.field]: record = {}, ...rest } = value.state as Record<string, unknown>;
   const entries = record as Record<string, unknown>;
   const all = split.all || value.version !== split.version;
-  if (!split.dir.exists) split.dir.create({ intermediates: true });
+  makeDir(split);
   for (const [key, entry] of Object.entries(entries)) {
     if (!all && split.written.get(key) === entry) continue;
-    entryFile(split, key).writeSync(JSON.stringify(entry));
+    put(entryFile(split, key), JSON.stringify(entry));
     split.written.set(key, entry);
   }
   for (const key of [...split.written.keys()]) {
     if (key in entries) continue;
-    const file = entryFile(split, key);
-    if (file.exists) file.delete();
+    put(entryFile(split, key), null);
     split.written.delete(key);
   }
-  split.meta.writeSync(JSON.stringify({ version: value.version, state: rest, keys: Object.keys(entries) }));
+  put(split.meta, JSON.stringify({ version: value.version, state: rest, keys: Object.keys(entries) }));
   split.version = value.version;
   if (split.all) {
-    if (split.legacy.exists) split.legacy.delete();
+    put(split.legacy, null);
     split.all = false;
   }
 }
@@ -368,6 +448,7 @@ function readEntryFile(
   key: string
 ): { entry: Record<string, unknown>; stamp?: string; version?: number; tailed?: boolean } | null {
   const file = entryFile(split, key);
+  settleSaves(file, tailFile(split, key));
   if (!file.exists) return null;
   let text: string;
   try {
@@ -543,7 +624,7 @@ function writeLazySplit(split: Split, value: StorageValue<unknown>) {
   const { [split.field]: record = {}, ...rest } = value.state as Record<string, unknown>;
   const entries = record as Record<string, object>;
   const all = split.all || value.version !== split.version;
-  if (!split.dir.exists) split.dir.create({ intermediates: true });
+  makeDir(split);
   const keys = Object.keys(entries);
   const index: Record<string, unknown> = {};
   for (const key of keys) {
@@ -562,18 +643,17 @@ function writeLazySplit(split: Split, value: StorageValue<unknown>) {
         const list = refs[lazy.tail!.field] as unknown[];
         if (split.tails.get(key) !== list) {
           const at = list.length - 1;
-          tailFile(split, key).writeSync(JSON.stringify({ of: disk.stamp, at, item: list[at] }));
+          put(tailFile(split, key), JSON.stringify({ of: disk.stamp, at, item: list[at] }));
           split.tails.set(key, list);
         }
       } else if (split.unreadable.has(key) && !moveAside(split, key)) {
         // Its file couldn't be read nor moved: left as it is, and tried again on the next save.
       } else {
         const stamp = uid();
-        entryFile(split, key).writeSync(JSON.stringify({ ...entry, $w: stamp, $v: value.version }));
+        put(entryFile(split, key), JSON.stringify({ ...entry, $w: stamp, $v: value.version }));
         split.files.set(key, { refs, stamp, version: value.version });
         if (split.tails.has(key)) {
-          const tail = tailFile(split, key);
-          if (tail.exists) tail.delete();
+          put(tailFile(split, key), null);
           split.tails.delete(key);
         }
       }
@@ -585,10 +665,8 @@ function writeLazySplit(split: Split, value: StorageValue<unknown>) {
   }
   for (const key of [...split.files.keys()]) {
     if (key in entries) continue;
-    const file = entryFile(split, key);
-    if (file.exists) file.delete();
-    const tail = tailFile(split, key);
-    if (split.tails.has(key) && tail.exists) tail.delete();
+    put(entryFile(split, key), null);
+    if (split.tails.has(key)) put(tailFile(split, key), null);
     split.files.delete(key);
     split.tails.delete(key);
     split.loaded.delete(key);
@@ -635,12 +713,12 @@ function writeLazySplit(split: Split, value: StorageValue<unknown>) {
       parts[i] = `${JSON.stringify(key)}:${part.json ??= JSON.stringify(part.item)}`;
     }
     const head = value.version === undefined ? '{"state":' : `{"version":${JSON.stringify(value.version)},"state":`;
-    split.meta.writeSync(`${head}${restJson},"keys":${JSON.stringify(keys)},"index":{${parts.join(',')}}}`);
+    put(split.meta, `${head}${restJson},"keys":${JSON.stringify(keys)},"index":{${parts.join(',')}}}`);
   }
   split.lastMeta = { version: value.version, rest: restJson, keys, index: listed };
   split.version = value.version;
   if (split.all) {
-    if (split.legacy.exists) split.legacy.delete();
+    put(split.legacy, null);
     split.all = false;
   }
 }
@@ -650,7 +728,7 @@ export function setStorageWriteDeferred(deferred: boolean) {
   scrollDeferCount = Math.max(0, scrollDeferCount + (deferred ? 1 : -1));
 }
 
-/** Persist a rate-limit reservation or settled reply immediately. */
+/** Persist a rate-limit reservation or settled reply immediately (on the desktop, on its way to disk when this returns). */
 export function flushJsonStorage() {
   flush(true);
 }
@@ -674,6 +752,7 @@ export const jsonFileStorage: PersistStorage<any> = {
     // A copy, since rehydrating may change the state it's given.
     if (value) return JSON.parse(JSON.stringify(value));
     const file = fileFor(name);
+    settleSaves(file);
     return file.exists ? JSON.parse(file.textSync()) : null;
   },
   setItem: (name, value) => {
@@ -686,6 +765,7 @@ export const jsonFileStorage: PersistStorage<any> = {
     if (isWebClient()) return;
     pending.delete(name);
     const file = fileFor(name);
+    settleSaves(file);
     if (file.exists) file.delete();
   },
 };
@@ -725,6 +805,8 @@ export function splitJsonFileStorage(field: string, lazy?: LazySplitOptions): Pe
       if (isWebClient()) return;
       const split = splitFor(name, field, lazy);
       pending.delete(name);
+      settleSaves();
+      split.made = false;
       if (split.dir.exists) split.dir.delete();
       if (split.meta.exists) split.meta.delete();
       if (split.legacy.exists) split.legacy.delete();

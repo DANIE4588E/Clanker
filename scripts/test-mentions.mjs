@@ -222,12 +222,12 @@ test('a command picked anywhere goes to the front, the cursor staying where the 
 });
 
 test('"/" offers commands; plugins and skills come with "@"', () => {
-  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/compact', '/btw', '/megaswarm']);
+  assert.deepEqual(titles(mentions.slashSections(true)), ['/goal', '/plan', '/model', '/compact', '/btw', '/megaswarm']);
   assert.deepEqual(mentions.slashSections(false), []);
   assert.deepEqual(titles(mentions.filterSections(mentions.slashSections(true), 'G')), ['/goal']);
   assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'gm')), ['Gmail']);
   assert.deepEqual(titles(mentions.filterSections(mentions.atSections('current', false), 'pdf')), ['pdf-tools']);
-  assert.deepEqual(titles(mentions.browseSections()), ['Gmail', 'pdf-tools', '/goal', '/compact', '/btw', '/megaswarm']);
+  assert.deepEqual(titles(mentions.browseSections()), ['Gmail', 'pdf-tools', '/goal', '/plan', '/model', '/compact', '/btw', '/megaswarm']);
   assert.equal(mentions.atStart('  /plan', 2), true);
   assert.equal(mentions.atStart('do /plan', 3), false);
 });
@@ -380,8 +380,9 @@ test('a path the "@" list leaves out still counts when it is there on disk', () 
   assert.match(sent.context, /the file "doom\/\.dev\/run config\.json" in the workspace/);
 });
 
-test('adds the /goal instructions (/plan became a permission mode)', () => {
+test('adds the /goal instructions (plan mode brings its own with /plan)', () => {
   assert.equal(mentions.resolveMentions('current', '/plan rename the files').context, undefined);
+  assert.deepEqual(mentions.resolveMentions('current', '/plan rename the files').mentions, ['/plan']);
   assert.match(mentions.resolveMentions('current', '/goal Get every test passing').context, /The user set a goal for this chat: "Get every test passing"/);
 });
 

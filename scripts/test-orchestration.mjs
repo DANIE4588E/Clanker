@@ -55,6 +55,7 @@ function simulate(script, options = {}) {
     steps = [],
     controllers = new Map(),
     wrapUps = new Map();
+  if (options.expose) options.expose.controllers = controllers;
   const find = (id) => c.messages.find((m) => m.id === id);
   const store = {
     conversations: { c },
@@ -120,7 +121,7 @@ function simulate(script, options = {}) {
     realTokens: () => 1,
     isOverflow: (e) => e.message === 'overflow',
     autoCompress: () => true,
-    writeContextNote: noop,
+    writeContextNote: async () => {},
     historyUnits: () => [],
     buildWire: async () => [{ role: 'user', text: 'Task', images: [] }],
     computerStep: noop,
@@ -130,6 +131,8 @@ function simulate(script, options = {}) {
     recordStep: (_c, _m, step) => steps.push(step),
     uid: () => String(++serial),
     queueOf: () => c.queue ?? [],
+    uploadsIn: noop,
+    steers: (m) => m.steer && !m.uploading,
     takeReports: () => [],
     postUserMessage: (_, text) => c.messages.push({ role: 'user', content: [{ type: 'text', text }] }),
     runToolCalls: async (calls, run) => {
@@ -391,7 +394,7 @@ test('a reply shows before anything slow is prepared for it', async () => {
     chat: { orchestratorId: undefined },
     painted: async () => events.push('painted'),
     onPrepare: () => events.push('prepare'),
-    resume: { complete: () => events.push('complete') },
+    resume: { complete: () => void events.push('complete') },
   });
   assert.equal(out.last.status, 'done', out.last.error);
   assert.deepEqual(events, ['painted', 'complete', 'prepare', 'request']);
@@ -436,4 +439,33 @@ test('retrying a failed reply keeps its finished steps and asks only for the fai
     retried.last.content.map((p) => p.name ?? p.text),
     ['run_shell', 'Done'],
   );
+});
+
+test('nothing is requested until the attachments have uploaded', async () => {
+  let finish;
+  const uploading = new Promise((resolve) => (finish = resolve));
+  let asked = false;
+  const run = simulate([() => ((asked = true), 'Seen')], { resume: { complete: () => uploading } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(asked, false);
+  finish();
+  const out = await run;
+  assert.equal(out.requests.length, 1);
+  assert.equal(out.last.status, 'done', out.last.error);
+});
+test('a failed upload ends the reply without a request, and so does Stop while one is under way', async () => {
+  const failed = await simulate([], { resume: { complete: () => Promise.reject(Error('Could not attach: too big')) } });
+  assert.equal(failed.requests.length, 0);
+  assert.equal(failed.last.status, 'error');
+  assert.equal(failed.last.error, 'Could not attach: too big');
+  assert.equal(failed.busy, false);
+
+  const seen = {};
+  const stopped = await simulate([], {
+    resume: { complete: () => (setTimeout(() => seen.controllers.get('c').abort(), 5), new Promise(() => {})) },
+    expose: seen,
+  });
+  assert.equal(stopped.requests.length, 0);
+  assert.equal(stopped.last.interrupted, 'Stopped by user');
+  assert.equal(stopped.busy, false);
 });

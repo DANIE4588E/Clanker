@@ -11,6 +11,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { deleteQueued, sendQueuedNow, takeQueued } from '@/lib/chat';
 import type { AttachmentPart } from '@/lib/providers';
 import { splitQuotes } from '@/lib/quotes';
+import { uploadFailed } from '@/lib/uploads';
 import { useTheme } from '@/lib/theme';
 import type { ContextUsage } from '@/lib/usage';
 import { useChats } from '@/store/chats';
@@ -80,9 +81,9 @@ type Props = {
   slideProgress?: SharedValue<number>;
   /** The dock's height with the composer collapsed, its fade included, whenever it settles. */
   onBaseHeight: (height: number) => void;
-  /** The attachments in the box, when the screen keeps them; otherwise the dock does. */
-  attachments?: AttachmentPart[];
-  onChangeAttachments?: (attachments: AttachmentPart[] | ((prev: AttachmentPart[]) => AttachmentPart[])) => void;
+  /** The attachments in the box (see store/drafts), which uploads finish in. */
+  attachments: AttachmentPart[];
+  onChangeAttachments: (attachments: AttachmentPart[] | ((prev: AttachmentPart[]) => AttachmentPart[])) => void;
   /** The chat is still opening: its messages mustn't be used yet (see lib/useChatReady). */
   loading?: boolean;
   /** The box holds an edit of an earlier message; sending sends the edit. */
@@ -97,6 +98,8 @@ type Props = {
   heroTop?: number;
   /** A desktop window: the model button in the toolbar (see Composer's model). */
   model?: ComposerModel;
+  /** Opens the model sheet, for /model without that button. */
+  onOpenModels?: () => void;
   /** Reports the effective effort tier, so the page behind the dock can carry the max-effort glow. */
   onEffortTierChange?: (tier: EffortTier) => void;
   /** How far the fade behind the box reaches past each side of the dock: on a desktop the dock
@@ -127,14 +130,15 @@ export function ComposerDock({
   progress,
   slideProgress,
   onBaseHeight,
-  attachments: controlledAttachments,
-  onChangeAttachments,
+  attachments,
+  onChangeAttachments: setAttachments,
   editing = false,
   onCancelEdit,
   hidden = false,
   focusKey = 0,
   heroTop,
   model,
+  onOpenModels,
   onEffortTierChange,
   fadeBleed = 0,
   pageGlow = false,
@@ -142,9 +146,6 @@ export function ComposerDock({
 }: Props) {
   const { colors, scheme } = useTheme();
   const ambientTheme = EFFORT_AMBIENT[scheme];
-  const [ownAttachments, setOwnAttachments] = useState<AttachmentPart[]>([]);
-  const attachments = controlledAttachments ?? ownAttachments;
-  const setAttachments = onChangeAttachments ?? setOwnAttachments;
   const input = useRef<TextInputInstance>(null);
   // A desktop window (see lib/layout).
   const wide = useWideLayout();
@@ -363,7 +364,7 @@ export function ComposerDock({
     const queued = onChangeQuotes ? splitQuotes(message.text) : { quotes: [], text: message.text };
     onChangeDraft([draft.trimEnd(), queued.text].filter(Boolean).join('\n\n'));
     if (queued.quotes.length) onChangeQuotes?.([...quotes, ...queued.quotes]);
-    setAttachments((prev) => [...prev, ...message.attachments]);
+    setAttachments((prev) => [...prev, ...message.attachments.filter((a) => !uploadFailed(a))]);
     input.current?.focus();
   };
   const sendNow = (id: string) => {
@@ -493,6 +494,7 @@ export function ComposerDock({
             }
             desktop={wide}
             model={wide ? composerModel : undefined}
+            onOpenModels={onOpenModels}
             tray={heroTop != null}
             context={usage}
             quota={quota}

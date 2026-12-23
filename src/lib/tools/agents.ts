@@ -49,6 +49,11 @@ export const SUBAGENT_EXCLUDED = [
   'present_files',
   'job_output',
   'job_kill',
+  'agent_message',
+  'agent_follow_up',
+  'agent_follow_up_cancel',
+  'agent_status',
+  'agent_instructions',
 ];
 
 export const isSubagentExcluded = (name: string) =>

@@ -4,7 +4,8 @@ import { localToolsOn } from '@/store/localModels';
 import { resolveBudget, resolveEffort, resolveTaskModel, useSettings } from '@/store/settings';
 import { useSideChats, type SideMessage } from '@/store/sideChats';
 import { untilAborted } from './abort';
-import { readAttachmentBase64 } from './attachments';
+import { deleteAttachment, readAttachmentBase64 } from './attachments';
+import { resolveUploads, stillUploading, uploaded, uploadOf } from './uploads';
 import { ANSWER_NOW, draftInput, withRequest } from './chat';
 import { interruptContent, isDraft } from './chatIndex';
 import { SIDE_TOOLS } from './commands';
@@ -105,16 +106,39 @@ function modelFor(chatId: string): { endpoint: Endpoint; model: string } | null 
 export const askSide = engineSync('askSide', (chatId: string, text: string, attachments: AttachmentPart[] = [], opts: { effort?: string } = {}) => {
   if (controllers.has(chatId) || !(text.trim() || attachments.length)) return;
   if (opts.effort) useSideChats.getState().setEffort(chatId, opts.effort);
-  const question = (extra: Partial<ContentPart> = {}) => ({
-    content: text ? [...attachments, { type: 'text', text, ...extra } as ContentPart] : attachments,
+  const question = (extra: Partial<ContentPart> = {}, parts = attachments) => ({
+    content: text ? [...parts, { type: 'text', text, ...extra } as ContentPart] : parts,
   });
   const id = useSideChats.getState().add(chatId, { role: 'user', ...question(), status: 'done' });
+  if (attachments.length && stillUploading(attachments)) {
+    const arriving = resolveUploads(attachments);
+    void answer(chatId, () =>
+      arriving.then(({ attachments: parts, error }) => {
+        const sides = useSideChats.getState();
+        // Cleared meanwhile: what was uploading then wasn't deleted with it.
+        if (!sides.chats[chatId]?.messages.some((m) => m.id === id)) {
+          for (const p of parts) if (p.file && !attachments.includes(p)) deleteAttachment(p.file);
+          return;
+        }
+        sides.update(chatId, id, question(mentionsIn(chatId, text, parts), parts));
+        sides.save();
+        if (error) throw new Error(`Could not attach: ${error}`);
+      })
+    );
+    return;
+  }
   // Looked up once the question shows, as going through the workspace can take a while.
   void answer(chatId, () => {
     const extra = mentionsIn(chatId, text, attachments);
     if (extra) useSideChats.getState().update(chatId, id, question(extra));
   });
 });
+
+/** Waits for the attachments of a thread's questions that are still uploading, if any are. */
+function uploadsIn(chatId: string): Promise<void> | undefined {
+  const parts = (useSideChats.getState().chats[chatId]?.messages ?? []).flatMap((m) => m.content.filter(uploadOf));
+  return parts.length && stillUploading(parts) ? uploaded(parts) : undefined;
+}
 
 /** What a question's @mentions point at, to keep with its text; undefined when it has none. */
 function mentionsIn(chatId: string, text: string, attachments: AttachmentPart[]) {
@@ -171,7 +195,7 @@ export const clearSide = engineSync('clearSide', (chatId: string) => {
  * Answers the side chat's last question. `complete` finishes that question first, once it's on
  * screen. `failed` is an answer that ran into an error, to carry on with in place.
  */
-async function answer(chatId: string, complete?: () => void, failed?: SideMessage) {
+async function answer(chatId: string, complete?: () => void | Promise<void>, failed?: SideMessage) {
   const sides = useSideChats.getState();
   const picked = modelFor(chatId);
   const replyId = failed?.id ?? sides.add(chatId, { role: 'assistant', content: [], status: 'streaming', model: picked?.model });
@@ -239,7 +263,8 @@ async function answer(chatId: string, complete?: () => void, failed?: SideMessag
   try {
     // The question and its answer go on screen before the work below holds the JS thread.
     await painted();
-    complete?.();
+    const uploading = complete?.() ?? uploadsIn(chatId);
+    if (uploading) await untilAborted(uploading, controller.signal);
     // Earlier answers that failed are left out; the questions they leave unanswered stay.
     const thread = (useSideChats.getState().chats[chatId]?.messages ?? []).filter((m) => m.role === 'user' || m.status === 'done');
     const settings = useSettings.getState();

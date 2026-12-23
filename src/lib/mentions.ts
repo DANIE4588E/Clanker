@@ -3,7 +3,7 @@ import { desktopConfig } from '@/platform/desktop';
 import { messageCount, useChats, type Conversation } from '@/store/chats';
 import { useLibrary } from '@/store/library';
 import { useSkills } from '@/store/skills';
-import { availableCommands, computerUseCommand, goalCommand, studyCommand } from './commands';
+import { availableCommands, computerUseCommand, goalCommand, planCommand, studyCommand } from './commands';
 import { cachedFileExists, KIND_LABEL, libraryItems, loadLibraryStats, type LibraryItem } from './library';
 import { readChat } from './memory';
 import { PLUGINS, pluginReady, type PluginId } from './plugins/catalog';
@@ -123,7 +123,7 @@ const chatName = (title: string) => oneLine(title) || 'Untitled chat';
 function readableChats(fromId: string | null): Conversation[] {
   const pool = memoryPool(fromId);
   return Object.values(useChats.getState().conversations)
-    .filter((c) => c.id !== fromId && c.memory !== false && messageCount(c) > 0 && memoryPool(c.id) === pool)
+    .filter((c) => c.id !== fromId && c.memory !== false && c.agent?.role !== 'run' && messageCount(c) > 0 && memoryPool(c.id) === pool)
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -918,8 +918,11 @@ export function resolveMentions(
       `[/goal: The user set a goal for this chat: "${goal.goal}". Work toward it on your own, step by step, until it is fully achieved; don't stop to ask permission for steps the goal already covers. When it is achieved, call goal_done with a short summary and tell the user the outcome. If it can't be achieved, or only the user can unblock it, call goal_done with achieved: false and explain why. Until goal_done is called, the app keeps the work going with automatic messages.]`
     );
   }
+  // Plan mode's own rules come with the context note, so /plan needs no note here.
+  const plan = commands ? planCommand(text) : null;
+  const planning = !!plan && 'task' in plan;
   // The command too, as written at the start of the message's own text.
-  const command = /^\/(goal|study|computeruse)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
-  if (command && (studying || computing || (goal && 'goal' in goal))) mentions.push(command);
+  const command = /^\/(goal|plan|study|computeruse)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
+  if (command && (studying || computing || planning || (goal && 'goal' in goal))) mentions.push(command);
   return { context: notes.length ? notes.join('\n\n') : undefined, mentions, grants };
 }

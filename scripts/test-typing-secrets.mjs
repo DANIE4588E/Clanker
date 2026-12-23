@@ -78,6 +78,9 @@ test('the skill review never sees typed text, however the call was written', asy
   for (const c of [
     call('browser_type', { ref: 1, text: PASSWORD }),
     call('phone_type', { text: PASSWORD }),
+    call('computer_batch', { actions: [{ action: 'key', combo: 'tab' }, { action: 'type', text: PASSWORD }] }, `Echo ${PASSWORD}`),
+    call('computer_batch', { actions: JSON.stringify([{ action: 'type', text: PASSWORD }]) }),
+    call('tool_call', { name: 'computer_batch', arguments: { actions: [{ action: 'type', text: PASSWORD }] } }),
     call('tool_call', { name: 'browser_type', arguments: { ref: 1, text: PASSWORD } }),
     call('tool_call', { name: 'browser_type', arguments: JSON.stringify({ text: PASSWORD }) }),
     call('tool_call', { name: 'browser_type', text: PASSWORD }),

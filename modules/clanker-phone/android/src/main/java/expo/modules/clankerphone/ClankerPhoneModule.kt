@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.ViewCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.jstasks.HeadlessJsTaskConfig
@@ -48,6 +50,7 @@ class ClankerPhoneModule : Module() {
   // The nodes of the last `screen` listing, by index, for the actions to refer to.
   @Volatile private var nodes: List<AccessibilityNodeInfo> = emptyList()
   private var keepAliveTask = -1
+  private val pendingPastes = java.util.concurrent.ConcurrentHashMap<String, ContentInfoCompat>()
 
   private val context: Context
     get() = appContext.reactContext ?: throw PhoneException("The app context is gone.")
@@ -55,33 +58,55 @@ class ClankerPhoneModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ClankerPhone")
 
-    // Only called by the composer's explicit Paste action. No accessibility service needed.
-    AsyncFunction("clipboardFiles") {
-      val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-      val clip = manager.primaryClip
+    // Query provider metadata off the UI thread, while the input grant is held.
+    AsyncFunction("pastedFile") { id: String, i: Int ->
+      val clip = pendingPastes[id]?.clip ?: throw PhoneException("The paste expired.")
+      val uri = clip.getItemAt(i).uri ?: throw PhoneException("No media to paste.")
       val resolver = context.contentResolver
       val columns = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
-      if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { i ->
-        val uri = clip.getItemAt(i).uri ?: return@mapNotNull null
-        if (uri.scheme != "content") return@mapNotNull null
-        var name: String? = null
-        var size: Long? = null
-        runCatching {
-          resolver.query(uri, columns, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-              val n = cursor.getColumnIndex(columns[0])
-              val s = cursor.getColumnIndex(columns[1])
-              if (n >= 0) name = cursor.getString(n)
-              if (s >= 0 && !cursor.isNull(s)) size = cursor.getLong(s)
-            }
+      var name: String? = null
+      var size: Long? = null
+      runCatching {
+        resolver.query(uri, columns, null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val n = cursor.getColumnIndex(columns[0])
+            val s = cursor.getColumnIndex(columns[1])
+            if (n >= 0) name = cursor.getString(n)
+            if (s >= 0 && !cursor.isNull(s)) size = cursor.getLong(s)
           }
         }
-        mapOf<String, Any?>("uri" to uri.toString(), "name" to (name ?: "paste-${i + 1}"),
-          "mimeType" to runCatching { resolver.getType(uri) }.getOrNull(), "size" to size)
       }
+      mapOf<String, Any?>("uri" to uri.toString(), "name" to (name ?: ""),
+        "mimeType" to runCatching { resolver.getType(uri) }.getOrNull(), "size" to size)
     }
 
-    Events("onStop")
+    Events("onStop", "onImagePaste")
+
+    // ReactEditText extends AppCompatEditText. Receive both Paste and keyboard image
+    // commits on this input only, returning any text to Android's normal editor.
+    AsyncFunction("setImagePaste") { input: android.widget.EditText, enabled: Boolean ->
+      if (!enabled) {
+        ViewCompat.setOnReceiveContentListener(input, null, null)
+      } else {
+        ViewCompat.setOnReceiveContentListener(input, arrayOf("image/*", "video/*")) { view, payload ->
+          val description = payload.clip.description
+          if (!description.hasMimeType("image/*") && !description.hasMimeType("video/*")) return@setOnReceiveContentListener payload
+          val split = payload.partition { it.uri?.scheme == "content" }
+          val media = split.first ?: return@setOnReceiveContentListener payload
+          // Keep the keyboard's temporary read grant alive until the async import finishes.
+          val id = java.util.UUID.randomUUID().toString()
+          pendingPastes[id] = media
+          view.postDelayed({ pendingPastes.remove(id) }, 300_000L)
+          sendEvent("onImagePaste", mapOf("tag" to view.id, "id" to id, "count" to media.clip.itemCount))
+          split.second
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    Function("finishImagePaste") { id: String ->
+      pendingPastes.remove(id)
+      Unit
+    }
 
     OnCreate {
       PhoneService.onStop = { sendEvent("onStop", mapOf<String, Any?>()) }

@@ -17,16 +17,17 @@ import {
   attachmentUri,
   copiedLocalFiles,
   deleteAttachment,
+  importPastedMedia,
   importCopied,
   importDropped,
   importFile,
-  pasteMedia,
   pickFiles,
   pickMedia,
 } from '@/lib/attachments';
-import { canCompact, cycleChatMode } from '@/lib/chat';
-import { compactCommand, goalCommand } from '@/lib/commands';
-import { DEFAULT_MODE, MODE_LABEL, nextMode } from '@/lib/permissions';
+import { bringIntoBox, sendingUploads } from '@/lib/boxUploads';
+import { canCompact, cycleChatMode, setChatMode } from '@/lib/chat';
+import { compactCommand, goalCommand, modelCommand, planCommand } from '@/lib/commands';
+import { chatMode, DEFAULT_MODE, MODE_LABEL, nextMode } from '@/lib/permissions';
 import { attachmentFor, type LibraryItem } from '@/lib/library';
 import {
   atScope,
@@ -67,6 +68,7 @@ import { QUOTA_METER_WIDTH, QuotaMeter, QuotaPopover, quotaMeterLabel } from '@/
 import type { AttachmentPart, FilePart, ImagePart } from '@/lib/providers';
 import type { EffortTier } from '@/lib/effortTheme';
 import { describeEffort } from '@/lib/providers/effort';
+import { useImagePaste } from '@/components/useImagePaste';
 import { useWebFileAttach } from '@/components/useWebFileAttach';
 import { notify } from '@/components/Dialogs';
 import { useWideLayout } from '@/lib/layout';
@@ -110,6 +112,11 @@ const ICON_SPACING = 14;
 const EFFORT_INSET = (BUTTON - EFFORT_METER_EXTENT) / 2;
 // Empty space inside the Stop button beside its square, when it sits uncoloured next to Send.
 const STOP_INSET = (BUTTON - 12) / 2;
+// Empty space inside the dictation button on either side of its microphone (18pt Feather glyph, 12pt drawn).
+const MIC_INSET = (BUTTON - 12) / 2;
+// The visible space between neighbours on a phone's right-hand side: what the microphone has beside
+// the solid Send button with nothing adjusted.
+const TRAILING_SPACING = TOOLBAR_GAP + MIC_INSET;
 // Empty space inside the attach button beside its plus (24pt Feather glyph: 14pt of lines plus round caps).
 const ATTACH_INSET = (BUTTON - 16) / 2;
 // Room on each side of a desktop's context ring, which sits right of the plus: with the plus's own
@@ -123,8 +130,8 @@ const INPUT_TEXT = { fontSize: 17, lineHeight: 22, paddingVertical: (ROW - 22) /
 const MENTION_MAX_HEIGHT = 320;
 const MENTION_TOP_ROOM = 16;
 
-/** Padding a meter needs on one side to sit ICON_SPACING from a neighbour with `neighbourInset`. */
-const roomBeside = (neighbourInset: number) => Math.max(0, ICON_SPACING - TOOLBAR_GAP - neighbourInset);
+/** Margin that puts two trailing buttons' drawings TRAILING_SPACING apart, from the empty space each has inside. */
+const trailingMargin = (leftInset: number, rightInset: number) => TRAILING_SPACING - TOOLBAR_GAP - leftInset - rightInset;
 
 /** How much taller the box stands at a given progress than it does collapsed. */
 export function composerGrowth(progress: number) {
@@ -200,6 +207,8 @@ type Props = {
   tray?: boolean;
   /** The desktop app: the model button, which names the effort level too and picks both in a card. */
   model?: ComposerModel;
+  /** Opens the model sheet for /model where there's no model button (a phone or a narrow window). */
+  onOpenModels?: () => void;
   /** Shown beside the effort gauge while expanded, when context usage is turned on. */
   context?: ContextUsage | null;
   /** Shown beside the context gauge while expanded, when the model runs on a subscription. */
@@ -281,6 +290,7 @@ export function Composer({
   desktop = false,
   tray = false,
   model,
+  onOpenModels,
 }: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -334,14 +344,12 @@ export function Composer({
       });
   };
   useEffect(() => () => liveAbort.current?.abort(), []);
-  // Counted, since an image can be pasted while another is still coming in.
-  const [imports, setImports] = useState(0);
-  const importing = imports > 0;
-  const setImporting = (on: boolean) => setImports((n) => n + (on ? 1 : -1));
   const images = attachments.filter((a): a is ImagePart => a.type === 'image');
-  const files = attachments.filter((a): a is FilePart => a.type === 'file');
-  const canSend = !importing && !(side && streaming) && (text.trim().length > 0 || attachments.length > 0 || quotes.length > 0);
-  const showContinue = !streaming && !importing && !canSend && !!onContinue;
+  const files = attachments.filter((a): a is FilePart => a.type === 'file' && !a.uploading);
+  // Still coming in. Sending doesn't wait for them: they catch up with the message (see lib/uploads).
+  const uploading = attachments.filter((a): a is FilePart => a.type === 'file' && !!a.uploading);
+  const canSend = !(side && streaming) && (text.trim().length > 0 || attachments.length > 0 || quotes.length > 0);
+  const showContinue = !streaming && !canSend && !!onContinue;
   // While a reply streams, sending queues or steers, and Stop stays beside Send.
   const bothButtons = streaming && canSend;
   // A zero-impact overlay inside the box that we can measure (Animated.View refs are awkwardly
@@ -364,7 +372,9 @@ export function Composer({
     bottom: 96,
     hostWidth: Dimensions.get('window').width,
   });
-  const openModelMenu = () => {
+  // The card opens on the effort level, or for /model straight on the list of models.
+  const [modelView, setModelView] = useState<'effort' | 'models'>('effort');
+  const openModelMenu = (view: 'effort' | 'models') => {
     measureInOverlay(modelButton.current, ({ x, y, width, height, hostWidth, hostHeight }) => {
       const below = hostHeight - (y + height);
       setModelAnchor({
@@ -372,8 +382,18 @@ export function Composer({
         hostWidth,
         ...(below > 440 ? { top: y + height + 8 } : { bottom: hostHeight - y + 8 }),
       });
+      setModelView(view);
       setPopover('model');
     });
+  };
+  /** Shows the models to pick from, for /model. */
+  const openModels = () => {
+    if (model) {
+      openModelMenu('models');
+      return;
+    }
+    if (Platform.OS !== 'web') input.current?.blur();
+    onOpenModels?.();
   };
   const [anchor, setAnchor] = useState({
     x: TOOLBAR_PAD + 8,
@@ -385,13 +405,23 @@ export function Composer({
     width: Dimensions.get('window').width - COLLAPSED.margin * 2,
     top: 400,
   });
+  // On a phone the icons are spaced by what's drawn, not by their buttons: the gauge and microphone
+  // each leave a different amount of their button empty. The margins go on the left of the
+  // microphone, and of whichever of Stop, Continue and Send comes first after it.
+  const micMargin = !desktop && dictate && effort ? trailingMargin(EFFORT_INSET, MIC_INSET) : 0;
+  const actionMargin =
+    !desktop && (dictate || effort)
+      ? trailingMargin(dictate ? MIC_INSET : EFFORT_INSET, bothButtons ? STOP_INSET : 0)
+      : 0;
   // Collapsed, the text runs up to the right-hand buttons, so leave room for the mic and effort ones too.
   const collapsedPadRight =
     COLLAPSED.padRight +
     (liveConfig ? BUTTON + TOOLBAR_GAP : 0) +
     (dictate ? BUTTON + TOOLBAR_GAP : 0) +
     (effort ? BUTTON + TOOLBAR_GAP : 0) +
-    (bothButtons ? BUTTON + TOOLBAR_GAP : 0);
+    (bothButtons ? BUTTON + TOOLBAR_GAP : 0) +
+    micMargin +
+    actionMargin;
 
   // Keep the toolbar expanded during brief focus changes, such as tapping a toolbar button.
   useEffect(() => {
@@ -416,10 +446,12 @@ export function Composer({
     paddingRight: interpolate(progress.value, [0, 1], [collapsedPadRight, EXPANDED.padRight]),
   }));
   // Toolbar: attach and the quota bar on the left; the context meter, effort gauge, then Stop
-  // and/or Send on the right. A desktop moves the context ring to the left, beside attach. The meters' padding is set by what they sit beside, so every icon
-  // ends up ICON_SPACING from the next.
+  // and/or Send on the right. A desktop moves the context ring to the left, beside attach. The meters' padding is set by what they sit beside, so the
+  // icons on each side end up evenly spaced.
   // A desktop shows a ring instead of the bar.
-  const meterPadRight = desktop ? 0 : roomBeside(effort ? EFFORT_INSET : bothButtons ? STOP_INSET : 0);
+  const meterPadRight = desktop
+    ? 0
+    : Math.max(0, trailingMargin(0, effort ? EFFORT_INSET : dictate ? MIC_INSET : bothButtons ? STOP_INSET : 0));
   const meterWidth = desktop ? CONTEXT_RING_SIZE + 2 * RING_PAD : CONTEXT_METER_WIDTH + meterPadRight;
   // The quota bar follows the plus, or on a desktop the context ring when there is one.
   const quotaGap = Math.max(0, ICON_SPACING - (desktop && context ? RING_PAD : ATTACH_INSET));
@@ -444,17 +476,16 @@ export function Composer({
     [wide]
   );
 
-  const bringIn = async (load: () => Promise<AttachmentPart[]>, failure = 'Could not attach') => {
-    setImporting(true);
-    try {
-      const parts = await load();
-      setAttachments((prev) => [...prev, ...parts]);
-    } catch (e) {
-      notify(failure, e instanceof Error ? e.message : String(e));
-    } finally {
-      setImporting(false);
-    }
-  };
+  const pickIn = (load: (picked: () => void) => Promise<AttachmentPart[]>, failure = 'Could not attach', name?: string) =>
+    bringIntoBox(setAttachments, load, (message) => notify(failure, message), name);
+  /** Like pickIn, for what there's no picker for: it starts coming in at once. */
+  const bringIn = (load: () => Promise<AttachmentPart[]>, failure?: string, name?: string) =>
+    pickIn((begin) => {
+      begin();
+      return load();
+    }, failure, name);
+  // Media from the phone's own Paste menu or its keyboard.
+  useImagePaste(input, (id, index) => bringIn(async () => [await importPastedMedia(id, index)], 'Could not paste'));
   // The chat's own box takes files dropped anywhere on the window; the side chat's, those dropped on it.
   const dragging = useWebFileAttach(input, {
     onFiles: (blobs) => void bringIn(() => importDropped(blobs), 'Could not attach'),
@@ -473,9 +504,8 @@ export function Composer({
       openPopover('browse');
       return;
     }
-    if (source === 'paste') await bringIn(pasteMedia, 'Could not paste');
-    else if (source === 'files') await bringIn(pickFiles);
-    else await bringIn(() => pickMedia(source === 'camera' ? 'camera' : 'library'));
+    if (source === 'files') await pickIn(pickFiles);
+    else await pickIn((picked) => pickMedia(source === 'camera' ? 'camera' : 'library', picked));
   };
 
   // Dismissing the keyboard or folding/unfolding moves the composer out from under an open popover.
@@ -676,7 +706,7 @@ export function Composer({
   const [picks, setPicks] = useState(0);
   const hasMarks = /(^|\s)[@/]\S/.test(text);
   // Files attached to the message can be named too (one sent from another chat's Files, say).
-  const attachedNames = attachments.flatMap((a) => (a.type === 'file' ? [a.name] : [])).join('\n');
+  const attachedNames = attachments.flatMap((a) => (a.type === 'file' && !a.uploading ? [a.name] : [])).join('\n');
   const labels = useMemo(
     () => {
       if (!hasMarks) return null;
@@ -706,30 +736,10 @@ export function Composer({
   const backdropMentions = Platform.OS === 'web' && hasMentions;
 
   /** Attaches a copy of a file on this computer (another chat's, mentioned from the Files tab). */
-  const attachCopy = async (uri: string, name: string, mimeType?: string) => {
-    setImporting(true);
-    try {
-      const size = new File(uri).size;
-      const part = await importFile({ uri, name, mimeType, size });
-      setAttachments((prev) => [...prev, part]);
-    } catch (e) {
-      notify(`Could not attach ${name}`, e instanceof Error ? e.message : String(e));
-    } finally {
-      setImporting(false);
-    }
-  };
+  const attachCopy = (uri: string, name: string, mimeType?: string) =>
+    bringIn(async () => [await importFile({ uri, name, mimeType, size: new File(uri).size })], `Could not attach ${name}`, name);
 
-  const attachLibrary = async (item: LibraryItem) => {
-    setImporting(true);
-    try {
-      const part = await attachmentFor(item);
-      setAttachments((prev) => [...prev, part]);
-    } catch (e) {
-      notify('Could not attach', e instanceof Error ? e.message : String(e));
-    } finally {
-      setImporting(false);
-    }
-  };
+  const attachLibrary = (item: LibraryItem) => bringIn(async () => [await attachmentFor(item)], undefined, item.name);
 
   /** Writes the picked option into the text as "@label " or "/label ", in place of what was typed for it. */
   const pickMention = (option: MentionOption) => {
@@ -743,7 +753,13 @@ export function Composer({
       start = trigger.start;
       end = cursor;
     } else return;
-    if (option.kind === 'command') {
+    if (option.key === 'x:model') {
+      // It takes nothing after it, so picking it opens the models at once. The rest of the draft stays.
+      const next = `${text.slice(0, start)}${text.slice(end).replace(/^ +/, '')}`;
+      if (model) writeText(next, start);
+      else onChangeText(next);
+      openModels();
+    } else if (option.kind === 'command') {
       // Commands only work at the start of a message: wherever it was picked, it goes there.
       const { text: next, cursor: at } = placeCommand(text, start, end, option.label);
       setDismissed({ start: 0, token: `/${option.label} ` });
@@ -877,6 +893,28 @@ export function Composer({
 
   const send = () => {
     if (!canSend) return;
+    // /model opens the models, and "/plan" and "/plan off" switch plan mode. None of them sends
+    // anything; what else is in the box stays there.
+    const modelCmd = remote || side ? null : modelCommand(text);
+    if (modelCmd) {
+      onChangeText(modelCmd.rest);
+      setSelection({ start: modelCmd.rest.length, end: modelCmd.rest.length });
+      openModels();
+      return;
+    }
+    const planCmd = remote || side ? null : planCommand(text);
+    if (planCmd && !('task' in planCmd)) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const planning = (conversationId ? chatMode(conversationId) : useSettings.getState().newChatMode) === 'plan';
+      const on = 'on' in planCmd;
+      if (on !== planning) {
+        const mode = on ? 'plan' : DEFAULT_MODE;
+        if (conversationId) setChatMode(conversationId, mode);
+        else useSettings.getState().setNewChatMode(mode);
+      }
+      onChangeText('');
+      return;
+    }
     // "/goal" alone shows how the goal is doing, and "/goal clear", "pause" and "resume" manage it;
     // with no goal to manage, it needs saying what to work toward.
     const goalCmd = remote || side ? null : goalCommand(text);
@@ -907,6 +945,7 @@ export function Composer({
     const sent = attachments;
     const message = text.trim();
     setAttachments([]);
+    sendingUploads(sent);
     // It shows in the chat at once; the slow part of starting a reply comes after (see lib/chat runCompletion).
     onSend(message, sent);
   };
@@ -1020,6 +1059,7 @@ export function Composer({
       {model && (
         <ModelMenu
           visible={!hidden && popover === 'model'}
+          start={modelView}
           right={modelAnchor.right}
           top={modelAnchor.top}
           bottom={modelAnchor.bottom}
@@ -1050,7 +1090,7 @@ export function Composer({
             <Text style={[styles.dropHintText, { color: colors.accentText }]}>Drop to attach</Text>
           </View>
         )}
-        {(attachments.length > 0 || quotes.length > 0 || importing) && (
+        {(attachments.length > 0 || quotes.length > 0) && (
           <HorizontalScroll contentContainerStyle={styles.thumbs}>
             {quotes.map((q, i) => (
               <View key={`${i}-${q}`} style={[styles.quote, { backgroundColor: colors.surface }]}>
@@ -1095,11 +1135,21 @@ export function Composer({
                 </Pressable>
               </View>
             ))}
-            {importing && (
-              <View style={[styles.thumb, styles.loading, { backgroundColor: colors.surface }]}>
-                <ActivityIndicator color={colors.textSecondary} />
+            {uploading.map((u) => (
+              <View key={u.uploading}>
+                <View style={[styles.thumb, styles.loading, { backgroundColor: colors.surface }]} accessibilityLabel={`Uploading ${u.name}`}>
+                  <ActivityIndicator color={colors.textSecondary} />
+                </View>
+                <Pressable
+                  onPress={() => removeAttachment(u)}
+                  hitSlop={8}
+                  accessibilityLabel={`Cancel uploading ${u.name}`}
+                  style={[styles.remove, { backgroundColor: colors.text }]}
+                >
+                  <Feather name="x" size={12} color={colors.background} />
+                </Pressable>
               </View>
-            )}
+            ))}
           </HorizontalScroll>
         )}
 
@@ -1249,7 +1299,7 @@ export function Composer({
               ref={modelButton}
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                openModelMenu();
+                openModelMenu('effort');
               }}
               style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
                 styles.modelPill,
@@ -1318,9 +1368,11 @@ export function Composer({
           {dictate && (
             <Pressable
               onPress={toggleDictation}
-              hitSlop={6}
+              // Drawn close to the gauge, it mustn't take taps meant for that.
+              hitSlop={micMargin < 0 ? { top: 6, bottom: 6, left: 0, right: 6 } : 6}
               style={({ pressed }) => [
                 styles.circle,
+                { marginLeft: micMargin },
                 listening && { backgroundColor: colors.accent },
                 pressed && { opacity: 0.5 },
               ]}
@@ -1339,9 +1391,10 @@ export function Composer({
           {streaming && (
             <Pressable
               onPress={onStop}
-              hitSlop={6}
+              hitSlop={actionMargin < 0 ? { top: 6, bottom: 6, left: 0, right: 6 } : 6}
               style={({ pressed }) => [
                 styles.circle,
+                { marginLeft: actionMargin },
                 !bothButtons && { backgroundColor: colors.accent },
                 bothButtons && pressed && { opacity: 0.5 },
               ]}
@@ -1354,7 +1407,7 @@ export function Composer({
             <Pressable
               onPress={continueTurn}
               hitSlop={6}
-              style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent }, pressed && { opacity: 0.75 }]}
+              style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent, marginLeft: actionMargin }, pressed && { opacity: 0.75 }]}
               accessibilityLabel="Continue"
             >
               <Feather name="play" size={17} color={colors.accentFg} style={styles.continueIcon} />
@@ -1365,7 +1418,7 @@ export function Composer({
                 onPress={send}
                 disabled={!canSend}
                 hitSlop={6}
-                style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent }, pressed && { opacity: 0.75 }, !canSend && { opacity: 0.45 }]}
+                style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent, marginLeft: streaming ? 0 : actionMargin }, pressed && { opacity: 0.75 }, !canSend && { opacity: 0.45 }]}
                 accessibilityLabel="Send"
               >
                 <Feather name="arrow-up" size={20} color={colors.accentFg} />
