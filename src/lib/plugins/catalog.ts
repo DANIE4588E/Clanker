@@ -48,7 +48,8 @@ export type PluginId =
   | 'wix'
   | 'context7'
   | 'excalidraw'
-  | 'deepwiki';
+  | 'deepwiki'
+  | 'whatsapp';
 
 export type PluginTool = {
   name: string;
@@ -623,6 +624,30 @@ export const PLUGINS: PluginDef[] = [
       { name: 'spotify_library', title: 'Your music', detail: 'Top, recent, saved, playlists and devices', icon: 'music' },
       { name: 'spotify_playlist', title: 'Edit playlists', detail: 'Create playlists and add or remove tracks', write: true, icon: 'list' },
       { name: 'spotify_playback', title: 'Control playback', detail: 'Play, pause, skip and queue', write: true, icon: 'play-circle' },
+    ],
+  },
+  {
+    id: 'whatsapp',
+    provider: 'whatsapp',
+    title: 'WhatsApp',
+    summary: 'Read your chats and reply for you',
+    description:
+      'Use WhatsApp to read, search and answer your own chats. It links to your number like WhatsApp Web, on a computer. Everything Clanker sends starts with “Clanker:”. The link is unofficial, and WhatsApp may suspend numbers that use one.',
+    category: 'productivity',
+    isNew: true,
+    website: 'https://www.whatsapp.com',
+    privacy: 'https://www.whatsapp.com/legal/privacy-policy',
+    terms: 'https://www.whatsapp.com/legal/terms-of-service',
+    scopes: [],
+    examples: ['@WhatsApp What did I miss today?', '@WhatsApp Find the address Mum sent me', '@WhatsApp Tell the football group I’ll be 10 minutes late'],
+    guide:
+      'WhatsApp: find a chat’s id with whatsapp_chats, then whatsapp_read it before answering in it. whatsapp_send goes out from the user’s own number, so send only what they asked for, to the chat they meant; when several chats match, ask which.',
+    tools: [
+      { name: 'whatsapp_chats', title: 'Find chats', detail: 'List your chats, or find one by name', icon: 'users' },
+      { name: 'whatsapp_read', title: 'Read chats', detail: 'The latest messages of a chat', icon: 'message-circle' },
+      { name: 'whatsapp_search', title: 'Search messages', detail: 'Find messages by their text', icon: 'search' },
+      { name: 'whatsapp_send', title: 'Send messages', detail: 'When you ask for it, starting with “Clanker:”', write: true, icon: 'send' },
+      { name: 'whatsapp_reply', title: 'Answer for you', detail: 'Only the always-on agent, once you turn that on in its settings', write: true, icon: 'corner-up-left' },
     ],
   },
   {

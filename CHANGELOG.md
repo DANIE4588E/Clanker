@@ -1,3 +1,18 @@
+# Unreleased
+
+## WhatsApp
+- **Clanker can use your WhatsApp.** Add WhatsApp under Plugins on your computer and scan the code with your phone. Agents can then find, read and search your chats, and send a message when you ask. Everything Clanker sends starts with “Clanker:”; the desktop app adds it, so a model can't leave it out.
+- **The always-on agent can stand between you and your messages.** Turn on **Answer WhatsApp for me** in its settings. When someone writes and you haven't answered within a minute or so, it replies, tells you in its chat, or both, depending on what it's about. It doesn't agree to things for you. In groups it only answers messages that mention you or reply to you.
+- **What others write can't reach your things.** While answering, the agent sees that one chat and none of your mail, files, notes or memories. It can only answer the chat that wrote, once for each message, and not one older than 12 hours.
+- WhatsApp has no official way to link a personal number, so this is against its terms and it may suspend or ban the number. Messages are kept unencrypted on the computer until you remove the plugin. Photos, voice messages and files show only as placeholders.
+
+## Always-on agent
+- **It reads your apps without asking, as it was meant to.** Since beta 42 it asked for permission each time it wanted to look at Gmail, Calendar or another built-in plugin, so its check-ins came to nothing.
+- **No daily limit unless you set one.** It used to stop after 12 background runs a day. Agents still on 12 now have no limit; other limits stay.
+
+## Memory
+- **Send all memories to every chat.** A switch in Settings → Memory brings back how memory worked before beta 43, for when looking memories up misses things. It shows about how many tokens that adds to each chat. It's off unless you turn it on, and the higher limit stays either way.
+
 # Clanker 1.3.0-beta.43
 
 ## Memory

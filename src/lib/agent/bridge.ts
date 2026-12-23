@@ -17,17 +17,25 @@ export function agentRole(conversationId: string | null | undefined): AgentRole 
   return conversationId ? useChats.getState().conversations[conversationId]?.agent?.role : undefined;
 }
 
+/** The WhatsApp chat a background run is about, when messages there woke it. */
+export const runAbout = (conversationId: string | null | undefined): string | undefined =>
+  conversationId ? useChats.getState().conversations[conversationId]?.agent?.about : undefined;
+
 /** Whether the chat gets the tool, as far as the always-on agent goes. */
 export function agentToolOffered(name: string, conversationId: string | null | undefined): boolean {
   const role = agentRole(conversationId);
-  if (!offered(name, role)) return false;
+  const messages = !!runAbout(conversationId);
+  if (!offered(name, role, messages)) return false;
+  if (messages) return name !== 'whatsapp_reply' || !!theAgent()?.config.watch.whatsapp;
   return role !== 'run' || theAgent()?.config.watch.apps !== false || !pluginOfTool(name);
 }
 
 const appWrites = (name: string) => {
   const plugin = pluginOfTool(name);
-  // One the app doesn't describe any more counts as changing things.
-  return plugin ? (pluginTools(plugin).find((t) => t.name === name)?.write ?? true) : undefined;
+  if (!plugin) return undefined;
+  const tool = pluginTools(plugin).find((t) => t.name === name);
+  // The catalog only marks the ones that write. One it doesn't list any more counts as writing.
+  return tool ? !!tool.write : true;
 };
 
 export type AgentCall = { id: string; name: string; input: Record<string, unknown> };
@@ -50,6 +58,8 @@ export function deferCall(
   call: AgentCall,
   ctx: { conversationId: string; messageId?: string; elsewhere: boolean; title: string }
 ): { output: string; isError?: true } | undefined {
+  // The user turned this on, and the host only lets it answer the message that woke the run.
+  if (call.name === 'whatsapp_reply' && runAbout(ctx.conversationId)) return undefined;
   const questions = call.name === 'ask_user' ? questionsOf(call.input) : null;
   // One without a question gets the tool's own error.
   if (questions && !questions.length) return undefined;

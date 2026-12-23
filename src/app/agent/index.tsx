@@ -109,7 +109,7 @@ function Activity({ agent: a }: { agent: Agent }) {
   return (
     <ScrollView contentContainerStyle={styles.content}>
       <Section
-        footer={`${runsToday(a, now)} of ${c.maxRuns} background runs used today. It lives on ${deviceLabel(c.runOn).replace(/^This/, 'this')} and works while Clanker is open there.`}
+        footer={`${runsToday(a, now)}${c.maxRuns ? ` of ${c.maxRuns}` : ''} background run${runsToday(a, now) === 1 && !c.maxRuns ? '' : 's'} today. It lives on ${deviceLabel(c.runOn).replace(/^This/, 'this')} and works while Clanker is open there.`}
       >
         <Row icon={c.paused ? 'pause' : 'radio'} title={agentStatus(a, now)} detail={s.lastCheck ? `Last looked ${shortTime(s.lastCheck, now)}` : 'Hasn’t looked yet'} />
         {threadId ? <Row icon="message-circle" title={`Open the chat with ${c.name}`} onPress={() => open(threadId)} /> : null}

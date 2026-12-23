@@ -49,6 +49,8 @@ export default function MemoryScreen() {
   const setMemory = useSettings((s) => s.setMemory);
   const memoryAuto = useSettings((s) => s.memoryAuto);
   const setMemoryAuto = useSettings((s) => s.setMemoryAuto);
+  const memoryAll = useSettings((s) => s.memoryAll);
+  const setMemoryAll = useSettings((s) => s.setMemoryAll);
   const memoryModel = useSettings((s) => resolveTaskModel(s.endpoints, s.memoryModel)?.model);
   const embeddingModel = useSettings((s) => resolveEmbedding(s.endpoints, s.embeddingModel)?.model);
   const friendly = useSettings((s) => s.friendlyModelNames);
@@ -90,7 +92,7 @@ export default function MemoryScreen() {
 
   const used = memories.reduce((n, m) => n + m.text.length, 0);
   const full = used / MAX_TOTAL_CHARS;
-  const every = new Set(promptMemories(memories).map((m) => m.id));
+  const every = new Set((memoryAll ? memories : promptMemories(memories)).map((m) => m.id));
   const byId = new Map(memories.map((m) => [m.id, m]));
   const sought = filter.trim().toLowerCase();
   // What holds the text as typed, then what shares words with it.
@@ -106,7 +108,9 @@ export default function MemoryScreen() {
       <Text style={[styles.intro, { color: colors.textTertiary }]}>
         {project
           ? `"${project.name}" keeps its own memory: only chats in it use these, and they don't use your other memories. Changes apply to open chats from your next message.`
-          : "Memories are short facts about you, so you don't have to repeat yourself. Preferences go to every chat; the rest are looked up when they fit what you ask. Changes apply to open chats from your next message. Projects with project-only memory keep theirs apart."}
+          : "Memories are short facts about you, so you don't have to repeat yourself. " +
+            (memoryAll ? 'All of them go to every chat. ' : 'Preferences go to every chat; the rest are looked up when they fit what you ask. ') +
+            'Changes apply to open chats from your next message. Projects with project-only memory keep theirs apart.'}
       </Text>
 
       {!project && (
@@ -123,6 +127,18 @@ export default function MemoryScreen() {
             value={memoryAuto && memory}
             onValueChange={setMemoryAuto}
             onPress={() => router.push({ pathname: '/settings/task-model', params: { task: 'memory' } })}
+            disabled={!memory}
+          />
+          <ToggleRow
+            icon="layers"
+            title="Send all memories to every chat"
+            detail={
+              memoryAll
+                ? `Adds about ${Math.max(100, Math.round(used / 400) * 100).toLocaleString()} tokens to each chat`
+                : 'Off: only preferences, and what fits your message'
+            }
+            value={memoryAll && memory}
+            onValueChange={setMemoryAll}
             disabled={!memory}
           />
           {MEMORY_TOOLS.map((entry) => (
@@ -226,7 +242,13 @@ export default function MemoryScreen() {
             <View style={[styles.always, { backgroundColor: colors.surface }]}>
               <ToggleRow
                 title="In every chat"
-                detail={editingAlways ? 'Every chat is told this' : 'Looked up when it fits what you ask'}
+                detail={
+                  memoryAll
+                    ? 'All memories go to every chat now; this counts once that is off'
+                    : editingAlways
+                      ? 'Every chat is told this'
+                      : 'Looked up when it fits what you ask'
+                }
                 value={editingAlways}
                 onValueChange={(always) => editing && setEditing({ ...editing, always })}
               />

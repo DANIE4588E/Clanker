@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // Files may have Windows line endings.
 const read = (file) => readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 
-const TOOL_FILES = ['google', 'googleMore', 'microsoft', 'developer', 'productivity', 'media'].map((f) => `src/lib/tools/${f}.ts`);
+const TOOL_FILES = ['google', 'googleMore', 'microsoft', 'developer', 'productivity', 'media', 'whatsapp'].map((f) => `src/lib/tools/${f}.ts`);
 
 /** Tool names in the catalog, by plugin. */
 function catalogTools() {
@@ -51,7 +51,7 @@ test('every catalog tool is implemented once and labelled, and nothing else is',
 
 test('plugin tools are registered and every file is in the registry', () => {
   const registry = read('src/lib/tools/plugins.ts');
-  for (const f of ['GOOGLE', 'GOOGLE_MORE', 'MICROSOFT', 'DEVELOPER', 'PRODUCTIVITY', 'MEDIA']) {
+  for (const f of ['GOOGLE', 'GOOGLE_MORE', 'MICROSOFT', 'DEVELOPER', 'PRODUCTIVITY', 'MEDIA', 'WHATSAPP']) {
     assert.match(registry, new RegExp(`\\.\\.\\.${f}_TOOLS,`));
     assert.match(registry, new RegExp(`\\.\\.\\.${f}_LABELS,`));
   }
@@ -94,4 +94,13 @@ test('every plugin has an icon', () => {
   for (const [, file] of icon.matchAll(/require\('\.\.\/\.\.\/(assets\/plugins\/[a-z0-9-]+\.png)'\)/g)) {
     assert.doesNotThrow(() => read(file), `missing ${file}`);
   }
+});
+
+test('the always-on agent reads with the plugins and asks before writing, by what the real catalog says', () => {
+  const catalog = read('src/lib/plugins/catalog.ts');
+  // Tools that read carry no mark at all, so the agent must not take a missing one for a write.
+  assert.match(catalog, /\{ name: 'gmail_search'(?![^\n]*write:)/);
+  assert.match(catalog, /\{ name: 'whatsapp_read'(?![^\n]*write:)/);
+  assert.match(catalog, /\{ name: 'whatsapp_send'[^\n]*write: true/);
+  assert.match(read('src/lib/agent/bridge.ts'), /return tool \? !!tool\.write : true;/);
 });

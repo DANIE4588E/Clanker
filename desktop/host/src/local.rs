@@ -21,7 +21,7 @@ use crate::device::{fs_dispatch, send_file_ranged, PathQuery};
 use crate::paths::Access;
 use crate::link::LinkError;
 use crate::state::{Folder, OnClose, Peer, Permission, StartIn};
-use crate::{auth, exec, fsops, now_ms, oauth, pairing, restart_lan, rpc, secrets, web, ApiError, ApiResult, AppState, Shared};
+use crate::{auth, exec, fsops, now_ms, oauth, pairing, restart_lan, rpc, secrets, web, whatsapp, ApiError, ApiResult, AppState, Shared};
 
 pub(crate) fn file_router() -> Router<AppState> {
     Router::new()
@@ -84,6 +84,15 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/speech/record/stop", post(speech_record_stop))
         .route("/local/speech/record/cancel", post(speech_record_cancel))
         .route("/local/speech/transcribe", post(speech_transcribe))
+        .route("/local/whatsapp/status", get(whatsapp_status))
+        .route("/local/whatsapp/link", post(whatsapp_link))
+        .route("/local/whatsapp/cancel", post(whatsapp_cancel))
+        .route("/local/whatsapp/unlink", post(whatsapp_unlink))
+        .route("/local/whatsapp/chats", post(whatsapp_chats))
+        .route("/local/whatsapp/messages", post(whatsapp_messages))
+        .route("/local/whatsapp/search", post(whatsapp_search))
+        .route("/local/whatsapp/unanswered", post(whatsapp_unanswered))
+        .route("/local/whatsapp/send", post(whatsapp_send))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))
@@ -522,6 +531,95 @@ struct SpeechTranscribeRequest {
     language: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+}
+
+async fn whatsapp_status(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    Ok(Json(s.whatsapp.status()))
+}
+
+async fn whatsapp_link(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.whatsapp.link().await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn whatsapp_cancel(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.whatsapp.cancel().await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn whatsapp_unlink(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    s.whatsapp.unlink().await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct WhatsAppChats {
+    #[serde(default)]
+    query: String,
+    limit: i64,
+}
+
+async fn whatsapp_chats(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: WhatsAppChats = parse(&body)?;
+    Ok(Json(json!(s.whatsapp.read(move |db| db.chats(&req.query, req.limit.clamp(1, 200))).await?)))
+}
+
+#[derive(Deserialize)]
+struct WhatsAppMessages {
+    chat: String,
+    before: Option<i64>,
+    limit: i64,
+}
+
+async fn whatsapp_messages(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: WhatsAppMessages = parse(&body)?;
+    Ok(Json(json!(s.whatsapp.read(move |db| db.messages(&req.chat, req.before, req.limit.clamp(1, 500))).await?)))
+}
+
+#[derive(Deserialize)]
+struct WhatsAppSearch {
+    query: String,
+    chat: Option<String>,
+    limit: i64,
+}
+
+async fn whatsapp_search(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: WhatsAppSearch = parse(&body)?;
+    Ok(Json(json!(s.whatsapp.read(move |db| db.search(&req.query, req.chat.as_deref(), req.limit.clamp(1, 200))).await?)))
+}
+
+#[derive(Deserialize)]
+struct WhatsAppUnanswered {
+    after: Option<i64>,
+}
+
+/// Without `after`, only how far things are, to listen from there on.
+async fn whatsapp_unanswered(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: WhatsAppUnanswered = parse(&body)?;
+    let (seq, messages) = s
+        .whatsapp
+        .read(move |db| {
+            let messages = req.after.map(|after| db.unanswered(after, 200)).transpose()?.unwrap_or_default();
+            // A full page has more behind it.
+            let seq = if messages.len() == 200 { messages[199].seq } else { db.last_seq()? };
+            Ok((seq, messages))
+        })
+        .await?;
+    Ok(Json(json!({ "seq": seq, "messages": messages })))
+}
+
+async fn whatsapp_send(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: whatsapp::Send = parse(&body)?;
+    Ok(Json(s.whatsapp.send(req).await?))
 }
 
 async fn speech_status(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {

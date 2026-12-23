@@ -109,12 +109,13 @@ test('the first look at Clanker is no news; later ones are, once', () => {
 test('what waits goes as one run, held back by hours and the daily limit unless the user asked', () => {
   const day = at('2026-12-23T11:00');
   const night = at('2026-12-23T23:30');
-  const both = make({}, { inbox: [event('check'), event('followup')] });
+  const both = make({ maxRuns: 12 }, { inbox: [event('check'), event('followup')] });
   assert.equal(core.nextBatch(both, day).events.length, 2);
   assert.equal(core.nextBatch(both, night), null);
   assert.equal(core.nextBatch(make({}, { inbox: [event('followup', { byUser: true })] }), night).counted, false);
   const used = Array.from({ length: 12 }, () => ({ id: uid(), at: day - HOUR, status: 'done', counted: true, woke: [] }));
-  assert.equal(core.nextBatch(make({}, { inbox: [event('check')], runs: used }), day), null);
+  assert.equal(core.nextBatch(make({ maxRuns: 12 }, { inbox: [event('check')], runs: used }), day), null);
+  assert.ok(core.nextBatch(make({}, { inbox: [event('check')], runs: used }), day), 'no limit unless one is set');
   assert.equal(core.nextBatch(make({}, { inbox: [event('manual')], runs: used }), day).counted, false);
   // Clanker's events wait for things to settle.
   const fresh = make({}, { inbox: [event('clanker', { at: day - MIN })] });
@@ -232,7 +233,7 @@ function bridge(state = {}) {
   const b = load('lib/agent/bridge.ts', {
     '@/store/agent': { theAgent: () => agent, patchAgent: (fn) => (agent = { ...agent, state: fn(agent.state, agent) }) },
     '@/store/chats': { useChats: { getState: () => ({ conversations }) } },
-    '../plugins/catalog': { pluginOfTool: (n) => (n.startsWith('gmail_') ? 'gmail' : undefined), pluginTools: () => [{ name: 'gmail_search', write: false }, { name: 'gmail_send', write: true }] },
+    '../plugins/catalog': { pluginOfTool: (n) => (n.startsWith('gmail_') ? 'gmail' : undefined), pluginTools: () => [{ name: 'gmail_search' }, { name: 'gmail_send', write: true }] },
     '../storage': { uid },
     '../tools/questions': { questionsOf: (input) => (input.question ? [{ question: input.question, options: [] }] : []) },
     './core': core,
@@ -261,6 +262,54 @@ test('a run that is over saves nothing more', () => {
   const b = bridge({ runs: [] });
   assert.equal(b.deferCall({ id: '1', name: 'run_shell', input: {} }, { conversationId: 'run', elsewhere: false, title: '' }).isError, true);
   assert.equal(b.agent().state.asks.length, 0);
+});
+
+// ---- WhatsApp ------------------------------------------------------------------------------------
+
+const wrote = (chat, at, over = {}) => ({ chat, chatName: chat, group: false, senderName: chat, at, text: 'hi', ...over });
+
+test('messages wait for a pause, and come as one event for each chat', () => {
+  const now = at('2026-12-23T11:00');
+  const first = core.noteMessages(core.emptyState(), { seq: 7, messages: [wrote('ann', now - HOUR)] }, now, uid);
+  assert.deepEqual([first.heard, first.inbox.length], [7, 0]);
+  assert.equal(core.noteMessages(first, { seq: 8, messages: [] }, now, uid), first);
+  assert.equal(core.noteMessages(first, { seq: 8, messages: [wrote('ann', now - 1000)] }, now, uid), first);
+  const long = core.noteMessages(first, { seq: 9, messages: [wrote('ann', now - 4 * MIN), wrote('ann', now - 1000)] }, now, uid);
+  assert.equal(long.inbox.length, 1);
+  const s = core.noteMessages(first, { seq: 9, messages: [wrote('ann', now - MIN), wrote('bob', now - MIN), wrote('ann', now - MIN), wrote('old', now - 13 * HOUR)] }, now, uid);
+  assert.deepEqual(s.inbox.map((e) => [e.kind, e.chat]), [['message', 'ann'], ['message', 'bob']]);
+  assert.equal(s.heard, 9);
+  // Linked anew, the count starts over.
+  assert.equal(core.noteMessages(s, { seq: 1, messages: [wrote('ann', now - MIN)] }, now, uid).heard, 1);
+});
+
+test('each chat gets a run of its own, apart from everything else', () => {
+  const now = at('2026-12-23T11:00');
+  const a = make({}, { inbox: [event('check'), event('message', { chat: 'ann' }), event('message', { chat: 'bob' }), event('message', { chat: 'ann' })] });
+  const b = core.nextBatch(a, now);
+  assert.equal(b.about, 'ann');
+  assert.deepEqual(b.events.map((e) => e.chat), ['ann', 'ann']);
+  assert.equal(core.nextBatch(a, at('2026-12-23T23:30')), null);
+});
+
+test('a run about messages gets that chat and nothing of the user’s', () => {
+  const all = ['whatsapp_read', 'whatsapp_reply', 'whatsapp_chats', 'whatsapp_search', 'whatsapp_send', 'gmail_search', 'read_file', 'web_fetch', 'web_search', 'read_chat', 'memory_search', 'agent_status', 'agent_follow_up', 'agent_message', 'ask_user', 'run_shell', 'made_up_tool'];
+  assert.deepEqual(all.filter((n) => policy.offered(n, 'run', true)), ['whatsapp_read', 'whatsapp_reply', 'agent_message', 'ask_user']);
+  for (const role of [undefined, 'thread', 'run']) assert.equal(policy.offered('whatsapp_reply', role), false);
+});
+
+test('replying goes ahead only in a run about messages, and only while it is turned on', () => {
+  const b = bridge();
+  b.conversations.wa = { id: 'wa', agent: { id: 'main', role: 'run', thread: 't', about: 'ann' } };
+  const ctx = (conversationId) => ({ conversationId, messageId: 'm', elsewhere: false, title: 'Reply' });
+  const call = { id: '1', name: 'whatsapp_reply', input: { text: 'x' } };
+  assert.equal(b.deferCall(call, ctx('wa')), undefined);
+  assert.ok(b.deferCall(call, ctx('run')));
+  assert.equal(b.agentToolOffered('whatsapp_reply', 'wa'), false);
+  b.agent().config.watch.whatsapp = true;
+  assert.equal(b.agentToolOffered('whatsapp_reply', 'wa'), true);
+  assert.equal(b.agentToolOffered('gmail_search', 'wa'), false);
+  assert.equal(b.agentToolOffered('gmail_search', 'run'), true);
 });
 
 // ---- The gate ------------------------------------------------------------------------------------
@@ -364,6 +413,7 @@ function app(config = {}, state = {}, features = {}) {
       },
     },
     '@/lib/tools/questions': { ANSWERED: 'A: ', answerHeading: () => '', NO_ANSWER: '(none)', questionsOf: () => [{}] },
+    '@/lib/whatsapp': { whatsappReady: () => !!features.heard, whatsappUnanswered: async (after) => (log.asked = after, features.heard()) },
     '@/platform/desktop': { isDesktop: () => true, isWebClient: () => false },
     '@/platform/link': { engineAsync: (_n, fn) => fn, engineSync: (_n, fn) => fn },
     '@/store/agent': agents,
@@ -399,6 +449,30 @@ test('sets its chat up and says hello, then stays asleep', () => {
   assert.equal(thread.agent.role, 'thread');
   assert.deepEqual(thread.messages.map((m) => m.role), ['user', 'assistant']);
   assert.equal(a.log.runs.length, 0);
+});
+
+test('hears messages only when turned on, and runs on them', async () => {
+  const messages = [wrote('ann', Date.now() - MIN)];
+  let seq = 5;
+  const heard = () => ({ seq, messages: seq > 5 ? messages : [] });
+  const always = { ...quiet, from: '00:00', to: '00:00' };
+  const off = app(always, {}, { heard });
+  off.runner.tick();
+  await off.settle();
+  assert.equal(off.agent().state.heard, undefined);
+  const a = app({ ...always, watch: { apps: true, clanker: true, whatsapp: true } }, {}, { heard });
+  a.runner.tick();
+  await a.settle();
+  assert.equal(a.agent().state.heard, 5);
+  assert.equal(a.log.runs.length, 0);
+  seq = 6;
+  a.runner.tick();
+  await a.settle();
+  assert.equal(a.log.asked, 5);
+  assert.deepEqual(a.log.runs.map((r) => r.about), ['ann']);
+  a.set({ watch: { apps: true, clanker: true } });
+  a.runner.tick();
+  assert.equal(a.agent().state.heard, undefined);
 });
 
 test('Check now runs once, in a chat of its own; what it says waits until the chat is free', async () => {

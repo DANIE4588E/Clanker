@@ -7,6 +7,7 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { browserSignIn, settleConnecting } from '@/components/PluginActions';
 import { PluginTile } from '@/components/PluginIcon';
+import { QrCode } from '@/components/QrCode';
 import * as Haptics from '@/lib/haptics';
 import {
   checkDeviceAuth,
@@ -21,11 +22,12 @@ import {
 } from '@/lib/plugins/auth';
 import { pluginById, pluginGranted, type PluginDef } from '@/lib/plugins/catalog';
 import { PROVIDERS, type TokenConfig } from '@/lib/plugins/providers';
+import { cancelWhatsAppLink, linkWhatsApp, whatsappStatus, type WhatsAppStatus } from '@/lib/whatsapp';
 import { desktopConfig } from '@/platform/desktop';
 import { useTheme } from '@/lib/theme';
 import { usePlugins } from '@/store/plugins';
 
-type Mode = 'setup' | 'device' | 'token';
+type Mode = 'setup' | 'device' | 'token' | 'qr';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -45,7 +47,7 @@ export default function ConnectScreen() {
     if (!plugin || plugin.provider === 'none') return null;
     if (needsClientSetup(plugin.provider)) return 'setup';
     const kind = signInKind(plugin.provider);
-    return kind === 'device' || kind === 'token' ? kind : 'setup';
+    return kind === 'device' || kind === 'token' || kind === 'qr' ? kind : 'setup';
   });
 
   // The plugin's row spins while this is open, however it was opened.
@@ -90,6 +92,8 @@ export default function ConnectScreen() {
       return <DeviceSignIn plugin={plugin} onSignedIn={finish} onUseToken={() => setMode('token')} />;
     case 'token':
       return <TokenSignIn plugin={plugin} onSignedIn={finish} />;
+    case 'qr':
+      return <WhatsAppLink plugin={plugin} onLinked={finish} />;
   }
 }
 
@@ -267,6 +271,117 @@ function DeviceSignIn({ plugin, onSignedIn, onUseToken }: { plugin: PluginDef; o
           <Text style={[styles.textButtonLabel, { color: colors.link }]}>Use a token instead</Text>
         </Pressable>
       </View>
+    </View>
+  );
+}
+
+// ---- A code to scan (WhatsApp) ----------------------------------------------------------------
+
+function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () => void }) {
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [agreed, setAgreed] = useState(false);
+  const [status, setStatus] = useState<WhatsAppStatus | null>(null);
+  const [failure, setFailure] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const linked = useRef(onLinked);
+  useEffect(() => {
+    linked.current = onLinked;
+  });
+
+  useEffect(() => {
+    if (!agreed) return;
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      try {
+        const s = await whatsappStatus();
+        if (over) return;
+        if (s.state === 'connected') {
+          over = true;
+          usePlugins.getState().setAccount('whatsapp', { name: s.account ?? 'WhatsApp', scopes: [], connectedAt: Date.now() });
+          linked.current();
+          return;
+        }
+        setStatus(s);
+        if (s.state === 'error' || s.state === 'loggedOut') {
+          setFailure(s.error ?? 'The link didn’t work.');
+          return;
+        }
+        timer = setTimeout(look, 1000);
+      } catch (e) {
+        if (!over) setFailure(message(e));
+      }
+    };
+    linkWhatsApp().then(look, (e) => !over && setFailure(message(e)));
+    return () => {
+      // Closed or tried again before it was linked. A link already made stays.
+      if (!over) void cancelWhatsAppLink().catch(() => {});
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [agreed, attempt]);
+
+  const scanned = !!status?.account;
+  return (
+    <View style={[styles.screen, { backgroundColor: colors.background }]}>
+      <SheetHeader title={`Connect ${plugin.title}`} />
+      <KeyboardAwareScrollView contentContainerStyle={[styles.form, { paddingBottom: insets.bottom + 32 }]}>
+        <PluginTile id={plugin.id} size={60} />
+        <Text style={[styles.formTitle, { color: colors.text }]}>{agreed ? 'Scan this with your phone' : 'Link your WhatsApp'}</Text>
+        {!agreed ? (
+          <>
+            <Text style={[styles.formLead, { color: colors.textSecondary }]}>
+              Clanker links to your number like WhatsApp Web, so it can read your chats and write from your number.
+            </Text>
+            <View style={[styles.note, { backgroundColor: colors.surface }]}>
+              <Feather name="alert-triangle" size={18} color={colors.danger} />
+              <Text style={[styles.noteText, { color: colors.text }]}>
+                WhatsApp has no official way to do this for personal numbers. This link is against its terms, and WhatsApp can suspend or ban your number for it. Automatic replies add to that risk.
+              </Text>
+            </View>
+            <View style={[styles.note, { backgroundColor: colors.surface }]}>
+              <Feather name="hard-drive" size={18} color={colors.textSecondary} />
+              <Text style={[styles.noteText, { color: colors.text }]}>
+                Your messages are kept unencrypted on this computer until you remove the plugin. What an agent reads goes to the model you use and into its chat, which may sync to your other devices.
+              </Text>
+            </View>
+            <Pressable onPress={() => setAgreed(true)} accessibilityRole="button" style={({ pressed }) => [styles.cta, { backgroundColor: colors.text, opacity: pressed ? 0.8 : 1 }]}>
+              <Text style={[styles.ctaText, { color: colors.background }]}>Link anyway</Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <Steps steps={['Open WhatsApp on your phone.', 'Go to Settings (on Android: ⋮) → Linked devices → Link a device.', 'Point the phone at this code.']} />
+            {status?.qr && !failure && (
+              <View style={styles.qr}>
+                <QrCode text={status.qr} size={264} label="Code to scan with WhatsApp on your phone" />
+              </View>
+            )}
+            {failure ? (
+              <>
+                <Text style={[styles.failure, { color: colors.danger }]}>{failure}</Text>
+                <Pressable
+                  onPress={() => {
+                    setFailure('');
+                    setStatus(null);
+                    setAttempt((n) => n + 1);
+                  }}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.cta, { backgroundColor: colors.text, opacity: pressed ? 0.8 : 1 }]}
+                >
+                  <Text style={[styles.ctaText, { color: colors.background }]}>Try again</Text>
+                </Pressable>
+              </>
+            ) : (
+              <View style={[styles.waiting, styles.centered]}>
+                <ActivityIndicator color={colors.textTertiary} />
+                <Text style={[styles.waitingText, { color: colors.textSecondary }]}>{scanned ? 'Linking…' : status?.qr ? 'Waiting for your phone…' : 'Getting a code…'}</Text>
+              </View>
+            )}
+          </>
+        )}
+      </KeyboardAwareScrollView>
     </View>
   );
 }
@@ -461,6 +576,8 @@ const styles = StyleSheet.create({
   copyText: { fontSize: 14, fontWeight: '500' },
   waiting: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 20 },
   waitingText: { fontSize: 15 },
+  centered: { justifyContent: 'center' },
+  qr: { alignItems: 'center', marginTop: 24 },
   textButton: { alignSelf: 'center', marginTop: 20 },
   textButtonLabel: { fontSize: 15, fontWeight: '500' },
   copyRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, marginTop: 14 },

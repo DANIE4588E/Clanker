@@ -39,6 +39,7 @@ export type ProviderId =
   | 'context7'
   | 'excalidraw'
   | 'deepwiki'
+  | 'whatsapp'
   | 'none';
 
 export type OAuthConfig = {
@@ -85,7 +86,7 @@ export type McpConfig = { kind: 'mcp'; url: string; prefix: string; /** Needs no
 export type ProviderDef = {
   id: ProviderId;
   title: string;
-  auth: OAuthConfig | DeviceConfig | TokenConfig | McpConfig | { kind: 'none' };
+  auth: OAuthConfig | DeviceConfig | TokenConfig | McpConfig | { kind: 'none' } | /** A code scanned with the service's app; only on a computer. */ { kind: 'qr' };
   /** How requests carry the token. Default "Authorization: Bearer <token>". */
   authHeader?: (token: string) => Record<string, string>;
   /** Sent with every API request. */
@@ -220,6 +221,7 @@ export const PROVIDERS: Record<ProviderId, ProviderDef> = {
     whoami: { url: 'https://api.figma.com/v1/me', pick: (j) => ({ name: j.handle, email: j.email }) },
     manageUrl: 'https://www.figma.com/settings',
   },
+  whatsapp: { id: 'whatsapp', title: 'WhatsApp', auth: { kind: 'qr' } },
   todoist: {
     id: 'todoist',
     title: 'Todoist',

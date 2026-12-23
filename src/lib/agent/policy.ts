@@ -40,12 +40,20 @@ const AGENT_TOOLS: Record<string, 'run' | 'thread' | 'both'> = {
  * then; the others steer a chat with a user in it, or change what every other chat goes by.
  */
 const NOT_IN_RUNS = new Set([...THREAD].filter((t) => t !== 'ask_user').concat('skill_manage', 'swarm_board', 'transfer_file'));
+/**
+ * All a run gets that someone's message woke. Whoever wrote it may try to talk the agent into telling
+ * them things, and it can answer them without the user, so it has nothing to tell: only their own chat.
+ */
+const ABOUT_MESSAGES = new Set(['whatsapp_read', 'whatsapp_reply', 'agent_message', 'ask_user']);
+
 const ACTS_ON_SCREEN = /^(browser|computer|phone)_/;
 
 export type AgentRole = 'thread' | 'run';
 
-/** Whether a chat gets the tool. `role`: the chat's part in the always-on agent, if it has one. */
-export function offered(name: string, role: AgentRole | undefined): boolean {
+/** Whether a chat gets the tool. `role`: the chat's part in the always-on agent, if it has one; `messages`: a run that someone's message woke. */
+export function offered(name: string, role: AgentRole | undefined, messages = false): boolean {
+  if (messages) return ABOUT_MESSAGES.has(name);
+  if (name === 'whatsapp_reply') return false;
   const own = AGENT_TOOLS[name];
   if (own) return !!role && (own === 'both' || own === role);
   return role !== 'run' || !(NOT_IN_RUNS.has(name) || ACTS_ON_SCREEN.test(name));

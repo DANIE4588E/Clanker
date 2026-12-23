@@ -43,6 +43,9 @@ transcribe-rs = { version = "0.3.12", features = ["onnx"] }
 ort = "=2.0.0-rc.12"
 xcap = "0.10.1"
 enigo = "0.6.1"
+# The user's own WhatsApp (whatsapp.rs). rusqlite stays on the release that shares its SQLite build.
+whatsapp-rust = "0.9"
+rusqlite = { version = "0.43", default-features = false, features = ["cache"] }
 
 [target.'cfg(unix)'.dependencies]
 # Signals a timed-out command's whole process group (see exec.rs).

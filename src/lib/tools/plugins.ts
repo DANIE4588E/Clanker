@@ -6,6 +6,7 @@ import { MEDIA_LABELS, MEDIA_TOOLS } from './media';
 import { MICROSOFT_LABELS, MICROSOFT_TOOLS } from './microsoft';
 import type { ToolLabels } from './pluginUtil';
 import { PRODUCTIVITY_LABELS, PRODUCTIVITY_TOOLS } from './productivity';
+import { WHATSAPP_LABELS, WHATSAPP_TOOLS } from './whatsapp';
 
 /** Every plugin's tools; the plugin catalog decides which are offered. */
 export const PLUGIN_TOOLS: Tool[] = [
@@ -15,6 +16,7 @@ export const PLUGIN_TOOLS: Tool[] = [
   ...DEVELOPER_TOOLS,
   ...PRODUCTIVITY_TOOLS,
   ...MEDIA_TOOLS,
+  ...WHATSAPP_TOOLS,
 ];
 
 /** One-line labels for plugin tool calls in the chat. */
@@ -25,4 +27,5 @@ export const PLUGIN_LABELS: ToolLabels = {
   ...DEVELOPER_LABELS,
   ...PRODUCTIVITY_LABELS,
   ...MEDIA_LABELS,
+  ...WHATSAPP_LABELS,
 };

@@ -220,6 +220,8 @@ interface SettingsState {
   memory: boolean;
   /** Whether a short request after each reply saves anything worth remembering from it. */
   memoryAuto: boolean;
+  /** Send every memory to every chat, rather than looking up those that aren't meant for all of them. */
+  memoryAll: boolean;
   /** Whether models create and improve skills from their work: skill_manage, and a review after long tasks. */
   skillsAuto: boolean;
   /** Whether the chat lists show archived chats. */
@@ -309,6 +311,7 @@ interface SettingsState {
   setCustomInstructions: (instructions: string) => void;
   setMemory: (on: boolean) => void;
   setMemoryAuto: (on: boolean) => void;
+  setMemoryAll: (on: boolean) => void;
   setSkillsAuto: (on: boolean) => void;
   setShowArchived: (on: boolean) => void;
   setTitleGeneration: (on: boolean) => void;
@@ -371,6 +374,7 @@ export const useSettings = create<SettingsState>()(
       customInstructions: '',
       memory: true,
       memoryAuto: true,
+      memoryAll: false,
       skillsAuto: true,
       showArchived: false,
       titleGeneration: true,
@@ -490,6 +494,7 @@ export const useSettings = create<SettingsState>()(
       setCustomInstructions: (instructions) => set({ customInstructions: instructions.trim().slice(0, MAX_CUSTOM_INSTRUCTIONS_CHARS) }),
       setMemory: (memory) => set({ memory }),
       setMemoryAuto: (memoryAuto) => set({ memoryAuto }),
+      setMemoryAll: (memoryAll) => set({ memoryAll }),
       setSkillsAuto: (skillsAuto) => set({ skillsAuto }),
       setShowArchived: (showArchived) => set({ showArchived }),
       setTitleGeneration: (titleGeneration) => set({ titleGeneration }),

@@ -19,6 +19,7 @@ const SIMPLE_ICON: Partial<Record<PluginId, string>> = {
   linear: 'linear',
   figma: 'figma',
   todoist: 'todoist',
+  whatsapp: 'whatsapp',
   asana: 'asana',
   clickup: 'clickup',
   airtable: 'airtable',

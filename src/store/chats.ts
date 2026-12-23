@@ -274,7 +274,13 @@ export interface Conversation {
    * Set on the always-on agent's chats (see lib/agent): the one it has with the user, and those of its
    * background runs, which work in the folder of that one (`thread`). Chat lists leave both out.
    */
-  agent?: { id: string; role: 'thread' | 'run'; thread?: string };
+  agent?: {
+    id: string;
+    role: 'thread' | 'run';
+    thread?: string;
+    /** A run woken by WhatsApp messages: the chat they're in, the only thing it gets to see. */
+    about?: string;
+  };
 }
 
 /** A goal: replies keep going on their own until the model calls goal_done (see lib/chat). */

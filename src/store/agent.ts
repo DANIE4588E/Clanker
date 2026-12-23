@@ -44,7 +44,19 @@ export const useAgent = create<AgentsState>()(
           return { agents };
         }),
     }),
-    { name: 'agent', storage: jsonFileStorage, partialize: (s) => ({ agents: s.agents }) }
+    {
+      name: 'agent',
+      version: 1,
+      storage: jsonFileStorage,
+      partialize: (s) => ({ agents: s.agents }),
+      migrate: (saved, version) => {
+        const s = saved as AgentsState;
+        if (version >= 1) return s;
+        // There used to be a limit of 12 runs a day unless changed; now there's none unless set.
+        const agents = Object.entries(s.agents ?? {}).map(([id, a]) => [id, a.config.maxRuns === 12 ? { ...a, config: { ...a.config, maxRuns: 0 }, configAt: a.configAt + 1 } : a]);
+        return { ...s, agents: Object.fromEntries(agents) };
+      },
+    }
   )
 );
 

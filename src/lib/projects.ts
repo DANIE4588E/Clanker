@@ -24,8 +24,8 @@ export function projectOf(conversationId: string | null | undefined): Project | 
 
 type WorkspaceRef = Pick<Conversation, 'id' | 'projectId' | 'workspace' | 'agent'>;
 
-/** The chat whose folder it is: the always-on agent's background runs work in that of its own chat. */
-const folderChat = (c: WorkspaceRef) => c.agent?.thread ?? c.id;
+/** The chat whose folder it is: the always-on agent's background runs work in that of its own chat, except those about someone's messages. */
+const folderChat = (c: WorkspaceRef) => (c.agent?.about ? undefined : c.agent?.thread) ?? c.id;
 
 /** The key of a chat's workspace (see Workspace), cheap enough to compute in a store selector. */
 export function workspaceKeyOf(c: WorkspaceRef) {

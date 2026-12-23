@@ -190,6 +190,8 @@ export default function PluginScreen() {
               ? 'None'
               : provider.auth.kind === 'token'
                 ? `${provider.title} token`
+                : provider.auth.kind === 'qr'
+                  ? 'Code scanned with your phone'
                 : provider.auth.kind === 'mcp' && mcpOpen
                   ? 'None needed'
                   : `${provider.title} account`

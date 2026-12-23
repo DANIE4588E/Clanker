@@ -331,6 +331,25 @@ test('the context note shows a recalled memory once, and only after a user messa
   assert.match(a.chat.notes['r2:0'].text, new RegExp(`- \\[${a.ids.gpu}\\] forgotten`));
 });
 
+test('with all memories sent to every chat, open chats get them once and nothing is looked up', async () => {
+  const a = filled({ model: false });
+  const count = a.useMemory.getState().memories.length;
+  a.memory.ensureMemoryBase('c');
+  a.settings.memoryAll = true;
+  const seen = new Map([[a.ids.gpu, a.useMemory.getState().memories.find((m) => m.id === a.ids.gpu).updatedAt]]);
+  // All but the one in the snapshot and the one an earlier note showed.
+  assert.equal(a.memory.memoryDiff(a.chat, seen).split('\n').length, count - 2);
+  a.say('u1', 'How fast is my Radeon box?');
+  assert.deepEqual(await a.memory.recallFor('c', 'u1'), []);
+  assert.equal(a.memory.memoriesNow('c').length, count);
+  a.chat.memoryBase = undefined;
+  a.memory.ensureMemoryBase('c');
+  assert.equal(a.chat.memoryBase.length, count);
+  // Turned off again, nothing the chat was told is taken for forgotten.
+  a.settings.memoryAll = false;
+  assert.equal(a.memory.memoryDiff(a.chat), '');
+});
+
 // ---- saving ------------------------------------------------------------------------------------
 
 test('saving points out memories that say much the same', async () => {

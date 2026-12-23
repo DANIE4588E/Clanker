@@ -14,7 +14,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-export type AgentEventKind = 'check' | 'manual' | 'brief' | 'followup' | 'clanker' | 'answer';
+export type AgentEventKind = 'check' | 'manual' | 'brief' | 'followup' | 'clanker' | 'message' | 'answer';
 
 export type AgentEvent = {
   id: string;
@@ -25,6 +25,8 @@ export type AgentEvent = {
   text: string;
   /** An answer: the ask it answers. */
   askId?: string;
+  /** A message: the WhatsApp chat it's in. */
+  chat?: string;
   /** The user asked for it, so active hours and the daily limit don't hold it back. */
   byUser?: true;
   /** The run handling it now. */
@@ -94,11 +96,12 @@ export type AgentConfig = {
   timezone: string;
   /** When the morning brief goes out, "HH:MM"; unset: there is none. */
   brief?: string;
-  /** Background runs a day. */
+  /** Background runs a day; 0 for no limit. */
   maxRuns: number;
   /** Rounds of tool calls a run. */
   maxSteps: number;
-  watch: { apps: boolean; clanker: boolean };
+  /** `whatsapp`: new messages wake it, and it answers them for the user or tells them. */
+  watch: { apps: boolean; clanker: boolean; whatsapp?: boolean };
 };
 
 /** What the agent has going on. Only the device it lives on changes it. */
@@ -113,6 +116,8 @@ export type AgentState = {
   lastBrief?: number;
   /** What was already wrong or in review in Clanker at the last look; unset: nothing looked at yet. */
   seen?: string[];
+  /** How far it has heard WhatsApp messages (see noteMessages); unset: not listening yet. */
+  heard?: number;
   /** Why it can't work now, for the user. */
   problem?: string;
   /** Its latest message, so other devices can announce it. */
@@ -136,7 +141,7 @@ export const AGENT_DEFAULTS = {
   everyHours: 3,
   from: '08:00',
   to: '22:00',
-  maxRuns: 12,
+  maxRuns: 0,
   maxSteps: 40,
   watch: { apps: true, clanker: true },
 } as const satisfies Partial<AgentConfig>;
@@ -150,6 +155,11 @@ export const RETRY_MS = 5 * MIN;
 export const ASK_EXPIRES_MS = 7 * DAY;
 /** Clanker's events wait for things to settle, so several come as one run. */
 export const SETTLE_MS = 2 * MIN;
+/** People write in bursts, and the user may be answering: messages wait for a pause, but not for long. */
+export const QUIET_MS = 45_000;
+export const BURST_MS = 3 * MIN;
+/** Older messages aren't answered any more (AUTO_MAX_AGE_MS in desktop/host/src/whatsapp_store.rs). */
+const STALE_MS = 12 * HOUR;
 export const KEEP_RUNS = 40;
 export const KEEP_ASKS = 40;
 const MAX_RESULT = 6_000;
@@ -267,11 +277,41 @@ export function noteHappenings(s: AgentState, found: Happening[] | null, now: nu
   };
 }
 
+export type HeardMessage = { chat: string; chatName: string; group: boolean; senderName: string; at: number; text: string };
+
+/** Takes in the messages nobody answered yet, an event for each chat, once they've stopped coming. */
+export function noteMessages(s: AgentState, heard: { seq: number; messages: HeardMessage[] }, now: number, id: () => string): AgentState {
+  // The first look, or after linking anew: only what comes from here on.
+  if (s.heard === undefined || heard.seq < s.heard) return { ...s, heard: heard.seq };
+  if (!heard.messages.length) return s;
+  const times = heard.messages.map((m) => m.at);
+  if (Math.max(...times) + QUIET_MS > now && Math.min(...times) + BURST_MS > now) return s;
+  const chats = new Map<string, HeardMessage[]>();
+  for (const m of heard.messages) if (m.at + STALE_MS > now) chats.set(m.chat, [...(chats.get(m.chat) ?? []), m]);
+  const clip = (t: string) => (t.length > 1000 ? `${t.slice(0, 1000)}…` : t);
+  return {
+    ...s,
+    heard: heard.seq,
+    inbox: [
+      ...s.inbox,
+      ...[...chats].map(([chat, list]): AgentEvent => ({
+        id: id(),
+        kind: 'message',
+        at: now,
+        chat,
+        text: `${list[0].chatName}${list[0].group ? ' (group)' : ''}\n${list.slice(-20).map((m) => `${m.senderName}: ${clip(m.text)}`).join('\n')}`,
+      })),
+    ],
+  };
+}
+
 export type Batch = {
   events: AgentEvent[];
   counted: boolean;
   /** The run chat to go on in, when it's the answer to what a run asked. */
   chatId?: string;
+  /** The WhatsApp chat it's about, when messages there woke it. */
+  about?: string;
 };
 
 /** What the next run takes on, or null when nothing may run now. */
@@ -289,7 +329,7 @@ export function nextBatch(a: Agent, now: number): Batch | null {
   }
 
   const active = inActiveHours(c, now);
-  const under = runsToday(a, now) < c.maxRuns;
+  const under = !atLimit(a, now);
   const clanker = free.filter((e) => e.kind === 'clanker');
   const settled = clanker.every((e) => e.at + SETTLE_MS <= now);
   const ready = free.filter((e) => {
@@ -300,10 +340,13 @@ export function nextBatch(a: Agent, now: number): Batch | null {
     return active && (e.kind !== 'clanker' || settled);
   });
   if (!ready.length) return null;
+  // Someone is waiting, and what they wrote stays apart from everything else: a run for each chat.
+  const message = ready.find((e) => e.kind === 'message' && e.chat);
+  if (message) return { events: ready.filter((e) => e.kind === 'message' && e.chat === message.chat), counted: true, about: message.chat };
   return { events: ready, counted: !ready.some((e) => e.byUser || e.kind === 'manual') };
 }
 
-export const atLimit = (a: Agent, now: number) => runsToday(a, now) >= a.config.maxRuns;
+export const atLimit = (a: Agent, now: number) => a.config.maxRuns > 0 && runsToday(a, now) >= a.config.maxRuns;
 
 // ---- Runs ----------------------------------------------------------------------------------------
 

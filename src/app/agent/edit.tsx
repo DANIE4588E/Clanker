@@ -17,6 +17,7 @@ import { deviceChoices, deviceLabel } from '@/lib/schedules/where';
 import { useTheme } from '@/lib/theme';
 import { useAgent } from '@/store/agent';
 import { selfDeviceId, useDevices } from '@/store/devices';
+import { usePlugins } from '@/store/plugins';
 import { useSettings, type ModelRef } from '@/store/settings';
 
 const EVERY = [...CHECK_HOURS, 0].map((h) => ({ value: String(h), label: h === 0 ? 'Never by itself' : h === 1 ? 'Every hour' : h === 24 ? 'Once a day' : `Every ${h} hours`, icon: { feather: h === 0 ? 'moon' : 'radio' } as const }));
@@ -45,8 +46,9 @@ function AgentForm({ agent }: { agent?: Agent }) {
   const [form, setForm] = useState(opened);
   const [brief, setBrief] = useState(opened.brief ?? '07:30');
   const [briefOn, setBriefOn] = useState(!!opened.brief);
-  const [maxRuns, setMaxRuns] = useState(String(opened.maxRuns));
+  const [maxRuns, setMaxRuns] = useState(opened.maxRuns ? String(opened.maxRuns) : '');
   const [maxSteps, setMaxSteps] = useState(String(opened.maxSteps));
+  const whatsapp = usePlugins((s) => !!s.installed.whatsapp);
   const change = (patch: Partial<AgentConfig>) => setForm((f) => ({ ...f, ...patch }));
 
   const times = [form.from, form.to, ...(briefOn ? [brief] : [])].map(parseTime);
@@ -57,8 +59,8 @@ function AgentForm({ agent }: { agent?: Agent }) {
       ? 'Write times like 08:00.'
       : !validTimeZone(form.timezone.trim())
         ? 'That time zone isn’t known. Write one like Asia/Singapore.'
-        : !Number(maxRuns) || !Number(maxSteps)
-          ? 'The limits must be at least 1.'
+        : !Number(maxSteps)
+          ? 'A run needs at least 1 round of tool calls.'
           : form.runOn !== selfDeviceId() && !peer?.features?.includes(AGENT_FEATURE)
             ? `${deviceLabel(form.runOn)} can’t run it: update Clanker there, or pick another device.`
             : null;
@@ -74,7 +76,7 @@ function AgentForm({ agent }: { agent?: Agent }) {
       from,
       to,
       brief: briefOn ? briefAt : undefined,
-      maxRuns: Math.min(Number(maxRuns), 200),
+      maxRuns: Number(maxRuns) || 0,
       maxSteps: Math.min(Number(maxSteps), 500),
     };
     const changed: Partial<AgentConfig> = Object.fromEntries(Object.entries(next).filter(([k, v]) => !agent || JSON.stringify(v) !== JSON.stringify(opened[k as keyof AgentConfig])));
@@ -186,8 +188,21 @@ function AgentForm({ agent }: { agent?: Agent }) {
             value={form.watch.clanker}
             onValueChange={(clanker) => change({ watch: { ...form.watch, clanker } })}
           />
+          <ToggleRow
+            icon="message-circle"
+            title="Answer WhatsApp for me"
+            detail={whatsapp || form.watch.whatsapp ? 'Replies to new messages as “Clanker:” without asking you first, and tells you what matters' : 'Add WhatsApp under Plugins first, on the computer the agent lives on'}
+            value={!!form.watch.whatsapp}
+            disabled={!whatsapp && !form.watch.whatsapp}
+            onValueChange={(on) => change({ watch: { ...form.watch, whatsapp: on } })}
+          />
           <ToggleRow icon="sun" title="Morning brief" detail="A short message on what matters today" value={briefOn} onValueChange={setBriefOn} />
         </Section>
+        {form.watch.whatsapp && (
+          <Text style={note}>
+            In groups it only answers messages that mention you or reply to you. While answering it sees that one chat, and none of your mail, files, notes or memories. Outside the hours above, messages wait.
+          </Text>
+        )}
         {briefOn && (
           <View style={styles.line}>
             <Text style={[styles.word, { color: colors.textTertiary }]}>Brief at</Text>
@@ -207,7 +222,7 @@ function AgentForm({ agent }: { agent?: Agent }) {
           <Label>Limits</Label>
           <View style={styles.line}>
             <Input value={maxRuns} onChangeText={(t) => setMaxRuns(digits(t))} keyboardType="number-pad" maxLength={3} selectTextOnFocus accessibilityLabel="Background runs a day" style={styles.small} />
-            <Text style={[styles.word, { color: colors.textTertiary }]}>background runs a day</Text>
+            <Text style={[styles.word, { color: colors.textTertiary }]}>background runs a day (empty: no limit)</Text>
           </View>
           <View style={styles.line}>
             <Input value={maxSteps} onChangeText={(t) => setMaxSteps(digits(t))} keyboardType="number-pad" maxLength={3} selectTextOnFocus accessibilityLabel="Rounds of tool calls a run" style={styles.small} />

@@ -1,0 +1,92 @@
+import { localJson } from '@/platform/desktop';
+import { engineAsync } from '@/platform/link';
+import { usePlugins } from '@/store/plugins';
+import { pluginById, pluginReady } from './plugins/catalog';
+
+/**
+ * The user's own WhatsApp, linked to the desktop app like WhatsApp Web (desktop/host/src/whatsapp.rs).
+ * The host keeps the messages and holds every rule about sending; this only asks it.
+ */
+
+export type WhatsAppStatus = {
+  state: 'off' | 'starting' | 'qr' | 'connected' | 'reconnecting' | 'loggedOut' | 'error';
+  /** What the code to scan says. */
+  qr: string | null;
+  account: string | null;
+  error: string | null;
+  /** How much of the history came over, 0 to 100. */
+  history: number | null;
+  messages: number;
+};
+
+export type WhatsAppChat = { id: string; name: string; group: boolean; lastAt: number; lastText: string; lastFromMe: boolean };
+
+export type WhatsAppMessage = {
+  seq: number;
+  id: string;
+  chat: string;
+  chatName: string;
+  group: boolean;
+  sender: string;
+  senderName: string;
+  fromMe: boolean;
+  /** Clanker wrote it for the user. */
+  byClanker: boolean;
+  at: number;
+  text: string;
+  mentionsMe: boolean;
+};
+
+const call = <T>(path: string, body?: unknown) => localJson<T>(`/local/whatsapp/${path}`, body);
+
+/** A link that ended shows on the plugin, which then needs reconnecting; one that's back doesn't. */
+function noteLink(s: WhatsAppStatus) {
+  const { accounts, patchAccount } = usePlugins.getState();
+  const account = accounts.whatsapp;
+  const broken = s.state === 'off' || s.state === 'loggedOut' || s.state === 'error';
+  if (account && (broken || s.state === 'connected') && !!account.needsReconnect !== broken) patchAccount('whatsapp', { needsReconnect: broken });
+}
+
+export const whatsappStatus = engineAsync('whatsappStatus', async (): Promise<WhatsAppStatus> => {
+  const s = await localJson<WhatsAppStatus>('/local/whatsapp/status', undefined, 'GET');
+  noteLink(s);
+  return s;
+});
+
+/** Starts linking: the status then has the code to scan. */
+export const linkWhatsApp = engineAsync('linkWhatsApp', async () => call<void>('link'));
+
+/** Gives up on a link that wasn't made yet. */
+export const cancelWhatsAppLink = engineAsync('cancelWhatsAppLink', async () => call<void>('cancel'));
+
+/** Ends the link and deletes the messages kept on this computer. */
+export const unlinkWhatsApp = engineAsync('unlinkWhatsApp', async () => call<void>('unlink'));
+
+/** Added here, linked, and not waiting to be linked again. */
+export function whatsappReady() {
+  const plugin = pluginById('whatsapp');
+  return !!plugin && pluginReady(plugin);
+}
+
+/** Calls the host for a tool; when that fails because the link ended, the plugin says so too. */
+async function ask<T>(path: string, body: unknown): Promise<T> {
+  try {
+    return await call<T>(path, body);
+  } catch (e) {
+    await whatsappStatus().catch(() => {});
+    throw e;
+  }
+}
+
+export const whatsappChats = (query: string, limit: number) => ask<WhatsAppChat[]>('chats', { query, limit });
+export const whatsappMessages = (chat: string, before: number | undefined, limit: number) => ask<WhatsAppMessage[]>('messages', { chat, before, limit });
+export const whatsappSearch = (query: string, chat: string | undefined, limit: number) => ask<WhatsAppMessage[]>('search', { query, chat, limit });
+
+/** What others wrote since `after` that nobody answered; without `after`, only how far things are now. */
+export const whatsappUnanswered = (after: number | undefined) => ask<{ seq: number; messages: WhatsAppMessage[] }>('unanswered', { after });
+
+/**
+ * Sends a message; the host puts "Clanker:" in front. `auto`: the user didn't see it first, so it has
+ * to answer a message (`answers`) that the host agrees may be answered.
+ */
+export const whatsappSend = (m: { key: string; chat: string; text: string; answers?: string; auto?: boolean }) => ask<{ id: string; text: string }>('send', m);

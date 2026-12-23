@@ -52,13 +52,16 @@ export function currentMemories(conversationId: string | null | undefined) {
   return poolOf(useMemory.getState().memories, memoryPool(conversationId));
 }
 
+/** The memories of a pool that go in every prompt: all of them when the user has it so in Settings. */
+const forEveryChat = (pool: Memory[]) => (useSettings.getState().memoryAll ? pool : promptMemories(pool));
+
 /**
  * The memories a chat's system prompt shows: its snapshot, or before it has one, those of the current
  * ones that go in every prompt.
  */
 export function memoriesFor(conversationId: string | null | undefined) {
   const base = conversationId ? useChats.getState().conversations[conversationId]?.memoryBase : undefined;
-  return base ?? promptMemories(currentMemories(conversationId));
+  return base ?? forEveryChat(currentMemories(conversationId));
 }
 
 /** A memory the chat's tools may change: one in its own pool. */
@@ -71,7 +74,7 @@ export function memoryInPool(conversationId: string, id: unknown) {
 export function ensureMemoryBase(conversationId: string) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation || conversation.memoryBase || !memoryOn(conversationId)) return;
-  useChats.getState().setMemoryBase(conversationId, promptMemories(currentMemories(conversationId)));
+  useChats.getState().setMemoryBase(conversationId, forEveryChat(currentMemories(conversationId)));
 }
 
 /** Memories as a model reads them, with their ids. */
@@ -122,7 +125,7 @@ export async function recallFor(conversationId: string, messageId: string): Prom
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation || !memoryOn(conversationId)) return [];
   const pool = currentMemories(conversationId);
-  const there = new Set([...memoriesFor(conversationId), ...promptMemories(pool)].map((m) => m.id));
+  const there = new Set([...memoriesFor(conversationId), ...forEveryChat(pool)].map((m) => m.id));
   const rest = pool.filter((m) => !there.has(m.id));
   const query = rest.length ? recallQuery(conversation, messageId) : '';
   if (!terms(query).length) return [];
@@ -157,7 +160,7 @@ export async function prepareRecall(conversationId: string) {
 /** The memories for the system prompt of a chat without tools. */
 export function memoriesNow(conversationId: string | null) {
   const pool = currentMemories(conversationId);
-  const every = promptMemories(pool);
+  const every = forEveryChat(pool);
   const ids = new Set(((conversationId && inPrompt.get(conversationId)) || []).map((m) => m.id));
   if (!ids.size) return every;
   for (const m of every) ids.add(m.id);
@@ -211,7 +214,7 @@ export function memoryDiff(conversation: Conversation, recalled: ReadonlyMap<str
   const current = currentMemories(conversation.id);
   const before = new Map(base.map((m) => [m.id, m]));
   const now = new Set(current.map((m) => m.id));
-  const every = new Set(promptMemories(current).map((m) => m.id));
+  const every = new Set(forEveryChat(current).map((m) => m.id));
   const lines: string[] = [];
   for (const m of current) {
     const old = before.get(m.id);

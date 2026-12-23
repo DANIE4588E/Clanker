@@ -376,6 +376,8 @@ export function startAgentRun(r: {
   agentId: string;
   threadId: string;
   chatId?: string;
+  /** The WhatsApp chat it's about. It then knows nothing else: no memory, and a folder of its own. */
+  about?: string;
   title: string;
   text: string;
   note: string;
@@ -384,7 +386,10 @@ export function startAgentRun(r: {
 }): { chatId: string; done: Promise<{ error?: string; stopped?: 'user'; note?: string; tokens?: number }> } {
   const chats = useChats.getState();
   if (r.chatId && controllers.has(r.chatId)) throw new Error('That run is still going.');
-  const id = r.chatId ?? chats.create(r.model.endpointId, r.model.model, { agent: { id: r.agentId, role: 'run', thread: r.threadId } });
+  const id = r.chatId ?? chats.create(r.model.endpointId, r.model.model, {
+    ...(r.about ? { memory: false as const } : {}),
+    agent: { id: r.agentId, role: 'run', thread: r.threadId, ...(r.about ? { about: r.about } : {}) },
+  });
   if (!r.chatId) chats.rename(id, r.title, true);
   // Every device sees it's written here.
   chats.setRunsOn(id, selfDeviceId());

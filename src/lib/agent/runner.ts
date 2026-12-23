@@ -7,6 +7,7 @@ import { canDo } from '@/lib/schedules/claims';
 import { flushJsonStorage, uid } from '@/lib/storage';
 import { executeTool } from '@/lib/tools';
 import { ANSWERED, answerHeading, NO_ANSWER, questionsOf } from '@/lib/tools/questions';
+import { whatsappReady, whatsappUnanswered } from '@/lib/whatsapp';
 import { isDesktop, isWebClient } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
 import { patchAgent, theAgent, useAgent } from '@/store/agent';
@@ -22,8 +23,10 @@ import {
   beginRun,
   collectDue,
   finishRun,
+  inActiveHours,
   nextBatch,
   noteHappenings,
+  noteMessages,
   pendingAsks,
   prune,
   recover,
@@ -168,7 +171,8 @@ async function run(a: Agent, batch: Batch, threadId: string) {
       chatId: resumed,
       title: wokeTitle(batch.events),
       text: wokeText(batch.events),
-      note: runNote(a, threadId, batch.events, !!resumed),
+      note: runNote(a, threadId, batch.events, !!resumed, resumed ? useChats.getState().conversations[resumed]?.agent?.about : batch.about),
+      about: batch.about,
       model: { endpointId: c.endpointId, model: c.model },
       maxSteps: c.maxSteps,
     });
@@ -194,8 +198,32 @@ async function run(a: Agent, batch: Batch, threadId: string) {
   tick();
 }
 
+let listening = false;
+/** Asks for new WhatsApp messages, when the user has the agent answer them. They're only taken in while it may act on them. */
+async function listen(a: Agent) {
+  const { config: c } = a;
+  if (!c.watch.whatsapp) {
+    if (a.state.heard !== undefined) patchAgent((s) => ({ ...s, heard: undefined }));
+    return;
+  }
+  if (listening || c.paused || !inActiveHours(c, Date.now()) || !whatsappReady()) return;
+  listening = true;
+  try {
+    const heard = await whatsappUnanswered(a.state.heard);
+    const now = theAgent();
+    if (!livesHere(now) || !now.config.watch.whatsapp) return;
+    const waiting = now.state.inbox.length;
+    patchAgent((s) => noteMessages(s, heard, Date.now(), uid));
+    if (theAgent()!.state.inbox.length > waiting) tick(false);
+  } catch {
+    // Not connected right now; the plugin says so when it needs the user.
+  } finally {
+    listening = false;
+  }
+}
+
 /** Looks at what has come up and starts a run on it when it can (exported for tests). */
-export function tick() {
+export function tick(hear = true) {
   if (!loaded()) return;
   const a = theAgent();
   if (!livesHere(a)) {
@@ -221,6 +249,7 @@ export function tick() {
   if (!threadId) return;
   patchAgent((s, it) => noteHappenings(collectDue(it, now, uid), it.config.watch.clanker ? happenings() : null, now, uid));
   sendOutbox();
+  if (hear) void listen(theAgent()!);
   const after = theAgent()!;
   if (current) {
     if (after.config.paused && current.chatId && !current.end) {

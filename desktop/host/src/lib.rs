@@ -36,6 +36,8 @@ pub mod state;
 pub mod terminal;
 pub mod transfer;
 pub mod web;
+pub mod whatsapp;
+pub mod whatsapp_store;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -90,6 +92,8 @@ pub struct Shared {
     pub computer: Arc<computer::Computer>,
     /// Plugin sign-ins waiting for the system browser to bring their code back (see `oauth`).
     pub oauth: oauth::Registry,
+    /// The user's own WhatsApp, once they linked it.
+    pub whatsapp: Arc<whatsapp::WhatsApp>,
     pub rpc: rpc::Rpc,
     /// Joins the web version's pages to the desktop app's.
     pub link: Arc<link::Link>,
@@ -172,6 +176,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         speech: speech::Speech::new(&opts.data_dir),
         computer: computer::Computer::new(),
         oauth: Default::default(),
+        whatsapp: whatsapp::WhatsApp::new(&opts.data_dir),
         rpc: rpc::Rpc::default(),
         link: Default::default(),
         web: Default::default(),
@@ -213,6 +218,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         });
     }
     scratch::start(&shared.opts.cache_dir);
+    shared.whatsapp.resume();
     restart_lan(&shared).await;
     Ok(Host { shared })
 }

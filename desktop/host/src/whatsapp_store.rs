@@ -1,0 +1,461 @@
+//! The WhatsApp messages kept on this computer, and the rules for sending. Apart from the client
+//! (see `whatsapp`), so the tests can go through every rule without an account.
+//!
+//! One SQLite file in the app's data folder. Like WhatsApp Desktop's own, it holds messages in
+//! plain text, readable by whoever can read the user's files.
+
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+/// What every message Clanker sends starts with, so others know who wrote it.
+pub const PREFIX: &str = "Clanker:";
+pub const MAX_TEXT: usize = 4_000;
+/// Replies on its own to one chat in `AUTO_WINDOW_MS`: two bots answering each other stop there.
+pub const AUTO_LIMIT: i64 = 10;
+pub const AUTO_WINDOW_MS: i64 = 10 * 60_000;
+/// A message older than this isn't answered on its own any more.
+pub const AUTO_MAX_AGE_MS: i64 = 12 * 3_600_000;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewMessage {
+    pub id: String,
+    pub chat: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub from_me: bool,
+    pub at: i64,
+    pub text: String,
+    /// It names the user, or answers something they wrote.
+    pub mentions_me: bool,
+    /// It just came in, rather than being part of the history.
+    pub live: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub seq: i64,
+    pub id: String,
+    pub chat: String,
+    pub chat_name: String,
+    pub group: bool,
+    pub sender: String,
+    pub sender_name: String,
+    pub from_me: bool,
+    pub by_clanker: bool,
+    pub at: i64,
+    pub text: String,
+    pub mentions_me: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    pub id: String,
+    pub name: String,
+    pub group: bool,
+    pub last_at: i64,
+    pub last_text: String,
+    pub last_from_me: bool,
+}
+
+pub struct Store {
+    db: Connection,
+}
+
+pub fn is_group(chat: &str) -> bool {
+    chat.ends_with("@g.us")
+}
+
+/// The text as it goes out: with the prefix exactly once, whatever the model wrote.
+pub fn outgoing(text: &str) -> Result<String, String> {
+    let mut body = text.trim();
+    while body.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX)) {
+        body = body[PREFIX.len()..].trim_start();
+    }
+    if body.is_empty() {
+        return Err("The message is empty.".into());
+    }
+    if body.chars().count() > MAX_TEXT {
+        return Err(format!("The message is too long: at most {MAX_TEXT} characters."));
+    }
+    Ok(format!("{PREFIX} {body}"))
+}
+
+fn by_clanker(text: &str) -> bool {
+    text.trim_start().get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+}
+
+const SELECT: &str = "SELECT m.seq, m.id, m.chat, COALESCE(c.name, ''), m.sender, COALESCE(p.name, m.sender_name, ''), \
+     m.from_me, m.at, m.text, m.mentions_me \
+     FROM messages m LEFT JOIN names c ON c.id = m.chat LEFT JOIN names p ON p.id = m.sender";
+
+fn message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
+    let chat: String = r.get(2)?;
+    let sender: String = r.get(4)?;
+    let from_me: bool = r.get(6)?;
+    let text: String = r.get(8)?;
+    let named = |name: String, id: &str| if name.is_empty() { number(id) } else { name };
+    Ok(Message {
+        seq: r.get(0)?,
+        id: r.get(1)?,
+        chat_name: named(r.get(3)?, &chat),
+        group: is_group(&chat),
+        sender_name: if from_me { "Me".into() } else { named(r.get(5)?, &sender) },
+        by_clanker: from_me && by_clanker(&text),
+        chat,
+        sender,
+        from_me,
+        at: r.get(7)?,
+        text,
+        mentions_me: r.get(9)?,
+    })
+}
+
+/// Someone without a name goes by their number, where the id has it.
+fn number(id: &str) -> String {
+    match id.split_once('@') {
+        Some((n, "s.whatsapp.net")) => format!("+{n}"),
+        Some((_, "g.us")) => "Unnamed group".into(),
+        _ => "Unknown contact".into(),
+    }
+}
+
+impl Store {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        Self::with(Connection::open(path)?)
+    }
+
+    fn with(db: Connection) -> rusqlite::Result<Self> {
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+             CREATE TABLE IF NOT EXISTS messages (
+               seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, chat TEXT NOT NULL, sender TEXT NOT NULL,
+               sender_name TEXT, from_me INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL,
+               mentions_me INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, id));
+             CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, at);
+             CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL, rank INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS aliases (alias TEXT PRIMARY KEY, id TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, chat TEXT NOT NULL, answers TEXT, auto INTEGER NOT NULL,
+               at INTEGER NOT NULL, message_id TEXT);",
+        )?;
+        Ok(Self { db })
+    }
+
+    /// A person has two ids, one with their number and one without. Everything goes by the first once it's known.
+    pub fn canonical(&self, id: &str) -> rusqlite::Result<String> {
+        let found: Option<String> = self.db.query_row("SELECT id FROM aliases WHERE alias = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(found.unwrap_or_else(|| id.to_string()))
+    }
+
+    pub fn link_ids(&mut self, alias: &str, id: &str) -> rusqlite::Result<()> {
+        if alias == id || alias.is_empty() || id.is_empty() || self.canonical(alias)? == id {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT OR REPLACE INTO aliases (alias, id) VALUES (?1, ?2)", [alias, id])?;
+        tx.execute("UPDATE OR IGNORE messages SET chat = ?2 WHERE chat = ?1", [alias, id])?;
+        tx.execute("DELETE FROM messages WHERE chat = ?1", [alias])?;
+        tx.execute("UPDATE messages SET sender = ?2 WHERE sender = ?1", [alias, id])?;
+        tx.execute("UPDATE sends SET chat = ?2 WHERE chat = ?1", [alias, id])?;
+        tx.execute("INSERT OR IGNORE INTO names (id, name, rank) SELECT ?2, name, rank FROM names WHERE id = ?1", [alias, id])?;
+        tx.execute("DELETE FROM names WHERE id = ?1", [alias])?;
+        tx.commit()
+    }
+
+    /// `rank`: 2 from the user's contacts or a group's subject, 1 what people call themselves.
+    pub fn set_name(&self, id: &str, name: &str, rank: i64) -> rusqlite::Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
+        let id = self.canonical(id)?;
+        self.db.execute(
+            "INSERT INTO names (id, name, rank) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, rank = excluded.rank WHERE excluded.rank >= names.rank",
+            params![id, name, rank],
+        )?;
+        Ok(())
+    }
+
+    pub fn add(&mut self, messages: &[NewMessage]) -> rusqlite::Result<()> {
+        let mut rows = Vec::with_capacity(messages.len());
+        for m in messages {
+            rows.push((self.canonical(&m.chat)?, self.canonical(&m.sender)?, m));
+        }
+        let tx = self.db.transaction()?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO messages (id, chat, sender, sender_name, from_me, at, text, mentions_me, live)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for (chat, sender, m) in rows {
+                insert.execute(params![m.id, chat, sender, m.sender_name, m.from_me, m.at, m.text, m.mentions_me, m.live])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Its sender deleted it, so it goes here too.
+    pub fn delete(&self, chat: &str, id: &str) -> rusqlite::Result<()> {
+        self.db.execute("DELETE FROM messages WHERE chat = ?1 AND id = ?2", params![self.canonical(chat)?, id])?;
+        Ok(())
+    }
+
+    pub fn edit(&self, chat: &str, id: &str, text: &str) -> rusqlite::Result<()> {
+        self.db.execute("UPDATE messages SET text = ?3 WHERE chat = ?1 AND id = ?2", params![self.canonical(chat)?, id, text])?;
+        Ok(())
+    }
+
+    pub fn clear(&self) -> rusqlite::Result<()> {
+        self.db.execute_batch("DELETE FROM messages; DELETE FROM names; DELETE FROM aliases; DELETE FROM sends;")
+    }
+
+    pub fn count(&self) -> rusqlite::Result<i64> {
+        self.db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+    }
+
+    pub fn chats(&self, query: &str, limit: i64) -> rusqlite::Result<Vec<Chat>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT m.chat, COALESCE(n.name, ''), m.at, m.text, m.from_me FROM messages m LEFT JOIN names n ON n.id = m.chat
+             WHERE m.seq = (SELECT seq FROM messages x WHERE x.chat = m.chat ORDER BY x.at DESC, x.seq DESC LIMIT 1)
+               AND (?1 = '' OR instr(lower(COALESCE(n.name, '')), lower(?1)) > 0 OR instr(m.chat, ?1) > 0)
+             ORDER BY m.at DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![query.trim().trim_start_matches('+'), limit], |r| {
+            let id: String = r.get(0)?;
+            let name: String = r.get(1)?;
+            Ok(Chat {
+                name: if name.is_empty() { number(&id) } else { name },
+                group: is_group(&id),
+                id,
+                last_at: r.get(2)?,
+                last_text: r.get(3)?,
+                last_from_me: r.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// The latest of a chat, oldest first; `before`: only older than that time.
+    pub fn messages(&self, chat: &str, before: Option<i64>, limit: i64) -> rusqlite::Result<Vec<Message>> {
+        let mut st = self.db.prepare_cached(&format!("{SELECT} WHERE m.chat = ?1 AND m.at < ?2 ORDER BY m.at DESC, m.seq DESC LIMIT ?3"))?;
+        let rows = st.query_map(params![self.canonical(chat)?, before.unwrap_or(i64::MAX), limit], message)?;
+        let mut out: Vec<Message> = rows.collect::<Result<_, _>>()?;
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn search(&self, query: &str, chat: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Message>> {
+        let chat = chat.map(|c| self.canonical(c)).transpose()?;
+        let mut st = self
+            .db
+            .prepare_cached(&format!("{SELECT} WHERE instr(lower(m.text), lower(?1)) > 0 AND (?2 IS NULL OR m.chat = ?2) ORDER BY m.at DESC LIMIT ?3"))?;
+        let rows = st.query_map(params![query.trim(), chat, limit], message)?;
+        rows.collect()
+    }
+
+    /// The end of what's come in so far, for whoever only wants what comes after.
+    pub fn last_seq(&self) -> rusqlite::Result<i64> {
+        self.db.query_row("SELECT COALESCE(MAX(seq), 0) FROM messages", [], |r| r.get(0))
+    }
+
+    /// What others wrote to the user since `after` that still has no answer from them or from Clanker.
+    /// In a group, only what means them; another Clanker's messages are left out.
+    pub fn unanswered(&self, after: i64, limit: i64) -> rusqlite::Result<Vec<Message>> {
+        let mut st = self.db.prepare_cached(&format!(
+            "{SELECT} WHERE m.seq > ?1 AND m.live = 1 AND m.from_me = 0
+               AND (m.chat NOT LIKE '%@g.us' OR m.mentions_me = 1) AND lower(ltrim(m.text)) NOT LIKE 'clanker:%'
+               AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.chat = m.chat AND x.from_me = 1 AND (x.at > m.at OR (x.at = m.at AND x.seq > m.seq)))
+             ORDER BY m.seq LIMIT ?2"
+        ))?;
+        let rows = st.query_map(params![after, limit], message)?;
+        rows.collect()
+    }
+
+    /// Whether Clanker may answer `answers` in `chat` without the user looking at it first. This is
+    /// what holds whatever a message talked the model into: it can only answer the person who wrote,
+    /// in the chat they wrote in, while the user hasn't.
+    pub fn may_answer(&self, chat: &str, answers: &str, now: i64) -> rusqlite::Result<Result<(), String>> {
+        let chat = self.canonical(chat)?;
+        let sql = format!("{SELECT} WHERE m.chat = ?1 AND m.id = ?2");
+        let Some(m) = self.db.query_row(&sql, params![chat, answers], message).optional()? else {
+            return Ok(Err("There is no such message in that chat.".into()));
+        };
+        if m.from_me {
+            return Ok(Err("That message is the user’s own.".into()));
+        }
+        if by_clanker(&m.text) {
+            return Ok(Err("That message was written by another Clanker, so it isn’t answered automatically.".into()));
+        }
+        if m.group && !m.mentions_me {
+            return Ok(Err("In a group, only messages that mention the user or answer them are replied to automatically.".into()));
+        }
+        if now - m.at > AUTO_MAX_AGE_MS {
+            return Ok(Err("That message is too old to answer automatically.".into()));
+        }
+        let answered: bool = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE chat = ?1 AND from_me = 1 AND (at > ?2 OR (at = ?2 AND seq > ?3)))",
+            params![chat, m.at, m.seq],
+            |r| r.get(0),
+        )?;
+        if answered {
+            return Ok(Err("It was already answered.".into()));
+        }
+        let sent: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM sends WHERE chat = ?1 AND auto = 1 AND at > ?2",
+            params![chat, now - AUTO_WINDOW_MS],
+            |r| r.get(0),
+        )?;
+        if sent >= AUTO_LIMIT {
+            return Ok(Err(format!("{AUTO_LIMIT} automatic replies went to this chat in the last 10 minutes, so it is paused there for now.")));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Takes note of a message about to go out. False when that very one was tried before: it may
+    /// have gone out, so it isn't sent again.
+    pub fn begin_send(&self, key: &str, chat: &str, answers: Option<&str>, auto: bool, now: i64) -> rusqlite::Result<bool> {
+        let chat = self.canonical(chat)?;
+        let n = self.db.execute(
+            "INSERT OR IGNORE INTO sends (key, chat, answers, auto, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![key, chat, answers, auto, now],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn end_send(&self, key: &str, message_id: &str) -> rusqlite::Result<()> {
+        self.db.execute("UPDATE sends SET message_id = ?2 WHERE key = ?1", [key, message_id])?;
+        Ok(())
+    }
+
+    /// It certainly didn't go out, so it may be tried again.
+    pub fn forget_send(&self, key: &str) -> rusqlite::Result<()> {
+        self.db.execute("DELETE FROM sends WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Only chats that exist here can be written to, so an id made up by the model goes nowhere.
+    pub fn knows(&self, chat: &str) -> rusqlite::Result<Option<String>> {
+        let chat = self.canonical(chat)?;
+        let known: bool = self.db.query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE chat = ?1)", [&chat], |r| r.get(0))?;
+        Ok(known.then_some(chat))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANN: &str = "6591234567@s.whatsapp.net";
+    const ANN_LID: &str = "998877@lid";
+    const GROUP: &str = "1203@g.us";
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn store() -> Store {
+        Store::with(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    fn msg(id: &str, chat: &str, at: i64, text: &str) -> NewMessage {
+        NewMessage { id: id.into(), chat: chat.into(), sender: ANN.into(), at, text: text.into(), live: true, ..Default::default() }
+    }
+
+    fn mine(id: &str, chat: &str, at: i64, text: &str) -> NewMessage {
+        NewMessage { from_me: true, sender: "me@s.whatsapp.net".into(), ..msg(id, chat, at, text) }
+    }
+
+    #[test]
+    fn the_prefix_is_there_exactly_once() {
+        assert_eq!(outgoing("hi").unwrap(), "Clanker: hi");
+        assert_eq!(outgoing("  clanker: CLANKER:hi\nthere ").unwrap(), "Clanker: hi\nthere");
+        assert_eq!(outgoing("é").unwrap(), "Clanker: é");
+        assert_eq!(outgoing("ééééééééé").unwrap(), "Clanker: ééééééééé");
+        assert!(outgoing(" Clanker: ").is_err());
+        assert!(outgoing(&"x".repeat(MAX_TEXT + 1)).is_err());
+    }
+
+    #[test]
+    fn answers_only_who_wrote_and_only_once() {
+        let mut s = store();
+        s.add(&[msg("a", ANN, NOW - 1000, "free later?"), mine("b", GROUP, NOW, "x")]).unwrap();
+        assert!(s.may_answer(ANN, "a", NOW).unwrap().is_ok());
+        assert!(s.may_answer(GROUP, "a", NOW).unwrap().is_err());
+        assert!(s.may_answer(ANN, "nope", NOW).unwrap().is_err());
+        assert!(s.may_answer(GROUP, "b", NOW).unwrap().is_err());
+        assert!(s.may_answer(ANN, "a", NOW + AUTO_MAX_AGE_MS).unwrap().is_err());
+        s.add(&[mine("c", ANN, NOW, "yes")]).unwrap();
+        assert!(s.may_answer(ANN, "a", NOW).unwrap().is_err());
+    }
+
+    #[test]
+    fn groups_need_a_mention_and_other_clankers_are_left_alone() {
+        let mut s = store();
+        s.add(&[msg("a", GROUP, NOW, "lunch?"), NewMessage { mentions_me: true, ..msg("b", GROUP, NOW, "@dani lunch?") }, msg("c", ANN, NOW, "Clanker: hello")])
+            .unwrap();
+        assert!(s.may_answer(GROUP, "a", NOW).unwrap().is_err());
+        assert!(s.may_answer(GROUP, "b", NOW).unwrap().is_ok());
+        assert!(s.may_answer(ANN, "c", NOW).unwrap().is_err());
+    }
+
+    #[test]
+    fn two_bots_stop_answering_each_other() {
+        let mut s = store();
+        s.add(&[msg("a", ANN, NOW, "hi")]).unwrap();
+        for i in 0..AUTO_LIMIT {
+            assert!(s.may_answer(ANN, "a", NOW).unwrap().is_ok());
+            assert!(s.begin_send(&format!("k{i}"), ANN, Some("a"), true, NOW).unwrap());
+        }
+        assert!(s.may_answer(ANN, "a", NOW).unwrap().is_err());
+        assert!(s.may_answer(ANN, "a", NOW + AUTO_WINDOW_MS + 1).unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_send_is_never_repeated_unless_it_failed() {
+        let s = store();
+        assert!(s.begin_send("k", ANN, None, false, NOW).unwrap());
+        assert!(!s.begin_send("k", ANN, None, false, NOW).unwrap());
+        s.forget_send("k").unwrap();
+        assert!(s.begin_send("k", ANN, None, false, NOW).unwrap());
+    }
+
+    #[test]
+    fn a_persons_two_ids_become_one_chat() {
+        let mut s = store();
+        s.add(&[msg("a", ANN_LID, NOW, "one"), msg("b", ANN, NOW + 1, "two"), msg("a", ANN, NOW, "one")]).unwrap();
+        s.set_name(ANN_LID, "Ann", 1).unwrap();
+        s.link_ids(ANN_LID, ANN).unwrap();
+        s.add(&[msg("c", ANN_LID, NOW + 2, "three")]).unwrap();
+        let texts: Vec<_> = s.messages(ANN_LID, None, 10).unwrap().into_iter().map(|m| (m.text, m.chat_name)).collect();
+        assert_eq!(texts, [("one".into(), "Ann".into()), ("two".into(), "Ann".into()), ("three".into(), "Ann".into())]);
+        assert_eq!(s.chats("", 10).unwrap().len(), 1);
+        assert_eq!(s.knows(ANN_LID).unwrap().as_deref(), Some(ANN));
+        assert_eq!(s.knows("made-up@s.whatsapp.net").unwrap(), None);
+    }
+
+    #[test]
+    fn names_from_contacts_win() {
+        let mut s = store();
+        s.add(&[msg("a", ANN, NOW, "x")]).unwrap();
+        assert_eq!(s.chats("", 1).unwrap()[0].name, "+6591234567");
+        s.set_name(ANN, "Ann from work", 2).unwrap();
+        s.set_name(ANN, "annie", 1).unwrap();
+        assert_eq!(s.chats("WORK", 1).unwrap()[0].name, "Ann from work");
+        assert_eq!(s.chats("+65912", 1).unwrap().len(), 1);
+        assert!(s.chats("bob", 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unanswered_leaves_out_history_and_what_was_answered() {
+        let mut s = store();
+        s.add(&[NewMessage { live: false, ..msg("old", ANN, NOW - 9, "old") }]).unwrap();
+        let from = s.last_seq().unwrap();
+        s.add(&[msg("a", ANN, NOW, "hi"), msg("g", GROUP, NOW, "all"), msg("bot", ANN, NOW, "Clanker: hi"), mine("m", GROUP, NOW - 1, "ok")]).unwrap();
+        let ids = |after| s.unanswered(after, 50).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(0), ["a"]);
+        assert_eq!(ids(from), ["a"]);
+        assert!(ids(s.last_seq().unwrap()).is_empty());
+    }
+}

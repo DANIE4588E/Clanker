@@ -414,7 +414,7 @@ export const searchKeyIds = Object.keys(SEARCH_PROVIDERS).filter((p) => SEARCH_P
 /** How chats and the agent work. How the app looks is each device's own. */
 const SETTINGS = [
   'efforts', 'tools', 'disabledTools', 'maxSteps', 'goalMaxTurns', 'web', 'search', 'compression', 'customInstructions', 'memory',
-  'memoryAuto', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'embeddingModel', 'skillModel',
+  'memoryAuto', 'memoryAll', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'embeddingModel', 'skillModel',
   'suggestionRefresh', 'followUp', 'subagentMaxDepth', 'subagentParallelism', 'subagentModel', 'subagentModels',
   'voice', 'favoriteModels',
 ] as const;

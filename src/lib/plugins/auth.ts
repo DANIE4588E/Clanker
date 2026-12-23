@@ -75,7 +75,7 @@ export function needsClientSetup(provider: ProviderId) {
 }
 
 /** GitHub signs in by device code when an OAuth client is set up, and by pasted token otherwise. */
-export function signInKind(provider: ProviderId): 'oauth' | 'mcp' | 'device' | 'token' | 'none' {
+export function signInKind(provider: ProviderId): 'oauth' | 'mcp' | 'device' | 'token' | 'qr' | 'none' {
   const { auth } = PROVIDERS[provider];
   if (auth.kind === 'device') return providerClient(provider) ? 'device' : 'token';
   return auth.kind;
