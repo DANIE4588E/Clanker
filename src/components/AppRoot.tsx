@@ -212,6 +212,7 @@ export function AppRoot() {
               <Stack.Screen name="settings/task-model" options={{ title: '' }} />
               <Stack.Screen name="settings/search" options={{ title: 'Web access' }} />
               <Stack.Screen name="settings/memory" options={{ title: 'Memory' }} />
+              <Stack.Screen name="settings/memory-search" options={{ title: 'Search by meaning' }} />
               <Stack.Screen name="settings/files" options={{ title: 'Files' }} />
               <Stack.Screen name="usage" options={{ title: 'Usage', ...top }} />
               <Stack.Screen name="chats/files" options={{ title: 'Uploaded files', ...top }} />

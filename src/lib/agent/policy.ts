@@ -10,7 +10,7 @@
 /** Tools that only look. */
 const READS = new Set([
   'list_files', 'read_file', 'search_files', 'web_search', 'web_fetch',
-  'compress', 'decompress', 'search_context', 'context_status', 'search_chats', 'read_chat', 'skill_view',
+  'compress', 'decompress', 'search_context', 'context_status', 'memory_search', 'search_chats', 'read_chat', 'skill_view',
   'schedule_list', 'workflow_list', 'workflow_inspect', 'workflow_status', 'workflow_read', 'board_view',
 ]);
 

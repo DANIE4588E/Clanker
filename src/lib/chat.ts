@@ -20,7 +20,7 @@ import { killChatJobs } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, tokensOf, unitsOf } from './context';
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
-import { ensureMemoryBase, extractMemories, memoryOn } from './memory';
+import { ensureMemoryBase, extractMemories, memoryOn, prepareRecall } from './memory';
 import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, planCommand, studyCommand, studyControl, type GoalCommand } from './commands';
 import { openBtw } from './btwBridge';
 import { useComputerSession } from '@/store/computer';
@@ -1291,6 +1291,8 @@ async function runCompletion(
   }
   ensureMemoryBase(id);
   if (enabled) ensureSkillBase(id);
+  // With tools, what bears on the message comes in its context note.
+  else await prepareRecall(id).catch(() => {});
   const baseSystem = systemPrompt(id, !!enabled);
   const configs = (orchestration ? [planner, executor] : [planner]).map((config, index) => {
     const role = index === 0 ? 'planner' : 'executor';

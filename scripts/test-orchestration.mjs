@@ -107,6 +107,7 @@ function simulate(script, options = {}) {
     availableTools: () => ['read_file', 'run_shell', 'exit_plan_mode', 'tool_call'].map((name) => ({ name })),
     toolOn: () => true,
     ensureMemoryBase: noop,
+    prepareRecall: async () => {},
     ensureSkillBase: noop,
     systemPrompt: () => {
       options.onPrepare?.();

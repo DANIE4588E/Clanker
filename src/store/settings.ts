@@ -238,6 +238,8 @@ interface SettingsState {
   suggestionModel: ModelRef | null;
   /** The model that saves memories after each reply, or null for the chat's own model. */
   memoryModel: ModelRef | null;
+  /** The embedding model that finds memories by meaning, or null to find them by words alone (see lib/memoryIndex). */
+  embeddingModel: ModelRef | null;
   /** The model that reviews long tasks for skills to save, or null for the chat's own model. */
   skillModel: ModelRef | null;
   suggestionRefresh: SuggestionRefresh;
@@ -316,6 +318,7 @@ interface SettingsState {
   setTitleModel: (ref: ModelRef | null) => void;
   setSuggestionModel: (ref: ModelRef | null) => void;
   setMemoryModel: (ref: ModelRef | null) => void;
+  setEmbeddingModel: (ref: ModelRef | null) => void;
   setSkillModel: (ref: ModelRef | null) => void;
   setSuggestionRefresh: (when: SuggestionRefresh) => void;
   setSubagentMaxDepth: (depth: number) => void;
@@ -377,6 +380,7 @@ export const useSettings = create<SettingsState>()(
       titleModel: null,
       suggestionModel: null,
       memoryModel: null,
+      embeddingModel: null,
       skillModel: null,
       suggestionRefresh: 'launch',
       subagentMaxDepth: SUBAGENT_DEFAULTS.depth,
@@ -429,6 +433,7 @@ export const useSettings = create<SettingsState>()(
         const titleModel = get().titleModel?.endpointId === id ? null : get().titleModel;
         const suggestionModel = get().suggestionModel?.endpointId === id ? null : get().suggestionModel;
         const memoryModel = get().memoryModel?.endpointId === id ? null : get().memoryModel;
+        const embeddingModel = get().embeddingModel?.endpointId === id ? null : get().embeddingModel;
         const skillModel = get().skillModel?.endpointId === id ? null : get().skillModel;
         const subagentModel = get().subagentModel?.endpointId === id ? null : get().subagentModel;
         const subagentModels = get().subagentModels.filter((r) => r.endpointId !== id);
@@ -441,7 +446,7 @@ export const useSettings = create<SettingsState>()(
         // Orchestrator pairs keep the models they lost: a pair is something the user named and set up,
         // so it stays on the list showing which side needs a new model, rather than disappearing or
         // being moved to another model behind their back.
-        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, skillModel, subagentModel, subagentModels, sideModel, favoriteModels, swarmRoleModels });
+        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, embeddingModel, skillModel, subagentModel, subagentModels, sideModel, favoriteModels, swarmRoleModels });
       },
       moveEndpoint: (id, target) => {
         const { endpoints } = get();
@@ -494,6 +499,7 @@ export const useSettings = create<SettingsState>()(
       setTitleModel: (titleModel) => set({ titleModel }),
       setSuggestionModel: (suggestionModel) => set({ suggestionModel }),
       setMemoryModel: (memoryModel) => set({ memoryModel }),
+      setEmbeddingModel: (embeddingModel) => set({ embeddingModel }),
       setSkillModel: (skillModel) => set({ skillModel }),
       setSuggestionRefresh: (suggestionRefresh) => set({ suggestionRefresh }),
       setSubagentMaxDepth: (depth) =>

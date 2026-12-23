@@ -1,3 +1,14 @@
+# Unreleased
+
+## Memory
+- **Room for about eight times as much.** Every memory used to go into every chat, so they had to fit in 12,000 characters, and once full, new ones were dropped without a word. Now 100,000 characters fit. Preferences and standing rules still go to every chat; the rest are looked up when they fit what you ask. If you have only a few memories, every chat still gets them all.
+- **Search by meaning.** In Settings → Memory you can pick an embedding model from an OpenAI-compatible, Ollama or Gemini provider, such as one on your own llama-swap server. Asking about your graphics card then also finds the memory about your Radeon. Without one, or while its server can't be reached, memories are found by the words they share with your message. Each device makes its own index; only the memories themselves sync.
+- **Models can look things up.** A new `memory_search` tool lets a model search all your memories, in side chats and subagents too. When it saves one much like another, it's shown the older one so it can merge them.
+- **You choose what every chat gets.** Clanker tells preferences from facts by their wording. Open a memory and flip **In every chat** to decide yourself. The list marks those memories and has a search box.
+- **A full memory says so,** under the reply that couldn't save something and in Settings.
+- **Secrets stay out.** Models are told never to save passwords, codes or API keys, even when asked, and forgetting a memory no longer repeats its text in the chat.
+- Update all your devices together: an older version still puts every synced memory into each chat, and can't save more once they pass 12,000 characters.
+
 # Clanker 1.3.0-beta.42
 
 ## Always-on agent

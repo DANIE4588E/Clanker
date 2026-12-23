@@ -101,6 +101,8 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return `Updated memory “${short(p('text'))}”`;
     case 'memory_forget':
       return 'Forgot a memory';
+    case 'memory_search':
+      return `Search memories “${p('query')}”`;
     case 'search_chats':
       return `Search chats “${p('query')}”`;
     case 'read_chat':
@@ -308,6 +310,7 @@ const DID: Record<string, [string, string]> = {
   memory_save: ['updated memory', 'updated memory'],
   memory_update: ['updated memory', 'updated memory'],
   memory_forget: ['updated memory', 'updated memory'],
+  memory_search: ['looked through memories', 'looked through memories'],
   search_chats: ['looked through chats', 'looked through chats'],
   read_chat: ['looked through chats', 'looked through chats'],
   goal_start: ['updated the goal', 'updated the goal'],

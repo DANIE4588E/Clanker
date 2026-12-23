@@ -193,6 +193,7 @@ export const MEMORY_TOOLS: ToolEntry[] = [
     title: 'Let models save memories',
     detail: 'Models remember, correct and forget things as you chat',
   },
+  { names: ['memory_search'], title: 'Look up memories', detail: 'Models can search all your memories, not just those they were given' },
   { names: ['search_chats', 'read_chat'], title: 'Search past chats', detail: 'Models can look up and read your earlier chats' },
 ];
 

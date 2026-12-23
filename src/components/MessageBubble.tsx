@@ -989,6 +989,20 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
           </Text>
         </Pressable>
       )}
+      {message.memoryFull && (
+        <Pressable
+          onPress={() => router.push('/settings/memory')}
+          hitSlop={6}
+          style={({ pressed }) => [styles.memory, pressed && { opacity: 0.5 }]}
+          accessibilityLabel="Memory is full. Open memory settings to make room."
+          {...messageFooter}
+        >
+          <Feather name="alert-circle" size={13} color={colors.danger} />
+          <Text numberOfLines={1} style={[styles.memoryText, { color: colors.danger }]}>
+            Memory is full, so something wasn’t saved. Tap to make room.
+          </Text>
+        </Pressable>
+      )}
       {!!message.skillSaved?.length && (
         <Pressable
           onPress={() =>

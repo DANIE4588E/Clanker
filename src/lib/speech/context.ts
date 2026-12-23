@@ -40,7 +40,8 @@ export function collectSpeechTerms(opts: SpeechContextOptions): string[] {
   if (project?.name) add(project.name);
   for (const skill of skillsFor(opts.conversationId)) add(skill.name);
 
-  for (const memory of currentMemories(opts.conversationId)) {
+  // The latest ones: there can be hundreds, and the draft and recent messages need room after them.
+  for (const memory of currentMemories(opts.conversationId).slice(-60)) {
     for (const t of technicalTerms(memory.text, 6)) add(t);
   }
 

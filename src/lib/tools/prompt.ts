@@ -4,7 +4,7 @@ import { isWorking, useChats, type Goal } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { compressedKeys, formatTokens, historyTokens, historyUnits } from '../context';
 import { describeJob, jobsOf } from '../jobs';
-import { currentMemories, memoriesFor, memoryDiff, memoryOn, memorySection } from '../memory';
+import { fitRecall, listMemories, memoriesFor, memoriesNow, memoryDiff, memoryOn, memorySection, recallFor } from '../memory';
 import { PLAN_RULES, todoText } from '../planning';
 import { MODE_LABEL, chatMode } from '../permissions';
 import { agentRole } from '../agent/bridge';
@@ -367,10 +367,11 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>,
  */
 export function systemPrompt(conversationId: string | null, withTools: boolean, instructionSection?: string, allowed?: ReadonlySet<string>) {
   // Without tools there are no context notes to carry memory changes, so the prompt shows memory as
-  // it is now rather than the chat's snapshot.
+  // it is now rather than the chat's snapshot, with what bears on the last message.
   const memory = memoryOn(conversationId)
-    ? memorySection(withTools ? memoriesFor(conversationId) : currentMemories(conversationId), {
+    ? memorySection(withTools ? memoriesFor(conversationId) : memoriesNow(conversationId), {
         writable: withTools && (!allowed || allowed.has('memory_save')) && toolOn('memory_save', conversationId),
+        search: withTools && (!allowed || allowed.has('memory_search')) && toolOn('memory_search', conversationId),
         chats: withTools && toolOn('search_chats', conversationId),
       })
     : '';
@@ -404,7 +405,7 @@ export function systemPrompt(conversationId: string | null, withTools: boolean, 
  */
 export function subagentSystemPrompt(conversationId: string, depth: number) {
   const memory = memoryOn(conversationId)
-    ? memorySection(memoriesFor(conversationId), { writable: false, chats: toolOn('search_chats', conversationId) })
+    ? memorySection(memoriesFor(conversationId), { writable: false, search: toolOn('memory_search', conversationId), chats: toolOn('search_chats', conversationId) })
     : '';
   const skills = toolOn('skill_view', conversationId) ? skillsSection(skillsFor(conversationId), { manage: false }) : '';
   const { customInstructions } = useSettings.getState();
@@ -435,7 +436,13 @@ function goalLine(goal: Goal) {
  */
 export async function writeContextNote(opts: { conversationId: string; replyId: string; budget: number; used?: number }) {
   // Before anything is read of the chat, which may change while the files are listed.
-  const entries = await workspaceFor(opts.conversationId).walkAsync('', 41);
+  const before = useChats.getState().conversations[opts.conversationId];
+  const latest = before && historyUnits(before, opts.replyId).at(-1);
+  const [entries, found] = await Promise.all([
+    workspaceFor(opts.conversationId).walkAsync('', 41),
+    // Once for each user message, not at every step of the reply to it.
+    latest?.kind === 'user' ? recallFor(opts.conversationId, latest.key).catch(() => []) : [],
+  ]);
   const conversation = useChats.getState().conversations[opts.conversationId];
   if (!conversation) return;
   const units = historyUnits(conversation, opts.replyId);
@@ -466,7 +473,10 @@ export async function writeContextNote(opts: { conversationId: string; replyId: 
       (isWorking(other) || jobsOf(other.id).some((job) => job.status === 'running') || workingAgentLines(other.id).length > 0)
   );
   // Memory changes since the chat's snapshot, likewise repeated only when they changed.
-  const memory = memoryOn(opts.conversationId) ? memoryDiff(conversation) : undefined;
+  const recalled = new Map(earlier.flatMap((u) => Object.entries(notes[u.key]?.recalled ?? {})));
+  const memory = memoryOn(opts.conversationId) ? memoryDiff(conversation, recalled) : undefined;
+  // Memories that bear on the user's message; those an earlier note showed are still in view.
+  const recall = last.key === latest?.key ? fitRecall(found, recalled) : [];
   const memoryShown = earlier
     .map((u) => notes[u.key]?.memory)
     .findLast((m) => m != null);
@@ -509,6 +519,7 @@ export async function writeContextNote(opts: { conversationId: string; replyId: 
             : 'Memory is back to how it was when this chat began.',
         ]
       : []),
+    ...(recall.length ? [`Saved memories that may bear on this message:\n${listMemories(recall)}`] : []),
     ...(skillsNew
       ? [
           skills
@@ -530,6 +541,7 @@ ${skills}`
     text: lines.join('\n'),
     ...(workspace !== shown ? { workspace } : {}),
     ...(memoryNew ? { memory } : {}),
+    ...(recall.length ? { recalled: Object.fromEntries(recall.map((m) => [m.id, m.updatedAt])) } : {}),
     ...(skillsNew ? { skills } : {}),
     ...(planNew ? { plan: state.plan } : {}),
     ...(goalNew ? { goal: state.goal } : {}),

@@ -12,7 +12,7 @@ import { grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, searchContext } from '../context';
 import { describeJob, getJob, jobsOf, killJob, startJob, waitForJob } from '../jobs';
 import { SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
-import { memoryInPool, memoryOn, readChat, searchChats } from '../memory';
+import { listMemories, memoryInPool, memoryOn, readChat, searchChats, searchMemories, similarMemories } from '../memory';
 import { gateToolCall } from '../permissions';
 import { pluginToolOn } from '../plugins/catalog';
 import { studyAvailable } from '../study';
@@ -989,18 +989,32 @@ const contextStatusTool: Tool = {
 
 const memoryById = (conversationId: string, id: unknown) => {
   const memory = memoryInPool(conversationId, id);
-  if (!memory) throw new ToolError(`No memory "${id}". Saved memories and their ids are in the system prompt and the context note.`);
+  if (!memory) throw new ToolError(`No memory "${id}". Saved memories and their ids are in the system prompt and the context notes; memory_search finds the rest.`);
   return memory;
+};
+
+const ALWAYS_PARAM = {
+  type: 'boolean',
+  description:
+    'true for a standing preference or rule every chat should follow (how to answer, what never to do); false for a fact that only matters when it comes up. Left out, the wording decides.',
 };
 
 const memorySave: Tool = {
   name: 'memory_save',
   description:
-    'Save a fact about the user to memory, so future chats know it. One short, self-contained fact per call, in the third person (e.g. "Works as a nurse on night shifts"). Returns its id.',
-  parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+    'Save a fact about the user to memory, so future chats know it. One short, self-contained fact per call, in the third person (e.g. "Works as a nurse on night shifts"). Never a password, one-time code, API key or other secret. Returns its id, and any saved memories that look alike, to merge.',
+  parameters: { type: 'object', properties: { text: { type: 'string' }, always: ALWAYS_PARAM }, required: ['text'] },
   async run(input, { conversationId }) {
-    const id = useMemory.getState().add(str(input.text, 'text'), 'model', conversationId, memoryPool(conversationId));
-    return { output: `Saved as memory ${id}.` };
+    const text = str(input.text, 'text');
+    const id = useMemory.getState().add(text, 'model', conversationId, memoryPool(conversationId), typeof input.always === 'boolean' ? input.always : undefined);
+    const alike = await similarMemories(conversationId, id);
+    return {
+      output: `Saved as memory ${id}.${
+        alike.length
+          ? `\nSimilar memories were already saved. If one says the same or is now out of date, merge them: memory_update one, memory_forget the other.\n${listMemories(alike)}`
+          : ''
+      }`,
+    };
   },
 };
 
@@ -1009,12 +1023,12 @@ const memoryUpdate: Tool = {
   description: 'Replace the text of a saved memory, e.g. when the user corrects it or to merge related memories.',
   parameters: {
     type: 'object',
-    properties: { id: { type: 'string' }, text: { type: 'string', description: 'The new text.' } },
+    properties: { id: { type: 'string' }, text: { type: 'string', description: 'The new text.' }, always: ALWAYS_PARAM },
     required: ['id', 'text'],
   },
   async run(input, { conversationId }) {
     const memory = memoryById(conversationId, input.id);
-    useMemory.getState().update(memory.id, str(input.text, 'text'));
+    useMemory.getState().update(memory.id, str(input.text, 'text'), typeof input.always === 'boolean' ? input.always : undefined);
     return { output: `Updated memory ${memory.id}.` };
   },
 };
@@ -1026,7 +1040,27 @@ const memoryForget: Tool = {
   async run(input, { conversationId }) {
     const memory = memoryById(conversationId, input.id);
     useMemory.getState().remove(memory.id);
-    return { output: `Forgot memory ${memory.id} ("${memory.text}").` };
+    // Without its text: what the user wants forgotten shouldn't be written into the chat once more.
+    return { output: `Forgot memory ${memory.id}.` };
+  },
+};
+
+const memorySearch: Tool = {
+  name: 'memory_search',
+  description:
+    "Search everything saved to memory about the user, by meaning and by words. The system prompt holds only the memories meant for every chat; look here before asking the user for something they may have told you before, or to find a memory's id to change it.",
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'What to look for, in a few words, e.g. "graphics card".' },
+      limit: { type: 'integer', description: 'How many memories, 1-50. Default 10.' },
+    },
+    required: ['query'],
+  },
+  async run(input, { conversationId }) {
+    const query = str(input.query, 'query');
+    const found = await searchMemories(conversationId, query, Math.min(50, Math.max(1, Number(input.limit) || 10)));
+    return { output: found.length ? listMemories(found) : `No saved memory matches "${query}".` };
   },
 };
 
@@ -1221,7 +1255,7 @@ const skillManage: Tool = {
 const SKILL_TOOLS: Tool[] = [skillView, skillManage];
 
 const BACKGROUND_TOOLS = [runPython.name, runJavaScript.name, runShell.name];
-const MEMORY_TOOLS: Tool[] = [memorySave, memoryUpdate, memoryForget, searchChatsTool, readChatTool];
+const MEMORY_TOOLS: Tool[] = [memorySave, memoryUpdate, memoryForget, memorySearch, searchChatsTool, readChatTool];
 
 const TOOLS: Tool[] = [
   askUser,

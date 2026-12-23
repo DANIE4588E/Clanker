@@ -3,6 +3,7 @@ import { anthropic } from './anthropic';
 import { antigravity } from './antigravity';
 import { claudeSub } from './claudeSub';
 import { codex } from './codex';
+import { embed, geminiEmbeddingModels, looksLikeEmbedding, type EmbedOptions } from './embed';
 import { gemini } from './gemini';
 import { local } from './local';
 import { ollama } from './ollama';
@@ -95,6 +96,17 @@ export function getAdapter(type: ProviderType) {
   return adapters[type];
 }
 
+/** The embedding of each text, from whichever of the endpoint's URLs answers. */
+export const embedTexts = (opts: EmbedOptions) =>
+  failover(opts.endpoint, opts.signal, (endpoint) => embed({ ...opts, endpoint }));
+
+/** The embedding models an endpoint lists. */
+export async function embeddingModels(endpoint: Endpoint, apiKey?: string): Promise<string[]> {
+  if (endpoint.type === 'gemini') return failover(endpoint, undefined, (e) => geminiEmbeddingModels(e, apiKey));
+  const { models } = await getAdapter(endpoint.type).listModels(endpoint, apiKey);
+  return models.map((m) => m.id).filter(looksLikeEmbedding);
+}
+
 export const PROVIDER_LABELS: Record<ProviderType, string> = {
   openai: 'OpenAI-compatible',
   anthropic: 'Anthropic',
@@ -126,6 +138,7 @@ export const PRESETS: Preset[] = [
 ];
 
 export * from './effort';
+export { canEmbed, looksLikeEmbedding, type EmbedUse } from './embed';
 export { ProviderError } from './http';
 export { resolveBaseUrl } from './reach';
 export * from './types';

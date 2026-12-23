@@ -91,6 +91,7 @@
     "test:textedit": "node --test scripts/test-text-edit.mjs",
     "test:storage": "node --test scripts/test-storage.mjs",
     "test:sync": "node --test scripts/test-chat-merge.mjs scripts/test-device-pairing.mjs scripts/test-device-reach.mjs scripts/test-device-sync.mjs",
+    "test:memory": "node --test scripts/test-memory.mjs",
     "test:mirror": "node --test scripts/test-mirror.mjs",
     "test:agent": "node --test scripts/test-agent.mjs",
     "test:schedules": "node --test scripts/test-schedules.mjs",

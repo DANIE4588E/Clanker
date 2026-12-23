@@ -344,6 +344,7 @@ async function repoint(from: string, to: string) {
     titleModel: move(s.titleModel),
     suggestionModel: move(s.suggestionModel),
     memoryModel: move(s.memoryModel),
+    embeddingModel: move(s.embeddingModel),
     skillModel: move(s.skillModel),
     sideModel: move(s.sideModel),
     subagentModel: move(s.subagentModel),
@@ -413,7 +414,7 @@ export const searchKeyIds = Object.keys(SEARCH_PROVIDERS).filter((p) => SEARCH_P
 /** How chats and the agent work. How the app looks is each device's own. */
 const SETTINGS = [
   'efforts', 'tools', 'disabledTools', 'maxSteps', 'goalMaxTurns', 'web', 'search', 'compression', 'customInstructions', 'memory',
-  'memoryAuto', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'skillModel',
+  'memoryAuto', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'embeddingModel', 'skillModel',
   'suggestionRefresh', 'followUp', 'subagentMaxDepth', 'subagentParallelism', 'subagentModel', 'subagentModels',
   'voice', 'favoriteModels',
 ] as const;

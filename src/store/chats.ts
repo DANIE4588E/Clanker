@@ -67,6 +67,8 @@ export interface Message {
   thoughtMs?: number;
   /** Memories the after-reply pass saved or changed from this reply. */
   memorySaved?: string[];
+  /** The after-reply pass had something to save, but memory is full. */
+  memoryFull?: true;
   /** Skills the after-reply review saved or improved from this reply, by name. */
   skillSaved?: { name: string; created: boolean }[];
   /** Numbers from each model response that made up this reply (see lib/stats). */
@@ -156,6 +158,8 @@ export interface ContextNote {
   workspace?: string;
   /** Memory changes since the chat began, when the note shows them (only when they changed). */
   memory?: string;
+  /** Memories the note shows because they bear on the user's message: when each was last changed, by id. */
+  recalled?: Record<string, number>;
   /** Skill changes since the chat began, when the note shows them (only when they changed). */
   skills?: string;
   /** Plan mode's rules, goal and todo list as the note showed them (empty: none); shown only when they changed. */
