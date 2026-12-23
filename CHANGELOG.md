@@ -1,3 +1,22 @@
+# Unreleased
+
+## Chat
+- **Sending a message takes you to the bottom.** If you had scrolled up, the chat stayed where it was. Now it scrolls down to your message and follows the reply, also when you send an edited message.
+- **Desktop keeps following after you send.** Sending from the bottom of a longer chat could leave your message and its reply out of view below.
+- **The jump-to-bottom button goes to the bottom on desktop.** It could scroll to the top instead.
+
+## WhatsApp
+- **The always-on agent answers messages much sooner.** It waited 45 seconds after the last message and looked only every 15. Now it looks every 3 seconds and waits for 8 seconds of quiet, up to 45 if messages keep coming. Where you wrote yourself in the last five minutes it still waits a minute, so it doesn't talk over you, and a chat that waits no longer holds up the others.
+- **Your own chat is labelled as yours.** The chat with yourself showed as a bare number, so an agent could offer it as someone else's.
+- **Mentions of you in groups are noticed after a restart.** They were missed until you had written something yourself, so the always-on agent didn't answer them.
+
+## Desktop sidebar
+- **It stays open while a tab is pinned.** Starting a new chat or switching to another folded the sidebar away, pinned tabs included, unless you had opened it in that chat before. Now an open sidebar stays open until you hide it.
+- **Shortcuts for new tabs.** Ctrl+T opens an empty tab in the right sidebar and Ctrl+B a new browser (Cmd on macOS).
+- **Ctrl+` always starts a new terminal.** It used to switch to one already open.
+- **On Windows, the sidebar's shortcuts also work while you're in a page in its browser.** The page used to swallow them.
+- **A new browser tab is ready for an address.** The blank page could take the keyboard from the address bar.
+
 # Clanker 1.3.0-beta.44
 
 ## WhatsApp

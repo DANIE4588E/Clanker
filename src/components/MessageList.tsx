@@ -55,6 +55,8 @@ import { PULL_MAX, PULL_RESISTANCE, PULL_THRESHOLD, PullNewChat } from './PullNe
 
 const LIST_PADDING_TOP = 12;
 const BOTTOM_STICK_THRESHOLD = 24;
+// The browser can nudge the list up by a pixel as a message goes in: not the user scrolling up.
+const WEB_NUDGE = 2;
 // Always keep maintainVisibleContentPosition non-null from mount so ScrollView sets
 // collapsableChildren={false} and never flattens cells or virtualization spacers.
 // - At the bottom (offset <= 24): minIndexForVisible 0 anchors to item 0's fixed bottom-in-screen
@@ -139,6 +141,8 @@ type Props = {
   bottomInset: SharedValue<number>;
   /** Find in chat: the text to mark in every message, and the message to bring into view. */
   find?: { needle: string; focusId: string | null } | null;
+  /** Bumped when a message is sent from the box, to bring the end of the chat into view. */
+  sendKey?: number;
   /** Given while nothing runs: pulling the chat up past its end and letting go starts a new chat. */
   onPullNewChat?: () => void;
   /** A desktop: the list spans the window (its scrollbar at the far right) with messages centred this wide. */
@@ -155,6 +159,7 @@ export const MessageList = memo(function MessageList({
   topInset,
   bottomInset,
   find,
+  sendKey = 0,
   onPullNewChat,
   contentMaxWidth,
 }: Props) {
@@ -321,12 +326,15 @@ export const MessageList = memo(function MessageList({
       // On the web a mouse wheel or the scrollbar never starts a drag, but only the user moves the view
       // up off the end, or down to it. Off it without moving up, a reply grew before this event came
       // through; at it without moving down, what was below shrank (the box sliding away for Find).
+      let nudged = false;
       if (IS_WEB && y < Infinity) {
         const top = lastTopRef.current;
-        if (contentOffset.y >= top && pinnedRef.current) nextPinned = true;
+        nudged = pinnedRef.current && contentOffset.y < top && contentOffset.y >= top - WEB_NUDGE;
+        if ((contentOffset.y >= top || nudged) && pinnedRef.current) nextPinned = true;
         else if (contentOffset.y <= top && !pinnedRef.current) nextPinned = false;
       }
-      lastTopRef.current = contentOffset.y;
+      // Kept through a nudge, so scrolling up slowly still adds up to leaving the end.
+      if (!nudged) lastTopRef.current = contentOffset.y;
       if (!IS_WEB && !userMoving && pinnedRef.current) {
         nextPinned = true;
         // Moving toward the bottom (e.g. the jump button's animated scroll) is left alone.
@@ -438,6 +446,15 @@ export const MessageList = memo(function MessageList({
       uprightRef.current?.scrollToEnd();
     } else listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, [conversationId, outerDriving, outerFlingToken, pinnedSV]);
+
+  // A message just sent is shown, and its reply followed, even from further up. Runs once the message
+  // is in the list; a list that has just mounted already opens at its end.
+  const lastSendKey = useRef(sendKey);
+  useEffect(() => {
+    if (lastSendKey.current === sendKey) return;
+    lastSendKey.current = sendKey;
+    jumpToBottom();
+  }, [sendKey, jumpToBottom]);
 
   // Find in chat: the found message's top is brought to just under the header. Inverted, the
   // list's far end is the screen's top, so viewPosition 1 lines the message's top up with it.

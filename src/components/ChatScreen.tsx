@@ -200,6 +200,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
   // Bumped to put the cursor in the box, with the keyboard up, for a chat started by pulling.
   const [composerFocus, setComposerFocus] = useState(0);
+  // Bumped as a message is sent, which takes the chat to its end.
+  const [sendKey, setSendKey] = useState(0);
   // Find in chat: the bar takes the header's place, for the chat it was opened in (another chat,
   // or a new one, closes it); `find` is what it marks in the messages and the one it shows.
   const [findIn, setFindIn] = useState<string | null>(null);
@@ -282,6 +284,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         try {
           editMessage(currentId, edit.messageId, withQuotes(quotes, text), sent);
           endEdit(true);
+          setSendKey((n) => n + 1);
         } catch (e) {
           Alert.alert('Could not edit the message', e instanceof Error ? e.message : String(e));
           // The box was emptied on send; the edit goes back in it.
@@ -293,6 +296,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         // While a reply runs, this queues the message or steers the reply with it.
         const id = submitMessage(currentId, withQuotes(quotes, text), sent);
         useDrafts.getState().update(boxKey, (box) => ({ ...box, text: '', quotes: [] }));
+        setSendKey((n) => n + 1);
         if (id !== currentId) open(id);
       } catch (e) {
         // The box was emptied on send.
@@ -476,6 +480,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
               topInset={topInset}
               bottomInset={bottomInset}
               find={finding ? find : null}
+              sendKey={sendKey}
               onPullNewChat={streaming || finding ? undefined : pullNewChat}
               contentMaxWidth={wide ? CHAT_COLUMN_MAX : undefined}
             />

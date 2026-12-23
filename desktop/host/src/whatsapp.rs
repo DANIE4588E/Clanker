@@ -311,6 +311,10 @@ struct Sink {
 
 impl Sink {
     fn run(mut self, rx: mpsc::Receiver<Arc<Event>>) {
+        // After a restart nothing says who the user is until they write something.
+        if let Ok(number) = std::fs::read_to_string(self.linked.with_file_name("account")) {
+            self.is_me(number.trim());
+        }
         while let Ok(event) = rx.recv() {
             self.on(&event);
         }
@@ -351,6 +355,9 @@ impl Sink {
                     s.account = Some(format!("+{}", p.id.user));
                 });
                 self.knows_me(&p.id, Some(&p.lid));
+                let (pn, lid) = (p.id.to_non_ad().to_string(), p.lid.to_non_ad().to_string());
+                self.write(|db| db.link_ids(&lid, &pn));
+                self.is_me(&p.id.user.to_string());
             }
             Event::PairError(p) => self.set(|s| *s = Status { state: LinkState::Error, error: Some(p.error.clone()), ..Default::default() }),
             Event::Connected(_) => self.set(|s| {
@@ -397,6 +404,17 @@ impl Sink {
             }
             _ => {}
         }
+    }
+
+    /// Names the user's own chat, and learns their other id along with the number.
+    fn is_me(&mut self, number: &str) {
+        let mut ids = Vec::new();
+        self.write(|db| {
+            ids = db.set_me(&format!("{number}@s.whatsapp.net"))?;
+            Ok(())
+        });
+        ids.retain(|id| !self.me.contains(id));
+        self.me.extend(ids);
     }
 
     fn knows_me(&mut self, pn: &Jid, lid: Option<&Jid>) {

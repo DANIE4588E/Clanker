@@ -79,14 +79,15 @@ function newBrowser(pane?: string) {
 /**
  * The desktop app's sidebar on the right (DesktopShell mounts it in the desktop app only): the files of what's on screen, files opened from them,
  * browsers and terminals, in panes that split. Each chat has its own, folded away until opened
- * there (its toggle is in the chat's top bar, or Ctrl+Alt+B, Cmd+Alt+B on macOS); pinned tabs show in every chat's.
+ * there (its toggle is in the chat's top bar, or Ctrl+Alt+B, Cmd+Alt+B on macOS); pinned tabs show in every chat's,
+ * and while there are any an open sidebar stays open from chat to chat.
  * Terminals keep running while their chat's workbench is folded or another chat is on screen.
  */
 export function Workbench({ max }: { max: number }) {
   const { colors } = useTheme();
   const path = usePathname();
   const besideChat = useBesideChat(path);
-  useBoardForScreen(path);
+  useBoardForScreen(path, true);
   const open = useWorkbench((s) => s.open) && besideChat;
   const dragged = useWorkbench((s) => s.width);
   const root = useWorkbench((s) => s.root);
@@ -99,7 +100,7 @@ export function Workbench({ max }: { max: number }) {
   const slide = !resizing && !reduceMotion();
   const start = useTerminalStart();
 
-  useWorkbenchShortcuts(start);
+  useWorkbenchShortcuts(start, besideChat && !isDialogPath(path));
   useCleanup();
 
   // The same element while only the width changes (`max` moves with every frame of a sidebar
@@ -161,33 +162,49 @@ function useBesideChat(path: string) {
 }
 
 /**
- * Ctrl+Alt+B shows or hides the workbench and Ctrl+` goes to a terminal, opening one if there's
- * none; on macOS both are Cmd combos. At a Mac, Option+B puts '∫' in e.key, so the toggle goes by
- * e.code too.
+ * Ctrl+Alt+B shows or hides the workbench. While it's beside a chat (`active`), Ctrl+T opens an empty
+ * tab in it, Ctrl+B a new browser and Ctrl+` a new terminal. On macOS all are Cmd combos. At a Mac,
+ * Option+B puts '∫' in e.key, so the toggle goes by e.code too.
  */
-function useWorkbenchShortcuts(start: () => TerminalStart) {
+function useWorkbenchShortcuts(start: () => TerminalStart, active: boolean) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const mac = desktopConfig()?.os === 'macos';
     const onKey = (e: KeyboardEvent) => {
       const wb = useWorkbench.getState();
       if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'b' || e.code === 'KeyB')) {
         e.preventDefault();
         wb.toggle();
-      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote')) {
-        e.preventDefault();
-        const found = panesOf(wb.root)
-          .flatMap((p) => p.tabs.map((t) => ({ p, t })))
-          .find(({ t }) => t.kind === 'terminal');
-        if (found) {
-          wb.setOpen(true);
-          wb.activate(found.p.id, found.t.id);
-        } else void defaultShell().then((shell) => newTerminal(shell, start()));
+        return;
       }
+      if (e.altKey || e.shiftKey) return;
+      // Ctrl+T and Ctrl+B edit text and drive the shell on a Mac, so there only Cmd counts.
+      const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      // By the letter typed, or the key's place on a layout without Latin letters.
+      const letter = (l: string) => e.key.toLowerCase() === l || (!/^[a-z]$/i.test(e.key) && e.code === `Key${l.toUpperCase()}`);
+      const kind =
+        (e.ctrlKey || e.metaKey) && (e.key === '`' || e.code === 'Backquote')
+          ? 'terminal'
+          : mod && letter('t')
+            ? 'new'
+            : mod && letter('b')
+              ? 'browser'
+              : null;
+      if (!kind) return;
+      // Stopped here, or a terminal with the keyboard would send the key to its shell too.
+      e.preventDefault();
+      e.stopPropagation();
+      // A key held down opens one tab, not one for each repeat.
+      if (!active || e.repeat) return;
+      const pane = dockedFocus().id;
+      if (kind === 'new') wb.openTab({ kind: 'new' }, pane);
+      else if (kind === 'browser') newBrowser(pane);
+      else void defaultShell().then((shell) => newTerminal(shell, start(), pane));
     };
     // Captured on the way down: react-native-web's text inputs stop keydown from bubbling past them.
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [start]);
+  }, [start, active]);
 }
 
 /**
@@ -783,7 +800,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
           })}
         </ScrollView>
         {/* Outside the scrolling tabs, so it stays in reach however many there are. */}
-        <IconButton icon="plus" label="New tab" size={14} onPress={() => useWorkbench.getState().openTab({ kind: 'new' }, pane.id)} />
+        <IconButton icon="plus" label={`New tab (${modKey()}+T)`} size={14} onPress={() => useWorkbench.getState().openTab({ kind: 'new' }, pane.id)} />
         {/* A floating window's own title bar docks it; closing its last tab closes it. */}
         {!float && (
           <IconButton
@@ -872,7 +889,7 @@ function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 
     { key: 'board', icon: 'trello', label: 'Kanban', detail: 'Tasks to line up and hand to agents' },
     { key: 'swarm', icon: 'users', label: 'Swarm board', detail: 'Teams, tasks and shared board of /megaswarm' },
     { key: 'workflows', icon: 'activity', label: 'Workflows', detail: 'Saved multi-step tasks and their runs' },
-    { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you' },
+    { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you', keys: `${modKey()}+B` },
     { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: `${modKey()}+\`` },
   ] as const;
   return (

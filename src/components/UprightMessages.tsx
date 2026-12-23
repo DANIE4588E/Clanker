@@ -67,7 +67,8 @@ export function UprightMessages({ ref, data, renderItem, footer, onScroll, ...re
     getScrollableNode: node,
     moreBelow: () => more,
     scrollToEnd: () => {
-      if (!more) return node()?.scrollTo({ top: node()!.scrollHeight, behavior: 'smooth' });
+      // Not scrollTo: react-native-web puts its own on the element, which takes `y` and would go to the top.
+      if (!more) return node()?.scroll({ top: node()!.scrollHeight, behavior: 'smooth' });
       target.current = 'end';
       setShown({ from: Math.max(0, data.length - BATCH), to: null });
     },

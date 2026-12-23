@@ -604,16 +604,17 @@ struct WhatsAppUnanswered {
 async fn whatsapp_unanswered(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     let req: WhatsAppUnanswered = parse(&body)?;
-    let (seq, messages) = s
+    let (seq, messages, user_at) = s
         .whatsapp
         .read(move |db| {
             let messages = req.after.map(|after| db.unanswered(after, 200)).transpose()?.unwrap_or_default();
             // A full page has more behind it.
             let seq = if messages.len() == 200 { messages[199].seq } else { db.last_seq()? };
-            Ok((seq, messages))
+            let user_at = db.user_wrote(messages.iter().map(|m| m.chat.clone()).collect::<std::collections::HashSet<_>>().into_iter())?;
+            Ok((seq, messages, user_at))
         })
         .await?;
-    Ok(Json(json!({ "seq": seq, "messages": messages })))
+    Ok(Json(json!({ "seq": seq, "messages": messages, "userAt": user_at })))
 }
 
 async fn whatsapp_send(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {

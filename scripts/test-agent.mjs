@@ -266,7 +266,8 @@ test('a run that is over saves nothing more', () => {
 
 // ---- WhatsApp ------------------------------------------------------------------------------------
 
-const wrote = (chat, at, over = {}) => ({ chat, chatName: chat, group: false, senderName: chat, at, text: 'hi', ...over });
+let seqs = 0;
+const wrote = (chat, at, over = {}) => ({ seq: ++seqs, chat, chatName: chat, group: false, senderName: chat, at, text: 'hi', ...over });
 
 test('messages wait for a pause, and come as one event for each chat', () => {
   const now = at('2026-12-23T11:00');
@@ -281,6 +282,20 @@ test('messages wait for a pause, and come as one event for each chat', () => {
   assert.equal(s.heard, 9);
   // Linked anew, the count starts over.
   assert.equal(core.noteMessages(s, { seq: 1, messages: [wrote('ann', now - MIN)] }, now, uid).heard, 1);
+});
+
+test('a chat the user is talking in gets longer, and holds up no other', () => {
+  const now = at('2026-12-23T11:00');
+  const ann = wrote('ann', now - 20_000, { seq: 101 });
+  const bob = wrote('bob', now - 20_000, { seq: 102 });
+  const start = { ...core.emptyState(), heard: 100 };
+  assert.equal(core.noteMessages(start, { seq: 102, messages: [wrote('ann', now - 5_000)] }, now, uid), start);
+  const s = core.noteMessages(start, { seq: 102, messages: [ann, bob], userAt: { ann: now - 2 * MIN } }, now, uid);
+  assert.deepEqual([s.inbox.map((e) => e.chat), s.heard, s.took], [['bob'], 100, { bob: 102 }]);
+  // Bob isn't taken in again while ann waits, and she is once she stopped.
+  assert.equal(core.noteMessages(s, { seq: 102, messages: [ann, bob], userAt: { ann: now - 2 * MIN } }, now, uid), s);
+  const later = core.noteMessages(s, { seq: 102, messages: [ann, bob], userAt: { ann: now - 2 * MIN } }, now + MIN, uid);
+  assert.deepEqual([later.inbox.map((e) => e.chat), later.heard, later.took], [['bob', 'ann'], 102, undefined]);
 });
 
 test('each chat gets a run of its own, apart from everything else', () => {
@@ -466,7 +481,7 @@ test('hears messages only when turned on, and runs on them', async () => {
   assert.equal(a.agent().state.heard, 5);
   assert.equal(a.log.runs.length, 0);
   seq = 6;
-  a.runner.tick();
+  a.runner.hear();
   await a.settle();
   assert.equal(a.log.asked, 5);
   assert.deepEqual(a.log.runs.map((r) => r.about), ['ann']);

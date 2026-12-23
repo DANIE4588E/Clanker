@@ -83,7 +83,7 @@ export const whatsappMessages = (chat: string, before: number | undefined, limit
 export const whatsappSearch = (query: string, chat: string | undefined, limit: number) => ask<WhatsAppMessage[]>('search', { query, chat, limit });
 
 /** What others wrote since `after` that nobody answered; without `after`, only how far things are now. */
-export const whatsappUnanswered = (after: number | undefined) => ask<{ seq: number; messages: WhatsAppMessage[] }>('unanswered', { after });
+export const whatsappUnanswered = (after: number | undefined) => ask<{ seq: number; messages: WhatsAppMessage[]; userAt: Record<string, number> }>('unanswered', { after });
 
 /**
  * Sends a message; the host puts "Clanker:" in front. `auto`: the user didn't see it first, so it has

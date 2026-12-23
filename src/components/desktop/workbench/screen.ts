@@ -20,8 +20,12 @@ function boardKey(path: string, currentId: string | null, projectId: string | nu
 /** How soon after it was made a chat counts as the new chat that was on screen, getting its workbench. */
 const JUST_STARTED_MS = 30_000;
 
-/** Shows the workbench of the chat on screen, once the screen is a chat's or a project's. */
-export function useBoardForScreen(path: string) {
+/**
+ * Shows the workbench of the chat on screen, once the screen is a chat's or a project's. With
+ * `keepOpen` it stays open from chat to chat while a tab is pinned: for a sidebar beside the chat,
+ * not one that covers it.
+ */
+export function useBoardForScreen(path: string, keepOpen = false) {
   const currentId = useUI((s) => s.currentId);
   const projectId = useUI((s) => s.newChatProjectId);
   const key = boardKey(path, currentId, projectId);
@@ -33,6 +37,6 @@ export function useBoardForScreen(path: string) {
     if (wb.key === key) return;
     // A new chat that just got its id (its first message sent) keeps what was opened for it.
     const born = currentId ? useChats.getState().conversations[currentId]?.createdAt : undefined;
-    wb.show(key, wb.key.startsWith('new') && born !== undefined && Date.now() - born < JUST_STARTED_MS);
-  }, [key, onScreen, currentId]);
+    wb.show(key, wb.key.startsWith('new') && born !== undefined && Date.now() - born < JUST_STARTED_MS, keepOpen);
+  }, [key, onScreen, currentId, keepOpen]);
 }

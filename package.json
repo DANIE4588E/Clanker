@@ -103,6 +103,7 @@
     "test:pagecheck": "node --test scripts/test-page-check.mjs",
     "test:widgets": "node --test scripts/test-widget-bridge.mjs",
     "test:reply-detail": "node --test scripts/test-reply-detail.mjs",
+    "test:workbench": "node --test scripts/test-workbench.mjs",
     "test:navigation": "node --test scripts/test-section-navigation.mjs",
     "test:work-view": "node --test scripts/test-work-view.mjs",
     "test:usage": "node --test scripts/test-usage-attribution.mjs scripts/test-turn-files.mjs",

@@ -4,6 +4,7 @@
 //! One SQLite file in the app's data folder. Like WhatsApp Desktop's own, it holds messages in
 //! plain text, readable by whoever can read the user's files.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -12,6 +13,8 @@ use serde::Serialize;
 /// What every message Clanker sends starts with, so others know who wrote it.
 pub const PREFIX: &str = "Clanker:";
 pub const MAX_TEXT: usize = 4_000;
+/// The chat with oneself, which otherwise looks like a stranger's.
+const SELF_NAME: &str = "You (your own number, notes to yourself)";
 /// Replies on its own to one chat in `AUTO_WINDOW_MS`: two bots answering each other stop there.
 pub const AUTO_LIMIT: i64 = 10;
 pub const AUTO_WINDOW_MS: i64 = 10 * 60_000;
@@ -201,7 +204,16 @@ impl Store {
         tx.commit()
     }
 
-    /// `rank`: 2 from the user's contacts or a group's subject, 1 what people call themselves. Both are kept.
+    /// Takes note of the user's own number, and gives every id they go by.
+    pub fn set_me(&self, id: &str) -> rusqlite::Result<Vec<String>> {
+        let id = self.canonical(id)?;
+        self.set_name(&id, SELF_NAME, 3)?;
+        let mut st = self.db.prepare("SELECT ?1 UNION SELECT alias FROM aliases WHERE id = ?1")?;
+        let ids = st.query_map([&id], |r| r.get(0))?.collect();
+        ids
+    }
+
+    /// `rank`: 3 the user themselves, 2 from the user's contacts or a group's subject, 1 what people call themselves. Both are kept.
     pub fn set_name(&self, id: &str, name: &str, rank: i64) -> rusqlite::Result<()> {
         let name = name.trim();
         if name.is_empty() || is_masked(name) {
@@ -255,7 +267,7 @@ impl Store {
     pub fn chats(&self, query: &str, limit: i64) -> rusqlite::Result<Vec<Chat>> {
         let mut st = self.db.prepare_cached(
             "SELECT m.chat, COALESCE(c.name, o.name, ''), m.at, m.text, m.from_me, CASE WHEN o.name <> c.name THEN o.name END FROM messages m
-             LEFT JOIN people c ON c.id = m.chat AND c.rank = 2 LEFT JOIN people o ON o.id = m.chat AND o.rank = 1
+             LEFT JOIN people c ON c.id = m.chat AND c.rank = (SELECT MAX(rank) FROM people WHERE id = m.chat AND rank >= 2) LEFT JOIN people o ON o.id = m.chat AND o.rank = 1
              WHERE m.seq = (SELECT seq FROM messages x WHERE x.chat = m.chat ORDER BY x.at DESC, x.seq DESC LIMIT 1)
                AND (?1 = '' OR instr(lower(COALESCE(c.name, '')), lower(?1)) > 0 OR instr(lower(COALESCE(o.name, '')), lower(?1)) > 0 OR instr(m.chat, ?3) > 0)
              ORDER BY m.at DESC LIMIT ?2",
@@ -312,6 +324,18 @@ impl Store {
         ))?;
         let rows = st.query_map(params![after, limit], message)?;
         rows.collect()
+    }
+
+    /// When the user last wrote in each of the chats themselves, for telling whether they're in the middle of it.
+    pub fn user_wrote(&self, chats: impl Iterator<Item = String>) -> rusqlite::Result<HashMap<String, i64>> {
+        let mut st = self.db.prepare_cached("SELECT MAX(at) FROM messages WHERE chat = ?1 AND from_me = 1 AND lower(ltrim(text)) NOT LIKE 'clanker:%'")?;
+        let mut out = HashMap::new();
+        for chat in chats {
+            if let Some(at) = st.query_row([&chat], |r| r.get(0))? {
+                out.insert(chat, at);
+            }
+        }
+        Ok(out)
     }
 
     /// Whether Clanker may answer `answers` in `chat` without the user looking at it first. This is
@@ -488,6 +512,27 @@ mod tests {
         assert_eq!((found.name.as_str(), found.own_name.as_deref()), ("Ann from work", Some("annie")));
         assert_eq!(s.chats("+65 9123-4567", 1).unwrap().len(), 1);
         assert_eq!(s.chats("9123 4567", 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn knows_when_the_user_last_wrote_themselves() {
+        let mut s = store();
+        s.add(&[mine("a", ANN, NOW, "hey"), mine("b", ANN, NOW + 5, "Clanker: hi"), mine("c", GROUP, NOW, "Clanker: hi")]).unwrap();
+        let at = s.user_wrote([ANN, GROUP].map(String::from).into_iter()).unwrap();
+        assert_eq!(at, HashMap::from([(ANN.to_string(), NOW)]));
+    }
+
+    #[test]
+    fn the_users_own_chat_says_so() {
+        let mut s = store();
+        s.add(&[mine("a", ANN, NOW, "buy milk")]).unwrap();
+        s.link_ids(ANN_LID, ANN).unwrap();
+        s.set_name(ANN, "Dani", 2).unwrap();
+        let mut ids = s.set_me(ANN).unwrap();
+        ids.sort();
+        assert_eq!(ids, [ANN, ANN_LID]);
+        assert_eq!(s.chats("", 1).unwrap()[0].name, SELF_NAME);
+        assert_eq!(s.messages(ANN, None, 1).unwrap()[0].chat_name, SELF_NAME);
     }
 
     #[test]

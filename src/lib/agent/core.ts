@@ -118,6 +118,8 @@ export type AgentState = {
   seen?: string[];
   /** How far it has heard WhatsApp messages (see noteMessages); unset: not listening yet. */
   heard?: number;
+  /** Chats taken in further than `heard`, which waits for the slowest: the last message of each. */
+  took?: Record<string, number>;
   /** Why it can't work now, for the user. */
   problem?: string;
   /** Its latest message, so other devices can announce it. */
@@ -155,9 +157,13 @@ export const RETRY_MS = 5 * MIN;
 export const ASK_EXPIRES_MS = 7 * DAY;
 /** Clanker's events wait for things to settle, so several come as one run. */
 export const SETTLE_MS = 2 * MIN;
-/** People write in bursts, and the user may be answering: messages wait for a pause, but not for long. */
-export const QUIET_MS = 45_000;
-export const BURST_MS = 3 * MIN;
+/** People write in bursts, so messages wait for a short pause, but not for long. */
+export const QUIET_MS = 8_000;
+export const BURST_MS = 45_000;
+/** Where the user wrote in the last few minutes, they're likely to answer themselves: they get longer. */
+export const TALKING_MS = 5 * MIN;
+export const TALKING_QUIET_MS = MIN;
+export const TALKING_BURST_MS = 3 * MIN;
 /** Older messages aren't answered any more (AUTO_MAX_AGE_MS in desktop/host/src/whatsapp_store.rs). */
 const STALE_MS = 12 * HOUR;
 export const KEEP_RUNS = 40;
@@ -277,24 +283,40 @@ export function noteHappenings(s: AgentState, found: Happening[] | null, now: nu
   };
 }
 
-export type HeardMessage = { chat: string; chatName: string; group: boolean; senderName: string; at: number; text: string };
+export type HeardMessage = { seq: number; chat: string; chatName: string; group: boolean; senderName: string; at: number; text: string };
+/** `userAt`: when the user last wrote in each chat. */
+export type Heard = { seq: number; messages: HeardMessage[]; userAt?: Record<string, number> };
 
-/** Takes in the messages nobody answered yet, an event for each chat, once they've stopped coming. */
-export function noteMessages(s: AgentState, heard: { seq: number; messages: HeardMessage[] }, now: number, id: () => string): AgentState {
+/** Takes in the messages nobody answered yet: an event for each chat, once its messages have stopped coming. */
+export function noteMessages(s: AgentState, heard: Heard, now: number, id: () => string): AgentState {
   // The first look, or after linking anew: only what comes from here on.
-  if (s.heard === undefined || heard.seq < s.heard) return { ...s, heard: heard.seq };
+  if (s.heard === undefined || heard.seq < s.heard) return { ...s, heard: heard.seq, took: undefined };
   if (!heard.messages.length) return s;
-  const times = heard.messages.map((m) => m.at);
-  if (Math.max(...times) + QUIET_MS > now && Math.min(...times) + BURST_MS > now) return s;
   const chats = new Map<string, HeardMessage[]>();
-  for (const m of heard.messages) if (m.at + STALE_MS > now) chats.set(m.chat, [...(chats.get(m.chat) ?? []), m]);
+  for (const m of heard.messages) if (m.seq > (s.took?.[m.chat] ?? 0)) chats.set(m.chat, [...(chats.get(m.chat) ?? []), m]);
+  const ready = new Map<string, HeardMessage[]>();
+  let waiting = Infinity;
+  for (const [chat, list] of chats) {
+    const talking = (heard.userAt?.[chat] ?? 0) + TALKING_MS > list[0].at;
+    const last = Math.max(...list.map((m) => m.at));
+    const first = Math.min(...list.map((m) => m.at));
+    const paused = last + (talking ? TALKING_QUIET_MS : QUIET_MS) <= now || first + (talking ? TALKING_BURST_MS : BURST_MS) <= now;
+    if (paused) ready.set(chat, list);
+    else waiting = Math.min(waiting, list[0].seq);
+  }
+  if (!ready.size && waiting < Infinity) return s;
+  // One chat that waits doesn't hold up the others, nor are those taken in twice.
+  const took = { ...s.took };
+  for (const [chat, list] of ready) took[chat] = list[list.length - 1].seq;
   const clip = (t: string) => (t.length > 1000 ? `${t.slice(0, 1000)}…` : t);
+  const fresh = [...ready].map(([chat, list]) => [chat, list.filter((m) => m.at + STALE_MS > now)] as const).filter(([, list]) => list.length);
   return {
     ...s,
-    heard: heard.seq,
+    heard: waiting < Infinity ? waiting - 1 : heard.seq,
+    took: waiting < Infinity ? took : undefined,
     inbox: [
       ...s.inbox,
-      ...[...chats].map(([chat, list]): AgentEvent => ({
+      ...fresh.map(([chat, list]): AgentEvent => ({
         id: id(),
         kind: 'message',
         at: now,

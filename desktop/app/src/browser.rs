@@ -83,6 +83,79 @@ fn get<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<Webview<R>> {
     app.get_webview(checked(label)?).ok_or_else(|| "That browser has closed.".to_string())
 }
 
+/// The workbench's shortcuts (Workbench.tsx) pressed while a browser has the keyboard, which the app's
+/// page never sees: taken from the site and played to the app's page, which gets the keyboard back so
+/// what opens can be typed in. WebView2 only.
+#[cfg(windows)]
+fn forward_shortcuts<R: Runtime>(app: &AppHandle<R>, browser: &Webview<R>) {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+        COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    };
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyState(key: i32) -> i16;
+    }
+    const SHIFT: i32 = 0x10;
+    const CTRL: i32 = 0x11;
+    const ALT: i32 = 0x12;
+
+    let app = app.clone();
+    let _ = browser.with_webview(move |platform| {
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            let mut key = 0u32;
+            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+            unsafe {
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut key)?;
+                args.PhysicalKeyStatus(&mut status)?;
+            }
+            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                return Ok(());
+            }
+            let held = |key| unsafe { GetKeyState(key) } < 0;
+            let alt = held(ALT);
+            let Some((name, code)) = shortcut(key, status.ScanCode, held(CTRL), alt, held(SHIFT)) else { return Ok(()) };
+            unsafe { args.SetHandled(true)? };
+            if status.WasKeyDown.as_bool() {
+                return Ok(());
+            }
+            // Once this event is over: the keyboard can't move while WebView2 waits for the answer.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let Some(page) = app.get_webview("main") else { return };
+                let _ = page.set_focus();
+                let _ = page.eval(format!(
+                    "window.dispatchEvent(new KeyboardEvent('keydown', {{ key: '{name}', code: '{code}', ctrlKey: true, altKey: {alt}, cancelable: true }}))"
+                ));
+            });
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = unsafe { platform.controller().add_AcceleratorKeyPressed(&handler, &mut token) };
+    });
+}
+
+/// The key's name and code, as a page's keydown has them, when it's one of the workbench's shortcuts:
+/// Ctrl+T, Ctrl+B, Ctrl+` or Ctrl+Alt+B. The backquote goes by its place on the keyboard, as its
+/// virtual key differs between layouts.
+#[cfg(windows)]
+fn shortcut(key: u32, scan: u32, ctrl: bool, alt: bool, shift: bool) -> Option<(&'static str, &'static str)> {
+    if !ctrl || shift {
+        return None;
+    }
+    match (key, scan) {
+        (0x42, _) => Some(("b", "KeyB")),
+        (0x54, _) if !alt => Some(("t", "KeyT")),
+        (_, 0x29) if !alt => Some(("`", "Backquote")),
+        _ => None,
+    }
+}
+
 /// Opens a browser at `url` over the given part of the window, or moves an open one there. With
 /// `background`, it's the agent taking a browser: a new one starts out of sight at that size, and an
 /// open one stays where it is.
@@ -121,6 +194,7 @@ pub async fn browser_open<R: Runtime>(
         return Ok(());
     }
     let start = web_url(&url)?;
+    let blank = start.as_str() == "about:blank";
     app.state::<Browsers>()
         .0
         .lock()
@@ -134,8 +208,9 @@ pub async fn browser_open<R: Runtime>(
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(start))
         // A browser hidden behind another tab keeps running at full speed. macOS 14+; 13 ignores it.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
-        // The agent opening one mustn't take the keyboard from what the user is typing.
-        .focused(!background);
+        // The agent opening one mustn't take the keyboard from what the user is typing, nor a blank one
+        // from its address bar.
+        .focused(!background && !blank);
     // Browser arguments are WebView2's alone.
     #[cfg(windows)]
     let builder = builder.additional_browser_args(crate::BROWSER_ARGS);
@@ -164,7 +239,11 @@ pub async fn browser_open<R: Runtime>(
         });
     let window = webview.window();
     let position = if background { LogicalPosition::new(AWAY, 0.0) } else { position };
-    window.add_child(builder, position, size).map_err(|e| e.to_string())?;
+    let browser = window.add_child(builder, position, size).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    forward_shortcuts(&app, &browser);
+    #[cfg(not(windows))]
+    let _ = browser;
     Ok(())
 }
 
@@ -333,4 +412,21 @@ pub async fn browser_hide_all<R: Runtime>(app: AppHandle<R>, webview: Webview<R>
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::shortcut;
+
+    #[test]
+    fn only_the_workbench_shortcuts_are_taken_from_a_site() {
+        assert_eq!(shortcut(0x54, 0x14, true, false, false), Some(("t", "KeyT")));
+        assert_eq!(shortcut(0x42, 0x30, true, false, false), Some(("b", "KeyB")));
+        assert_eq!(shortcut(0x42, 0x30, true, true, false), Some(("b", "KeyB")), "Ctrl+Alt+B");
+        assert_eq!(shortcut(0xC0, 0x29, true, false, false), Some(("`", "Backquote")));
+        assert_eq!(shortcut(0xDF, 0x29, true, false, false), Some(("`", "Backquote")), "a UK keyboard");
+        assert_eq!(shortcut(0x54, 0x14, false, false, false), None, "plain typing");
+        assert_eq!(shortcut(0x54, 0x14, true, false, true), None, "Ctrl+Shift+T");
+        assert_eq!(shortcut(0x43, 0x2E, true, false, false), None, "Ctrl+C");
+    }
 }

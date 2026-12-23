@@ -115,7 +115,8 @@ const storage = () => (typeof localStorage === 'undefined' ? null : localStorage
 const newPane = (tabs: WorkbenchTab[] = []): PaneNode => ({ type: 'pane', id: uid(), tabs, active: tabs[0]?.id ?? null });
 const defaultRoot = (): LayoutNode => newPane();
 
-type Saved = { width: number | null; boards: Record<string, Board>; pinned: WorkbenchTab[] };
+/** open: whether the sidebar was showing when last saved, for the first chat shown after a reload. */
+type Saved = { width: number | null; boards: Record<string, Board>; pinned: WorkbenchTab[]; open?: boolean };
 /** Before each chat had its own: one workbench for the whole window. */
 type SavedBefore = { open: boolean; width: number | null; root: LayoutNode };
 
@@ -130,7 +131,7 @@ function load(): Saved {
       if ('boards' in saved && saved.boards) {
         const boards: Record<string, Board> = {};
         for (const [key, board] of Object.entries(saved.boards)) boards[key] = { ...board, ...dedupe({ root: board.root, floats: board.floats ?? [] }) };
-        return { width: saved.width ?? null, boards, pinned: saved.pinned ?? [] };
+        return { width: saved.width ?? null, boards, pinned: saved.pinned ?? [], open: saved.open };
       }
       if ('root' in saved && saved.root?.type) {
         legacy = { open: saved.open, root: dedupe({ root: saved.root, floats: [] }).root };
@@ -348,6 +349,11 @@ interface WorkbenchState {
   key: string;
   /** The workbench on screen: shown or folded away, and its layout. */
   open: boolean;
+  /**
+   * Open only because the chat before it was and a tab is pinned (see show). Its own state is still
+   * folded, and that's what is saved: unpin the tabs and the chats passed through are folded again.
+   */
+  held: boolean;
   root: LayoutNode;
   /** Its panes floating over the window, last on top. They show whether the sidebar is open or not. */
   floats: FloatPane[];
@@ -369,8 +375,9 @@ interface WorkbenchState {
   /**
    * Shows the chat `key`'s workbench, putting away the one on screen. With `carry`, the one on
    * screen becomes `key`'s instead (a new chat that just got its id), unless `key` has its own.
+   * With `keepOpen`, an open sidebar stays open for `key` while a tab is pinned in it.
    */
-  show: (key: string, carry?: boolean) => void;
+  show: (key: string, carry?: boolean, keepOpen?: boolean) => void;
   toggle: () => void;
   setOpen: (open: boolean) => void;
   setWidth: (width: number | null, save?: boolean) => void;
@@ -434,20 +441,22 @@ interface WorkbenchState {
 export const useWorkbench = create<WorkbenchState>()((set, get) => {
   const saved = load();
   const save = () => {
-    const { key, open, width, root, floats, boards, pinned } = get();
+    const { key, open: showing, held, width, root, floats, boards, pinned } = get();
     const all = { ...boards };
     if (key) {
+      const open = showing && !held;
       if (isBlank({ open, root, floats }, key)) delete all[key];
       else all[key] = { open, root, floats };
     }
     try {
-      storage()?.setItem(KEY, JSON.stringify({ width, boards: all, pinned } satisfies Saved));
+      storage()?.setItem(KEY, JSON.stringify({ width, boards: all, pinned, open: showing } satisfies Saved));
     } catch {
       // Storage full or off: the layout lasts until the window closes.
     }
   };
   const commit = (patch: Partial<WorkbenchState>, persist = true) => {
-    set(patch);
+    // Opened or folded by anything but a switch of chats, that's the chat's own state from here on.
+    set(patch.open === undefined ? patch : { held: false, ...patch });
     if (persist) save();
   };
   /**
@@ -528,6 +537,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
   return {
     key: '',
     open: false,
+    held: false,
     root,
     floats: [],
     boards: saved.boards,
@@ -536,17 +546,19 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
     focused: panesOf(root)[0].id,
     recent: [],
     covers: 0,
-    show: (key, carry) => {
+    show: (key, carry, keepOpen) => {
       const s = get();
       if (s.key === key) return;
       const boards = { ...s.boards };
       let pinned = s.pinned;
+      // Still the same sidebar: shown as it was.
+      const carried = !!s.key && !!carry && !boards[key];
       if (s.key) {
-        const leaving: Board = { open: s.open, root: s.root, floats: s.floats };
-        if (carry && !boards[key]) {
+        const leaving: Board = { open: s.open && !s.held, root: s.root, floats: s.floats };
+        if (carried) {
           // Tabs pinned in the new chat now belong to the chat it became.
           const rehome = (t: WorkbenchTab) => (t.origin === s.key ? { ...t, origin: key } : t);
-          boards[key] = { open: s.open, ...mapEvery({ root: s.root, floats: s.floats }, (p) => ({ ...p, tabs: p.tabs.map(rehome) })) };
+          boards[key] = { open: leaving.open, ...mapEvery({ root: s.root, floats: s.floats }, (p) => ({ ...p, tabs: p.tabs.map(rehome) })) };
           pinned = pinned.map(rehome);
         } else if (!isBlank(leaving, s.key)) boards[s.key] = leaving;
         else delete boards[s.key];
@@ -557,7 +569,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
       delete boards[key];
       const next = board ?? { open: false, root: defaultRoot() };
       const { root, floats } = withPinnedEvery({ root: next.root, floats: next.floats ?? [] }, pinned);
-      commit({ key, open: next.open, root, floats, boards, pinned, focused: panesOf(root)[0]?.id ?? null, recent: [] });
+      const wasOpen = s.key ? s.open : !!saved.open;
+      // Only for a tab pinned in the sidebar: floating ones show whether it's open or not.
+      const pinnedHere = panesOf(root).some((p) => p.tabs.some((t) => t.pinned));
+      const held = !next.open && wasOpen && (carried || (!!keepOpen && pinnedHere));
+      commit({ key, open: next.open || held, held, root, floats, boards, pinned, focused: panesOf(root)[0]?.id ?? null, recent: [] });
     },
     toggle: () => commit({ open: !get().open }),
     setOpen: (open) => {

@@ -46,6 +46,8 @@ import { runNote, wokeText, wokeTitle } from './prompt';
  */
 
 const TICK_MS = 15_000;
+/** Someone is waiting for an answer, so messages are looked for more often. */
+const LISTEN_MS = 3_000;
 /** How long a chat that isn't here yet is given to sync, after the agent moved to this device. */
 const CHAT_WAIT_MS = 10 * 60_000;
 /** What works on the chat it's called in, so it runs in the agent's own rather than a background run's. */
@@ -203,7 +205,7 @@ let listening = false;
 async function listen(a: Agent) {
   const { config: c } = a;
   if (!c.watch.whatsapp) {
-    if (a.state.heard !== undefined) patchAgent((s) => ({ ...s, heard: undefined }));
+    if (a.state.heard !== undefined) patchAgent((s) => ({ ...s, heard: undefined, took: undefined }));
     return;
   }
   if (listening || c.paused || !inActiveHours(c, Date.now()) || !whatsappReady()) return;
@@ -222,8 +224,14 @@ async function listen(a: Agent) {
   }
 }
 
+/** The look for messages in between ticks (exported for tests). */
+export function hear() {
+  const a = loaded() ? theAgent() : undefined;
+  if (hosting && a?.config.watch.whatsapp && livesHere(a) && awake()) void listen(a);
+}
+
 /** Looks at what has come up and starts a run on it when it can (exported for tests). */
-export function tick(hear = true) {
+export function tick(messages = true) {
   if (!loaded()) return;
   const a = theAgent();
   if (!livesHere(a)) {
@@ -249,7 +257,7 @@ export function tick(hear = true) {
   if (!threadId) return;
   patchAgent((s, it) => noteHappenings(collectDue(it, now, uid), it.config.watch.clanker ? happenings() : null, now, uid));
   sendOutbox();
-  if (hear) void listen(theAgent()!);
+  if (messages) void listen(theAgent()!);
   const after = theAgent()!;
   if (current) {
     if (after.config.paused && current.chatId && !current.end) {
@@ -421,6 +429,7 @@ export function startAgent() {
     tick();
     look();
   }, TICK_MS);
+  setInterval(hear, LISTEN_MS);
   useAgent.subscribe(() => {
     check();
     look();
