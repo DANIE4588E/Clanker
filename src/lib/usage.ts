@@ -5,12 +5,13 @@ import { desktopConfig } from '@/platform/desktop';
 import { estimateInstructions } from './instructionEstimate';
 import { useMemory } from '@/store/memory';
 import { resolveBudget, useSettings } from '@/store/settings';
+import { useTokenRatios } from '@/store/tokenRatios';
 import { useUI } from '@/store/ui';
 import { useBackends } from '@/store/backends';
 import { useRun } from './devices/runs';
 import { compressionTimes, historyUnits, tokensOf, visibleTokens } from './context';
 import { rolePrompt, roleTools } from './orchestration';
-import { realTokens } from './contextSize';
+import { realTokens, seedMeasure } from './contextSize';
 import { availableTools } from './tools';
 import { systemPrompt } from './tools/prompt';
 
@@ -33,7 +34,7 @@ const STREAM_REFRESH_MS = 1000;
  * once a second while a reply streams in: counting the whole history's tokens on every streamed
  * token (and re-rendering the screen with it) took frames from everything else.
  */
-function useThrottledConversation(id: string | null) {
+export function useThrottledConversation(id: string | null) {
   const read = () => (id ? useChats.getState().conversations[id] : undefined);
   const [conversation, setConversation] = useState<Conversation | undefined>(read);
   useEffect(() => {
@@ -154,13 +155,23 @@ function useCountedUsage(conversationId: string | null, enabled: boolean): Conte
     return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes);
   }, [enabled, remote, conversation, replyId]);
 
+  // Read against what the server counted for this chat's last request, as the agent loop does; the
+  // difference shows as history.
+  const ratio = useTokenRatios((s) => (model ? s.models[model] : undefined));
+  const estimated = overhead.system + overhead.tools + messages;
+  const real = useMemo(() => {
+    if (!enabled || remote || !conversationId || !model || !conversation) return 0;
+    const key = role === 'executor' ? conversationId + ':executor' : conversationId;
+    seedMeasure(key, model, conversation.messages);
+    return realTokens(key, model, estimated);
+    // The ratio is what realTokens goes by for a model new to the chat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, remote, conversationId, model, conversation, role, estimated, ratio]);
+
   if (remote) {
     const context = conversation?.remote?.context;
     return enabled && context?.budget ? { system: 0, tools: 0, messages: context.used, budget: context.budget, estimated: context.estimated, remote: true } : null;
   }
   if (!enabled || !budget) return null;
-  // Read against what the server counted for this chat's last request, as the agent loop does; the
-  // difference shows as history.
-  const real = conversationId && model ? realTokens(role === 'executor' ? conversationId + ':executor' : conversationId, model, overhead.system + overhead.tools + messages) : 0;
   return { ...overhead, messages: Math.max(messages, real - overhead.system - overhead.tools), budget, compressed: compressionTimes(conversation?.compressions) };
 }

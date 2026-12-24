@@ -9,7 +9,7 @@ import { ClankerShell } from '../../../modules/clanker-shell';
 import { untilAborted } from '../abort';
 import { importAsset } from '../attachments';
 import { grantedAt, type GrantedPlace } from '../grants';
-import { compress, contextStatus, decompress, searchContext } from '../context';
+import { compress, contextStatus, decompress, retrieveOutput, searchContext } from '../context';
 import { describeJob, getJob, jobsOf, killJob, startJob, waitForJob } from '../jobs';
 import { SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
 import { listMemories, memoryInPool, memoryOn, readChat, searchChats, searchMemories, similarMemories } from '../memory';
@@ -77,7 +77,7 @@ import { useComputerSession } from '@/store/computer';
 import { computerToolRefusal } from '@/lib/computer/policy';
 import { computerHostAvailable } from '@/lib/computer/host';
 import { download, htmlToMarkdown, renderPage, SEARCH_PROVIDERS, searchWeb } from './web';
-import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf, SKIP_SEARCH_EXT } from './text';
+import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, pageChars, readLines, readPdf, SKIP_SEARCH_EXT } from './text';
 import { applyEdit, keepLineEndings } from './textEdit';
 
 export type ToolOutcome = {
@@ -182,7 +182,7 @@ const readFile: Tool = {
     properties: {
       path: { type: 'string', description: 'Workspace-relative path.' },
       offset: { type: 'integer', description: 'First line (or PDF page) to read, from 1.' },
-      limit: { type: 'integer', description: `How many lines (or PDF pages) to read. Default ${DEFAULT_READ_LINES} lines / 30 pages.` },
+      limit: { type: 'integer', description: `How many lines (or PDF pages) to read. Default ${DEFAULT_READ_LINES} lines / 30 pages. One read also has a size limit, higher when you pass this; if it stops early, the result says where to read on.` },
     },
     required: ['path'],
   },
@@ -208,8 +208,7 @@ const readFile: Tool = {
       } catch (e) {
         throw new ToolError(`Could not read ${shown} as a document (${e instanceof Error ? e.message : e}). Try run_python.`);
       }
-      const { body } = numbered(text || '[no text found]', offset, Number(input.limit) || DEFAULT_READ_LINES);
-      return { output: clip(`[Text extracted from ${shown}]\n${body}`) };
+      return { output: `[Text extracted from ${shown}]\n${readLines(text || '[no text found]', input, ctx.budget)}` };
     }
     if (file.size > MAX_TEXT_BYTES) {
       throw new ToolError(`${shown} is ${formatSize(file.size)}, too large to read whole. Use search_files, or a script to read part of it.`);
@@ -223,8 +222,7 @@ const readFile: Tool = {
     }
     const text = new TextDecoder().decode(bytes);
     if (!text) return { output: `${shown} is empty.` };
-    const { body } = numbered(text, offset, Number(input.limit) || DEFAULT_READ_LINES);
-    return { output: clip(body) };
+    return { output: readLines(text, input, ctx.budget) };
   },
 };
 
@@ -976,6 +974,25 @@ const searchContextTool: Tool = {
   },
 };
 
+const retrieveOutputTool: Tool = {
+  name: 'retrieve_output',
+  description:
+    'Get back the output of an earlier tool call as it was: one the app put aside to free context (a placeholder stands in its place), or one inside a compressed block. ' +
+    'Reads it from this chat, so nothing runs again. For the current state of a file or page, call the original tool instead.',
+  parameters: {
+    type: 'object',
+    properties: {
+      ref: { type: 'string', description: 'The step that made the call, e.g. "m12".' },
+      call: { type: 'integer', description: 'Which call of that step, from 1, when it made several.' },
+      offset: { type: 'integer', description: 'Character to read from, for long outputs. Default 0.' },
+    },
+    required: ['ref'],
+  },
+  async run(input, ctx) {
+    return { output: retrieveOutput(scopeOf(ctx), input, pageChars(ctx.budget)) };
+  },
+};
+
 const contextStatusTool: Tool = {
   name: 'context_status',
   description: 'Show the estimated size of the history, the compressed blocks, and the largest items that could be compressed.',
@@ -1281,6 +1298,7 @@ const TOOLS: Tool[] = [
   compressTool,
   decompressTool,
   searchContextTool,
+  retrieveOutputTool,
   contextStatusTool,
   ...MEMORY_TOOLS,
   ...PLAN_TOOLS,

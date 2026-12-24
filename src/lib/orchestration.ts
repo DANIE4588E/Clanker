@@ -30,6 +30,7 @@ const inspection = new Set([
   'exit_plan_mode',
   'context_status',
   'search_context',
+  'retrieve_output',
   'memory_search',
   'search_chats',
   'read_chat',

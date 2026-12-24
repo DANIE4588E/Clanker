@@ -13,9 +13,10 @@ import { uid } from '@/lib/storage';
  * new: an empty tab offering what to open, which becomes what's chosen. side: the side chat, for
  * asking about the chat on screen without adding to it (one per chat). agents: the subagents the
  * chat on screen started, and what each is doing (one per chat). workflows: the workflow runs of the
- * chat or project on screen (see lib/workflows), one per chat like the boards.
+ * chat or project on screen (see lib/workflows), one per chat like the boards. details: the context,
+ * cache and time the chat on screen has used (one per chat).
  */
-export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agents' | 'board' | 'swarm' | 'workflows' | 'new';
+export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agents' | 'board' | 'swarm' | 'workflows' | 'details' | 'new';
 
 export type WorkbenchTab = {
   id: string;
@@ -599,6 +600,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
             (tab.kind === 'board' && t.kind === 'board') ||
             (tab.kind === 'swarm' && t.kind === 'swarm') ||
             (tab.kind === 'workflows' && t.kind === 'workflows') ||
+            (tab.kind === 'details' && t.kind === 'details') ||
             (tab.kind === 'file' && t.kind === 'file' && t.uri === tab.uri)
         );
       // The sidebar opens for what's in it; a floating window shows anyway.

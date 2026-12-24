@@ -40,6 +40,7 @@ const ICONS: Record<string, keyof typeof Feather.glyphMap> = {
   compress: 'minimize-2',
   decompress: 'maximize-2',
   search_context: 'search',
+  retrieve_output: 'rotate-ccw',
   context_status: 'bar-chart-2',
   exit_plan_mode: 'map',
   todo_write: 'check-square',

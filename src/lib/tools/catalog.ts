@@ -176,6 +176,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
       { names: ['compress'], title: 'Compress history', detail: 'Summarise older messages to free up context' },
       { names: ['decompress'], title: 'Restore history', detail: 'Bring back messages it compressed' },
       { names: ['search_context'], title: 'Search history', detail: 'Find details in compressed messages' },
+      { names: ['retrieve_output'], title: 'Retrieve outputs', detail: 'Get back a long tool output set aside to save context' },
       { names: ['context_status'], title: 'Context status', detail: 'Check how much of the budget is used' },
     ],
   },

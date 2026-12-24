@@ -4,7 +4,7 @@ import type { ToolCall, ToolSpec } from '@/lib/providers';
 import { notifyQuestion } from '@/lib/notifications';
 import { uid } from '@/lib/storage';
 import { extractZipDocument, ZIP_DOCUMENT_EXT } from '@/lib/tools/documents';
-import { clip, DEFAULT_READ_LINES, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, numbered, readPdf } from '@/lib/tools/text';
+import { clip, IMAGE_EXT, isBinary, MAX_TEXT_BYTES, readLines, readPdf } from '@/lib/tools/text';
 import { applyEdit, keepLineEndings } from '@/lib/tools/textEdit';
 import { formatSize, type Workspace } from '@/lib/workspace';
 import { askEverywhere } from '@/store/asks';
@@ -26,7 +26,7 @@ import { DeviceError, localDevice, RemoteDevice, type DeviceClient } from './cli
 
 export type DeviceTarget = { handle: string; path: string; client: DeviceClient; device?: PairedDevice };
 
-type Ctx = { conversationId: string; workspace: Workspace; signal: AbortSignal; callId: string; side?: unknown; observer: string };
+type Ctx = { conversationId: string; workspace: Workspace; signal: AbortSignal; callId: string; budget: number; side?: unknown; observer: string };
 type Outcome = { output: string; isError?: boolean; images?: any[]; files?: string[] };
 
 /** The desktop's own handle, the same one a phone pairing with it gives it. */
@@ -151,7 +151,7 @@ async function readOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outc
   const bytes = await t.client.read(resolved, ctx.signal);
   if (ZIP_DOCUMENT_EXT.test(name)) {
     const text = extractZipDocument(name, bytes);
-    return { output: clip(`[Text extracted from ${label(t, resolved)}]\n${numbered(text || '[no text found]', offset, Number(input.limit) || DEFAULT_READ_LINES).body}`) };
+    return { output: `[Text extracted from ${label(t, resolved)}]\n${readLines(text || '[no text found]', input, ctx.budget)}` };
   }
   if (isBinary(bytes)) {
     const hex = Array.from(bytes.subarray(0, 64), (b) => b.toString(16).padStart(2, '0')).join(' ');
@@ -161,7 +161,7 @@ async function readOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outc
   // A side chat's read isn't seen by the chat's own model.
   if (!ctx.side) await observe(ctx.observer, t, resolved);
   if (!text) return { output: `${label(t, resolved)} is empty.` };
-  return { output: clip(numbered(text, offset, Number(input.limit) || DEFAULT_READ_LINES).body) };
+  return { output: readLines(text, input, ctx.budget) };
 }
 
 async function writeOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Outcome> {

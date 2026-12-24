@@ -18,7 +18,7 @@ import { resolveUploads, stillUploading, trackQueue, uploaded, uploadFailed, upl
 import { askEverywhere } from '@/store/asks';
 import { killChatJobs } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, tokensOf, unitsOf } from './context';
-import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
+import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, lastWriters, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn, prepareRecall } from './memory';
 import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, planCommand, studyCommand, studyControl, type GoalCommand } from './commands';
@@ -976,6 +976,114 @@ export function canCompact(conversationId: string | null) {
 }
 
 /**
+ * Has a model summarise the chat's history, up to unit `end` when given. `replyId` is the reply being
+ * written meanwhile, if any. Throws when no usable summary comes of it.
+ */
+async function writeSummary(
+  id: string,
+  opts: { endpoint: Endpoint; model: string; effort?: string; source?: string; request: string; signal: AbortSignal; replyId?: string; end?: string }
+) {
+  const { endpoint, model, effort, source, request, signal, replyId, end } = opts;
+  const settings = useSettings.getState();
+  const apiKey = (await untilAborted(apiKeys.get(endpoint.id), signal)) ?? undefined;
+  // The system prompt, tools and history a reply would send now, so the request reads from the
+  // prompt cache rather than paying for the whole chat again.
+  const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(model));
+  const offered = toolsOn ? availableTools(id) : [];
+  const tools = offered.length ? offered : undefined;
+  ensureMemoryBase(id);
+  if (tools) ensureSkillBase(id);
+  const system = systemPrompt(id, !!tools);
+  const base64Cache = new Map<string, string | null>();
+  const readBase64 = async (file: string) => {
+    if (!base64Cache.has(file)) base64Cache.set(file, await readAttachmentBase64(file).catch(() => null));
+    return base64Cache.get(file)!;
+  };
+
+  const summarise = async (withTools: boolean) => {
+    for (let attempt = 0; ; attempt++) {
+      let text = '';
+      let streamed = false;
+      try {
+        const current = useChats.getState().conversations[id];
+        if (!current) throw new Error('This chat no longer exists.');
+        const units = historyUnits(current, replyId);
+        const messages = await buildWire(end ? units.slice(0, units.findIndex((u) => u.key === end) + 1) : units, current.compressions ?? [], {
+          orchestratorSource: source,
+          endpointType: endpoint.type,
+          mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)),
+          withTools,
+          tagged: withTools,
+          notes: withTools ? current.notes : undefined,
+          readBase64,
+        });
+        await untilAborted(getAdapter(endpoint.type).stream({
+          endpoint,
+          apiKey,
+          model,
+          effort,
+          system,
+          tools: withTools ? tools : undefined,
+          cacheKey: id,
+          messages: withRequest(messages, request),
+          signal,
+          onToken: (token) => {
+            streamed = true;
+            text += token;
+          },
+          onReasoning: () => {
+            streamed = true;
+          },
+        }), signal);
+        return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+      } catch (e) {
+        // Over the model's real window: compress the oldest history mechanically and try again.
+        const retry =
+          attempt < 3 &&
+          !streamed &&
+          !signal.aborted &&
+          isOverflow(e) &&
+          autoCompress(id, replyId ?? '', 0, historyTokens(id, replyId ?? '') / 2);
+        if (!retry) throw e;
+      }
+    }
+  };
+
+  let summary = await summarise(!!tools);
+  // A model that reached for a tool instead of writing gets asked again with none on offer.
+  if (summary.length < 20 && tools && !signal.aborted) summary = await summarise(false);
+  if (summary.length < 20) throw new Error('The model didn’t write a summary. Try again, or with another model.');
+  return summary;
+}
+
+/**
+ * For a chat switched to a model it's too big for: has the model that wrote it so far, which still has
+ * room for all of it, summarise everything before the message reply `replyId` answers. Returns the
+ * endpoint it asked, or undefined when that model is gone or there is nothing to summarise. Where no
+ * summary comes of it, the app's own compression makes the room instead, as it does without a switch.
+ */
+async function handOver(id: string, replyId: string, from: { model: string; endpointId?: string }, successor: string, signal: AbortSignal) {
+  const settings = useSettings.getState();
+  // Older replies don't say which endpoint they came from: only a model offered by just one is sure.
+  const having = settings.endpoints.filter((e) => e.models.includes(from.model) && (!from.endpointId || e.id === from.endpointId));
+  const end = compactEnd(id, replyId);
+  if (having.length !== 1 || !end) return undefined;
+  const [endpoint] = having;
+  const { model } = from;
+  setCompaction(id, { status: 'running', startedAt: Date.now() });
+  try {
+    const effort = resolveEffort(settings, { endpointId: endpoint.id, model })?.level;
+    const summary = await writeSummary(id, { endpoint, model, effort, request: compactRequest('', successor), signal, replyId, end });
+    compactHistory(id, end, summary, replyId);
+  } catch (e) {
+    if (!signal.aborted) console.warn('The previous model could not summarise the chat', e);
+  } finally {
+    setCompaction(id, undefined);
+  }
+  return endpoint;
+}
+
+/**
  * /compact: has the chat's model summarise the conversation so far, and puts the summary in place
  * of that history from the next turn on. The messages stay on screen; only what the model is sent
  * changes. It holds the chat like a reply does: messages sent meanwhile queue up behind it, and
@@ -1006,74 +1114,9 @@ export const compactChat = engineAsync('compactChat', whereItRuns('compactChat',
   try {
     // Shows as running before the work below holds the JS thread.
     await painted();
-    const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
-    // The system prompt, tools and history a reply would send now, so the request reads from the
-    // prompt cache rather than paying for the whole chat again.
-    const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(model));
-    const offered = toolsOn ? availableTools(id) : [];
-    const tools = offered.length ? offered : undefined;
-    ensureMemoryBase(id);
-    if (tools) ensureSkillBase(id);
-    const system = systemPrompt(id, !!tools);
-    const effort = resolveEffort(settings, { endpointId: endpoint.id, model });
-    const base64Cache = new Map<string, string | null>();
-    const readBase64 = async (file: string) => {
-      if (!base64Cache.has(file)) base64Cache.set(file, await readAttachmentBase64(file).catch(() => null));
-      return base64Cache.get(file)!;
-    };
-
-    const summarise = async (withTools: boolean) => {
-      for (let attempt = 0; ; attempt++) {
-        let text = '';
-        let streamed = false;
-        try {
-          const current = useChats.getState().conversations[id];
-          if (!current) throw new Error('This chat no longer exists.');
-          const messages = await buildWire(historyUnits(current), current.compressions ?? [], {
-            orchestratorSource: selected ? JSON.stringify([endpoint.id, model]) : undefined,
-            endpointType: endpoint.type,
-            mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)),
-            withTools,
-            tagged: withTools,
-            notes: withTools ? current.notes : undefined,
-            readBase64,
-          });
-          await untilAborted(getAdapter(endpoint.type).stream({
-            endpoint,
-            apiKey,
-            model,
-            effort: selected ? selected.planner.effort : effort?.level,
-            system,
-            tools: withTools ? tools : undefined,
-            cacheKey: id,
-            messages: withRequest(messages, compactRequest(focus)),
-            signal: controller.signal,
-            onToken: (token) => {
-              streamed = true;
-              text += token;
-            },
-            onReasoning: () => {
-              streamed = true;
-            },
-          }), controller.signal);
-          return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-        } catch (e) {
-          // Over the model's real window: compress the oldest history mechanically and try again.
-          const retry =
-            attempt < 3 &&
-            !streamed &&
-            !controller.signal.aborted &&
-            isOverflow(e) &&
-            autoCompress(id, '', 0, historyTokens(id, '') / 2);
-          if (!retry) throw e;
-        }
-      }
-    };
-
-    let summary = await summarise(!!tools);
-    // A model that reached for a tool instead of writing gets asked again with none on offer.
-    if (summary.length < 20 && tools && !controller.signal.aborted) summary = await summarise(false);
-    if (summary.length < 20) throw new Error('The model didn’t write a summary. Try again, or with another model.');
+    const effort = selected ? selected.planner.effort : resolveEffort(settings, { endpointId: endpoint.id, model })?.level;
+    const source = selected ? JSON.stringify([endpoint.id, model]) : undefined;
+    const summary = await writeSummary(id, { endpoint, model, effort, source, request: compactRequest(focus), signal: controller.signal });
     compactHistory(id, end, summary);
   } catch (e) {
     if (!controller.signal.aborted) {
@@ -1129,7 +1172,7 @@ async function runCompletion(
   let branchFrom = opts?.branchFrom;
   const startReply = () => {
     const message = {
-      role: 'assistant' as const, content: [], status: 'streaming' as const, model: primary.model,
+      role: 'assistant' as const, content: [], status: 'streaming' as const, model: primary.model, endpointId: primary.endpointId,
       ...(opts?.scheduled ? { scheduledModel: opts.scheduled } : {}),
     };
     const from = branchFrom;
@@ -1155,6 +1198,7 @@ async function runCompletion(
       orchestration: undefined,
       scheduledModel: opts?.scheduled,
       model: primary.model,
+      endpointId: primary.endpointId,
     });
   } else {
     replyId = startReply();
@@ -1311,7 +1355,9 @@ async function runCompletion(
     const overhead = tokensOf(system ?? '') + (tools ? tokensOf(JSON.stringify(tools)) : 0);
     const source = orchestration ? JSON.stringify([endpoint.id, model]) : undefined;
     const measureKey = role === 'executor' ? id + ':executor' : id;
-    return { ...config, tools, system, limits, overhead, source, measureKey };
+    // Outputs are only put aside for a model that can get them back.
+    const aside = !!tools?.some((t) => t.name === 'retrieve_output');
+    return { ...config, tools, system, limits, overhead, source, measureKey, aside };
   });
   const reply = () => useChats.getState().conversations[id]?.messages.find((m) => m.id === replyId);
   // Ids of the reply's finished tool calls. Some servers reuse ids like "call_0" across responses;
@@ -1403,24 +1449,30 @@ async function runCompletion(
   // executeTool). Without tools there is no way to submit a plan, so the chat leaves plan mode.
   if (conversation.mode === 'plan' && !(enabled && toolOn('exit_plan_mode', id))) applyMode(id, DEFAULT_MODE);
 
-  // Without a measure from this session (after a restart), the last one an earlier reply recorded.
-  for (const { model, measureKey } of configs) {
-    const last = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'assistant' && m.id !== replyId && m.steps?.some((s) => (s.model ?? m.model) === model && s.estimate));
-    const step = last?.steps?.findLast((s) => (s.model ?? last.model) === model && s.estimate);
-    if (step?.estimate) seedMeasure(measureKey, model, step.estimate, step.input);
-  }
+  // The messages as they were before this reply, which says it's the new model's from the start.
+  for (const { model, measureKey } of configs) seedMeasure(measureKey, model, conversation.messages);
   const keys = new Map<string, string | undefined>();
   const usedEndpoints = new Set<Endpoint>();
   let interrupted: string | undefined;
   // Where the response being asked for begins in the reply, until it has arrived (see Message.failedAt).
   let failedAt: number | undefined;
   try {
+    // Switched to a model the chat is too big for: the one that wrote it sums it up first.
+    const writers = lastWriters(conversation.messages);
+    const newcomer = writers.length ? configs.find((c) =>
+      !writers.some((w) => w.model === c.model && (!w.endpointId || w.endpointId === c.endpoint.id)) &&
+      realTokens(c.measureKey, c.model, c.overhead + historyTokens(id, replyId)) > c.limits.trigger) : undefined;
+    if (newcomer) {
+      // Answer now cuts it short too.
+      const asked = await handOver(id, replyId, writers.at(-1)!, newcomer.model, stepController.signal);
+      if (asked) usedEndpoints.add(asked);
+    }
     for (let step = 1; ; step++) {
       if (controller.signal.aborted) throw new Error('Stopped');
       if (wrapUp && orchestration?.role === 'executor') orchestration.review('Answer now');
       const role = orchestration?.role;
       const config = configs[role === 'executor' ? 1 : 0];
-      const { endpoint, model, budget, source, limits, level, tools, system, overhead, measureKey } = config;
+      const { endpoint, model, budget, source, limits, level, tools, system, overhead, measureKey, aside } = config;
       const reason = orchestration?.reason;
       if (pair && role && reason) {
         const last = reply()?.orchestration;
@@ -1445,10 +1497,12 @@ async function runCompletion(
       const extra = overhead + (request ? tokensOf(request) : 0);
       const requestEstimate = () => extra + historyTokens(id, replyId);
       const historyAt = (real: number) => Math.max(0, estimateFor(measureKey, model, real) - extra);
-      const writeNote = () => writeContextNote({ conversationId: id, replyId, budget, used: realTokens(measureKey, model, requestEstimate()) });
-      // Past the trigger share of the budget, old history is compressed mechanically down to the
-      // target. The model is asked to compress well before that, with summaries that keep more.
-      autoCompress(id, replyId, historyAt(limits.trigger), historyAt(limits.target));
+      const nudge = !wrapUp && !!tools?.some((t) => t.name === 'compress');
+      const writeNote = () => writeContextNote({ conversationId: id, replyId, budget, used: realTokens(measureKey, model, requestEstimate()), nudge });
+      // Past the trigger share of the budget, long old outputs are put aside and, if need be, old
+      // history is compressed mechanically, down to the target. The model is asked to compress well
+      // before that, with summaries that keep more.
+      autoCompress(id, replyId, historyAt(limits.trigger), historyAt(limits.target), aside);
       // What changes between steps (time, workspace, jobs) goes after the newest history item and
       // stays there, so the system prompt and earlier history are a stable, cacheable prefix.
       if (tools) await untilAborted(writeNote(), controller.signal);
@@ -1474,8 +1528,11 @@ async function runCompletion(
       let windowFull = false;
       // Kept with the step's numbers, next to the server's count.
       let estimate = 0;
+      let sentAt = Date.now();
       const measured = (stats: StepStats | null) => stats && ({
-        ...stats, ...(stats.input ? { estimate } : {}), ...(role ? { role, reason, model, endpointId: endpoint.id } : {}),
+        ...stats, ...(stats.input ? { estimate } : {}),
+        at: sentAt, took: Date.now() - sentAt, ...(firstChunkAt ? { wait: firstChunkAt - sentAt } : {}),
+        ...(role ? { role, reason, model, endpointId: endpoint.id } : {}),
       });
       for (let attempt = 0; ; attempt++) {
         try {
@@ -1483,6 +1540,7 @@ async function runCompletion(
           if (stepSignal.aborted) throw new Error('Stopped');
           const messages = request ? withRequest(history, request) : history;
           estimate = requestEstimate();
+          sentAt = Date.now();
           // Raced against the step's signal, so Stop and Answer now don't wait on a provider (or a
           // model still loading on the phone) that's slow to notice; anything it sends after is dropped.
           result = await untilAborted(getAdapter(endpoint.type).stream({
@@ -1531,7 +1589,7 @@ async function runCompletion(
           markThoughtDone();
           const cost = measured(stepStats(result.usage, streamedChars, firstChunkAt ? Date.now() - firstChunkAt : 0));
           if (cost) recordStep(id, replyId, cost);
-          if (attempt >= 3 || controller.signal.aborted || !autoCompress(id, replyId, 0, historyTokens(id, replyId) / 2)) {
+          if (attempt >= 3 || controller.signal.aborted || !autoCompress(id, replyId, 0, historyTokens(id, replyId) / 2, aside)) {
             windowFull = true;
             break;
           }
@@ -1550,7 +1608,7 @@ async function runCompletion(
             !streamed &&
             !controller.signal.aborted &&
             isOverflow(e) &&
-            autoCompress(id, replyId, 0, historyTokens(id, replyId) / 2);
+            autoCompress(id, replyId, 0, historyTokens(id, replyId) / 2, aside);
           if (!retry) throw e;
         }
       }

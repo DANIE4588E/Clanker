@@ -200,6 +200,6 @@ export function changesThings(name: string) {
 }
 
 /** The tools a side chat may run (see lib/sideChat): they read or search, and leave the chat and its files as they are. */
-export const SIDE_TOOLS = ['list_files', 'read_file', 'search_files', 'web_search', 'web_fetch', 'search_context', 'memory_search', 'search_chats', 'read_chat'];
+export const SIDE_TOOLS = ['list_files', 'read_file', 'search_files', 'web_search', 'web_fetch', 'search_context', 'retrieve_output', 'memory_search', 'search_chats', 'read_chat'];
 
 export const SIDE_REFUSAL = `Not run: in a side chat only these tools work: ${SIDE_TOOLS.join(', ')}. Answer from the conversation and what you can look up.`;

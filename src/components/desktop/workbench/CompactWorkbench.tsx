@@ -15,6 +15,7 @@ import { useTheme } from '@/lib/theme';
 import { useUI } from '@/store/ui';
 import { everyPane, useWorkbench, type WorkbenchTab } from '@/store/workbench';
 import { BoardTab } from './BoardTab';
+import { DetailsTab } from './DetailsTab';
 import { FilesTab } from './FilesTab';
 import { PlatformTab, terminalDetail } from './PlatformTab';
 import { SideChatTab } from './SideChatTab';
@@ -31,6 +32,7 @@ const tools = [
   ['board', 'trello', 'Kanban', 'Plan tasks and track progress'],
   ['swarm', 'users', 'Swarm board', 'Teams, tasks and shared board of /megaswarm'],
   ['workflows', 'activity', 'Workflows', 'Saved multi-step tasks and their runs'],
+  ['details', 'bar-chart-2', 'Details', 'This chat’s context, cache and time'],
   ['browser', 'globe', 'Browser', 'Open a website'],
   ['terminal', 'terminal', 'Terminal', terminalDetail],
 ] as const;
@@ -200,6 +202,7 @@ function Panel({ open, drawer }: { open: boolean; drawer?: boolean }) {
               : tab.kind === 'board' ? <BoardTab />
               : tab.kind === 'swarm' ? <SwarmBoardTab />
               : tab.kind === 'workflows' ? <WorkflowsTab tab={tab} />
+              : tab.kind === 'details' ? <DetailsTab visible={visible} />
               : tab.kind === 'agents' ? <SubagentsTab tab={tab} />
               : tab.kind === 'side' ? <SideChatTab visible={visible} />
               : tab.kind !== 'new' && <PlatformTab tab={tab} visible={visible} />}

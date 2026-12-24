@@ -16,7 +16,7 @@ const core = load('orchestration');
 const chat = ts.createSourceFile('chat.ts', source('chat'), ts.ScriptTarget.Latest, true);
 const loop = compile(
   chat.statements
-    .filter((n) => ts.isFunctionDeclaration(n) && ['runCompletion', 'withRequest'].includes(n.name?.text))
+    .filter((n) => ts.isFunctionDeclaration(n) && ['runCompletion', 'withRequest', 'handOver', 'writeSummary'].includes(n.name?.text))
     .map((n) => n.getText(chat))
     .join('\n'),
 );
@@ -53,6 +53,8 @@ function simulate(script, options = {}) {
   const requests = [],
     ran = [],
     steps = [],
+    compacted = [],
+    pills = [],
     controllers = new Map(),
     wrapUps = new Map();
   if (options.expose) options.expose.controllers = controllers;
@@ -119,7 +121,15 @@ function simulate(script, options = {}) {
     apiKeys: { get: async (id) => 'key-' + id },
     historyTokens: () => 1,
     estimateFor: () => 1,
-    realTokens: () => 1,
+    realTokens: (key, model) => (options.tooBig?.includes(model) && !compacted.length ? 9000 : 1),
+    seedMeasure: noop,
+    lastWriters: (messages) =>
+      messages.findLast((m) => m.role === 'assistant' && m.steps)?.steps.map((s) => ({ model: s.model, endpointId: s.endpointId })) ?? [],
+    compactEnd: () => 'end',
+    compactHistory: (_, end, summary, replyId) => compacted.push({ end, summary, replyId }),
+    compactRequest: (_, successor) => 'Summarise for ' + successor,
+    setCompaction: (_, state) => pills.push(state?.status),
+    readAttachmentBase64: noop,
     isOverflow: (e) => e.message === 'overflow',
     autoCompress: () => true,
     writeContextNote: async () => {},
@@ -178,6 +188,8 @@ function simulate(script, options = {}) {
     steps,
     ran,
     requests,
+    compacted,
+    pills,
     last: c.messages.at(-1),
     busy: controllers.has('c'),
     models: requests.map((r) => r.model),
@@ -469,4 +481,57 @@ test('a failed upload ends the reply without a request, and so does Stop while o
   assert.equal(stopped.requests.length, 0);
   assert.equal(stopped.last.interrupted, 'Stopped by user');
   assert.equal(stopped.busy, false);
+});
+
+const SUMMARY = 'Everything that happened in the chat so far.';
+const switched = (from, more) => ({
+  tooBig: ['cheap'],
+  chat: {
+    orchestratorId: undefined, model: 'cheap', endpointId: 'b',
+    messages: [{ role: 'user', content: [] }, { id: 'old', role: 'assistant', content: [], steps: [from] }, { role: 'user', content: [] }],
+  },
+  ...more,
+});
+
+test('a chat too big for the model it was switched to is summed up by the one before', async () => {
+  const out = await simulate([SUMMARY, 'Done'], switched({ model: 'strong', endpointId: 'a' }));
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.deepEqual(out.models, ['strong', 'cheap']);
+  assert.deepEqual(out.requests.map((r) => r.apiKey), ['key-a', 'key-b']);
+  assert.match(out.requests[0].messages.at(-1).text, /Summarise for cheap/);
+  assert.deepEqual(out.compacted, [{ end: 'end', summary: SUMMARY, replyId: out.last.id }]);
+  assert.deepEqual(out.pills, ['running', undefined]);
+  assert.deepEqual(out.last.content.map((p) => p.text), ['Done']);
+});
+
+test('no summary is asked for when the chat fits, the model stayed, or the one before is gone', async () => {
+  const strong = { model: 'strong', endpointId: 'a' };
+  for (const opts of [
+    switched(strong, { tooBig: [] }),
+    switched({ model: 'cheap', endpointId: 'b' }),
+    switched({ model: 'removed', endpointId: 'a' }),
+  ]) {
+    const out = await simulate(['Done'], opts);
+    assert.deepEqual(out.models, ['cheap']);
+    assert.equal(out.last.status, 'done', out.last.error);
+  }
+});
+
+test('a handover that fails goes on without it; Stop ends the reply and Answer now skips to the answer', async () => {
+  const strong = { model: 'strong', endpointId: 'a' };
+  const failed = await simulate([() => { throw Error('No connection'); }, 'Done'], switched(strong));
+  assert.deepEqual(failed.models, ['strong', 'cheap']);
+  assert.equal(failed.last.status, 'done', failed.last.error);
+  assert.deepEqual(failed.compacted, []);
+
+  const stopped = await simulate([({ controllers }) => (controllers.get('c').abort(), SUMMARY)], switched(strong));
+  assert.deepEqual(stopped.models, ['strong']);
+  assert.equal(stopped.last.interrupted, 'Stopped by user');
+  assert.deepEqual(stopped.compacted, []);
+  assert.deepEqual(stopped.pills, ['running', undefined]);
+
+  const now = await simulate([({ wrapUps }) => (wrapUps.get('c')(), SUMMARY), 'Short answer'], switched(strong));
+  assert.deepEqual(now.models, ['strong', 'cheap']);
+  assert.equal(now.last.status, 'done', now.last.error);
+  assert.deepEqual(now.compacted, []);
 });

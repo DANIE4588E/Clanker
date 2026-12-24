@@ -72,6 +72,11 @@ export type ToolPart = {
   status: 'writing' | 'running' | 'done' | 'error';
   /** What the model sees as the result. */
   output?: string;
+  /**
+   * Set when the app put a long output aside to free context: the model is sent a short placeholder
+   * and gets the output back with retrieve_output (see lib/context). `output` itself stays whole.
+   */
+  aside?: true;
   /** Images returned to the model (e.g. read_file on a photo), stored in the attachments dir. */
   images?: ImagePart[];
   /** Workspace files the call created or changed, shown as chips the user can open. */
@@ -79,6 +84,8 @@ export type ToolPart = {
   /** Web pages the call searched up or read. */
   sources?: Source[];
   durationMs?: number;
+  /** How much of `durationMs` it spent waiting for the user to allow it. */
+  waitedMs?: number;
   /**
    * Set when the call started a background job. Shown in the UI only: the model saw the
    * "started" output and collects the result with job_output.

@@ -32,6 +32,7 @@ export const SUBAGENT_EXCLUDED = [
   'compress',
   'decompress',
   'search_context',
+  'retrieve_output',
   'context_status',
   'memory_save',
   'memory_update',

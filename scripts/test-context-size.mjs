@@ -24,7 +24,14 @@ function load(file, stubs) {
   return module.exports;
 }
 
+const ratios = load('../store/tokenRatios.ts', {
+  zustand: nodeRequire('zustand'),
+  'zustand/middleware': { persist: (make) => make },
+  '@/lib/mirror': { mirror: () => {} },
+  '@/lib/storage': {},
+});
 const size = load('contextSize.ts', {
+  '@/store/tokenRatios': ratios,
   './providers/modelOptions': { optionsForModel: (endpoint, model) => endpoint.modelOptions?.[model] },
   './providers/types': {},
 });
@@ -50,8 +57,23 @@ test('estimates are read against what the server counted', () => {
   const at = size.estimateFor('chat', 'qwen', 157_286);
   assert.ok(Math.abs(size.realTokens('chat', 'qwen', at) - 157_286) <= 1);
   assert.ok(at < 145_000);
-  // Another model's tokens don't count the same.
-  assert.equal(size.realTokens('chat', 'other', 145_000), 145_000);
+});
+
+test('a model new to the chat goes by its usual ratio, else by the ratio of the one before it', () => {
+  // The chat this came from: Opus counted 295K where the estimate said 181K.
+  size.recordMeasure('switched', 'opus', 181_000, 295_000);
+  assert.equal(size.realTokens('switched', 'newcomer', 181_000), 295_000);
+  assert.ok(Math.abs(size.estimateFor('switched', 'newcomer', 295_000) - 181_000) < 1);
+  // Once it has answered in any chat, its own ratio wins.
+  size.recordMeasure('elsewhere', 'newcomer', 100_000, 140_000);
+  assert.equal(size.realTokens('switched', 'newcomer', 181_000), Math.round(181_000 * 1.4));
+  // Other chats of a model that never answered stay at the estimate.
+  assert.equal(size.realTokens('fresh', 'unheard', 181_000), 181_000);
+  // Small requests don't teach it, and later ones weigh more than early ones.
+  size.recordMeasure('small', 'newcomer', 100, 300);
+  assert.equal(ratios.learnedRatio('newcomer'), 1.4);
+  for (let i = 0; i < 100; i++) ratios.learnRatio('newcomer', 100_000, 120_000);
+  assert.ok(Math.abs(ratios.learnedRatio('newcomer') - 1.2) < 0.01);
 });
 
 test('the scale is bounded, and an overestimate never shrinks growth', () => {
@@ -62,11 +84,30 @@ test('the scale is bounded, and an overestimate never shrinks growth', () => {
 });
 
 test('a seed only stands in until there is a measure', () => {
-  size.seedMeasure('seeded', 'qwen', 100_000, 150_000);
-  size.seedMeasure('seeded', 'qwen', 100_000, 999_999);
-  assert.equal(size.realTokens('seeded', 'qwen', 100_000), 150_000);
+  const reply = (model, actual, more) => ({ role: 'assistant', status: 'done', model, steps: [{ estimate: 100_000, input: actual }], ...more });
+  size.seedMeasure('seeded', 'a', [reply('a', 150_000), reply('b', 200_000)]);
+  size.seedMeasure('seeded', 'a', [reply('a', 999_999)]);
+  assert.equal(size.realTokens('seeded', 'a', 100_000), 150_000);
   size.forgetMeasure('seeded');
-  assert.equal(size.realTokens('seeded', 'qwen', 100_000), 100_000);
+  assert.equal(size.realTokens('seeded', 'a', 100_000), 100_000);
+  // With no count of its own, the latest of any model; a reply still being written doesn't count.
+  size.seedMeasure('seeded', 'c', [reply('a', 150_000), reply('b', 200_000), reply('c', 300_000, { status: 'streaming' })]);
+  assert.equal(size.realTokens('seeded', 'c', 100_000), 200_000);
+  // Seeds are old counts: they teach nothing.
+  assert.equal(ratios.learnedRatio('b'), undefined);
+});
+
+test('the last writers are those of the latest reply that got an answer', () => {
+  const messages = [
+    { role: 'assistant', model: 'old', endpointId: 'x', steps: [{}] },
+    { role: 'assistant', model: 'opus', endpointId: 'x', steps: [{}, { model: 'cheap', endpointId: 'y' }, { model: 'other' }] },
+    { role: 'user' },
+    { role: 'assistant', model: 'qwen', status: 'error' },
+  ];
+  assert.deepEqual(size.lastWriters(messages), [
+    { model: 'opus', endpointId: 'x' }, { model: 'cheap', endpointId: 'y' }, { model: 'other', endpointId: undefined },
+  ]);
+  assert.deepEqual(size.lastWriters([]), []);
 });
 
 test('the trigger leaves room in the window for the response', () => {
@@ -127,4 +168,27 @@ test('context reuses settled units but renumbers after edits and preserves compr
     assert.deepEqual(ctx.historyUnits({ messages }), ctx.unitsOf(messages.filter((m) => m.status === 'done')));
   }
   assert.equal(first[1].ref, 2);
+});
+
+test('a handover sums up everything before the message being answered, and marks the reply', () => {
+  let conversation;
+  const ctx = load('context.ts', {
+    '@/store/chats': {
+      messageText: (m) => m.content.map((p) => p.text ?? '').join(''),
+      useChats: { getState: () => ({ conversations: { c: conversation }, setCompressions: (_, blocks) => (conversation = { ...conversation, compressions: blocks }) }) },
+    },
+    './tools/describe': {},
+  });
+  const message = (id, role, status = 'done') => ({ id, role, status, content: [{ type: 'text', text: id.repeat(4000) }] });
+  conversation = { messages: [message('q', 'user'), message('a', 'assistant'), message('n', 'user'), { ...message('r', 'assistant', 'streaming'), content: [] }] };
+  const end = ctx.compactEnd('c', 'r');
+  assert.equal(end, 'a:t0');
+  ctx.compactHistory('c', end, 'What happened so far', 'r');
+  const [block] = conversation.compressions;
+  assert.deepEqual([block.start, block.end, block.summary, block.reply, block.compacted, block.auto], ['q', 'a:t0', 'What happened so far', 'r', undefined, undefined]);
+  assert.ok(ctx.historyTokens('c', 'r') < 1100);
+  // Nothing before the message, or all of it summed up already: nothing to do.
+  assert.equal(ctx.compactEnd('c', 'r'), null);
+  conversation = { messages: [message('n', 'user')] };
+  assert.equal(ctx.compactEnd('c', 'r'), null);
 });

@@ -46,6 +46,8 @@ export interface Message {
   /** The reply continued in a new message after a mid-task steer. */
   steered?: true;
   model?: string;
+  /** The endpoint `model` was asked at; missing on older replies. */
+  endpointId?: string;
   /**
    * Set on a reply of an orchestrated chat (see lib/orchestration): which role holds the turn, the
    * model it is running on, why that role has it, and the pair's name. It changes as control passes
@@ -117,6 +119,10 @@ export type StepStats = {
   cached?: number;
   /** Clanker's own estimate of the prompt the server counted as `input` (see lib/contextSize). */
   estimate?: number;
+  /** When it was asked for, how long until its first token, and how long it took in all, in ms. Missing on older replies. */
+  at?: number;
+  wait?: number;
+  took?: number;
   /**
    * An orchestrated response ran on its role's model rather than the chat's own, so these numbers
    * are for that model at that endpoint. Absent on a step of a chat that runs on one model.
@@ -174,6 +180,8 @@ export interface ContextNote {
   study?: string;
   /** The task board as the note showed it (empty: nothing on it); shown only when it changed (see lib/board). */
   board?: string;
+  /** Set when the note suggested stretches to compress, so the next one waits for more growth. */
+  nudged?: true;
 }
 
 /** A message the user sent while a reply was running, waiting to go out. */

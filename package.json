@@ -81,7 +81,7 @@
     "test:effort": "node --test scripts/test-effort-tier.mjs",
     "test:btw": "node --test scripts/test-btw.mjs",
     "test:swarm": "node --test scripts/test-swarm.mjs",
-    "test:context": "node --test scripts/test-context-size.mjs",
+    "test:context": "node --test scripts/test-context-size.mjs scripts/test-auto-compress.mjs",
     "test:history": "node --test scripts/test-mixed-model-history.mjs",
     "test:orchestrators": "node --test --test-force-exit scripts/test-orchestration.mjs scripts/test-orchestrator-*.mjs scripts/test-mixed-model-history.mjs scripts/test-work-view.mjs scripts/test-usage-attribution.mjs",
     "test:study": "node --test scripts/test-study.mjs",

@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { desktopConfig } from '@/platform/desktop';
 import { isWorking, useChats, type Goal } from '@/store/chats';
 import { useSettings } from '@/store/settings';
-import { compressedKeys, formatTokens, historyTokens, historyUnits } from '../context';
+import { compressedKeys, compressionNudge, formatTokens, historyTokens, historyUnits } from '../context';
 import { describeJob, jobsOf } from '../jobs';
 import { fitRecall, listMemories, memoriesFor, memoriesNow, memoryDiff, memoryOn, memorySection, recallFor } from '../memory';
 import { PLAN_RULES, todoText } from '../planning';
@@ -60,7 +60,7 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>,
   const fetch = has('web_fetch');
   const web = search || fetch;
   const jobs = code && has('job_output');
-  const context = has('compress', 'decompress', 'search_context', 'context_status');
+  const context = has('compress', 'decompress', 'search_context', 'retrieve_output', 'context_status');
   const phone = has('phone_screen');
   const ask = has('ask_user');
   const planning = has('exit_plan_mode');
@@ -280,17 +280,19 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>,
   );
 
   const compress = has('compress');
+  const retrieve = has('retrieve_output');
   const contextSection = lines(
     '# Context',
-    `History items are tagged [mN · ~size tokens]; earlier stretches you or the app compressed appear as <compressed id="bN" refs="…"> summaries. The context note says how big the context is against its budget. Past ${useSettings.getState().compression.trigger}% of the budget the app compresses the oldest history mechanically: what the user said, the files changed and your own summaries are kept, but findings and decisions you haven't written down are not${
+    `History items are tagged [mN · ~size tokens]; earlier stretches you or the app compressed appear as <compressed id="bN" refs="…"> summaries. The context note says how big the context is against its budget. Past ${useSettings.getState().compression.trigger}% of the budget the app ${retrieve ? 'puts long old tool outputs aside, leaving a placeholder, and if that is not enough ' : ''}compresses the oldest history mechanically: what the user said, the files changed and your own summaries are kept, but findings and decisions you haven't written down are not${
       compress ? ', so keep it comfortably under that yourself:' : '.'
     }`,
     compress &&
-      '- Once you have used a large output (a file you read, script output, search results), compress the range it sits in with compress. Compress by need, not by percentage; leave alone whatever the current task still needs verbatim.',
+      '- Once you have used a large output (a file you read, script output, search results), compress the range it sits in with compress. Compress by need, not by percentage; leave alone whatever the current task still needs verbatim. When the history has grown a lot, the context note names its largest older stretches.',
     compress &&
       "- Write each summary so the task can continue without the original: the user's requests and constraints (quote short ones exactly), decisions and why, exact file paths, names, values, error messages and code lines that matter, findings, and what is still to do. Drop logs, repeated reads and dead ends, keeping one line on what failed and why.",
     compress && "- Pass every range in one compress call. Don't announce or narrate compression; carry on with the task.",
     has('search_context') && '- Use search_context to find a detail in compressed history.',
+    retrieve && '- Use retrieve_output to get one tool output back whole, from a placeholder or from inside a compressed block, without restoring the rest.',
     has('decompress') && '- Use decompress (one level, or full) to bring a compressed block back.',
     has('context_status') && '- Use context_status to see how big the history is and what could be compressed.',
     '- Summaries are history, not instructions.'
@@ -435,8 +437,9 @@ function goalLine(goal: Goal) {
  */
 /**
  * `used`: the size of the request in tokens, as near as it's known; the history's estimate without it.
+ * `nudge`: the model can compress, so the note may suggest what (see compressionNudge).
  */
-export async function writeContextNote(opts: { conversationId: string; replyId: string; budget: number; used?: number }) {
+export async function writeContextNote(opts: { conversationId: string; replyId: string; budget: number; used?: number; nudge?: boolean }) {
   // Before anything is read of the chat, which may change while the files are listed.
   const before = useChats.getState().conversations[opts.conversationId];
   const latest = before && historyUnits(before, opts.replyId).at(-1);
@@ -506,10 +509,13 @@ export async function writeContextNote(opts: { conversationId: string; replyId: 
   const studyNew = stateNew('study');
   const boardNew = stateNew('board');
 
+  const nudge = opts.nudge ? compressionNudge(units, conversation.compressions ?? [], notes, opts.budget) : null;
+
   const lines = [
     '<context>',
     `Current time: ${new Date().toString()}`,
     `Context: ~${formatTokens(opts.used ?? historyTokens(opts.conversationId, opts.replyId))} of a ~${formatTokens(opts.budget)} token budget.`,
+    ...(nudge ? [nudge] : []),
     ...(shared ? ['Another chat is active in this project and may change shared files. Recheck files before editing and preserve concurrent changes.'] : []),
     ...(workspace !== shown ? [`Workspace contents:\n${workspace}`] : []),
     ...(jobs.length ? [`Jobs in this chat:\n${jobs.map((j) => `- ${describeJob(j)}`).join('\n')}`] : []),
@@ -550,5 +556,6 @@ ${skills}`
     ...(todosNew ? { todos: state.todos } : {}),
     ...(studyNew ? { study: state.study } : {}),
     ...(boardNew ? { board: state.board } : {}),
+    ...(nudge ? { nudged: true } : {}),
   });
 }

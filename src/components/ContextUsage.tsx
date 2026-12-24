@@ -13,7 +13,8 @@ export const CONTEXT_METER_WIDTH = 6;
 
 const totalOf = (u: ContextUsage) => u.system + u.tools + u.messages;
 
-function parts(u: ContextUsage, colors: Colors) {
+/** What fills the context, in the order and colors it's shown in. */
+export function contextParts(u: ContextUsage, colors: Colors) {
   if (u.remote) return [{ label: 'Context held by backend', tokens: totalOf(u), color: colors.accent }];
   return [
     { label: 'System prompt', tokens: u.system, color: colors.textTertiary },
@@ -125,7 +126,7 @@ export function ContextPopover({ visible, usage, right, left, bottom, maxWidth, 
       </View>
 
       <View style={[styles.bar, { backgroundColor: colors.surfaceHover }]}>
-        {parts(usage, colors).map((p) =>
+        {contextParts(usage, colors).map((p) =>
           p.tokens > 0 ? (
             <View
               key={p.label}
@@ -135,7 +136,7 @@ export function ContextPopover({ visible, usage, right, left, bottom, maxWidth, 
         )}
       </View>
 
-      {parts(usage, colors).map((p) => (
+      {contextParts(usage, colors).map((p) => (
         <View key={p.label} style={styles.row}>
           <View style={[styles.swatch, { backgroundColor: p.color }]} />
           <Text style={[styles.rowLabel, { color: colors.text }]}>{p.label}</Text>

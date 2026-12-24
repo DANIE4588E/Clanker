@@ -13,7 +13,13 @@ function load(file, modules) {
 }
 
 let chat;
-const useChats = { getState: () => ({ conversations: { c: chat }, setCompressions: (_, compressions) => (chat = { ...chat, compressions }) }) };
+const useChats = {
+  getState: () => ({
+    conversations: { c: chat },
+    setCompressions: (_, compressions) => (chat = { ...chat, compressions }),
+    updateMessage: (_, id, patch) => (chat = { ...chat, messages: chat.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)) }),
+  }),
+};
 const messageText = (m) => m.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
 const describeCall = (name, input) => `${name} ${input.path ?? ''}`;
 const ctx = load('context.ts', { '@/store/chats': { useChats, messageText }, './tools/describe': { describeCall } });
@@ -129,4 +135,127 @@ test('ranges the model compresses in one call count as one time', () => {
   assert.equal(chat.compressions.length, 2);
   assert.equal(ctx.compressionTimes(chat.compressions), 1);
   assert.equal(ctx.compressionsDuring(chat.compressions, answer.id).length, 2);
+});
+
+const wire = () =>
+  ctx.buildWire(ctx.historyUnits(chat), chat.compressions, { endpointType: 'openai', withTools: true, tagged: true, readBase64: async () => null });
+const outputs = async () => (await wire()).flatMap((m) => (m.role === 'tool' ? m.results.map((r) => r.output) : []));
+const scope = (replyId = '', step) => ({ conversationId: 'c', replyId, step });
+
+test('long outputs are put aside before anything is summarised, the oldest first', async () => {
+  const big = (letter, more) => call('read_file', { path: `${letter}.ts` }, { output: letter.repeat(20_000), ...more });
+  start(user('One'), reply(['Reading.', big('a')], ['', big('k', { name: 'skill_view' })], ['', call('run_shell', {}, { output: 'short' })], ['', big('b')]), user('Two'), reply(['', big('c')]));
+  const before = ctx.historyTokens('c', '');
+  assert.equal(ctx.autoCompress('c', '', before - 1, before - 3000, true), true);
+  assert.deepEqual(chat.compressions, [], 'that was enough');
+  let sent = await outputs();
+  assert.match(sent[0], /^\[m2 · ~\d+ tokens\]\n\[Output put aside to free context \(20000 characters\)\. Get it back with retrieve_output, ref m2\.\]\na/);
+  assert.ok(sent[0].length < 900);
+  assert.ok(sent.slice(1).every((o) => !o.includes('put aside')), 'no more than needed');
+  const now = ctx.historyTokens('c', '');
+  assert.ok(now <= before - 3000 && now > before - 6000);
+  assert.equal(chat.messages[1].content.find((p) => p.type === 'tool').output.length, 20_000, 'the chat keeps it whole');
+
+  // Same history, same bytes: a placeholder mustn't break the prompt cache again.
+  assert.equal(ctx.autoCompress('c', '', now, 0, true), false);
+  assert.deepEqual(await outputs(), sent);
+
+  // Down to nothing: the skill and short output stay as they are until the summary takes them.
+  ctx.autoCompress('c', '', 0, 0, true);
+  assert.equal(chat.compressions.length, 1);
+  sent = await outputs();
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].includes('c'.repeat(20_000)), 'the latest step is untouched');
+  assert.equal(chat.messages[1].content.filter((p) => p.aside).length, 2);
+});
+
+test('without the tool to get them back, outputs are never put aside', () => {
+  start(user('One'), reply(['', call('read_file', {}, { output: 'a'.repeat(20_000) })]), user('Two'));
+  ctx.autoCompress('c', '', 0, 0);
+  assert.equal(chat.compressions.length, 1);
+  assert.ok(!chat.messages[1].content.some((p) => p.aside));
+});
+
+test('retrieve_output gives an output back whole, in pages, from a placeholder or a compressed block', async () => {
+  const output = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n');
+  const together = [
+    call('read_file', { path: 'a.ts' }, { step: 'same', output, aside: true }),
+    call('read_file', { path: 'b.ts' }, { step: 'same', output: 'bee' }),
+    call('read_file', { path: 'c.ts' }, { step: 'same', output, aside: true }),
+  ];
+  start(user('One'), { ...reply(), content: together }, user('Two'), reply(['', call('list_files', {}, { output: 'files' })]));
+  assert.ok((await outputs())[2].includes('retrieve_output, ref m2, call 3.'));
+  assert.throws(() => ctx.retrieveOutput(scope(), { ref: 'm2' }, 1000), /3 calls[\s\S]*2\. read_file b\.ts \(3 characters\)/);
+  assert.throws(() => ctx.retrieveOutput(scope(), { ref: 'm1' }, 1000), /is a message/);
+  assert.throws(() => ctx.retrieveOutput(scope(), { ref: 'm9' }, 1000), /Unknown ref/);
+  assert.throws(() => ctx.retrieveOutput(scope(), { ref: 'm2', call: 2, offset: 50 }, 1000), /ends at character 3/);
+
+  ctx.compress(scope(), [{ from: 'm1', to: 'm2', summary: 'A summary that is long enough to stand in.' }]);
+  let got = '';
+  for (let offset = 0; offset != null; ) {
+    const page = ctx.retrieveOutput(scope(), { ref: 'm2', call: 3, offset }, 9000);
+    const next = page.match(/pass offset=(\d+)/);
+    got += page.slice(page.indexOf('\n') + 1);
+    offset = next ? Number(next[1]) : null;
+  }
+  assert.equal(got, output);
+
+  const last = chat.messages.at(-1);
+  assert.throws(() => ctx.retrieveOutput(scope(last.id, last.content[0].step), { ref: 'm4' }, 1000), /current step/);
+});
+
+const nudge = (notes, budget = 100_000) => ctx.compressionNudge(ctx.historyUnits(chat), chat.compressions, notes, budget);
+const read = (path, chars) => ['', call('read_file', { path }, { output: 'x'.repeat(chars) })];
+
+test('once the history has grown, the largest older stretches are named, and only then', () => {
+  start(user('One'), reply(read('small.ts', 1000), read('big.ts', 40_000), read('new-1.ts', 9000), read('new-2.ts', 9000), read('new-3.ts', 9000)));
+  assert.equal(nudge(undefined, 200_000), null, 'not grown enough for a bigger budget');
+  const text = nudge();
+  assert.match(text, /^The history grew by ~17K tokens/);
+  assert.match(text, /- m2–m3 ~10K tokens \(largest: read_file big\.ts\)/);
+  assert.ok(!text.includes('new-') && !text.includes('m4'), 'the newest steps are still in use');
+
+  // Told once, it waits for as much growth again.
+  const units = ctx.historyUnits(chat);
+  const notes = { [units.at(-1).key]: { text: 'note', nudged: true } };
+  assert.ok(nudge(notes), 'the note being written now doesn’t count');
+  chat.messages = [...chat.messages, user('Two'), reply(read('more.ts', 9000))];
+  assert.equal(nudge(notes), null);
+  chat.messages = [...chat.messages, user('Three'), reply(...Array.from({ length: 6 }, (_, i) => read(`later-${i}.ts`, 12_000)))];
+  assert.match(nudge(notes), /big\.ts[\s\S]*later-/);
+});
+
+test('after the model compresses, it is left alone until the history grows again', () => {
+  const steps = Array.from({ length: 10 }, (_, i) => read(`${i}.ts`, 12_000));
+  start(user('One'), reply(...steps, ['', call('compress', {}, { output: 'Compressed' })]));
+  assert.equal(nudge(), null);
+  const failed = chat.messages[1].content.at(-1);
+  chat.messages = [chat.messages[0], { ...chat.messages[1], content: chat.messages[1].content.map((p) => (p === failed ? { ...p, status: 'error' } : p)) }];
+  assert.ok(nudge(), 'a failed call freed nothing');
+});
+
+test('suggested stretches can be compressed as they are named', () => {
+  start(user('One'), reply(...Array.from({ length: 8 }, (_, i) => read(`a${i}.ts`, 12_000))), user('Two'), reply(['Closing words', call('skill_view', {}, { output: 's'.repeat(30_000) })], ...Array.from({ length: 8 }, (_, i) => read(`b${i}.ts`, 12_000))));
+  const units = ctx.unitsOf(chat.messages);
+  chat.compressions = [{ id: 'b1', start: units[2].key, end: units[3].key, summary: 'An earlier block', createdAt: 0 }];
+  const ranges = [...nudge().matchAll(/^- (m\d+)(?:–(m\d+))? /gm)].map(([, from, to = from]) => ({ from, to, summary: 'A summary that is long enough to stand in.' }));
+  assert.equal(ranges.length, 3);
+  ctx.compress(scope(), ranges);
+  assert.equal(chat.compressions.length, 4, 'none straddles the block that was there');
+  assert.ok(ranges.every((r) => r.from !== 'm11'), 'skill instructions stay');
+});
+
+test('read_file gives the lines asked for as far as the budget allows, and says when it stops short', () => {
+  const text = load('tools/text.ts', {});
+  const file = Array.from({ length: 1000 }, (_, i) => `${i + 1} ${'y'.repeat(45)}`).join('\r\n');
+  const lines = (body) => body.split('\n\n[')[0].split('\n').length;
+  assert.equal(lines(text.readLines(file, { limit: 1010 }, 500_000)), 1000);
+  assert.ok(!text.readLines(file, { limit: 1010 }, 500_000).includes('read on'));
+  const small = text.readLines(file, { limit: 1010 }, 32_000);
+  assert.ok(small.length <= 30_000);
+  assert.match(small, new RegExp(`\\[Lines 1-${lines(small)} of 1000; stopped at the 30K-character limit for one read\\. Pass offset=${lines(small) + 1} to read on\\.\\]$`));
+  assert.equal(text.readLines(file, {}, 500_000), small, 'the default page stays as it was');
+  assert.match(text.readLines(file, { offset: 5, limit: 10 }, 500_000), /\[Lines 5-14 of 1000\. Pass offset=15 to read on\.\]$/);
+  assert.equal(text.pageChars(undefined), 30_000);
+  assert.equal(text.pageChars(1_000_000), 60_000);
 });

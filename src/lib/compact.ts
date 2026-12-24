@@ -23,11 +23,19 @@ export function dismissCompactionError(conversationId: string) {
   if (useCompaction.getState()[conversationId]?.status === 'error') setCompaction(conversationId, undefined);
 }
 
-/** The request added to the end of the history for the model to write the summary. */
-export function compactRequest(focus: string) {
+/**
+ * The request added to the end of the history for the model to write the summary. With `successor`,
+ * the chat was switched to that model, which has too little room for it (see handOver in lib/chat).
+ */
+export function compactRequest(focus: string, successor?: string) {
   return (
-    '[The user ran /compact. Everything in this conversation so far is about to be replaced by the summary you write now, ' +
-    'to free up context, and you will carry on from that summary alone. Make no tool calls; reply with the summary only, ' +
+    (successor
+      ? `[The user switched this chat to another model, ${successor}, whose context window is too small for it. Everything in this ` +
+        'conversation so far is about to be replaced by the summary you write now, and that model will carry on from the ' +
+        'summary and the user\'s next message alone. '
+      : '[The user ran /compact. Everything in this conversation so far is about to be replaced by the summary you write now, ' +
+        'to free up context, and you will carry on from that summary alone. ') +
+    'Make no tool calls; reply with the summary only, ' +
     'in Markdown, with no preamble. Cover:\n' +
     "1. The user's requests and intent, in order, and every instruction, preference or correction they gave. Quote their " +
     'own words where the wording matters.\n' +

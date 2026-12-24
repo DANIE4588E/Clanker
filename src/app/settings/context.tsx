@@ -44,8 +44,8 @@ export default function ContextScreen() {
   return (
     <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Text style={[styles.intro, { color: colors.textTertiary }]}>
-        Once a chat fills the model&apos;s context budget past the point set below, the oldest messages are condensed
-        before the next request.
+        Once a chat fills the model&apos;s context budget past the point set below, long tool outputs are
+        set aside first, then the oldest messages are condensed. The model can still get them back when it needs them.
         Your latest message is always kept in full. You set the budget for each model on its endpoint.
       </Text>
 

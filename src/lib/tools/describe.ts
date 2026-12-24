@@ -93,6 +93,8 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return `Restore ${p('block_id')}`;
     case 'search_context':
       return `Search history “${p('query')}”`;
+    case 'retrieve_output':
+      return `Get back output ${p('ref')}`;
     case 'context_status':
       return 'Check context';
     case 'memory_save':
@@ -306,6 +308,7 @@ const DID: Record<string, [string, string]> = {
   compress: ['managed context', 'managed context'],
   decompress: ['managed context', 'managed context'],
   search_context: ['managed context', 'managed context'],
+  retrieve_output: ['managed context', 'managed context'],
   context_status: ['managed context', 'managed context'],
   memory_save: ['updated memory', 'updated memory'],
   memory_update: ['updated memory', 'updated memory'],

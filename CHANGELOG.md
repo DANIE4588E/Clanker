@@ -1,3 +1,16 @@
+# Unreleased
+
+## Chat
+- **The context meter no longer drops when you switch models.** A model that hadn't answered in the chat yet was shown at a rough guess, often far too low. Clanker now learns how each model's token counts compare with its guess and uses that in every chat. For a model it hasn't seen answer yet, it goes by the previous model's count. Automatic compression uses the same numbers.
+- **Switching to a model with less room keeps more of the chat.** If the chat is past the new model's compression limit, the previous model summarises it when you send your next message, and the new one carries on from that summary. "Compacting" shows above the message box meanwhile. If the previous model can't do it, the app compresses the chat itself, as before.
+- **The model gets told what to compress.** When a chat has grown a lot since it was last compressed, the model now sees its largest older stretches by name, so it can summarise them itself before the app has to.
+- **Long tool outputs are set aside before anything is summarised.** When a chat passes the compression limit, long old outputs are swapped for a short placeholder first, and the model can get any of them back in full with the new `retrieve_output` tool. Older messages are only condensed if that doesn't free enough. Your view of the chat stays the same.
+- **`read_file` returns more of what was asked for.** A read that gives a number of lines can now be up to twice as long, depending on the model's context budget. If it still has to stop early, it says that it reached the size limit.
+
+## Side panel
+- **A Details tab shows how a chat uses its context and time.** It charts the size of every request and how much of it was cached, marks where the chat was compressed, and splits the time between waiting for the model, the model writing, tools, and waiting for you. Below that are token totals, the slowest tools, each model's share and a list of compressions. Open it from the side panel's new tab, on desktop and on the phone.
+- **Replies now record how long the first token took.** Older replies don't have it, so the Details tab says when that part of the time is missing.
+
 # Clanker 1.3.0-beta.46
 
 ## Chat

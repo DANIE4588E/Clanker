@@ -128,6 +128,15 @@ const markApproval = (conversationId: string, messageId: string | undefined, cal
   if (messageId) useChats.getState().patchTool(conversationId, messageId, callId, { approval });
 };
 
+/** Counts the time a call waited for the user, apart from the time it then took to run. */
+const addWait = (conversationId: string, messageId: string | undefined, callId: string, ms: number) => {
+  if (!messageId) return;
+  const chats = useChats.getState();
+  const reply = chats.conversations[conversationId]?.messages?.find((m) => m.id === messageId);
+  const part = reply?.content.find((p) => p.type === 'tool' && p.id === callId);
+  if (part?.type === 'tool') chats.patchTool(conversationId, messageId, callId, { waitedMs: (part.waitedMs ?? 0) + ms });
+};
+
 /**
  * The permission gate every tool call passes through (see executeTool): plan mode refuses anything
  * that changes something, Accept edits waits for the user on a risky shell command, and everything
@@ -198,6 +207,7 @@ export async function askApproval(
   const command = ask.what ?? (typeof input.command === 'string' ? input.command : '');
   mark(ctx.onApproval ? { ...ask, id } : ask);
   void notifyQuestion(ctx.conversationId, `${ask.what ? 'Allow this?' : 'Run this command?'} ${command.split('\n')[0].slice(0, 120)}`);
+  const askedAt = Date.now();
   let choice: Choice;
   try {
     choice =
@@ -224,6 +234,7 @@ export async function askApproval(
     early.delete(id);
   }
   mark(undefined);
+  if (!ctx.onApproval) addWait(ctx.conversationId, ctx.messageId, ctx.callId, Date.now() - askedAt);
   if (choice === 'always') useChats.getState().grantTool(ctx.conversationId, ask.key);
   return choice !== 'deny';
 }

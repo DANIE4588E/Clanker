@@ -1,3 +1,5 @@
+import type { Message } from '@/store/chats';
+import { learnedRatio, learnRatio } from '@/store/tokenRatios';
 import { optionsForModel } from './providers/modelOptions';
 import type { Endpoint, StreamResult } from './providers/types';
 
@@ -6,6 +8,10 @@ import type { Endpoint, StreamResult } from './providers/types';
  * which comes out low for code, numbers and images, and leaves out what it doesn't count. So each
  * request's prompt count from the server is kept next to the estimate for it, and later estimates
  * are read against that: the size at the last request, plus the change since, scaled the same way.
+ *
+ * Models split text into tokens differently, so a count only holds for the model it came from. One
+ * that has no count in a chat yet goes by its usual ratio in other chats, or failing that, by the
+ * ratio of the model the chat ran on before.
  */
 type Measure = { model: string; estimate: number; actual: number };
 
@@ -14,22 +20,62 @@ const measures = new Map<string, Measure>();
 // How many real tokens one estimated token may stand for when the history grows or shrinks.
 const MAX_SCALE = 3;
 
-const scaleOf = (m: Measure) => Math.min(MAX_SCALE, Math.max(1, m.actual / Math.max(1, m.estimate)));
+const bounded = (ratio: number) => Math.min(MAX_SCALE, Math.max(1, ratio));
+const scaleOf = (m: Measure) => bounded(m.actual / Math.max(1, m.estimate));
 
 function measureOf(key: string, model: string) {
   const m = measures.get(key);
   return m && m.model === model ? m : undefined;
 }
 
-/** Keeps what the server counted for a request (`actual`) next to its estimate. */
+/** The ratio to go by while the model has no count of its own under `key`. */
+function guessedScale(key: string, model: string) {
+  const learned = learnedRatio(model);
+  if (learned) return bounded(learned);
+  const other = measures.get(key);
+  return other ? scaleOf(other) : 1;
+}
+
+/** Keeps what the server counted for a request (`actual`) next to its estimate, and learns the model's ratio from it. */
 export function recordMeasure(key: string, model: string, estimate: number, actual: number | undefined) {
   if (!actual || actual <= 0 || estimate <= 0) return;
   measures.set(key, { model, estimate, actual });
+  learnRatio(model, estimate, actual);
 }
 
-/** The same, unless there is a measure already: for one read from an earlier reply. */
-export function seedMeasure(key: string, model: string, estimate: number, actual: number | undefined) {
-  if (!measureOf(key, model)) recordMeasure(key, model, estimate, actual);
+/**
+ * Without a count of `model`'s under `key` from this session (after a restart, or a switch of
+ * models), takes the last one a finished reply of the chat recorded: the model's own, else, with
+ * nothing under `key` at all, whichever model's is latest.
+ */
+export function seedMeasure(key: string, model: string, messages: Message[]) {
+  if (measureOf(key, model)) return;
+  let other: Measure | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'assistant' || m.status === 'streaming') continue;
+    for (const s of [...(m.steps ?? [])].reverse()) {
+      const by = s.model ?? m.model;
+      if (!by || !s.estimate || !s.input) continue;
+      const measure = { model: by, estimate: s.estimate, actual: s.input };
+      if (by === model) {
+        measures.set(key, measure);
+        return;
+      }
+      other ??= measure;
+    }
+  }
+  if (other && !measures.has(key)) measures.set(key, other);
+}
+
+/** The models that wrote the chat's latest answered reply, in order. The endpoint is unknown on older replies. */
+export function lastWriters(messages: Message[]): { model: string; endpointId?: string }[] {
+  const m = messages.findLast((x) => x.role === 'assistant' && !!x.steps?.length);
+  return (m?.steps ?? []).flatMap((s) => {
+    const model = s.model ?? m?.model;
+    if (!model) return [];
+    return [{ model, endpointId: s.endpointId ?? (model === m?.model ? m?.endpointId : undefined) }];
+  });
 }
 
 export function forgetMeasure(key: string) {
@@ -39,14 +85,14 @@ export function forgetMeasure(key: string) {
 /** A request's size in real tokens, from its estimate. */
 export function realTokens(key: string, model: string, estimate: number) {
   const m = measureOf(key, model);
-  if (!m) return estimate;
+  if (!m) return Math.round(estimate * guessedScale(key, model));
   return Math.max(0, Math.round(m.actual + (estimate - m.estimate) * scaleOf(m)));
 }
 
 /** The estimate a request would have at `real` tokens: realTokens the other way. */
 export function estimateFor(key: string, model: string, real: number) {
   const m = measureOf(key, model);
-  if (!m) return real;
+  if (!m) return real / guessedScale(key, model);
   return m.estimate + (real - m.actual) / scaleOf(m);
 }
 

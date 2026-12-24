@@ -130,10 +130,24 @@ function userTokens(m: Message, text: string) {
 // Parts are replaced rather than changed, so each call's count holds for as long as it does.
 const callTokenCache = new WeakMap<ToolPart, number>();
 
+// An output shorter than this isn't worth a placeholder.
+const ASIDE_MIN_CHARS = 8000;
+/** Tools whose output is instructions to work by, not material to use up. */
+const KEPT_OUTPUTS = new Set(['skill_view']);
+
+/** What the model is sent for a call whose output was put aside. `at`: how retrieve_output names it. */
+function asideText(c: ToolPart, at: string) {
+  const output = c.output ?? '';
+  return (
+    `[Output put aside to free context (${output.length} characters). Get it back with retrieve_output, ${at}.]\n` +
+    `${output.slice(0, 400)}\n[…]\n${output.slice(-200)}`
+  );
+}
+
 function callTokens(c: ToolPart) {
   let n = callTokenCache.get(c);
   if (n == null) {
-    n = tokensOf(JSON.stringify(c.input)) + tokensOf(c.output ?? '') + (c.images?.length ?? 0) * IMAGE_TOKENS + 20;
+    n = tokensOf(JSON.stringify(c.input)) + tokensOf(c.aside ? asideText(c, 'ref m100, call 1') : (c.output ?? '')) + (c.images?.length ?? 0) * IMAGE_TOKENS + 20;
     callTokenCache.set(c, n);
   }
   return n;
@@ -376,7 +390,7 @@ async function stepToWire(unit: Unit, opts: WireOptions, idOf: (id: string) => s
   // signatures and reasoning are private to the API that made them, and stay out of the request.
   const own = !fromAnotherModel(unit, opts);
   const results = await Promise.all(
-    calls.map(async (c) => {
+    calls.map(async (c, index) => {
       const images: WireImage[] = [];
       const skipped: string[] = [];
       // Computer-use screenshots are views of a screen that kept changing: only the newest step
@@ -396,7 +410,8 @@ async function stepToWire(unit: Unit, opts: WireOptions, idOf: (id: string) => s
         const base64 = await opts.readBase64(img.file);
         if (base64) images.push({ base64, mimeType: img.mimeType });
       }
-      const output = [c.output ?? '', ...skipped].filter(Boolean).join('\n\n');
+      const text = c.aside ? asideText(c, `ref ${refName(unit.ref!)}${calls.length > 1 ? `, call ${index + 1}` : ''}`) : (c.output ?? '');
+      const output = [text, ...skipped].filter(Boolean).join('\n\n');
       return { callId: idOf(c.id), name: c.name, output, isError: c.status === 'error', images };
     })
   );
@@ -664,6 +679,31 @@ export function searchContext(scope: ContextScope, query: unknown) {
   return hits.slice(0, 30).join('\n') + (hits.length > 30 ? `\n[${hits.length - 30} more matches]` : '');
 }
 
+/**
+ * The retrieve_output tool: a tool call's output as it was, whether it was put aside or is inside a
+ * compressed block. It comes as a new result, so the history before it stays as it is. Long ones
+ * come in pages of `page` characters.
+ */
+export function retrieveOutput(scope: ContextScope, input: { ref?: unknown; call?: unknown; offset?: unknown }, page: number) {
+  const { units, protectedFrom } = load(scope);
+  const index = parseRef(units, input.ref);
+  const { calls, ref } = units[index];
+  if (!calls.length) throw new ContextError(`${refName(ref!)} is a message, not tool calls. Use search_context to find what it says.`);
+  if (index >= protectedFrom) throw new ContextError(`${refName(ref!)} is the current step; its output is on its way.`);
+  const aside = calls.filter((c) => c.aside);
+  const call = input.call != null ? calls[Number(input.call) - 1] : calls.length === 1 ? calls[0] : aside.length === 1 ? aside[0] : undefined;
+  if (!call) {
+    const list = calls.map((c, i) => `${i + 1}. ${describeCall(c.name, c.input)} (${c.output?.length ?? 0} characters)`);
+    throw new ContextError(`${refName(ref!)} made ${calls.length} calls. Pass "call" with the number of the one you want:\n${list.join('\n')}`);
+  }
+  const output = call.output ?? '';
+  const start = Math.max(0, Math.floor(Number(input.offset)) || 0);
+  if (start && start >= output.length) throw new ContextError(`The output ends at character ${output.length}.`);
+  const end = Math.min(output.length, start + page);
+  const span = start || end < output.length ? `, characters ${start}-${end} of ${output.length}${end < output.length ? `; pass offset=${end} to read on` : ''}` : '';
+  return `[Output of ${refName(ref!)}: ${describeCall(call.name, call.input)}${span}. As it was then: files may have changed since.]\n${output.slice(start, end) || '(no output)'}`;
+}
+
 /** The context_status tool: size of the history, blocks, and the largest uncompressed units. */
 export function contextStatus(scope: ContextScope, budget: number) {
   const { units, blocks, protectedFrom } = load(scope);
@@ -692,6 +732,72 @@ export function contextStatus(scope: ContextScope, budget: number) {
     for (const { u } of open) lines.push(`- ${refName(u.ref!)} ~${formatTokens(u.tokens)} tokens: ${unitLabel(u)}`);
   }
   return lines.join('\n');
+}
+
+// ---- suggesting what to compress ---------------------------------------------------------------
+
+// How much the history grows before the model is reminded to compress: a share of the budget, at most so many tokens.
+const NUDGE_SHARE = 0.15;
+const NUDGE_MAX_TOKENS = 50_000;
+/** The newest steps are still being worked from, so they're never suggested. */
+const NUDGE_KEEPS_STEPS = 3;
+const NUDGE_MIN_RANGE = 2000;
+const NUDGE_RANGES = 3;
+
+/**
+ * A line for the context note naming the largest older stretches of tool work, once the history has
+ * grown enough since the model last compressed or was last told. Null when there's nothing to say.
+ * What the user wrote is never suggested, and it stays a suggestion: only the model knows what the
+ * task still needs.
+ */
+export function compressionNudge(units: Unit[], blocks: CompressionBlock[], notes: Record<string, ContextNote> | undefined, budget: number) {
+  const step = Math.min(NUDGE_MAX_TOKENS, budget * NUDGE_SHARE);
+  if (!(step > 0)) return null;
+  const hidden = compressedKeys(units, blocks);
+  let grown = 0;
+  for (let i = units.length - 1; i >= 0; i--) {
+    const u = units[i];
+    // The latest unit's note is the one being written.
+    if (hidden.has(u.key) || (i < units.length - 1 && notes?.[u.key]?.nudged)) break;
+    if (u.calls.some((c) => c.name === 'compress' && c.status === 'done')) break;
+    grown += costOf(u, notes);
+  }
+  if (grown < step) return null;
+
+  const steps = units.flatMap((u, i) => (u.kind === 'step' ? [i] : []));
+  const end = steps.at(-NUDGE_KEEPS_STEPS) ?? 0;
+  type Range = { from: number; to: number; tokens: number; largest: Unit };
+  const ranges: Range[] = [];
+  let open: Range | undefined;
+  for (let i = 0; i < end; i++) {
+    const u = units[i];
+    if (hidden.has(u.key) || u.kind === 'user' || u.calls.some((c) => KEPT_OUTPUTS.has(c.name))) {
+      open = undefined;
+      continue;
+    }
+    // Closing texts carry no ref to name.
+    if (!u.ref) continue;
+    const tokens = costOf(u, notes);
+    if (!open || open.tokens >= step / NUDGE_RANGES) ranges.push((open = { from: u.ref, to: u.ref, tokens: 0, largest: u }));
+    open.to = u.ref;
+    open.tokens += tokens;
+    if (tokens > open.largest.tokens) open.largest = u;
+  }
+  const picked = ranges
+    .filter((r) => r.tokens >= NUDGE_MIN_RANGE)
+    .sort((a, b) => b.tokens - a.tokens)
+    .slice(0, NUDGE_RANGES)
+    .sort((a, b) => a.from - b.from);
+  // Compressing breaks the prompt cache from there on, so it has to free enough to be worth it.
+  if (picked.reduce((n, r) => n + r.tokens, 0) < step / 2) return null;
+  const list = picked.map((r) => {
+    const label = r.from === r.to ? refName(r.from) : `${refName(r.from)}–${refName(r.to)}`;
+    return `- ${label} ~${formatTokens(r.tokens)} tokens (${r.from === r.to ? '' : 'largest: '}${cut(oneLine(unitLabel(r.largest)), 100)})`;
+  });
+  return (
+    `The history grew by ~${formatTokens(grown)} tokens since it was last compressed or you were last told. Its largest older stretches:\n${list.join('\n')}\n` +
+    'Compress the ones the task is done with, all in one call, before going on. Leave what you still need verbatim.'
+  );
 }
 
 // ---- automatic compression -------------------------------------------------------------------
@@ -853,7 +959,7 @@ export function mechanicalSummary(units: Unit[], blocks: CompressionBlock[], sta
   add('Steps', headAndTail(steps, Math.max(budget / 6, Math.min(left, SUMMARY_MIN_CHARS))));
   return (
     '[Compressed automatically because the chat outgrew the context budget: the app put this together, cutting long texts. ' +
-    'Before going on with a file changed here, look at it (or its diff) again; use search_context and decompress for details.]\n\n' +
+    'Before going on with a file changed here, look at it (or its diff) again; use search_context, retrieve_output and decompress for details.]\n\n' +
     sections.join('\n\n')
   );
 }
@@ -865,16 +971,41 @@ export function historyTokens(conversationId: string, replyId: string) {
   return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes);
 }
 
+/** Puts aside the long outputs in units [lo, hi], the oldest first, until the history is down to `target`. */
+function putAside(conversationId: string, units: Unit[], blocks: CompressionBlock[], notes: Conversation['notes'], lo: number, hi: number, target: number) {
+  let total = visibleTokens(units, blocks, notes);
+  const hidden = compressedKeys(units, blocks);
+  const swaps = new Map<Message, Set<ToolPart>>();
+  for (let i = lo; i <= hi && total > target; i++) {
+    if (hidden.has(units[i].key)) continue;
+    for (const c of units[i].calls) {
+      if (total <= target) break;
+      if (c.aside || KEPT_OUTPUTS.has(c.name) || (c.output?.length ?? 0) < ASIDE_MIN_CHARS) continue;
+      total -= callTokens(c) - callTokens({ ...c, aside: true });
+      const { message } = units[i];
+      swaps.set(message, (swaps.get(message) ?? new Set()).add(c));
+    }
+  }
+  for (const [message, calls] of swaps) {
+    useChats.getState().updateMessage(conversationId, message.id, {
+      content: message.content.map((p) => (p.type === 'tool' && calls.has(p) ? { ...p, aside: true as const } : p)),
+    });
+  }
+  return swaps.size > 0;
+}
+
 /**
- * Once the history estimate passes `trigger` tokens, compresses old history into mechanical
- * summaries until it drops to `target`: first everything before the latest user message, then
- * earlier steps of the reply in progress. The latest user message and the latest step stay as
- * they are. Returns whether anything changed.
+ * Once the history estimate passes `trigger` tokens, makes room until it drops to `target`: first
+ * in everything before the latest user message, then in earlier steps of the reply in progress. In
+ * each, long tool outputs are put aside first where the model can get them back (`aside`), as that
+ * keeps everything that was said and done; if that isn't enough, the oldest history is compressed
+ * into mechanical summaries. The latest user message and the latest step stay as they are. Returns
+ * whether anything changed.
  */
-export function autoCompress(conversationId: string, replyId: string, trigger: number, target: number) {
+export function autoCompress(conversationId: string, replyId: string, trigger: number, target: number, aside = false) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) return false;
-  const units = historyUnits(conversation, replyId);
+  let units = historyUnits(conversation, replyId);
   const notes = conversation.notes;
   let blocks = conversation.compressions ?? [];
   if (visibleTokens(units, blocks, notes) <= trigger) return false;
@@ -885,8 +1016,14 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
   if (lastStep > lastUser) spans.push([lastUser + 1, lastStep - 1]);
 
   let changed = false;
+  let summarised = false;
   const flags = { auto: true, createdAt: Date.now(), ...(replyId ? { reply: replyId } : {}) };
   for (const [lo, hi] of spans) {
+    if (aside && putAside(conversationId, units, blocks, notes, lo, hi, target)) {
+      changed = true;
+      // The same units, with the placeholders' sizes.
+      units = historyUnits(useChats.getState().conversations[conversationId]!, replyId);
+    }
     let total = visibleTokens(units, blocks, notes);
     if (total <= target) break;
     const ranges = applied(units, blocks);
@@ -915,12 +1052,12 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
     if (end < start || lastNew < 0) continue;
     try {
       ({ blocks } = addBlock(units, blocks, start, end, mechanicalSummary(units, blocks, start, end), flags));
-      changed = true;
+      changed = summarised = true;
     } catch {
       // A block straddles the span's end; leave this span alone.
     }
   }
-  if (changed) useChats.getState().setCompressions(conversationId, blocks);
+  if (summarised) useChats.getState().setCompressions(conversationId, blocks);
   return changed;
 }
 
@@ -932,12 +1069,14 @@ export const COMPACT_HEADER =
 
 /**
  * The key of the last unit /compact would cover: the newest history unit, as long as the history
- * isn't one compressed block already. Null when there is nothing (new) to compact.
+ * isn't one compressed block already. Null when there is nothing (new) to compact. While reply
+ * `replyId` is being written, it's the last one before the message that reply answers.
  */
-export function compactEnd(conversationId: string) {
+export function compactEnd(conversationId: string, replyId?: string) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) return null;
-  const units = historyUnits(conversation);
+  let units = historyUnits(conversation, replyId);
+  if (replyId) units = units.slice(0, Math.max(0, units.findLastIndex((u) => u.kind === 'user')));
   if (!units.length) return null;
   const ranges = applied(units, conversation.compressions ?? []);
   if (ranges.length === 1 && ranges[0].start === 0 && ranges[0].end === units.length - 1) return null;
@@ -947,17 +1086,19 @@ export function compactEnd(conversationId: string) {
 /**
  * Replaces the history from its start to unit `endKey` with `summary`, absorbing the blocks
  * inside as children (decompress brings them back). Returns the tokens it replaced and the
- * tokens it costs now.
+ * tokens it costs now. Done for reply `replyId`, it's marked there rather than as a /compact.
  */
-export function compactHistory(conversationId: string, endKey: string, summary: string) {
+export function compactHistory(conversationId: string, endKey: string, summary: string, replyId?: string) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) throw new ContextError('This chat no longer exists.');
-  const units = historyUnits(conversation);
+  const units = historyUnits(conversation, replyId);
   const end = units.findIndex((u) => u.key === endKey);
   if (end < 0) throw new ContextError('The chat changed while it was being compacted. Try again.');
   const blocks = conversation.compressions ?? [];
   const before = visibleTokens(units.slice(0, end + 1), blocks);
-  const result = addBlock(units, blocks, 0, end, `${COMPACT_HEADER}\n\n${summary.trim()}`, { compacted: before });
+  const result = replyId
+    ? addBlock(units, blocks, 0, end, summary, { reply: replyId })
+    : addBlock(units, blocks, 0, end, `${COMPACT_HEADER}\n\n${summary.trim()}`, { compacted: before });
   useChats.getState().setCompressions(conversationId, result.blocks);
   return { before, after: tokensOf(result.block.summary) };
 }
@@ -975,7 +1116,8 @@ export function compactionAt(blocks: CompressionBlock[] | undefined, messageId: 
   return undefined;
 }
 
-const withAbsorbed = (blocks: CompressionBlock[] | undefined): CompressionBlock[] =>
+/** The blocks with the ones each absorbed before it. */
+export const withAbsorbed = (blocks: CompressionBlock[] | undefined): CompressionBlock[] =>
   (blocks ?? []).flatMap((b) => [...withAbsorbed(b.children), b]);
 
 /** The blocks made while reply `messageId` was being written, absorbed ones included, oldest first. */
