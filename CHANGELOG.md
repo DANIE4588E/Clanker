@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.47
 
 ## Chat
 - **The context meter no longer drops when you switch models.** A model that hadn't answered in the chat yet was shown at a rough guess, often far too low. Clanker now learns how each model's token counts compare with its guess and uses that in every chat. For a model it hasn't seen answer yet, it goes by the previous model's count. Automatic compression uses the same numbers.
