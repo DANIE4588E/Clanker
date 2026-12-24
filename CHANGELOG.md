@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.48
 
 ## Always-on agent
 - **The Agent has Clanker's face as its icon.** The sidebar, the Agent screen and the Agent row in Settings showed a generic broadcast or wrench icon. They now show the head from the app icon, in the same colour as the icons around it.
