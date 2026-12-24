@@ -76,8 +76,8 @@ export default function GeneralScreen() {
           title="Notifications"
           detail={
             isDesktop()
-              ? "Notify when a reply finishes or has a question while Clanker isn't in front"
-              : 'Notify when a reply finishes or has a question while Clanker is in the background'
+              ? "When a reply finishes or has a question while Clanker isn't in front, and whenever the always-on agent sends something"
+              : 'When a reply finishes or has a question while Clanker is in the background, and whenever the always-on agent sends something'
           }
           value={notifications}
           onValueChange={setNotificationsEnabled}

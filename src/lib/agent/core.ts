@@ -100,7 +100,7 @@ export type AgentConfig = {
   maxRuns: number;
   /** Rounds of tool calls a run. */
   maxSteps: number;
-  /** `whatsapp`: new messages wake it, and it answers them for the user or tells them. */
+  /** `whatsapp`: new messages wake it, and it answers them for the user or tells them. Set in the WhatsApp plugin's permissions. */
   watch: { apps: boolean; clanker: boolean; whatsapp?: boolean };
 };
 
@@ -122,8 +122,21 @@ export type AgentState = {
   took?: Record<string, number>;
   /** Why it can't work now, for the user. */
   problem?: string;
-  /** Its latest message, so other devices can announce it. */
+  /** The last things it sent, so other devices can announce them. */
+  said?: Said[];
+  /** Its latest message: what devices on versions before `said` announce. */
   told?: { id: string; at: number; text: string };
+};
+
+/** Something it sent: a message to the user, or one to someone else on their behalf. */
+export type Said = {
+  id: string;
+  at: number;
+  text: string;
+  /** For the notification, when it isn't a message to the user. */
+  title?: string;
+  /** The chat to open for it; unset: the agent's own. */
+  chatId?: string;
 };
 
 export type Agent = {
@@ -137,7 +150,7 @@ export type Agent = {
 
 export const CHECK_HOURS = [1, 2, 3, 4, 6, 12, 24] as const;
 export const AGENT_DEFAULTS = {
-  name: 'Agent',
+  name: 'Clanker',
   instructions: '',
   paused: false,
   everyHours: 3,
@@ -145,7 +158,7 @@ export const AGENT_DEFAULTS = {
   to: '22:00',
   maxRuns: 0,
   maxSteps: 40,
-  watch: { apps: true, clanker: true },
+  watch: { apps: true, clanker: true, whatsapp: true },
 } as const satisfies Partial<AgentConfig>;
 
 export const MAX_INSTRUCTIONS = 8_000;
@@ -168,9 +181,16 @@ export const TALKING_BURST_MS = 3 * MIN;
 const STALE_MS = 12 * HOUR;
 export const KEEP_RUNS = 40;
 export const KEEP_ASKS = 40;
+const KEEP_SAID = 20;
 const MAX_RESULT = 6_000;
 
 export const emptyState = (): AgentState => ({ inbox: [], followUps: [], asks: [], runs: [], outbox: [] });
+
+/** Notes what was sent, for the other devices to announce. */
+export const noteSaid = (s: AgentState, ...said: Said[]): AgentState => ({
+  ...s,
+  said: [...(s.said ?? []), ...said.map((x) => ({ ...x, text: x.text.slice(0, 400) }))].slice(-KEEP_SAID),
+});
 
 // ---- When ----------------------------------------------------------------------------------------
 

@@ -38,7 +38,7 @@ export function agentStatus(a: Agent, now: number) {
   if (a.state.runs.some((r) => r.status === 'running')) return 'Working in the background';
   if (a.state.problem) return a.state.problem;
   const next = nextWake(a, now);
-  return next === null ? 'Waiting for you' : `Next look: ${shortTime(next, now)}`;
+  return next === null ? 'Waiting for you' : `Next look ${shortTime(next, now).replace(/^Today/, 'at').replace(/^Tomorrow/, 'tomorrow')}`;
 }
 
 /** Something a background run saved for the user: an action to allow, or a question. */
@@ -74,6 +74,9 @@ function Bar({ agent }: { agent: Agent }) {
   const asks = pendingAsks(agent.state);
   const [shut, setShut] = useState(false);
   const first = asks[0];
+  const { paused } = agent.config;
+  const working = agent.state.runs.some((r) => r.status === 'running');
+  const problem = !paused && !working && !!agent.state.problem;
   return (
     <View style={styles.bar}>
       <View style={styles.line}>
@@ -83,11 +86,16 @@ function Bar({ agent }: { agent: Agent }) {
           accessibilityLabel={`${agent.config.name}: ${agentStatus(agent, now)}. Show activity`}
           style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
             styles.pill,
-            { backgroundColor: pressed || hovered ? colors.surfaceHover : colors.surface },
+            styles.status,
+            { borderColor: colors.border, backgroundColor: pressed || hovered ? colors.surfaceHover : colors.background },
           ]}
         >
-          <Feather name={agent.config.paused ? 'pause' : 'radio'} size={14} color={colors.textSecondary} />
-          <Text numberOfLines={1} style={[styles.pillText, { color: agent.state.problem && !agent.config.paused ? colors.danger : colors.textSecondary }]}>
+          {paused ? (
+            <Feather name="pause" size={12} color={colors.textSecondary} />
+          ) : (
+            <View style={[styles.statusDot, { backgroundColor: problem ? colors.danger : working ? colors.accent : colors.textTertiary }]} />
+          )}
+          <Text numberOfLines={1} style={[styles.pillText, { color: problem ? colors.danger : colors.textSecondary }]}>
             {agentStatus(agent, now)}
           </Text>
           <Feather name="chevron-right" size={14} color={colors.textTertiary} />
@@ -151,9 +159,11 @@ export function AgentBadge() {
 }
 
 const styles = StyleSheet.create({
-  bar: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 6, gap: 6 },
+  bar: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 2, gap: 6 },
   line: { flexDirection: 'row', justifyContent: 'center', gap: 8 },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 7, borderRadius: 999, paddingHorizontal: 12, minHeight: 34, flexShrink: 1 },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 7, borderRadius: 999, paddingHorizontal: 12, minHeight: 30, flexShrink: 1 },
+  status: { borderWidth: StyleSheet.hairlineWidth },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
   pillText: { fontSize: 13, flexShrink: 1 },
   asks: { maxHeight: 340, borderRadius: 16 },
   runFooter: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center', gap: 6, paddingTop: 14, paddingHorizontal: 20, borderTopWidth: StyleSheet.hairlineWidth },

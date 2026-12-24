@@ -25,6 +25,7 @@ import { PROVIDERS, type TokenConfig } from '@/lib/plugins/providers';
 import { cancelWhatsAppLink, linkWhatsApp, whatsappStatus, type WhatsAppStatus } from '@/lib/whatsapp';
 import { desktopConfig } from '@/platform/desktop';
 import { useTheme } from '@/lib/theme';
+import { AGENT_ID, useAgent } from '@/store/agent';
 import { usePlugins } from '@/store/plugins';
 
 type Mode = 'setup' | 'device' | 'token' | 'qr';
@@ -284,6 +285,7 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
   const [failure, setFailure] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const answers = useAgent((s) => !!s.agents[AGENT_ID]?.config.watch.whatsapp);
   const linked = useRef(onLinked);
   useEffect(() => {
     linked.current = onLinked;
@@ -346,6 +348,14 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
                 Your messages are kept unencrypted on this computer until you remove the plugin. What an agent reads goes to the model you use and into its chat, which may sync to your other devices.
               </Text>
             </View>
+            {answers && (
+              <View style={[styles.note, { backgroundColor: colors.surface }]}>
+                <Feather name="corner-up-left" size={18} color={colors.textSecondary} />
+                <Text style={[styles.noteText, { color: colors.text }]}>
+                  Your always-on agent will answer new messages without asking you first. You can turn that off in this plugin’s settings.
+                </Text>
+              </View>
+            )}
             <Pressable onPress={() => setAgreed(true)} accessibilityRole="button" style={({ pressed }) => [styles.cta, { backgroundColor: colors.text, opacity: pressed ? 0.8 : 1 }]}>
               <Text style={[styles.ctaText, { color: colors.background }]}>Link anyway</Text>
             </Pressable>

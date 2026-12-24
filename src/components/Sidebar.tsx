@@ -46,6 +46,7 @@ import { deviceIcon, useChatMenu } from './ChatMenu';
 import type { MenuAnchor } from './ContextMenu';
 import { useAgent } from '@/store/agent';
 import { AgentBadge } from '@/components/AgentCards';
+import { ClankerMark } from '@/components/ClankerMark';
 import { ItemSync } from '@/components/ItemSync';
 import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
@@ -504,7 +505,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
                 </Pressable>
               )}
               {([
-                ['radio', 'Agent', '/agent'],
+                // No Feather icon: the Agent wears Clanker's own mark.
+                [null, 'Agent', '/agent'],
                 ['clock', 'Schedules', '/schedules'],
                 ['activity', 'Workflows', '/workflows'],
                 ['layers', 'Library', '/library'],
@@ -517,7 +519,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
                     styles.item, styles.row, desktop && styles.itemDesktop,
                     (pressed || hovered) && { backgroundColor: colors.surfaceHover },
                   ]}>
-                  <Feather name={icon} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
+                  {icon ? <Feather name={icon} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
+                    : <ClankerMark size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />}
                   <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{label}</Text>
                   {href === '/agent' && <AgentBadge />}
                   {href === '/workflows' && <WorkflowsBadge />}

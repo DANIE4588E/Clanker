@@ -3,7 +3,8 @@ import { messageText, useChats } from '@/store/chats';
 import { withoutNotes } from '../notes';
 import { chatWorkspace } from '../workspace';
 import { agentRole, runAbout } from './bridge';
-import { pendingAsks, type Agent, type AgentEvent, type AgentEventKind } from './core';
+import { pendingAsks, type Agent, type AgentEvent } from './core';
+import { TASK } from './woke';
 
 /** What the always-on agent is told: in its system prompt, and as each background run starts. */
 
@@ -100,17 +101,7 @@ export function agentSection(conversationId: string | null) {
 
 // ---- Starting a run -------------------------------------------------------------------------------
 
-const TASK: Record<AgentEventKind, string> = {
-  check: 'Check-in',
-  manual: 'Check-in on request',
-  brief: 'Morning brief',
-  followup: 'Follow-up',
-  clanker: 'In Clanker',
-  message: 'WhatsApp',
-  answer: 'Answer from the user',
-};
-
-/** What woke it, a line each: the run's first message, and the line above what it says in its chat. */
+/** What woke it, a line each: the run's first message, and the line above what it says in its chat, which reads it back (./woke). */
 export const wokeText = (events: Pick<AgentEvent, 'kind' | 'text'>[]) =>
   events.map((e) => (e.kind === 'check' || e.kind === 'manual' || e.kind === 'brief' ? TASK[e.kind] : `${TASK[e.kind]}: ${e.text}`)).join('\n');
 

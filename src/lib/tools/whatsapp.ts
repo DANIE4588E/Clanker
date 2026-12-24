@@ -1,5 +1,8 @@
-import { theAgent } from '@/store/agent';
+import { patchAgent, theAgent } from '@/store/agent';
 import { runAbout } from '../agent/bridge';
+import { noteSaid } from '../agent/core';
+import { notifyAgent } from '../notifications';
+import { uid } from '../storage';
 import { whatsappChats, whatsappMessages, whatsappSearch, whatsappSend, type WhatsAppMessage } from '../whatsapp';
 import type { Tool } from './index';
 import { field, short, type ToolLabels } from './pluginUtil';
@@ -121,6 +124,10 @@ const reply: Tool = {
     const to = recent.findLast((m) => !m.fromMe && (!m.group || m.mentionsMe));
     if (!to) throw new Error('Not sent: there is no message to answer.');
     const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, text: text(input.text), answers: to.id, auto: true });
+    // Nobody was asked first, so the user hears of it on all their devices.
+    const said = { id: uid(), at: Date.now(), text: text(input.text), title: `Answered ${to.chatName} on WhatsApp`, chatId: conversationId! };
+    patchAgent((s) => noteSaid(s, said));
+    void notifyAgent(said.chatId, said.title, said);
     return { output: `Sent: ${sent.text}` };
   },
 };

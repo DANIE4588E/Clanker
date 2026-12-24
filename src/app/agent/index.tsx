@@ -1,9 +1,10 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router, Stack } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AgentAskCard, agentDo, agentStatus, useTheAgent } from '@/components/AgentCards';
+import { ClankerMark } from '@/components/ClankerMark';
 import { confirm } from '@/components/Dialogs';
-import { Row, Section } from '@/components/Form';
+import { Row, Section, ToggleRow } from '@/components/Form';
 import { shortTime, useMinute } from '@/components/ScheduleActions';
 import { pendingAsks, runsToday, type Agent, type AgentAsk, type AgentRun } from '@/lib/agent/core';
 import { wokeTitle } from '@/lib/agent/prompt';
@@ -12,6 +13,7 @@ import { deviceLabel } from '@/lib/schedules/where';
 import { useTheme } from '@/lib/theme';
 import { useAgent } from '@/store/agent';
 import { useChats } from '@/store/chats';
+import { useDevices } from '@/store/devices';
 import { useUI } from '@/store/ui';
 
 /** The always-on agent: what waits for the user, what it's following and what its background runs did. */
@@ -25,7 +27,7 @@ export default function AgentScreen() {
           title: agent?.config.name ?? 'Agent',
           headerRight: () =>
             agent ? (
-              <Pressable onPress={() => router.push('/agent/edit')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Agent settings">
+              <Pressable onPress={() => router.push('/agent/edit')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Agent settings" style={styles.gear}>
                 <Feather name="settings" size={21} color={colors.text} />
               </Pressable>
             ) : null,
@@ -47,7 +49,7 @@ function Intro() {
   return (
     <ScrollView contentContainerStyle={styles.intro}>
       <View style={[styles.introIcon, { backgroundColor: colors.surface }]}>
-        <Feather name="radio" size={28} color={colors.text} />
+        <ClankerMark size={40} color={colors.text} />
       </View>
       <Text style={[styles.introTitle, { color: colors.text }]}>An agent that stays on</Text>
       <Text style={[styles.introText, { color: colors.textSecondary }]}>One lasting chat with an agent that keeps an eye on things between your messages.</Text>
@@ -97,6 +99,7 @@ function Activity({ agent: a }: { agent: Agent }) {
   const openSection = useOpenSection();
   const { config: c, state: s } = a;
   const conversations = useChats((st) => st.conversations);
+  const stayReachable = useDevices((st) => st.stayReachable);
   const working = s.runs.some((r) => r.status === 'running');
   const pending = pendingAsks(s);
   const answered = s.asks.filter((q) => q.status !== 'pending').sort((x, y) => (y.answeredAt ?? 0) - (x.answeredAt ?? 0)).slice(0, 8);
@@ -125,6 +128,16 @@ function Activity({ agent: a }: { agent: Agent }) {
           tint="link"
           onPress={() => useAgent.getState().configure({ paused: !c.paused })}
         />
+        {/* The same switch as in Settings → Devices: without it a phone hears nothing until Clanker is opened. */}
+        {Platform.OS === 'android' && (
+          <ToggleRow
+            icon="bell"
+            title="Hear from it in the background"
+            detail="Keeps this phone reachable, so notifications come while Clanker is closed. Uses some battery."
+            value={stayReachable}
+            onValueChange={useDevices.getState().setStayReachable}
+          />
+        )}
       </Section>
 
       {pending.length > 0 && (
@@ -194,6 +207,8 @@ function Activity({ agent: a }: { agent: Agent }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  // The web's header has no margin of its own at the end.
+  gear: Platform.OS === 'web' ? { marginRight: 16 } : {},
   content: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 48 },
   heading: { fontSize: 13, fontWeight: '600', marginHorizontal: 4, marginBottom: 2 },
   asks: { marginBottom: 24 },

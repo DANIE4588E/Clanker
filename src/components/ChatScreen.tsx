@@ -152,6 +152,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         syncOff: c.sync?.off,
         agentRun: c.agent?.role === 'run',
         agentThread: c.agent?.thread,
+        agentMain: c.agent?.role === 'thread',
         empty: messageCount(c) === 0,
         // On another computer, and not seen here yet: its messages are on their way.
         arriving: c.snapshot === 0,
@@ -570,7 +571,15 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
         onLayout={(e) => setHeaderHeight(e.nativeEvent.layout.height)}
         style={styles.headerArea}
       >
-        {!maskList && <EdgeFade solid="top" style={StyleSheet.absoluteFill} />}
+        {/* The agent's status sits lower, where the fade has nearly run out: solid behind it, or messages show around it. */}
+        {!maskList && conversation?.agentMain && !finding ? (
+          <>
+            <View pointerEvents="none" style={[styles.headerSolid, { backgroundColor: colors.background }]} />
+            <EdgeFade solid="top" style={styles.headerEdge} />
+          </>
+        ) : (
+          !maskList && <EdgeFade solid="top" style={StyleSheet.absoluteFill} />
+        )}
         {/* Over the max-effort glow the fade washes into the glow's colour instead of plain background. */}
         {pageGlow && !maskList && <EdgeFade solid="top" color={pageGlowEdgeColor(scheme, colors.background, 'top')} style={StyleSheet.absoluteFill} />}
         {finding ? (
@@ -640,5 +649,7 @@ const styles = StyleSheet.create({
   column: { width: '100%', maxWidth: CHAT_COLUMN_MAX, alignSelf: 'center' },
   // Absolute and centred by auto margins, as the browser does for a box pinned to both sides.
   columnOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, maxWidth: CHAT_COLUMN_MAX, marginHorizontal: 'auto' },
+  headerSolid: { position: 'absolute', top: 0, left: 0, right: 0, bottom: HEADER_FADE },
+  headerEdge: { position: 'absolute', left: 0, right: 0, bottom: 0, height: HEADER_FADE },
   headerArea: { position: 'absolute', top: 0, left: 0, right: 0, paddingBottom: HEADER_FADE },
 });

@@ -647,7 +647,7 @@ export const PLUGINS: PluginDef[] = [
       { name: 'whatsapp_read', title: 'Read chats', detail: 'The latest messages of a chat', icon: 'message-circle' },
       { name: 'whatsapp_search', title: 'Search messages', detail: 'Find messages by their text', icon: 'search' },
       { name: 'whatsapp_send', title: 'Send messages', detail: 'When you ask for it, starting with “Clanker:”', write: true, icon: 'send' },
-      { name: 'whatsapp_reply', title: 'Answer for you', detail: 'Only the always-on agent, once you turn that on in its settings', write: true, icon: 'corner-up-left' },
+      { name: 'whatsapp_reply', title: 'Answer for you', detail: 'Only the always-on agent, while “Answer WhatsApp for me” is on', write: true, icon: 'corner-up-left' },
     ],
   },
   {

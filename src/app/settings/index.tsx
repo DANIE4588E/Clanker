@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { ScrollView, StyleSheet, Text } from 'react-native';
 import { Row, Section } from '@/components/Form';
+import { ClankerMark } from '@/components/ClankerMark';
 import { isSubscriptionType } from '@/lib/providers';
 import { speechOffered } from '@/lib/speech';
 import { SPEECH_MODELS } from '@/lib/speech/models';
@@ -86,7 +87,7 @@ export default function SettingsScreen() {
           onPress={() => router.push('/settings/providers')}
         />
         <Row
-          icon="tool"
+          leading={<ClankerMark size={20} color={colors.textSecondary} />}
           title="Agent"
           detail={agentDetail(tools, web, disabledTools)}
           onPress={() => router.push('/settings/agent')}

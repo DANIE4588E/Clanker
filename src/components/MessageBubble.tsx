@@ -51,6 +51,7 @@ import { ThinkingIndicator } from './ThinkingIndicator';
 import { AgentReports, AgentsWaiting } from './Subagents';
 import { ToolCall, toolIcon } from './ToolCall';
 import { filesOf, TurnFiles } from './TurnFiles';
+import { WokeLine } from './WokeLine';
 
 // React Native's types omit RN-web's dataSet prop. Never forward DOM markers to native views.
 const messageBlock = Platform.OS === 'web' ? ({ dataSet: { messageBlock: '' } } as object) : {};
@@ -522,6 +523,12 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
     if (side || row.status !== 'streaming') return row;
     return live(row, s.conversations[conversationId]?.messages.at(-1), paused);
   });
+  // Said by the always-on agent unasked: the line above has its time, and there's no question to answer again.
+  const unasked = useChats((s) => {
+    const c = s.conversations[conversationId];
+    if (side || row.role !== 'assistant' || c?.agent?.role !== 'thread') return false;
+    return c.messages[c.messages.findIndex((m) => m.id === row.id) - 1]?.auto === 'wake';
+  });
   const { colors } = useTheme();
   const [copied, setCopied] = useState(false);
   const showSpeed = useSettings((s) => s.decodeSpeed);
@@ -618,12 +625,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
 
   // What woke the always-on agent, above what it did or said.
   if (message.role === 'user' && message.auto === 'wake') {
-    return (
-      <View style={styles.autoRow} accessibilityRole="text">
-        <Feather name="radio" size={13} color={colors.textTertiary} />
-        <Text numberOfLines={6} style={[styles.autoText, { color: colors.textTertiary, flexShrink: 1 }]}>{text}</Text>
-      </View>
-    );
+    return <WokeLine text={text} time={timestamp} />;
   }
 
   if (message.role === 'user' && message.auto === 'goal') {
@@ -935,15 +937,15 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
 
       {message.status === 'done' && (
         <View style={styles.actions} {...messageFooter}>
-          <Text style={[styles.timestamp, { color: colors.textTertiary }]}>{timestamp}</Text>
+          {!unasked && <Text style={[styles.timestamp, { color: colors.textTertiary }]}>{timestamp}</Text>}
           {!!message.fork && <Versions conversationId={conversationId} forkId={message.fork} disabled={busy} />}
           {!!text && (
-            <Pressable onPress={copy} hitSlop={8} style={styles.action} accessibilityLabel="Copy reply">
+            <Pressable onPress={copy} hitSlop={8} style={[styles.action, unasked && styles.firstAction]} accessibilityLabel="Copy reply">
               <Feather name={copied ? 'check' : 'copy'} size={16} color={colors.textSecondary} />
             </Pressable>
           )}
           {/* Regenerating keeps the reply it replaces as another version, so any reply can be redone. */}
-          {onRegenerate && !busy && (
+          {onRegenerate && !busy && !unasked && (
             <Pressable onPress={() => onRegenerate(message.id)} hitSlop={8} style={styles.action} accessibilityLabel="Regenerate reply">
               <Feather name="refresh-cw" size={16} color={colors.textSecondary} />
             </Pressable>
@@ -1094,6 +1096,8 @@ const styles = StyleSheet.create({
   versionStep: { paddingVertical: 6, paddingHorizontal: 2 },
   versionText: { fontSize: 13, fontVariant: ['tabular-nums'], minWidth: 26, textAlign: 'center' },
   action: { padding: 6 },
+  // Its icon in line with the text above.
+  firstAction: { marginLeft: -6 },
   modelBrand: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 6, minWidth: 0, flexShrink: 1 },
   model: { fontSize: 12, marginLeft: 6, flexShrink: 1 },
   stats: { fontSize: 12, fontVariant: ['tabular-nums'] },

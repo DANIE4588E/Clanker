@@ -418,7 +418,7 @@ function app(config = {}, state = {}, features = {}) {
     },
     '@/lib/devices/client': { RemoteDevice: class { constructor(d) { this.d = d; } app(method, body) { log.remote = { to: this.d.id, method, body }; } } },
     '@/lib/devices/reach': { isOnline: () => true, onReached() {} },
-    '@/lib/notifications': { notifyQuestion: (_c, t) => log.notified.push(t), notifyReplyFinished: () => log.notified.push('reply') },
+    '@/lib/notifications': { askToNotify() {}, notifyAgent: (chat, title, { text }) => log.notified.push({ chat, title, text }) },
     '@/lib/schedules/claims': { canDo: () => true },
     '@/lib/storage': { flushJsonStorage: () => log.flushes++, uid },
     '@/lib/tools': {
@@ -464,6 +464,109 @@ test('sets its chat up and says hello, then stays asleep', () => {
   assert.equal(thread.agent.role, 'thread');
   assert.deepEqual(thread.messages.map((m) => m.role), ['user', 'assistant']);
   assert.equal(a.log.runs.length, 0);
+});
+
+test('what it says is announced here and kept for the other devices', () => {
+  const a = app(quiet);
+  a.runner.tick();
+  a.runner.tick();
+  const thread = a.agent().state.threadId;
+  assert.equal(a.log.notified.length, 1);
+  assert.equal(a.log.notified[0].chat, thread);
+  assert.deepEqual(a.agent().state.said.map((x) => x.id), [a.agent().state.told.id]);
+});
+
+test('another device announces each new thing once, wherever it was sent', () => {
+  const said = (id, more) => ({ id, at: 1, text: id, ...more });
+  const a = app(quiet, { threadId: 't', said: [said('old')] }, { self: 'phone' });
+  const look = a.runner.announce();
+  look();
+  assert.deepEqual(a.log.notified, []);
+  a.patch((s) => core.noteSaid(s, said('news'), said('hi Ann', { title: 'Answered Ann', chatId: 'run' })));
+  look();
+  look();
+  assert.deepEqual(a.log.notified.map((n) => [n.chat, n.title, n.text]), [['t', a.agent().config.name, 'news'], ['run', 'Answered Ann', 'hi Ann']]);
+  a.log.notified.length = 0;
+  a.patch((s) => core.noteSaid(s, ...['a', 'b', 'c', 'd'].map((x) => said(x))));
+  look();
+  assert.deepEqual(a.log.notified.map((n) => n.text), ['4 updates. The latest: d']);
+  // The device it lives on announced its own already.
+  const pc = app(quiet, { threadId: 't' });
+  const lookThere = pc.runner.announce();
+  lookThere();
+  pc.patch((s) => core.noteSaid(s, said('x')));
+  lookThere();
+  assert.deepEqual(pc.log.notified, []);
+});
+
+test('the agent is announced with the app on screen, except in the chat that is open', async () => {
+  const sent = [];
+  let handler;
+  const AppState = { currentState: 'active' };
+  const settings = { notifications: true };
+  let open = null;
+  const n = load('lib/notifications.ts', {
+    'react-native': { AppState, Platform: { OS: 'android' } },
+    '@/lib/expoNotifications': {
+      Notifications: {
+        AndroidImportance: { HIGH: 4 },
+        setNotificationHandler: (h) => (handler = h),
+        setNotificationChannelAsync: async () => {},
+        scheduleNotificationAsync: async (x) => sent.push(x),
+      },
+    },
+    '@/platform/tauri': { hasTauri: () => false },
+    '@/store/chats': { messageText: () => 'done', useChats: { getState: () => ({ conversations: { t: { title: 'T', messages: [{ id: 'm' }] } } }) } },
+    '@/store/settings': { useSettings: { getState: () => settings } },
+    './notes': { withoutNotes: (t) => t },
+    './presence': { webInFront: () => false, chatInFront: (id) => id === open },
+  });
+  const shows = async (x) => (await handler.handleNotification({ request: { content: x.content } })).shouldShowBanner;
+  await n.notifyReplyFinished('t', 'm');
+  assert.equal(sent.length, 0);
+  await n.notifyAgent('t', 'Clanker', { id: '1', text: 'one' });
+  await n.notifyAgent('t', 'Clanker', { id: '2', text: 'two' });
+  // Each is its own, so the second doesn't replace the first.
+  assert.deepEqual(sent.map((x) => x.identifier), ['agent:1', 'agent:2']);
+  assert.equal(sent[0].trigger.channelId, 'agent');
+  assert.equal(await shows(sent[0]), true);
+  open = 't';
+  await n.notifyAgent('t', 'Clanker', { id: '3', text: 'three' });
+  assert.equal(sent.length, 2);
+  AppState.currentState = 'background';
+  await n.notifyAgent('t', 'Clanker', { id: '4', text: 'four' });
+  assert.equal(sent.length, 3);
+  settings.notifications = false;
+  await n.notifyAgent('t', 'Clanker', { id: '5', text: 'five' });
+  assert.equal(sent.length, 3);
+});
+
+test('an agent on an older version is still heard', () => {
+  const a = app(quiet, { threadId: 't', told: { id: '1', at: 1, text: 'one' } }, { self: 'phone' });
+  const look = a.runner.announce();
+  look();
+  a.patch((s) => ({ ...s, told: { id: '2', at: 2, text: 'two' } }));
+  look();
+  assert.deepEqual(a.log.notified.map((n) => n.text), ['two']);
+});
+
+test('what woke it is headed by a short label, with the rest behind a tap', () => {
+  const { wokeHeading } = load('lib/agent/woke.ts', {});
+  assert.deepEqual(wokeHeading('Check-in'), { kind: 'check', label: 'Check-in', about: undefined, detail: undefined });
+  assert.equal(wokeHeading('Check-in\nMorning brief').label, 'Morning brief');
+  assert.equal(wokeHeading('Check-in\nMorning brief').about, undefined);
+  const follow = wokeHeading('Follow-up: Remind Dani: ping once\nand stop');
+  assert.deepEqual([follow.label, follow.about, follow.detail], ['Follow-up', undefined, 'Remind Dani: ping once\nand stop']);
+  const message = wokeHeading('WhatsApp: ArchAIve maybe? (group)\nJoden: @193067470573733 @69226433912836 meetingg');
+  assert.deepEqual([message.label, message.about, message.detail], ['WhatsApp', 'ArchAIve maybe?', 'Joden: meetingg']);
+  const two = wokeHeading('Morning brief\nFollow-up: Look for news');
+  assert.deepEqual([two.label, two.about, two.detail], ['Morning brief', '+1 more', 'Morning brief\n\nFollow-up: Look for news']);
+  assert.deepEqual(wokeHeading('Set up'), { kind: 'check', label: 'Set up' });
+  assert.equal(wokeHeading('one\ntwo').detail, 'one\ntwo');
+});
+
+test('a new agent answers WhatsApp unless told not to', () => {
+  assert.equal(core.AGENT_DEFAULTS.watch.whatsapp, true);
 });
 
 test('hears messages only when turned on, and runs on them', async () => {

@@ -2,7 +2,7 @@ import { AppState } from 'react-native';
 import { startAgentRun, stopStreaming } from '@/lib/chat';
 import { RemoteDevice } from '@/lib/devices/client';
 import { isOnline, onReached } from '@/lib/devices/reach';
-import { notifyQuestion, notifyReplyFinished } from '@/lib/notifications';
+import { askToNotify, notifyAgent } from '@/lib/notifications';
 import { canDo } from '@/lib/schedules/claims';
 import { flushJsonStorage, uid } from '@/lib/storage';
 import { executeTool } from '@/lib/tools';
@@ -27,6 +27,7 @@ import {
   nextBatch,
   noteHappenings,
   noteMessages,
+  noteSaid,
   pendingAsks,
   prune,
   recover,
@@ -34,6 +35,7 @@ import {
   type Agent,
   type AgentEvent,
   type Batch,
+  type Said,
 } from './core';
 import { happenings } from './happenings';
 import { runNote, wokeText, wokeTitle } from './prompt';
@@ -128,13 +130,14 @@ function sendOutbox() {
   for (const m of a.state.outbox) {
     const chats = useChats.getState();
     chats.addMessage(thread.id, { role: 'user', content: [{ type: 'text', text: m.woke }], status: 'done', auto: 'wake' });
-    const messageId = chats.addMessage(thread.id, { role: 'assistant', content: [{ type: 'text', text: m.text }], status: 'done', model: m.model });
+    chats.addMessage(thread.id, { role: 'assistant', content: [{ type: 'text', text: m.text }], status: 'done', model: m.model });
     chats.markReplyUnread(thread.id);
-    void notifyReplyFinished(thread.id, messageId);
+    void notifyAgent(thread.id, a.config.name, m);
   }
   const last = a.state.outbox[a.state.outbox.length - 1];
   const sent = new Set(a.state.outbox.map((m) => m.id));
-  patchAgent((s) => ({ ...s, outbox: s.outbox.filter((m) => !sent.has(m.id)), told: { id: last.id, at: Date.now(), text: last.text.slice(0, 400) } }));
+  const said = a.state.outbox.map(({ id, text }) => ({ id, at: Date.now(), text }));
+  patchAgent((s) => ({ ...noteSaid(s, ...said), outbox: s.outbox.filter((m) => !sent.has(m.id)), told: { id: last.id, at: Date.now(), text: last.text.slice(0, 400) } }));
   // Both are saved together, so closing now can't post it twice.
   flushJsonStorage();
 }
@@ -194,7 +197,7 @@ async function run(a: Agent, batch: Batch, threadId: string) {
   tellLost(lost, end.error ?? '');
   const asks = pendingAsks(theAgent()!.state).filter((q) => !asked.has(q.id));
   const spoke = theAgent()!.state.runs.find((r) => r.id === runId)?.message;
-  if (asks.length && !spoke) void notifyQuestion(threadId, asks.length > 1 ? `${asks.length} things need you: ${asks[0].title}` : `Needs you: ${asks[0].title}`);
+  if (asks.length && !spoke) void notifyAgent(threadId, a.config.name, { id: asks[0].id, text: asks.length > 1 ? `${asks.length} things need you: ${asks[0].title}` : `Needs you: ${asks[0].title}` });
   tidy();
   flushJsonStorage();
   tick();
@@ -393,23 +396,34 @@ export const deleteAgent = engineSync('deleteAgent', () => {
 
 // ---- Starting -------------------------------------------------------------------------------------
 
-/** On a device it doesn't live on: announces what it said or asked for there, once that syncs. */
-function announce() {
-  let told: string | undefined;
-  let asks = new Set<string>();
-  let ready = false;
+/** After a while apart, more than this is announced as one. */
+const MAX_NEWS = 3;
+
+/** On a device it doesn't live on: announces what it sent or asked for there, once that syncs (exported for tests). */
+export function announce() {
+  /** What was known at the last look; null until there's an agent, whose past is no news. */
+  let known: Set<string> | null = null;
   return () => {
-    if (!loaded()) return;
+    if (!useAgent.persist.hasHydrated()) return;
     const a = theAgent();
-    const pending = a ? pendingAsks(a.state) : [];
-    const fresh = pending.filter((q) => !asks.has(q.id));
-    const said = a?.state.told;
-    const news = ready && a?.state.threadId && !isHost(a);
-    if (news && said && said.id !== told) void notifyQuestion(a.state.threadId!, said.text);
-    else if (news && fresh.length) void notifyQuestion(a.state.threadId!, `Needs you: ${fresh[0].title}`);
-    told = said?.id;
-    asks = new Set(pending.map((q) => q.id));
-    ready = true;
+    if (!a) return void (known = null);
+    // One that lives on an older version only says what it told the user last.
+    const said: Said[] = a.state.said ?? (a.state.told ? [a.state.told] : []);
+    const asks = pendingAsks(a.state);
+    const now = new Set([...said, ...asks].map((x) => x.id));
+    const before = known;
+    // Its thread's id comes with the first sync, and settings (whether to notify) load on their own.
+    if (before && !loaded()) return;
+    known = now;
+    const { threadId } = a.state;
+    if (!before || !threadId || isHost(a)) return;
+    const { name } = a.config;
+    const fresh = said.filter((x) => !before.has(x.id));
+    const last = fresh[fresh.length - 1];
+    if (fresh.length > MAX_NEWS) void notifyAgent(threadId, name, { id: last.id, text: `${fresh.length} updates. The latest: ${last.text}` });
+    else for (const x of fresh) void notifyAgent(x.chatId ?? threadId, x.title ?? name, x);
+    const ask = asks.find((q) => !before.has(q.id));
+    if (ask && !fresh.length) void notifyAgent(threadId, name, { id: ask.id, text: `Needs you: ${ask.title}` });
   };
 }
 
@@ -417,14 +431,24 @@ function announce() {
 export function startAgent() {
   if (timer || isWebClient()) return;
   setActHere(act);
-  const look = announce();
+  const news = announce();
+  const look = () => {
+    news();
+    // A phone the agent only reports to may never have had a reply of its own to ask at.
+    if (loaded() && theAgent() && AppState.currentState === 'active') void askToNotify();
+  };
   let soon: ReturnType<typeof setTimeout> | undefined;
   const check = () => {
     if (soon) clearTimeout(soon);
     soon = setTimeout(tick, 1_000);
   };
-  if (useAgent.persist.hasHydrated()) check();
-  else useAgent.persist.onFinishHydration(check);
+  const start = () => {
+    check();
+    // What was saved is known already, before a sync brings anything new.
+    look();
+  };
+  if (useAgent.persist.hasHydrated()) start();
+  else useAgent.persist.onFinishHydration(start);
   timer = setInterval(() => {
     tick();
     look();

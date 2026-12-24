@@ -4,7 +4,7 @@ import { hasTauri, invoke } from '@/platform/tauri';
 import { messageText, useChats } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { withoutNotes } from './notes';
-import { webInFront } from './presence';
+import { chatInFront, webInFront } from './presence';
 
 /**
  * A reply that finishes, or stops to ask the user something, while the app is in the background
@@ -19,10 +19,14 @@ import { webInFront } from './presence';
  * (`workflow:<run id>` in place of the chat's id). With the app on screen, components/WorkflowNotices
  * says so instead.
  *
- * Settings → General → Notifications turns both off.
+ * What the always-on agent sends comes unasked, so it's announced with the app on screen too, unless
+ * the chat it's in is the one open.
+ *
+ * Settings → General → Notifications turns all of it off.
  */
 
 const CHANNEL = 'replies';
+const AGENT_CHANNEL = 'agent';
 const BODY_MAX = 200;
 
 let ready: Promise<void> | null = null;
@@ -31,8 +35,8 @@ function setUp(Notifications: typeof import('expo-notifications')) {
   ready ??= (async () => {
     // In the foreground the chat shows the reply itself.
     Notifications.setNotificationHandler({
-      handleNotification: async () => {
-        const show = AppState.currentState !== 'active';
+      handleNotification: async (n) => {
+        const show = AppState.currentState !== 'active' || n.request.content.data?.agent === true;
         return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
       },
     });
@@ -41,6 +45,11 @@ function setUp(Notifications: typeof import('expo-notifications')) {
       await Notifications.setNotificationChannelAsync(CHANNEL, {
         name: 'Replies',
         description: 'When a reply finishes or has a question while Clanker is in the background',
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+      await Notifications.setNotificationChannelAsync(AGENT_CHANNEL, {
+        name: 'Always-on agent',
+        description: 'When the agent sends something or needs you',
         importance: Notifications.AndroidImportance.HIGH,
       });
     }
@@ -60,7 +69,7 @@ async function requestPermission(Notifications: typeof import('expo-notification
   }
 }
 
-/** Asks for permission to notify, once per launch and only if never answered: on the first reply, when it's clear what for. */
+/** Asks for permission to notify, once per launch and only if never answered: on the first reply or once there's an agent, when it's clear what for. */
 export async function askToNotify() {
   if (asked || !Notifications || !useSettings.getState().notifications) return;
   asked = true;
@@ -88,7 +97,8 @@ function preview(text: string) {
   return line.length > BODY_MAX ? `${line.slice(0, BODY_MAX).trimEnd()}…` : line;
 }
 
-async function notify(conversationId: string, title: string, body: string) {
+/** `agentItem`: the id of what the always-on agent sent. Each of those is announced on its own. */
+async function notify(conversationId: string, title: string, body: string, agentItem?: string) {
   if (!useSettings.getState().notifications) return;
   if (hasTauri()) {
     // Turned off in the system's notification settings, or not supported on this system: the reply just goes unannounced.
@@ -100,9 +110,9 @@ async function notify(conversationId: string, title: string, body: string) {
   try {
     await Notifications.scheduleNotificationAsync({
       // One per chat: a newer one replaces the one before.
-      identifier: conversationId,
-      content: { title, body, data: { conversationId } },
-      trigger: Platform.OS === 'android' ? { channelId: CHANNEL } : null,
+      identifier: agentItem ? `agent:${agentItem}` : conversationId,
+      content: { title, body, data: { conversationId, ...(agentItem ? { agent: true } : {}) } },
+      trigger: Platform.OS === 'android' ? { channelId: agentItem ? AGENT_CHANNEL : CHANNEL } : null,
     });
   } catch {
     // Permission denied, or not available in this build.
@@ -125,6 +135,12 @@ export async function notifyQuestion(conversationId: string, question: string) {
   if (onScreen()) return;
   const conversation = useChats.getState().conversations[conversationId];
   if (conversation) await notify(conversationId, conversation.title, preview(question));
+}
+
+/** Announces what the always-on agent sent or asks for, unless the user has that chat open in front of them. */
+export async function notifyAgent(chatId: string, title: string, item: { id: string; text: string }) {
+  if (onScreen() && chatInFront(chatId)) return;
+  await notify(chatId, title, preview(withoutNotes(item.text)), item.id);
 }
 
 const WORKFLOW = 'workflow:';

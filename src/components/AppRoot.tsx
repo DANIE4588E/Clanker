@@ -43,17 +43,29 @@ const RUNTIME_DELAY = 600;
  * leave settings behind entirely.
  */
 function SettingsBack() {
-  const { colors } = useTheme();
   const navigation = useNavigation();
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="Back to Settings"
+    <HeaderBack
+      label="Back to Settings"
       onPress={() => {
         const routes = navigation.getState()?.routes ?? [];
         if (routes[routes.length - 2]?.name === 'settings/index') navigation.goBack();
         else router.replace('/settings');
       }}
+    />
+  );
+}
+
+/** The agent's page opens from its chat, so for the desktop window it has a way back there. */
+const agentBack = () => <HeaderBack label="Back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} />;
+
+function HeaderBack({ label, onPress }: { label: string; onPress: () => void }) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
       hitSlop={8}
       style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: 6, marginStart: 4, opacity: pressed ? 0.4 : 1 })}
     >
@@ -226,7 +238,7 @@ export function AppRoot() {
               {/* A popup on a desktop, as its form is short; a page on a phone. */}
               <Stack.Screen name="projects/edit" options={{ title: 'Edit project', ...dialog }} />
               <Stack.Screen name="projects/instructions" options={{ title: 'Instructions' }} />
-              <Stack.Screen name="agent/index" options={{ title: 'Agent', ...top }} />
+              <Stack.Screen name="agent/index" options={{ title: 'Agent', ...(wide ? { headerBackVisible: false, headerLeft: agentBack } : null) }} />
               <Stack.Screen name="agent/edit" options={{ title: 'Agent settings', ...dialog }} />
               <Stack.Screen name="schedules/index" options={{ title: 'Schedules', ...top }} />
               {/* A popup on a desktop, as the project form is. */}

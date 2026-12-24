@@ -1,3 +1,15 @@
+# Unreleased
+
+## Always-on agent
+- **The Agent has Clanker's face as its icon.** The sidebar, the Agent screen and the Agent row in Settings showed a generic broadcast or wrench icon. They now show the head from the app icon, in the same colour as the icons around it.
+- **Setting up the Agent opens as a popup on desktop.** The form was stretched across the whole window. It now has the same frame as the schedule and project forms.
+- **A new Agent is called Clanker.** You can still give it another name, and one you already set up keeps its own.
+- **Answer WhatsApp for me is now a WhatsApp permission, and on for a new Agent.** Find it under Plugins, in WhatsApp's settings, on any of your devices. The Agent's setup form and the page that links WhatsApp both say when it will answer for you. An Agent you already set up keeps its setting.
+- **The Agent's chat is easier to read.** Each update starts with one line saying what prompted it and when, such as “WhatsApp · Family”. Tap it for the messages or the Agent's own note, which used to be written out in full above every update. The status at the top is smaller, and messages no longer show through around it.
+- **The Agent's page has a back button on desktop.** It takes you back to the chat you came from.
+- **You're notified whenever the Agent sends something, on every device.** That covers its messages to you, things it needs you for, and now also its WhatsApp replies. It shows while you're using Clanker too, unless you have that chat open. If a device was away and missed more than three, it gets one summary.
+- **Hear from the Agent with your phone in your pocket.** An Android phone only gets these while Clanker is closed if it stays reachable, so that switch is now on the Agent screen as well. The phone also asks for permission to notify once there's an Agent.
+
 # Clanker 1.3.0-beta.47
 
 ## Chat

@@ -4,6 +4,7 @@ import { router, usePathname, type Href } from 'expo-router';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { PluginTile } from '@/components/PluginIcon';
+import { ClankerMark } from '@/components/ClankerMark';
 import { Sidebar } from '@/components/Sidebar';
 import { Workbench, WorkbenchFloats } from '@/components/desktop/workbench';
 import { PLUGINS } from '@/lib/plugins/catalog';
@@ -325,10 +326,10 @@ function CustomizePanel({ path }: { path: string }) {
   );
 }
 
-const SETTINGS: { icon: Icon; label: string; href: Href; path: string }[] = [
+const SETTINGS: { icon?: Icon; mark?: boolean; label: string; href: Href; path: string }[] = [
   { icon: 'sliders', label: 'General', href: '/settings/general', path: '/settings/general' },
   { icon: 'cloud', label: 'Providers', href: '/settings/providers', path: '/settings/providers' },
-  { icon: 'tool', label: 'Agent', href: '/settings/agent', path: '/settings/agent' },
+  { mark: true, label: 'Agent', href: '/settings/agent', path: '/settings/agent' },
   { icon: 'monitor', label: 'Devices', href: '/settings/devices', path: '/settings/devices' },
   { icon: 'layout', label: 'Desktop', href: '/settings/desktop', path: '/settings/desktop' },
   { icon: 'eye', label: 'Appearance', href: '/settings/appearance', path: '/settings/appearance' },
@@ -346,7 +347,8 @@ function SettingsPanel({ path }: { path: string }) {
     <ScrollView contentContainerStyle={styles.panelContent}>
       <PanelTitle title="Settings" />
       {rows.map((r) => (
-        <PanelRow key={r.label} icon={r.icon} label={r.label} active={path.startsWith(r.path)} onPress={() => openSection(r.href)} />
+        <PanelRow key={r.label} icon={r.icon} label={r.label} active={path.startsWith(r.path)} onPress={() => openSection(r.href)}
+          leading={r.mark ? <ClankerMark size={17} /> : undefined} />
       ))}
     </ScrollView>
   );

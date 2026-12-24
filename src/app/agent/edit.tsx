@@ -188,20 +188,10 @@ function AgentForm({ agent }: { agent?: Agent }) {
             value={form.watch.clanker}
             onValueChange={(clanker) => change({ watch: { ...form.watch, clanker } })}
           />
-          <ToggleRow
-            icon="message-circle"
-            title="Answer WhatsApp for me"
-            detail={whatsapp || form.watch.whatsapp ? 'Replies to new messages as “Clanker:” without asking you first, and tells you what matters' : 'Add WhatsApp under Plugins first, on the computer the agent lives on'}
-            value={!!form.watch.whatsapp}
-            disabled={!whatsapp && !form.watch.whatsapp}
-            onValueChange={(on) => change({ watch: { ...form.watch, whatsapp: on } })}
-          />
           <ToggleRow icon="sun" title="Morning brief" detail="A short message on what matters today" value={briefOn} onValueChange={setBriefOn} />
         </Section>
-        {form.watch.whatsapp && (
-          <Text style={note}>
-            In groups it only answers messages that mention you or reply to you. While answering it sees that one chat, and none of your mail, files, notes or memories. Outside the hours above, messages wait.
-          </Text>
+        {form.watch.whatsapp && (whatsapp || form.runOn !== selfDeviceId()) && (
+          <Text style={note}>With WhatsApp connected, it also answers new messages there without asking you first. You can turn that off in WhatsApp’s settings under Plugins.</Text>
         )}
         {briefOn && (
           <View style={styles.line}>
