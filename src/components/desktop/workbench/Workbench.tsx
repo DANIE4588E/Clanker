@@ -5,6 +5,7 @@ import { router, usePathname } from 'expo-router';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewStyle } from 'react-native';
 import { create } from 'zustand';
+import { LineIcon } from '@/components/LineIcon';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { fileKind } from '@/components/FileIcon';
 import { isDialogPath, useWideLayout } from '@/lib/layout';
@@ -435,8 +436,8 @@ function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
     return <MaterialCommunityIcons name={tab.shell === 'powershell' ? 'powershell' : tab.shell === 'cmd' ? 'console-line' : 'bash'} size={15} color={color} />;
   }
   if (tab.kind === 'browser' && tab.driven) return <MaterialCommunityIcons name="robot-outline" size={15} color={color} />;
-  const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : tab.kind === 'agents' ? 'git-branch' : tab.kind === 'board' ? 'trello' : tab.kind === 'swarm' ? 'users' : tab.kind === 'workflows' ? 'activity' : tab.kind === 'details' ? 'bar-chart-2' : 'globe';
-  return <Feather name={icon} size={13} color={color} />;
+  const icon = tab.kind === 'files' ? 'folder' : tab.kind === 'new' ? 'plus' : tab.kind === 'side' ? 'message-circle' : tab.kind === 'agents' ? 'git-branch' : tab.kind === 'board' ? 'trello' : tab.kind === 'swarm' ? 'users' : tab.kind === 'workflows' ? 'sitemap' : tab.kind === 'details' ? 'bar-chart-2' : 'globe';
+  return <LineIcon name={icon} size={13} color={color} />;
 }
 
 /**
@@ -894,7 +895,7 @@ function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 
     { key: 'agents', icon: 'git-branch', label: 'Subagents', detail: 'Watch the work this chat delegated' },
     { key: 'board', icon: 'trello', label: 'Kanban', detail: 'Tasks to line up and hand to agents' },
     { key: 'swarm', icon: 'users', label: 'Swarm board', detail: 'Teams, tasks and shared board of /megaswarm' },
-    { key: 'workflows', icon: 'activity', label: 'Workflows', detail: 'Saved multi-step tasks and their runs' },
+    { key: 'workflows', icon: 'sitemap', label: 'Workflows', detail: 'Saved multi-step tasks and their runs' },
     { key: 'details', icon: 'bar-chart-2', label: 'Details', detail: 'This chat’s context, cache and time' },
     { key: 'browser', icon: 'globe', label: 'Browser', detail: 'Any site, signed in as you', keys: `${modKey()}+B` },
     { key: 'terminal', icon: 'terminal', label: 'Terminal', detail: 'Starts in that folder', keys: `${modKey()}+\`` },
@@ -914,7 +915,7 @@ function Launcher({ open, title }: { open: Record<'files' | 'side' | 'agents' | 
             ]}
           >
             <View style={[styles.launchIcon, { backgroundColor: colors.surface }]}>
-              <Feather name={row.icon} size={15} color={colors.text} />
+              <LineIcon name={row.icon} size={15} color={colors.text} />
             </View>
             <View style={styles.launchTexts}>
               <Text style={[styles.launchLabel, { color: colors.text }]}>{row.label}</Text>

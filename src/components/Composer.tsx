@@ -61,6 +61,7 @@ import { EffortSlider } from '@/components/EffortSlider';
 import { promptNewProject } from '@/components/ChatMenu';
 import { ModelMenu } from '@/components/desktop/ModelMenu';
 import { FileIcon } from '@/components/FileIcon';
+import { LineIcon, type LineIconName } from '@/components/LineIcon';
 import { HorizontalScroll } from '@/components/HorizontalScroll';
 import { measureInOverlay } from '@/components/OverlayHost';
 import { NeedsYouStrip } from '@/components/NeedsYou';
@@ -117,6 +118,13 @@ const MIC_INSET = (BUTTON - 12) / 2;
 // The visible space between neighbours on a phone's right-hand side: what the microphone has beside
 // the solid Send button with nothing adjusted.
 const TRAILING_SPACING = TOOLBAR_GAP + MIC_INSET;
+// The same on a desktop, where the row starts with the model's name and has room for a little more.
+const DESKTOP_TRAILING_SPACING = 20;
+// Empty space inside the computer use button on either side of its pointer (18pt Feather glyph, 14pt drawn).
+const LIVE_INSET = (BUTTON - 14) / 2;
+// Side padding of the model button, and right padding of the desktop effort one: bare text at rest.
+const MODEL_PAD = 10;
+const EFFORT_PILL_PAD = 12;
 // Empty space inside the attach button beside its plus (24pt Feather glyph: 14pt of lines plus round caps).
 const ATTACH_INSET = (BUTTON - 16) / 2;
 // Room on each side of a desktop's context ring, which sits right of the plus: with the plus's own
@@ -130,8 +138,8 @@ const INPUT_TEXT = { fontSize: 17, lineHeight: 22, paddingVertical: (ROW - 22) /
 const MENTION_MAX_HEIGHT = 320;
 const MENTION_TOP_ROOM = 16;
 
-/** Margin that puts two trailing buttons' drawings TRAILING_SPACING apart, from the empty space each has inside. */
-const trailingMargin = (leftInset: number, rightInset: number) => TRAILING_SPACING - TOOLBAR_GAP - leftInset - rightInset;
+/** Margin that puts two trailing buttons' drawings `spacing` apart, from the empty space each has inside. */
+const trailingMargin = (leftInset: number, rightInset: number, spacing = TRAILING_SPACING) => spacing - TOOLBAR_GAP - leftInset - rightInset;
 
 /** How much taller the box stands at a given progress than it does collapsed. */
 export function composerGrowth(progress: number) {
@@ -405,14 +413,20 @@ export function Composer({
     width: Dimensions.get('window').width - COLLAPSED.margin * 2,
     top: 400,
   });
-  // On a phone the icons are spaced by what's drawn, not by their buttons: the gauge and microphone
-  // each leave a different amount of their button empty. The margins go on the left of the
-  // microphone, and of whichever of Stop, Continue and Send comes first after it.
-  const micMargin = !desktop && dictate && effort ? trailingMargin(EFFORT_INSET, MIC_INSET) : 0;
-  const actionMargin =
-    !desktop && (dictate || effort)
-      ? trailingMargin(dictate ? MIC_INSET : EFFORT_INSET, bothButtons ? STOP_INSET : 0)
-      : 0;
+  // The right-hand icons are spaced by what's drawn, not by their buttons: each leaves a different
+  // amount of its button empty. The margins go on the left of the computer use button, of the
+  // microphone, and of whichever of Stop, Continue and Send comes first after them.
+  const trailingSpacing = desktop ? DESKTOP_TRAILING_SPACING : TRAILING_SPACING;
+  const marginAfter = (leftInset: number | undefined, rightInset: number) =>
+    leftInset === undefined ? 0 : trailingMargin(leftInset, rightInset, trailingSpacing);
+  // The empty space at the right of what each one follows; undefined when it comes first.
+  const beforeLive = model ? MODEL_PAD : effort ? (desktop ? EFFORT_PILL_PAD : EFFORT_INSET) : undefined;
+  const beforeMic = liveConfig ? LIVE_INSET : beforeLive;
+  const beforeAction = dictate ? MIC_INSET : beforeMic;
+  const liveMargin = liveConfig ? marginAfter(beforeLive, LIVE_INSET) : 0;
+  const micMargin = dictate ? marginAfter(beforeMic, MIC_INSET) : 0;
+  const actionMargin = marginAfter(beforeAction, bothButtons ? STOP_INSET : 0);
+  const sendMargin = bothButtons ? marginAfter(STOP_INSET, 0) : actionMargin;
   // Collapsed, the text runs up to the right-hand buttons, so leave room for the mic and effort ones too.
   const collapsedPadRight =
     COLLAPSED.padRight +
@@ -420,6 +434,7 @@ export function Composer({
     (dictate ? BUTTON + TOOLBAR_GAP : 0) +
     (effort ? BUTTON + TOOLBAR_GAP : 0) +
     (bothButtons ? BUTTON + TOOLBAR_GAP : 0) +
+    liveMargin +
     micMargin +
     actionMargin;
 
@@ -451,7 +466,7 @@ export function Composer({
   // A desktop shows a ring instead of the bar.
   const meterPadRight = desktop
     ? 0
-    : Math.max(0, trailingMargin(0, effort ? EFFORT_INSET : dictate ? MIC_INSET : bothButtons ? STOP_INSET : 0));
+    : Math.max(0, trailingMargin(0, effort ? EFFORT_INSET : liveConfig ? LIVE_INSET : dictate ? MIC_INSET : bothButtons ? STOP_INSET : 0));
   const meterWidth = desktop ? CONTEXT_RING_SIZE + 2 * RING_PAD : CONTEXT_METER_WIDTH + meterPadRight;
   // The quota bar follows the plus, or on a desktop the context ring when there is one.
   const quotaGap = Math.max(0, ICON_SPACING - (desktop && context ? RING_PAD : ATTACH_INSET));
@@ -1351,9 +1366,10 @@ export function Composer({
           {liveConfig && (
             <Pressable
               onPress={toggleLive}
-              hitSlop={6}
+              hitSlop={liveMargin < 0 ? { top: 6, bottom: 6, left: 0, right: 6 } : 6}
               style={({ pressed }) => [
                 styles.circle,
+                { marginLeft: liveMargin },
                 liveOn && { backgroundColor: colors.accent },
                 pressed && { opacity: 0.5 },
               ]}
@@ -1368,7 +1384,7 @@ export function Composer({
           {dictate && (
             <Pressable
               onPress={toggleDictation}
-              // Drawn close to the gauge, it mustn't take taps meant for that.
+              // Drawn close to its neighbour, it mustn't take taps meant for that.
               hitSlop={micMargin < 0 ? { top: 6, bottom: 6, left: 0, right: 6 } : 6}
               style={({ pressed }) => [
                 styles.circle,
@@ -1418,7 +1434,7 @@ export function Composer({
                 onPress={send}
                 disabled={!canSend}
                 hitSlop={6}
-                style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent, marginLeft: streaming ? 0 : actionMargin }, pressed && { opacity: 0.75 }, !canSend && { opacity: 0.45 }]}
+                style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent, marginLeft: sendMargin }, pressed && { opacity: 0.75 }, !canSend && { opacity: 0.45 }]}
                 accessibilityLabel="Send"
               >
                 <Feather name="arrow-up" size={20} color={colors.accentFg} />
@@ -1442,7 +1458,7 @@ export function Composer({
           />
         )}
         <TrayChip icon="file" label="Files" onPress={mentionFile} />
-        {!remote && <TrayChip icon="grid" label="Plugins" onPress={() => openPopover('browse')} />}
+        {!remote && <TrayChip icon="plug" label="Plugins" onPress={() => openPopover('browse')} />}
       </View>
     )}
     </>
@@ -1450,7 +1466,7 @@ export function Composer({
 }
 
 /** A chip in the tray under a desktop composer. */
-function TrayChip({ icon, label, onPress }: { icon: keyof typeof Feather.glyphMap; label: string; onPress: (e: GestureResponderEvent) => void }) {
+function TrayChip({ icon, label, onPress }: { icon: LineIconName; label: string; onPress: (e: GestureResponderEvent) => void }) {
   const { colors } = useTheme();
   return (
     <Pressable
@@ -1461,7 +1477,7 @@ function TrayChip({ icon, label, onPress }: { icon: keyof typeof Feather.glyphMa
         (pressed || hovered) && { backgroundColor: colors.surfaceHover },
       ]}
     >
-      <Feather name={icon} size={15} color={colors.textSecondary} />
+      <LineIcon name={icon} size={15} color={colors.textSecondary} />
       <Text style={[styles.chipText, { color: colors.textSecondary }]}>{label}</Text>
     </Pressable>
   );
@@ -1584,11 +1600,11 @@ const styles = StyleSheet.create({
   continueIcon: { marginLeft: 2 },
   // Chromium ignores the width of its "auto" focus ring, so the style has to go (see also init.web).
   noOutline: { outlineWidth: 0, outlineStyle: 'none' as 'solid' },
-  modelPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, maxWidth: 240, borderRadius: BUTTON / 2, paddingHorizontal: 14, marginRight: 4 },
+  modelPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, maxWidth: 240, borderRadius: BUTTON / 2, paddingHorizontal: MODEL_PAD },
   modelText: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
   // Never shrinks: a long model name gives way (ellipsis) before the level does.
   modelEffort: { fontSize: 14, fontWeight: '500', flexShrink: 0 },
-  effortPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, borderRadius: BUTTON / 2, paddingLeft: 6, paddingRight: 12 },
+  effortPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: BUTTON, borderRadius: BUTTON / 2, paddingLeft: 6, paddingRight: EFFORT_PILL_PAD },
   effortText: { fontSize: 14, fontWeight: '500' },
   effortCard: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
   // Drawn over the tray, whose top runs up behind the box's rounded bottom corners.

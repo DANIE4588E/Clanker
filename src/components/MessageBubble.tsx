@@ -49,6 +49,7 @@ import { SiteChips, SourcesButton } from './Sources';
 import { useFadeText } from './StreamFade';
 import { ThinkingIndicator } from './ThinkingIndicator';
 import { AgentReports, AgentsWaiting } from './Subagents';
+import { LineIcon, type LineIconName } from './LineIcon';
 import { ToolCall, toolIcon } from './ToolCall';
 import { filesOf, TurnFiles } from './TurnFiles';
 import { WokeLine } from './WokeLine';
@@ -233,7 +234,7 @@ function tail(text: string) {
  */
 function CurrentStep({ seg, onPress, agents = 0 }: { seg: Segment | null; onPress: () => void; agents?: number }) {
   const { colors } = useTheme();
-  let icon: keyof typeof Feather.glyphMap = 'activity';
+  let icon: LineIconName = 'activity';
   let text = 'Thinking…';
   let running = false;
   if (seg?.kind === 'tool') {
@@ -253,7 +254,7 @@ function CurrentStep({ seg, onPress, agents = 0 }: { seg: Segment | null; onPres
       accessibilityLabel={`${text}, show steps`}
       style={({ pressed }) => [styles.step, pressed && { opacity: 0.6 }]}
     >
-      <Feather name={icon} size={14} color={colors.textTertiary} />
+      <LineIcon name={icon} size={14} color={colors.textTertiary} />
       <Text
         numberOfLines={1}
         // Streaming text keeps its newest words; a call keeps the start of its description.
@@ -400,7 +401,7 @@ function StepGroup({
         accessibilityState={{ expanded: open }}
         style={({ pressed }) => [styles.group, pressed && { opacity: 0.6 }]}
       >
-        <Feather name={tools[0] ? toolIcon(tools[0].name, tools[0].input) : 'activity'} size={14} color={colors.textSecondary} />
+        <LineIcon name={tools[0] ? toolIcon(tools[0].name, tools[0].input) : 'activity'} size={14} color={colors.textSecondary} />
         <Text numberOfLines={1} style={[styles.groupLabel, { color: colors.textSecondary }]}>
           {label}
         </Text>

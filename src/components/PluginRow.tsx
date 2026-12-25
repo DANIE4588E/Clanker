@@ -10,6 +10,7 @@ import { usePlugins } from '@/store/plugins';
 import type { MenuAnchor } from './ContextMenu';
 import { addPlugin } from './PluginActions';
 import { PluginTile } from './PluginIcon';
+import { PageLeadButton } from './TabFrame';
 
 /** Whether the plugin is added and working, needs attention, or isn't added. */
 export function usePluginStatus(plugin: PluginDef | undefined): 'ready' | 'attention' | 'absent' {
@@ -88,9 +89,7 @@ export function PluginHeader({ title, right }: { title: string; right?: ReactNod
   const insets = useSafeAreaInsets();
   return (
     <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
-      <Pressable onPress={() => router.back()} accessibilityLabel="Back" style={[styles.round, { backgroundColor: colors.chrome }]}>
-        <Feather name="arrow-left" size={22} color={colors.text} />
-      </Pressable>
+      <PageLeadButton />
       <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.text }]}>
         {title}
       </Text>

@@ -1,7 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
-import type { DrawerContentComponentProps } from 'expo-router/drawer';
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -23,8 +22,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePlaces } from '@/lib/devices/listing';
 import { useSyncing } from '@/lib/devices/sync';
 import { useOpenSection } from '@/lib/layout';
+import { FEATURE_IDS, isFeature, type TabId } from '@/lib/navLayout';
+import { SECTIONS, useActiveSection, useOpenTab } from '@/lib/sections';
 import { useTheme } from '@/lib/theme';
-import { useFlowNotices } from '@/lib/workflows/asks';
 import {
   chatWaiting,
   hydrateChats,
@@ -37,6 +37,7 @@ import {
   type Message,
 } from '@/store/chats';
 import type { PairedDevice } from '@/store/devices';
+import { useNav } from '@/store/nav';
 import { useProjects, type Project } from '@/store/projects';
 import { useSchedules, type Schedule } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
@@ -44,10 +45,9 @@ import { mainView, useUI } from '@/store/ui';
 import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag';
 import { deviceIcon, useChatMenu } from './ChatMenu';
 import type { MenuAnchor } from './ContextMenu';
-import { useAgent } from '@/store/agent';
-import { AgentBadge } from '@/components/AgentCards';
-import { ClankerMark } from '@/components/ClankerMark';
 import { ItemSync } from '@/components/ItemSync';
+import { onRightClick, usePinMenu } from './PinMenu';
+import { SectionBadge, SectionIcon } from './SectionIcon';
 import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
 import { nextOf, statusOf, useMinute } from './ScheduleActions';
@@ -129,20 +129,26 @@ function groupByDate(conversations: Conversation[]): Section[] {
   return sections.filter((s) => s.data.length);
 }
 
-type Props = Partial<DrawerContentComponentProps> & {
+type Props = {
   /** In the desktop app's section panel, with links to other pages. */
   desktop?: boolean;
 };
 
-export function Sidebar({ navigation, desktop = false }: Props) {
+export function Sidebar({ desktop = false }: Props) {
   const openSection = useOpenSection();
+  const openTab = useOpenTab();
+  const active = useActiveSection();
   const { colors } = useTheme();
   const safeInsets = useSafeAreaInsets();
   const insets = desktop ? { top: 0, bottom: 0 } : safeInsets;
-  const closeDrawer = useCallback(() => navigation?.closeDrawer(), [navigation]);
+  const closeDrawer = useCallback(() => {
+    if (!desktop) useUI.getState().setDrawerOpen(false);
+  }, [desktop]);
   const conversations = useChatList();
   // A phone's sidebar is the main screen's; a desktop's sits beside whatever is open.
-  const currentId = useUI((s) => (desktop ? s : mainView(s)).currentId);
+  const openId = useUI((s) => (desktop ? s : mainView(s)).currentId);
+  // A phone's opens from every tab, and only on Home is that chat the one on screen.
+  const currentId = desktop || active === 'home' ? openId : null;
   const projects = useProjects((s) => s.projects);
   const showArchived = useSettings((s) => s.showArchived);
   const { hostOf, awayOf, listed: hasSomething } = usePlaces();
@@ -162,6 +168,16 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const draggedId = drag?.chat.id;
   const dropProjectId = drag?.target?.projectId;
   const [query, setQuery] = useState('');
+  // The More page's search box opens the sidebar and types here, once it has slid in.
+  const searchInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const searchAsked = useUI((s) => s.searchAsked);
+  const answered = useRef(searchAsked);
+  useEffect(() => {
+    if (desktop || answered.current === searchAsked) return;
+    answered.current = searchAsked;
+    const t = setTimeout(() => searchInput.current?.focus(), 300);
+    return () => clearTimeout(t);
+  }, [desktop, searchAsked]);
   // Looking through every chat trails the typing rather than holding up each keystroke.
   const searched = useDeferredValue(query);
   const searching = !!searched.trim();
@@ -264,10 +280,13 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const select = useCallback(
     (id: string | null) => {
       closeDrawer();
-      if (!desktop) return afterDrawerStarts(() => openChat(id));
-      // On a desktop the chat may be under a page opened from the sidebar: back to it first.
-      openSection('/', { resetChat: true });
-      openChat(id);
+      const show = () => {
+        // The chat may be under a page opened from the sidebar or the tab bar: back to it first.
+        openSection('/', { resetChat: true });
+        openChat(id);
+      };
+      if (!desktop) return afterDrawerStarts(show);
+      show();
     },
     [closeDrawer, desktop, openSection]
   );
@@ -275,15 +294,8 @@ export function Sidebar({ navigation, desktop = false }: Props) {
   const goTo = useCallback(
     (
       href:
-        | '/projects'
-        | '/library'
-        | '/skills'
-        | '/plugins'
-        | '/usage'
-        | '/agent'
         | '/schedules'
         | '/schedules/edit'
-        | '/workflows'
         | { pathname: '/schedules/[id]'; params: { id: string } }
         | { pathname: '/projects/[id]'; params: { id: string } }
         | '/projects/edit'
@@ -297,12 +309,11 @@ export function Sidebar({ navigation, desktop = false }: Props) {
     [closeDrawer, desktop, openSection]
   );
 
-  /** The always-on agent's chat, or its page while there's none. */
-  const openAgent = useCallback(() => {
-    const threadId = Object.values(useAgent.getState().agents)[0]?.state.threadId;
-    if (threadId && useChats.getState().conversations[threadId]) select(threadId);
-    else goTo('/agent');
-  }, [select, goTo]);
+  const { show: showPinMenu, menu: pinMenu } = usePinMenu();
+  const pinned = useNav((s) => s.sidebar);
+  // A desktop lists the projects themselves further down. Whatever has no row here is under More.
+  const rows: TabId[] = [...(desktop ? [] : (['home'] as const)), ...pinned.filter((id) => !desktop || id !== 'projects'), 'more'];
+  const tucked = FEATURE_IDS.filter((id) => !pinned.includes(id));
 
   const openProject = useCallback(
     (p: Project) => {
@@ -475,6 +486,7 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         <View style={[styles.search, { backgroundColor: colors.surface }, desktop && styles.searchDesktop]}>
           <Feather name="search" size={16} color={colors.textTertiary} />
           <TextInput
+            ref={searchInput}
             value={query}
             onChangeText={setQuery}
             placeholder="Search"
@@ -495,37 +507,34 @@ export function Sidebar({ navigation, desktop = false }: Props) {
         <SectionList
           ListHeaderComponent={
             <>
-              {!desktop && (
-                <Pressable
-                  onPress={() => goTo('/projects')}
-                  style={({ pressed }) => [styles.item, styles.row, pressed && { backgroundColor: colors.surfaceHover }]}
-                >
-                  <Feather name="folder" size={18} color={colors.text} />
-                  <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Projects</Text>
-                </Pressable>
-              )}
-              {([
-                // No Feather icon: the Agent wears Clanker's own mark.
-                [null, 'Agent', '/agent'],
-                ['clock', 'Schedules', '/schedules'],
-                ['activity', 'Workflows', '/workflows'],
-                ['layers', 'Library', '/library'],
-                ['book-open', 'Skills', '/skills'],
-                ['grid', 'Plugins', '/plugins'],
-                ['bar-chart-2', 'Usage', '/usage'],
-              ] as const).map(([icon, label, href]) => (
-                <Pressable key={href} accessibilityRole="button" onPress={() => (href === '/agent' ? openAgent() : goTo(href))}
-                  style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-                    styles.item, styles.row, desktop && styles.itemDesktop,
-                    (pressed || hovered) && { backgroundColor: colors.surfaceHover },
-                  ]}>
-                  {icon ? <Feather name={icon} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
-                    : <ClankerMark size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />}
-                  <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{label}</Text>
-                  {href === '/agent' && <AgentBadge />}
-                  {href === '/workflows' && <WorkflowsBadge />}
-                </Pressable>
-              ))}
+              {rows.map((id) => {
+                const feature = isFeature(id) ? id : null;
+                return (
+                  <Pressable
+                    key={id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: id === active }}
+                    onPress={() => {
+                      closeDrawer();
+                      if (desktop) openTab(id);
+                      else if (id !== active) afterDrawerStarts(() => openTab(id));
+                    }}
+                    onLongPress={feature && !desktop ? (e) => showPinMenu(feature, anchorOf(e)) : undefined}
+                    {...(feature ? onRightClick((anchor) => showPinMenu(feature, anchor)) : null)}
+                    style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                      styles.item,
+                      styles.row,
+                      desktop && styles.itemDesktop,
+                      id === active && { backgroundColor: colors.surface },
+                      (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+                    ]}
+                  >
+                    <SectionIcon id={id} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
+                    <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{SECTIONS[id].label}</Text>
+                    <SectionBadge id={id} hidden={tucked} />
+                  </Pressable>
+                );
+              })}
             </>
           }
           sections={sections}
@@ -561,20 +570,9 @@ export function Sidebar({ navigation, desktop = false }: Props) {
       </Pressable>
 
       {projectMenu}
+      {pinMenu}
       {chatMenu}
       {drag && <DragCard drag={drag} />}
-    </View>
-  );
-}
-
-/** How many workflow questions and unseen failures wait for the user. */
-function WorkflowsBadge() {
-  const { colors } = useTheme();
-  const count = useFlowNotices().length;
-  if (!count) return null;
-  return (
-    <View accessibilityLabel={`${count} need${count === 1 ? 's' : ''} your attention`} style={[styles.badge, { backgroundColor: colors.accent }]}>
-      <Text style={[styles.badgeText, { color: colors.accentFg }]}>{count}</Text>
     </View>
   );
 }
@@ -1117,8 +1115,6 @@ function PanelButton({
 }
 
 const styles = StyleSheet.create({
-  badge: { minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, marginLeft: 'auto', alignItems: 'center', justifyContent: 'center' },
-  badgeText: { fontSize: 11, fontWeight: '700' },
   container: { flex: 1 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 8 },
   search: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, paddingHorizontal: 12 },

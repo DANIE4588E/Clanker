@@ -2,7 +2,6 @@ import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AgentAction } from '@/lib/agent/bridge';
 import { nextWake, pendingAsks, type Agent, type AgentAsk } from '@/lib/agent/core';
 import { askText } from '@/lib/agent/policy';
@@ -17,6 +16,7 @@ import { notify } from './Dialogs';
 import { NestedScroll } from './NestedScroll';
 import { QuestionCard } from './QuestionCard';
 import { shortTime, useMinute } from './ScheduleActions';
+import { useBottomInset } from './tabFrameContext';
 
 /** The always-on agent (lib/agent) in the chat and the sidebar: what it's up to, and what waits for the user. */
 
@@ -124,13 +124,13 @@ function Bar({ agent }: { agent: Agent }) {
 /** In place of the message box in a background run's chat, which nobody talks in. */
 export function AgentRunFooter({ thread, onHeight }: { thread?: string; onHeight: (height: number) => void }) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottom = useBottomInset();
   const name = useTheAgent()?.config.name;
   const there = useChats((s) => !!thread && !!s.conversations[thread]);
   return (
     <View
       onLayout={(e: LayoutChangeEvent) => onHeight(Math.round(e.nativeEvent.layout.height))}
-      style={[styles.runFooter, { backgroundColor: colors.background, borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 14) }]}
+      style={[styles.runFooter, { backgroundColor: colors.background, borderTopColor: colors.border, paddingBottom: Math.max(bottom, 14) }]}
     >
       <Text style={[styles.runText, { color: colors.textSecondary }]}>A background run. To say something, use the agent’s own chat.</Text>
       {there && (

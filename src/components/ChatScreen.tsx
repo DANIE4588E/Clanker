@@ -39,6 +39,7 @@ import { useSettings, findOrchestrator, type ModelRef, type OrchestratorPair } f
 import { mainView, useUI } from '@/store/ui';
 import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
 import { SwarmPanelDock, useSwarmBoard } from './SwarmPanel';
+import { useBottomInset } from './tabFrameContext';
 import { useBackends } from '@/store/backends';
 import { refreshRemoteBackend, resumeRemoteChat } from '@/lib/remote/chat';
 import { onAsk } from '@/lib/ask';
@@ -89,6 +90,11 @@ export function restorePick(
 }
 
 type UI = ReturnType<typeof useUI.getState>;
+/**
+ * How long a new chat waits before taking the cursor. A phone doesn't raise the keyboard while the menu
+ * it was started from is still closing, and the closing drawer would put it away again.
+ */
+const NEW_CHAT_FOCUS_MS = Platform.OS === 'web' ? 0 : 250;
 const NO_CHAT = { currentId: null, newChatMemoryOff: false, newChatProjectId: null };
 /** What a project's chat screen shows, and the main one (see `layered` below). */
 const ownView = (s: UI) => s;
@@ -97,11 +103,12 @@ const mainChatView = (s: UI) => (Platform.OS === 'web' && s.layers.length ? NO_C
 /**
  * The chat on screen (store/ui currentId), or the new-chat state. The main one sits in the drawer
  * and opens it from the header; a project's chat is pushed over the project page and goes back
- * to it instead.
+ * to it instead. `startsNew`: it was opened to start a chat, so the cursor goes in its box.
  */
-export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => void; onBack?: () => void; sidebarOpen?: boolean }) {
+export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?: () => void; onBack?: () => void; sidebarOpen?: boolean; startsNew?: boolean }) {
   const { colors, scheme } = useTheme();
   const insets = useSafeAreaInsets();
+  const bottomSpace = useBottomInset();
 
   // The main screen stays mounted under a project's. On a phone it keeps its own chat meanwhile, so
   // going back shows it at once instead of building it again as the screen slides away. On the web
@@ -199,8 +206,25 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   useFocusEffect(useCallback(() => onAsk(addQuote), [addQuote]));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
-  // Bumped to put the cursor in the box, with the keyboard up, for a chat started by pulling.
+  // Bumped to put the cursor in the box, with the keyboard up, for a new chat.
   const [composerFocus, setComposerFocus] = useState(0);
+  const focusNew = useUI((s) => !onBack && s.focusNewChat);
+  // One started from the sidebar waits for the pages over this screen, or the drawer, to go first.
+  useEffect(() => {
+    if (!focusNew || !focused || layered || sidebarOpen) return;
+    const timer = setTimeout(() => {
+      useUI.setState({ focusNewChat: false });
+      setComposerFocus((n) => n + 1);
+    }, NEW_CHAT_FOCUS_MS);
+    return () => clearTimeout(timer);
+  }, [focusNew, focused, layered, sidebarOpen]);
+  // Only as it opens: the screen stays for the chat once that's under way.
+  useEffect(() => {
+    if (!startsNew) return;
+    const timer = setTimeout(() => setComposerFocus((n) => n + 1), NEW_CHAT_FOCUS_MS);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Bumped as a message is sent, which takes the chat to its end.
   const [sendKey, setSendKey] = useState(0);
   // Find in chat: the bar takes the header's place, for the chat it was opened in (another chat,
@@ -230,7 +254,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   // Let the conversation use the space the composer gives up as it slides away.
   const bottomInset = useDerivedValue(() => {
     const dockInset = Math.max(composerBase + composerGrowth(composerProgress.value) - COMPOSER_FADE, 0);
-    return Math.max(dockInset * (1 - composerSlide.value), finding ? insets.bottom : 0);
+    return Math.max(dockInset * (1 - composerSlide.value), finding ? bottomSpace : 0);
   });
   const emptyInsetStyle = useAnimatedStyle(() => ({ paddingBottom: bottomInset.value }));
 
@@ -403,7 +427,10 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen }: { onMenu?: () => voi
   const menuChat = menuAnchor && currentId ? useChats.getState().conversations[currentId] : undefined;
   const menuItems = menuChat
     ? chatScreenActions(menuChat, {
-        onNewChat: newChat,
+        onNewChat: () => {
+          newChat();
+          setTimeout(() => setComposerFocus((n) => n + 1), NEW_CHAT_FOCUS_MS);
+        },
         onFind: () => setFindIn(currentId),
         // An archived or deleted chat leaves the screen: back to the project, or to a new chat.
         onLeave: onBack ?? (() => open(null)),

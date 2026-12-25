@@ -27,7 +27,7 @@ export default function AgentScreen() {
           title: agent?.config.name ?? 'Agent',
           headerRight: () =>
             agent ? (
-              <Pressable onPress={() => router.push('/agent/edit')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Agent settings" style={styles.gear}>
+              <Pressable onPress={() => router.push('/agent/edit')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Agent settings">
                 <Feather name="settings" size={21} color={colors.text} />
               </Pressable>
             ) : null,
@@ -207,8 +207,6 @@ function Activity({ agent: a }: { agent: Agent }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  // The web's header has no margin of its own at the end.
-  gear: Platform.OS === 'web' ? { marginRight: 16 } : {},
   content: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 48 },
   heading: { fontSize: 13, fontWeight: '600', marginHorizontal: 4, marginBottom: 2 },
   asks: { marginBottom: 24 },

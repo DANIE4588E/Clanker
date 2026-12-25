@@ -478,7 +478,8 @@ const searchFiles: Tool = {
 
 // ---- execution -----------------------------------------------------------------------------
 
-function scriptReport(r: ScriptResult, ws: Workspace) {
+/** What a run tool says about its result. `inputs` are the input_files it was given, if any. */
+function scriptReport(r: ScriptResult, ws: Workspace, inputs?: string[]) {
   const parts: string[] = [];
   if (r.stdout) parts.push(r.stdout);
   if (r.value !== undefined && r.value !== 'None') parts.push(`=> ${r.value}`);
@@ -490,16 +491,27 @@ function scriptReport(r: ScriptResult, ws: Workspace) {
     parts.unshift('[Hidden files were saved to disk but are excluded from later project snapshots. Use delete_path to remove them.]');
   }
   if (r.skipped.length) {
-    const sample = r.skipped.filter((path) => r.error?.includes(path)).concat(r.skipped.slice(0, 5));
-    parts.unshift(`[Snapshot skipped ${r.skipped.length} file(s) due to size limits: ${[...new Set(sample)].slice(0, 5).join(', ')}. Use run_shell if available.]`);
+    const paths = r.skipped.map((f) => f.path);
+    // Those the error mentions first, however it words it.
+    const sample = [...new Set([...paths.filter((path) => r.error?.includes(path)), ...paths])].slice(0, 5);
+    parts.unshift(`[Snapshot skipped ${paths.length} file(s) due to size limits: ${sample.join(', ')}${r.skipped.length > 5 ? ', …' : ''}. List the files the script needs in input_files, or use run_shell if available.]`);
   }
-  const missing = r.error?.match(/No such file or directory: (['"])(.+?)\1(?:\r?$)/m)?.[2];
-  if (missing && (!missing.startsWith('/') || missing.startsWith('/workspace/'))) {
+  // Python's error for a file that isn't there, or that of the JavaScript runtime's fs.
+  for (const [, , missing] of (r.error ?? '').matchAll(/No such file(?: or directory)?: (['"]?)(.+?)\1\r?$/gm)) {
+    if (missing.startsWith('/') && !missing.startsWith('/workspace/')) continue;
     try {
       const path = ws.normalizePath(missing);
-      if (path && ws.fileAt(path).exists) {
-        parts.unshift(`[${path} exists in the workspace but was not found by the script. The snapshot can omit hidden, gitignored, oversized or over-limit files. Use run_shell if available.]`);
-      }
+      const left = r.skipped.find((f) => f.path === path);
+      if (!left && (!path || !ws.fileAt(path).exists)) continue;
+      const why = left?.limit === 'file'
+        ? `it is ${formatSize(left.size)}, over the 25 MiB per-file limit. Use run_shell if available.`
+        : left
+          ? `it is ${formatSize(left.size)} and did not fit in the 60 MiB snapshot. List it in input_files, or use run_shell if available.`
+          : inputs && !inputs.some((p) => ws.normalizePath(p) === path)
+            ? 'it exists in the workspace but is not in input_files. Add it there, or use run_shell if available.'
+            : 'it exists in the workspace, but hidden and gitignored files are left out, as are files past the listing limit of a very large project. Use run_shell if available.';
+      parts.unshift(`[Snapshot skipped ${path}, which the script tried to open: ${why}]`);
+      break;
     } catch {
       // An invalid or out-of-workspace path must not mask the original traceback.
     }
@@ -528,6 +540,21 @@ function background(
   };
 }
 
+const INPUT_FILES_PARAM = {
+  type: 'array',
+  items: { type: 'string' },
+  description:
+    'Pass only the workspace file paths the script needs: those it reads, and existing ones it edits or appends to. Use [] for no inputs. Omit for the entire workspace.',
+};
+
+function inputFiles(value: unknown): string[] | undefined {
+  if (value == null) return undefined;
+  if (!Array.isArray(value) || value.some((p: unknown) => typeof p !== 'string' || !p.trim())) {
+    throw new ToolError('input_files must be an array of workspace file paths.');
+  }
+  return value;
+}
+
 function scriptLabel(code: string) {
   return code.trim().split('\n')[0].slice(0, 60);
 }
@@ -536,13 +563,15 @@ const runPython: Tool = {
   name: 'run_python',
   description:
     'Run a Python 3 script (Pyodide/WebAssembly) with the workspace as the current directory; files it writes are saved to the workspace. ' +
-    'This is a snapshot: hidden and gitignored project files are excluded, with limits of 25 MiB per file and 60 MiB per transfer. Use run_shell when available for excluded files. ' +
+    'This is a snapshot: hidden and gitignored project files are excluded, with limits of 25 MiB per file and 60 MiB per transfer. In a workspace over that, files whose paths appear in the script are copied first, then small source files, then the rest from smallest to largest; ' +
+    'pass input_files to choose them yourself. Use run_shell when available for excluded files. ' +
     'Packages imported by the script install automatically (numpy, pandas, openpyxl, lxml, Pillow, matplotlib, python-docx, python-pptx, pypdf, fpdf2, beautifulsoup4, ...); ' +
     'list any others in `packages`. Only pure-Python wheels or Pyodide builds work: no subprocess, no native binaries, no threads. ' +
     'Top-level await works; network access is via pyodide.http.pyfetch. Print results you need to see. Each run starts with fresh variables.',
   parameters: {
     type: 'object',
     properties: {
+      input_files: INPUT_FILES_PARAM,
       code: { type: 'string', description: 'Python source.' },
       packages: { type: 'array', items: { type: 'string' }, description: 'Extra PyPI packages to install first.' },
       timeout_seconds: { type: 'number', description: 'Default 120 (600 in the background), max 1800.' },
@@ -552,9 +581,11 @@ const runPython: Tool = {
   },
   async run(input, ctx) {
     const code = str(input.code, 'code');
+    const inputs = inputFiles(input.input_files);
     const exec = async (signal: AbortSignal, worker?: string): Promise<ToolOutcome> => {
       const r = await runScript({
         lang: 'python',
+        inputs,
         code,
         packages: Array.isArray(input.packages) ? input.packages.map(String) : [],
         timeoutMs: seconds(input.timeout_seconds, worker ? 600 : 120, 1800),
@@ -562,7 +593,7 @@ const runPython: Tool = {
         worker,
         workspace: ctx.workspace,
       });
-      return { output: scriptReport(r, ctx.workspace), isError: !!r.error, files: r.written };
+      return { output: scriptReport(r, ctx.workspace, inputs), isError: !!r.error, files: r.written };
     };
     if (!input.background) return exec(ctx.signal);
     // Its own worker, so foreground runs aren't stuck behind it; freed when it ends.
@@ -582,11 +613,7 @@ const runJavaScript: Tool = {
   parameters: {
     type: 'object',
     properties: {
-      input_files: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Pass only the workspace file paths the script needs to read. Use [] for no inputs. Omit for the entire workspace.',
-      },
+      input_files: INPUT_FILES_PARAM,
       code: { type: 'string', description: 'Body of an async function; `return` a value to see it.' },
       timeout_seconds: { type: 'number', description: 'Default 60 (600 in the background), max 1800.' },
       background: BACKGROUND_PARAM,
@@ -595,21 +622,18 @@ const runJavaScript: Tool = {
   },
   async run(input, ctx) {
     const code = str(input.code, 'code');
-    const inputs = input.input_files;
-    if (inputs != null && (!Array.isArray(inputs) || inputs.some((p: unknown) => typeof p !== 'string' || !p.trim()))) {
-      throw new ToolError('input_files must be an array of workspace file paths.');
-    }
+    const inputs = inputFiles(input.input_files);
     const exec = async (signal: AbortSignal, worker?: string): Promise<ToolOutcome> => {
       const r = await runScript({
         lang: 'javascript',
-        inputs: inputs ?? undefined,
+        inputs,
         code,
         timeoutMs: seconds(input.timeout_seconds, worker ? 600 : 60, 1800),
         signal,
         worker,
         workspace: ctx.workspace,
       });
-      return { output: scriptReport(r, ctx.workspace), isError: !!r.error, files: r.written };
+      return { output: scriptReport(r, ctx.workspace, inputs), isError: !!r.error, files: r.written };
     };
     if (!input.background) return exec(ctx.signal);
     return background(ctx, 'run_javascript', scriptLabel(code), (signal, jobId) =>

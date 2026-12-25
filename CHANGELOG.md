@@ -1,3 +1,23 @@
+# Unreleased
+
+## Navigation
+- **The sidebar is shorter.** Schedules, Workflows, Library, Skills, Plugins and Usage now live under More, which opens a page with all of them. If a workflow needs you while it's tucked away there, More shows the count.
+- **Pin what you use to the side bar.** On desktop, right-click anything on the More page to pin it, and right-click its row in the sidebar to unpin it.
+- **Phones have a tab bar.** It starts with Home (your chat), Agent, Projects and More. The sidebar now opens from every tab, not just the chat.
+- **Arrange the tab bar by dragging.** Hold a tile on the More page until it lifts, then drag it onto the bar to pin it, or around the page to reorder it. Drag a tab along the bar to move it, or from the More page's bar up into the page to unpin it. Hold and let go without dragging for a menu: Pin to tab bar, Pin to side bar or Pin to both. The bar holds up to six tabs, and Home and More always stay on it. Each device keeps its own layout.
+- **Buttons at the top right have room on desktop.** The plus on Schedules and Projects, and the buttons in the same place on other pages, sat right against the window's edge.
+
+## Chat
+- **A new chat is ready to type in.** The cursor goes in the message box however you start one: from the sidebar, a chat's menu or a project. On a phone the keyboard comes up too.
+- **The message box's buttons are evenly spaced on desktop.** The model's name, computer use, the microphone and Send or Stop each had a different gap between them. They now sit the same distance apart.
+- **Plugins has a plug as its icon.** The sidebar, the tab bar, the message box's menus and plugin tool calls showed a generic grid of squares.
+- **Workflows and Library have clearer icons.** Workflows is a branching chart and Library a stack of pictures, matching their coloured icons on the More page. They were a pulse line and a pile of sheets.
+
+## Tools
+- **Python scripts find their files in large projects.** A project over the 60 MiB a script can be given used to be copied in listing order, so a small source file could be left out while big images got in. Files the script names now go first, then small source files, then everything else from smallest to largest. JavaScript runs use the same order.
+- **`run_python` takes `input_files`.** As in `run_javascript`, the model can list just the files a script needs, or none. If a listed file is over 25 MiB, or the list is over 60 MiB, both tools now say so instead of running without it.
+- **A script that opens a file that was left out says why.** The error names the file, gives the reason and suggests what to use instead.
+
 # Clanker 1.3.0-beta.48
 
 ## Always-on agent

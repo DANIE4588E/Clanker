@@ -6,6 +6,7 @@ import { Keyboard, Pressable, StyleSheet, Text, View, type HostInstance } from '
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandIcon, type BrandId } from './BrandIcon';
 import { WorkbenchToggle } from './desktop/workbench';
+import { MenuBars } from './SectionIcon';
 import { useTheme } from '@/lib/theme';
 import { desktopConfig } from '@/platform/desktop';
 
@@ -110,11 +111,7 @@ export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, 
             style={({ pressed }) => [circle, pressed && { opacity: 0.6 }]}
             accessibilityLabel="Open sidebar"
           >
-            {/* ChatGPT's two-bar menu glyph */}
-            <View style={{ width: 20 }}>
-              <View style={[styles.bar, { width: 20, backgroundColor: colors.text }]} />
-              <View style={[styles.bar, { width: 13, backgroundColor: colors.text, marginTop: 5 }]} />
-            </View>
+            <MenuBars color={colors.text} />
           </Pressable>
         )
       )}
@@ -246,7 +243,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bar: { height: 2, borderRadius: 1 },
   center: { flex: 1, alignItems: 'center' },
   group: {
     height: 46,

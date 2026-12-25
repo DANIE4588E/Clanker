@@ -28,6 +28,7 @@ import { EffortAmbient } from './EffortAmbient';
 import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
 import { SwarmCard } from './SwarmCard';
+import { useBelowScreen } from './tabFrameContext';
 import { QueuedMessages } from './QueuedMessages';
 import { useChatOrchestrator, orchestratorLabel } from './ModelPicker';
 import { setChatRun, useRun } from '@/lib/devices/runs';
@@ -91,7 +92,7 @@ type Props = {
   onCancelEdit?: () => void;
   /** Slides the box off screen for Find in Chat or a text prompt and keeps what it holds. */
   hidden?: boolean;
-  /** A new value focuses the box (a chat just started by pulling up the last one). */
+  /** A new value focuses the box (a chat just started). */
   focusKey?: number;
   /** A new chat in a desktop window: the box sits this far down the screen, with no fade, and
    *  chips under it (see Composer's tray) instead of resting at the bottom. */
@@ -171,6 +172,7 @@ export function ComposerDock({
   const followUpSetting = useSettings((s) => s.followUp);
   const followUp = remote ? 'queue' : followUpSetting;
   const insets = useSafeAreaInsets();
+  const belowScreen = useBelowScreen();
   // An Orchestrator runs the chat's turns on two models. The composer then names the pair (its title
   // comes from the screen), and its gauge is the planner's level: the model that takes each turn
   // first, at the level the pair gives it or, while it gives none, the provider default.
@@ -382,8 +384,10 @@ export function ComposerDock({
   }, [hidden]);
 
   // The gap under the composer with the keyboard closed: clear of the system bar, plus some air.
-  const restingGap = Math.max(insets.bottom, 8) + 12;
-  const panelBottom = keyboardVisible ? keyboard.height + 8 : restingGap;
+  // The tab bar, where there is one, has the system bar's space already, and only wants a little air.
+  const restingGap = belowScreen > insets.bottom ? 8 : Math.max(insets.bottom, 8) + 12;
+  // The slider's layer covers the whole window, the tab bar included, so it counts from the window's foot.
+  const panelBottom = keyboardVisible ? keyboard.height + 8 : restingGap + (belowScreen > insets.bottom ? belowScreen : 0);
   const bottomPad = keyboardVisible ? 8 : restingGap;
 
   return (

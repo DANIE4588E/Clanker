@@ -170,6 +170,22 @@ for (const id of [null, 'otherChat']) {
   });
 }
 
+test('a new chat on the main screen asks for the cursor, and opening another chat drops that', () => {
+  const h = harness();
+  const focus = () => h.useUI.getState().focusNewChat;
+  assert.equal(focus(), false);
+  h.project();
+  h.openSection('/', { resetChat: true });
+  h.useUI.getState().openMain(null);
+  h.flush();
+  assert.equal(focus(), true, 'kept until the pages over it are gone');
+  h.useUI.getState().openMain('otherChat');
+  assert.equal(focus(), false);
+  h.useUI.getState().openMain(null);
+  h.useUI.getState().open('main');
+  assert.equal(focus(), false);
+});
+
 test('explicitly selecting another project chat replaces rather than nests the old one', () => {
   const h = harness();
   h.project();

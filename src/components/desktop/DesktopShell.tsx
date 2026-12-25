@@ -3,9 +3,11 @@ import Feather from '@expo/vector-icons/Feather';
 import { router, usePathname, type Href } from 'expo-router';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { LineIcon, type LineIconName } from '@/components/LineIcon';
 import { PluginTile } from '@/components/PluginIcon';
 import { ClankerMark } from '@/components/ClankerMark';
 import { Sidebar } from '@/components/Sidebar';
+import { SidebarDrawer } from '@/components/SidebarDrawer';
 import { Workbench, WorkbenchFloats } from '@/components/desktop/workbench';
 import { PLUGINS } from '@/lib/plugins/catalog';
 import { isDialogPath, MAIN_MIN, useOpenSection, PANEL_MAX, PANEL_MIN, PANEL_WIDTH, useWideLayout } from '@/lib/layout';
@@ -115,11 +117,15 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         </View>
       )}
       {Platform.OS === 'web' ? (
-        <View style={[styles.main, { backgroundColor: colors.background }]}>{children}</View>
+        <View style={[styles.main, { backgroundColor: colors.background }]}>
+          <SidebarDrawer>{children}</SidebarDrawer>
+        </View>
       ) : (
         // A phone's workbench slides in from the right, as the sidebar does from the left.
         <WorkbenchDrawer>
-          <View style={[styles.main, { backgroundColor: colors.background }]}>{children}</View>
+          <View style={[styles.main, { backgroundColor: colors.background }]}>
+            <SidebarDrawer>{children}</SidebarDrawer>
+          </View>
         </WorkbenchDrawer>
       )}
       {/* A narrow web window's workbench, over the screens. */}
@@ -260,7 +266,7 @@ function PanelTitle({ title }: { title: string }) {
   );
 }
 
-function PanelRow({ icon, label, active, onPress, leading }: { icon?: Icon; label: string; active?: boolean; onPress: () => void; leading?: ReactNode }) {
+function PanelRow({ icon, label, active, onPress, leading }: { icon?: LineIconName; label: string; active?: boolean; onPress: () => void; leading?: ReactNode }) {
   const { colors } = useTheme();
   return (
     <Pressable
@@ -272,7 +278,7 @@ function PanelRow({ icon, label, active, onPress, leading }: { icon?: Icon; labe
         (active || pressed || hovered) && { backgroundColor: colors.surfaceHover },
       ]}
     >
-      {leading ?? (icon && <Feather name={icon} size={17} color={colors.text} />)}
+      {leading ?? (icon && <LineIcon name={icon} size={17} color={colors.text} />)}
       <Text numberOfLines={1} style={[styles.rowText, { color: colors.text }]}>
         {label}
       </Text>
@@ -290,7 +296,7 @@ function LibraryPanel({ path }: { path: string }) {
   return (
     <ScrollView contentContainerStyle={styles.panelContent}>
       <PanelTitle title="Library" />
-      <PanelRow icon="layers" label="All files" active={path === '/library'} onPress={() => openSection('/library')} />
+      <PanelRow icon="images" label="All files" active={path === '/library'} onPress={() => openSection('/library')} />
       <PanelRow icon="paperclip" label="Uploaded in chats" active={path.startsWith('/chats/files')} onPress={() => openSection('/chats/files')} />
       <PanelRow icon="trash-2" label="Deleted" active={path.startsWith('/library/deleted')} onPress={() => openSection('/library/deleted')} />
     </ScrollView>
@@ -311,7 +317,7 @@ function CustomizePanel({ path }: { path: string }) {
   return (
     <ScrollView contentContainerStyle={styles.panelContent}>
       <PanelTitle title="Customize" />
-      <PanelRow icon="grid" label="Plugins" active={path === '/plugins' || path.startsWith('/plugins/list')} onPress={() => openSection('/plugins')} />
+      <PanelRow icon="plug" label="Plugins" active={path === '/plugins' || path.startsWith('/plugins/list')} onPress={() => openSection('/plugins')} />
       <PanelRow icon="book-open" label="Skills" active={path.startsWith('/skills')} onPress={() => openSection('/skills')} />
       {mine.length > 0 && <PanelHeading title="Installed" />}
       {mine.map((p) => (

@@ -40,6 +40,9 @@ interface UIState extends ChatView {
   /** The sidebar drawer is open on a phone: the workbench swipe waits till it shuts. */
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
+  /** Counts up as the More page's search is pressed: the sidebar opens with the cursor in its search. */
+  searchAsked: number;
+  searchSidebar: () => void;
   /**
    * Whether each chat's swarm board is docked beside it: 'on' shows the column, 'off' hides it. A
    * chat left out follows Settings › Agent › Megaswarm, which is the usual case.
@@ -62,6 +65,8 @@ interface UIState extends ChatView {
    * would otherwise be whatever the main screen showed before they opened.
    */
   openMain: (id: string | null) => void;
+  /** A new chat was just started on the main screen, which puts the cursor in its box once it's in front. */
+  focusNewChat: boolean;
   /** Shows the "new chat" state for a chat in the project. */
   openNewInProject: (projectId: string) => void;
   setEffortOpen: (open: boolean) => void;
@@ -119,6 +124,8 @@ export const useUI = create<UIState>()((set, get) => ({
   setHScrollTouch: (hScrollTouch) => set({ hScrollTouch }),
   drawerOpen: false,
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
+  searchAsked: 0,
+  searchSidebar: () => set((s) => ({ drawerOpen: true, searchAsked: s.searchAsked + 1 })),
   swarmDock: {},
   setSwarmDock: (chatId, dock) =>
     set((s) => {
@@ -131,6 +138,7 @@ export const useUI = create<UIState>()((set, get) => ({
   newChatProjectId: null,
   layers: [],
   seed: null,
+  focusNewChat: false,
   sidebarCollapsed: webStorage()?.getItem(SIDEBAR_KEY) === '1',
   toggleSidebar: () => {
     const sidebarCollapsed = !get().sidebarCollapsed;
@@ -180,12 +188,13 @@ export const useUI = create<UIState>()((set, get) => ({
       return { expandedProjects: expanded ? { ...rest, [id]: true } : rest };
     }),
   startWith: (seed) => set({ currentId: null, effortOpen: false, newChatMemoryOff: false, newChatProjectId: null, seed }),
-  open: (currentId) => set({ currentId, effortOpen: false, newChatMemoryOff: false, newChatProjectId: null }),
+  open: (currentId) => set({ currentId, focusNewChat: false, effortOpen: false, newChatMemoryOff: false, newChatProjectId: null }),
   openMain: (currentId) => {
     const view: ChatView = { currentId, newChatMemoryOff: false, newChatProjectId: null };
     // The bottom layer's view beneath is the one left once every layer is popped, in any order.
     set(({ layers }) => ({
       ...view,
+      focusNewChat: currentId === null,
       effortOpen: false,
       layers: layers.length ? [{ ...layers[0], beneath: view }, ...layers.slice(1)] : layers,
     }));

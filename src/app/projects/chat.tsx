@@ -17,7 +17,7 @@ export default function ProjectChatScreen() {
     // The chat screen shows its own placeholder until the messages are in (see lib/useChatReady). On a
     // phone, a lighter one comes before it, so the page starts sliding in without waiting for the composer.
     <Opening label="Opening chat…" immediate={isDesktop()} placeholder={<Placeholder chatId={chat} />}>
-      <ChatScreen onBack={() => router.back()} />
+      <ChatScreen onBack={() => router.back()} startsNew={!chat} />
     </Opening>
   );
 }

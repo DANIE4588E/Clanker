@@ -10,6 +10,8 @@ import { EdgeFade } from '@/components/EdgeFade';
 import { libraryItemActions, removeFromLibrary, reportLibraryError } from '@/components/LibraryActions';
 import { filterCount, LibraryFilterSheet, NO_FILTERS, passes, type LibraryFilters } from '@/components/LibraryFilter';
 import { LibraryCard, LibraryRow } from '@/components/LibraryTile';
+import { PageLeadButton } from '@/components/TabFrame';
+import { useBelowScreen, useBottomInset } from '@/components/tabFrameContext';
 import * as Haptics from '@/lib/haptics';
 import { libraryItems, shareItem, type LibraryItem } from '@/lib/library';
 import { useWideLayout } from '@/lib/layout';
@@ -42,6 +44,8 @@ const EMPTY: Record<Tab, string> = {
 export default function LibraryScreen() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const bottom = useBottomInset();
+  const below = useBelowScreen();
   const favorites = useLibrary((s) => s.favorites);
   const deleted = useLibrary((s) => s.deleted);
   const purged = useLibrary((s) => s.purged);
@@ -189,9 +193,7 @@ export default function LibraryScreen() {
         </>
       ) : (
         <>
-          <Pressable onPress={() => router.back()} accessibilityLabel="Back" style={[styles.round, { backgroundColor: colors.chrome }]}>
-            <Feather name="arrow-left" size={22} color={colors.text} />
-          </Pressable>
+          <PageLeadButton />
           <Text style={[styles.title, { color: colors.text }]}>Library</Text>
           <Pressable onPress={openMoreMenu} accessibilityLabel="More options" style={[styles.round, { backgroundColor: colors.chrome }]}>
             <Feather name="more-vertical" size={22} color={colors.text} />
@@ -221,7 +223,7 @@ export default function LibraryScreen() {
     </View>
   );
 
-  const bottomSpace = insets.bottom + 96;
+  const bottomSpace = bottom + 96;
   const searching = !!query.trim() || filterCount(filters) > 0;
 
   return (
@@ -273,7 +275,7 @@ export default function LibraryScreen() {
       />
 
       {selecting ? (
-        <View style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
+        <View style={[styles.bottom, { paddingBottom: bottom + 12 }]}>
           <EdgeFade solid="bottom" style={styles.fade} />
           <View style={[styles.actionBar, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
             <BarButton
@@ -305,7 +307,7 @@ export default function LibraryScreen() {
           </View>
         </View>
       ) : wide ? null : (
-        <KeyboardStickyView offset={{ opened: insets.bottom }} style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
+        <KeyboardStickyView offset={{ opened: below }} style={[styles.bottom, { paddingBottom: bottom + 12 }]}>
           <EdgeFade solid="bottom" style={styles.fade} />
           <View style={[styles.search, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
             <Feather name="search" size={20} color={colors.textSecondary} />

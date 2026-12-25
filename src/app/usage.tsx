@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { ActivityHeatmap } from '@/components/ActivityHeatmap';
 import { SERIES } from '@/components/Chart';
 import { SegmentedControl } from '@/components/SegmentedControl';
@@ -81,7 +81,7 @@ function Heading({ title, detail }: { title: string; detail?: string }) {
 
 export default function UsageScreen() {
   const { scheme, colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottom = useBottomInset();
   const events = useUsageEvents();
   const [range, setRange] = useState<Range>('30');
   const [breakdown, setBreakdown] = useState<Breakdown>('models');
@@ -119,7 +119,7 @@ export default function UsageScreen() {
   return (
     <ScrollView
       style={{ backgroundColor: colors.background }}
-      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+      contentContainerStyle={[styles.content, { paddingBottom: bottom + 32 }]}
     >
       <View style={styles.section}>
         <ActivityHeatmap days={heatDays} title="Activity" span={heatSpan(range)} />

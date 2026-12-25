@@ -1,7 +1,10 @@
 import { uid } from '../storage';
-import type { Workspace } from '../workspace';
+import type { Workspace, WorkspaceEntry } from '../workspace';
 
 export type ScriptLanguage = 'python' | 'javascript';
+
+/** A workspace file left out of a run's snapshot, and which size limit it ran into. */
+export type SkippedFile = { path: string; size: number; limit: 'file' | 'total' };
 
 export type ScriptResult = {
   stdout: string;
@@ -12,8 +15,8 @@ export type ScriptResult = {
   /** Workspace paths the script created or changed. */
   written: string[];
   deleted: string[];
-  /** Workspace files too large to copy into the runtime before the run. */
-  skipped: string[];
+  /** Workspace files the size limits kept out of the runtime. */
+  skipped: SkippedFile[];
 };
 
 type ResultMessage = {
@@ -38,6 +41,39 @@ type Pending = {
 // Each file is base64'd through the WebView bridge, so keep copies bounded.
 const MAX_SYNC_FILE = 25 * 1024 * 1024;
 const MAX_SYNC_TOTAL = 60 * 1024 * 1024;
+
+const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+
+// What a script is likely to need without naming it: code, config and notes, not data (csv, jsonl).
+// A name with no extension (Makefile, LICENSE) counts too.
+const SOURCE_FILE =
+  /(?:^|\/)[^/.]+$|\.(?:txt|md|mdx|markdown|rst|json|jsonc|ya?ml|toml|ini|cfg|conf|properties|xml|html?|css|scss|less|js|mjs|cjs|jsx|ts|mts|cts|tsx|vue|svelte|py|pyi|ipynb|rb|go|rs|c|h|cc|cpp|hpp|cs|java|kt|kts|gradle|swift|scala|sh|bash|zsh|fish|ps1|bat|cmd|sql|r|lua|pl|pm|php|dart|tex|graphql|prisma|proto|cmake)$/i;
+const MAX_SMALL_SOURCE = 1024 * 1024;
+
+/** Whether `code` (its backslashes already turned) has `path` in it as a whole path, from the workspace root. */
+function namesPath(code: string, path: string) {
+  for (let at = code.indexOf(path); at >= 0; at = code.indexOf(path, at + 1)) {
+    // Not the tail of a longer path or name; "./x", "/workspace/x" and f"{root}/x" are still x.
+    if (!/(?:^|[^\w\-./]|(?:^|[^\w\-./])\.?\/|\/workspace\/)$/.test(code.slice(Math.max(0, at - 12), at))) continue;
+    if (!/^(?:[\w\-/]|\.\w)/.test(code.slice(at + path.length, at + path.length + 2))) return true;
+  }
+  return false;
+}
+
+/**
+ * The order files get their place in a snapshot that can't hold them all: those the script names,
+ * then small source files, then the rest, each from smallest to largest. So what is left out is
+ * the big images, model weights and datasets nobody asked for.
+ */
+function byNeed(entries: WorkspaceEntry[], code: string) {
+  const text = code.replace(/\\+/g, '/');
+  const rank = (e: WorkspaceEntry) =>
+    namesPath(text, e.path) ? 0 : e.size <= MAX_SMALL_SOURCE && SOURCE_FILE.test(e.path) ? 1 : 2;
+  return entries
+    .map((entry) => ({ entry, rank: rank(entry) }))
+    .sort((a, b) => a.rank - b.rank || a.entry.size - b.entry.size)
+    .map(({ entry }) => entry);
+}
 
 let inject: ((js: string) => void) | null = null;
 /**
@@ -218,31 +254,53 @@ export function forgetSynced(ws: Workspace, paths: string[]) {
   }
 }
 
-/** Copies workspace files that changed since the worker's last run into it. */
-async function collectChanges(worker: string, ws: Workspace, inputs?: string[], signal?: AbortSignal) {
+/**
+ * Copies workspace files that changed since the worker's last run into it: only `inputs` when given,
+ * which must all fit, else as much of the workspace as fits, what `code` needs first.
+ */
+async function collectChanges(worker: string, ws: Workspace, code: string, inputs?: string[], signal?: AbortSignal) {
   const { files: known, reset } = syncedFor(worker, ws);
   const selected = inputs && new Set(inputs.map((path) => ws.normalizePath(path)));
   const entries = selected?.size === 0 ? [] : await ws.walkAsync();
   const present = new Set<string>();
   const files: Record<string, string | Uint8Array> = Object.create(null);
-  const skipped: string[] = [];
-  let total = 0;
+  const skipped: SkippedFile[] = [];
+  const isUnchanged = (e: WorkspaceEntry) =>
+    known.get(e.path) === `${e.modified}:${e.size}` && (worker !== JOB_INPUTS || e.modified > 0);
+  let wanted: WorkspaceEntry[] = [];
+  let needed = 0;
   for (const e of entries) {
-    if (signal?.aborted) throw new Error('Stopped.');
     if (selected && !selected.has(e.path)) continue;
-    const sig = `${e.modified}:${e.size}`;
-    const unchanged = known.get(e.path) === sig && (worker !== JOB_INPUTS || e.modified > 0);
-    if (unchanged && worker !== JOB_INPUTS) {
+    if (worker !== JOB_INPUTS && isUnchanged(e)) {
+      // The worker still has it, so it takes nothing from this transfer.
       present.add(e.path);
-      continue;
+    } else if (e.size > MAX_SYNC_FILE) {
+      skipped.push({ path: e.path, size: e.size, limit: 'file' });
+    } else {
+      wanted.push(e);
+      needed += e.size;
     }
-    if (e.size > MAX_SYNC_FILE || total + e.size > MAX_SYNC_TOTAL) {
-      skipped.push(e.path);
+  }
+  if (selected && skipped.length) {
+    const list = skipped.map((f) => `${f.path} (${mib(f.size)})`).join(', ');
+    throw new Error(`input_files over the ${MAX_SYNC_FILE / 1024 / 1024} MiB per-file limit: ${list}. The script did not run. Use run_shell for these files if available.`);
+  }
+  if (needed > MAX_SYNC_TOTAL) {
+    if (selected) {
+      throw new Error(`input_files add up to ${mib(needed)}, over the ${MAX_SYNC_TOTAL / 1024 / 1024} MiB limit per run. The script did not run. List fewer files, or use run_shell if available.`);
+    }
+    wanted = byNeed(wanted, code);
+  }
+  let total = 0;
+  for (const e of wanted) {
+    if (signal?.aborted) throw new Error('Stopped.');
+    if (total + e.size > MAX_SYNC_TOTAL) {
+      skipped.push({ path: e.path, size: e.size, limit: 'total' });
       continue;
     }
     present.add(e.path);
     total += e.size;
-    if (unchanged) continue;
+    if (isUnchanged(e)) continue;
     try {
       const file = ws.fileAt(e.path);
       files[e.path] = direct ? await file.bytes() : await file.base64();
@@ -254,7 +312,7 @@ async function collectChanges(worker: string, ws: Workspace, inputs?: string[], 
       total -= e.size;
       continue;
     }
-    known.set(e.path, sig);
+    known.set(e.path, `${e.modified}:${e.size}`);
   }
   const deleted = [...known.keys()].filter((p) => !present.has(p));
   deleted.forEach((p) => known.delete(p));
@@ -299,6 +357,7 @@ type RunOptions = {
   timeoutMs: number;
   signal?: AbortSignal;
   worker?: string;
+  /** The only workspace files to copy in; left out, the whole workspace as far as it fits. */
   inputs?: string[];
   /** The workspace the script runs in. */
   workspace: Workspace;
@@ -347,7 +406,7 @@ async function execute(worker: string, opts: RunOptions, source: string): Promis
   await waitReady(15_000);
   if (opts.signal?.aborted) throw new Error('Stopped.');
   const { lang } = opts;
-  const { files, deleted, skipped, reset } = await collectChanges(source, opts.workspace, opts.inputs, opts.signal);
+  const { files, deleted, skipped, reset } = await collectChanges(source, opts.workspace, opts.code, opts.inputs, opts.signal);
   if (opts.signal?.aborted || !ready || !inject || !synced.has(source)) {
     releaseWorker(worker);
     throw new Error(opts.signal?.aborted ? 'Stopped.' : 'The runtime restarted during workspace sync.');

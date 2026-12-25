@@ -1,5 +1,5 @@
 import Feather from '@expo/vector-icons/Feather';
-import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider, useNavigation } from 'expo-router';
+import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider, useNavigation, type NativeStackNavigationOptions } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import { useEffect, useMemo, useState } from 'react';
@@ -19,7 +19,9 @@ import { ScriptRuntime } from '@/components/ScriptRuntime';
 import { RouteDialog } from '@/components/desktop/DesktopDialog';
 import { DesktopShell } from '@/components/desktop/DesktopShell';
 import { SelectionMenu } from '@/components/desktop/SelectionMenu';
+import { SidebarHeaderButton } from '@/components/SidebarDrawer';
 import { MermaidHost } from '@/components/study/mermaid';
+import { TabFrame } from '@/components/TabFrame';
 import { UpdateCheck } from '@/components/Updates';
 import { resumeInterruptedReplies } from '@/lib/chat';
 import { startChatMemory } from '@/lib/chatMemory';
@@ -29,13 +31,18 @@ import '@/lib/engineModules';
 import '@/lib/local/endpoint';
 import { DIALOG_ROUTES, useWideLayout } from '@/lib/layout';
 import { startPresence } from '@/lib/presence';
+import { isTabRoot, type TabId } from '@/lib/sections';
 import { installWorkflowSkill } from '@/lib/skills/workflowCreation';
 import { applyTheme, useTheme } from '@/lib/theme';
 import { isWebClient } from '@/platform/desktop';
 import { startLink } from '@/platform/link';
+import { useNav } from '@/store/nav';
 import { useSettings } from '@/store/settings';
 
 const RUNTIME_DELAY = 600;
+
+/** The web's header puts its buttons right against the window's edge; a phone's own header has a margin there. */
+const HEADER_END = Platform.OS === 'web' ? { headerRightContainerStyle: { paddingEnd: 16 } } : null;
 
 /**
  * The settings tabs' way back to the Settings list, for the desktop window: the tabs are opened
@@ -161,6 +168,15 @@ export function AppRoot() {
   // (screenLayout frames them), with the page underneath still showing behind the dimming.
   const dialog = wide ? ({ presentation: 'transparentModal', headerShown: false, contentStyle: {} } as const) : null;
 
+  // One opened as a tab swaps in place, with the sidebar's button where a page has its back button.
+  // The tabs are read as the stack asks, not followed: every screen would be drawn again for each drop.
+  const tab =
+    (id: TabId, options: NativeStackNavigationOptions) =>
+    ({ route, navigation }: { route: { key?: string }; navigation: { getState: () => { routes: readonly { key: string }[] } } }): NativeStackNavigationOptions =>
+      !wide && useNav.getState().tabs.includes(id) && isTabRoot(navigation.getState().routes, route.key)
+        ? { ...options, animation: 'none', headerBackVisible: false, headerLeft: () => <SidebarHeaderButton id={id} /> }
+        : options;
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       {/* Moves content for the keyboard itself rather than leaning on the window resize, which
@@ -175,7 +191,7 @@ export function AppRoot() {
                 to hold off its own work while it's covered (see ChatScreen's `paused`). */}
             <DesktopShell>
             <Stack
-              screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', ...column }}
+              screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', ...HEADER_END, ...column }}
               screenLayout={({ route, options, navigation, children }) =>
                 wide && DIALOG_ROUTES.includes(route.name) ? (
                   // With a title bar of the frame's own, as `dialog` hides the stack's; Connect draws its own.
@@ -188,11 +204,15 @@ export function AppRoot() {
                     {children}
                   </RouteDialog>
                 ) : (
-                  children
+                  // A phone's tabs have the tab bar under them; other screens come back as they are.
+                  <TabFrame name={route.name} root={isTabRoot(navigation.getState().routes, route.key)}>
+                    {children}
+                  </TabFrame>
                 )
               }
             >
               <Stack.Screen name="(drawer)" options={{ headerShown: false, ...full }} />
+              <Stack.Screen name="more" options={{ title: 'More', headerShown: false, ...full, ...(wide ? null : { animation: 'none' }) }} />
               <Stack.Screen name="settings/index" options={{ title: 'Settings', ...top }} />
               <Stack.Screen name="settings/general" options={{ title: 'General', ...top, ...settings }} />
               <Stack.Screen name="settings/custom-instructions" options={{ title: 'Custom instructions' }} />
@@ -226,32 +246,32 @@ export function AppRoot() {
               <Stack.Screen name="settings/memory" options={{ title: 'Memory' }} />
               <Stack.Screen name="settings/memory-search" options={{ title: 'Search by meaning' }} />
               <Stack.Screen name="settings/files" options={{ title: 'Files' }} />
-              <Stack.Screen name="usage" options={{ title: 'Usage', ...top }} />
+              <Stack.Screen name="usage" options={tab('usage', { title: 'Usage', ...top })} />
               <Stack.Screen name="chats/files" options={{ title: 'Uploaded files', ...top }} />
               <Stack.Screen name="chats/agents" options={{ title: 'Subagents' }} />
-              <Stack.Screen name="library/index" options={{ headerShown: false, ...full }} />
+              <Stack.Screen name="library/index" options={tab('library', { headerShown: false, ...full })} />
               <Stack.Screen name="library/file" options={{ headerShown: false, ...full }} />
               <Stack.Screen name="library/deleted" options={{ title: 'Deleted', ...top }} />
-              <Stack.Screen name="projects/index" options={{ title: 'Projects', ...top }} />
+              <Stack.Screen name="projects/index" options={tab('projects', { title: 'Projects', ...top })} />
               <Stack.Screen name="projects/[id]" options={{ title: '' }} />
               <Stack.Screen name="projects/chat" options={{ headerShown: false, ...full }} />
               {/* A popup on a desktop, as its form is short; a page on a phone. */}
               <Stack.Screen name="projects/edit" options={{ title: 'Edit project', ...dialog }} />
               <Stack.Screen name="projects/instructions" options={{ title: 'Instructions' }} />
-              <Stack.Screen name="agent/index" options={{ title: 'Agent', ...(wide ? { headerBackVisible: false, headerLeft: agentBack } : null) }} />
+              <Stack.Screen name="agent/index" options={tab('agent', { title: 'Agent', ...(wide ? { headerBackVisible: false, headerLeft: agentBack } : null) })} />
               <Stack.Screen name="agent/edit" options={{ title: 'Agent settings', ...dialog }} />
-              <Stack.Screen name="schedules/index" options={{ title: 'Schedules', ...top }} />
+              <Stack.Screen name="schedules/index" options={tab('schedules', { title: 'Schedules', ...top })} />
               {/* A popup on a desktop, as the project form is. */}
               <Stack.Screen name="schedules/edit" options={{ title: 'New schedule', ...dialog }} />
               <Stack.Screen name="schedules/[id]" options={{ title: '' }} />
               {/* Workflows: the runs of the saved step plans, as the workbench's Workflows tab has them. */}
               {/* Full width: the workflow editor is a canvas; the list pages centre themselves. */}
-              <Stack.Screen name="workflows/index" options={{ title: 'Workflows', ...top, ...full }} />
-              <Stack.Screen name="skills/index" options={{ title: 'Skills', headerShown: !wide, ...full }} />
+              <Stack.Screen name="workflows/index" options={tab('workflows', { title: 'Workflows', ...top, ...full })} />
+              <Stack.Screen name="skills/index" options={tab('skills', { title: 'Skills', headerShown: !wide, ...full })} />
               <Stack.Screen name="skills/skill" options={{ title: '' }} />
               <Stack.Screen name="skills/edit" options={{ title: '' }} />
               <Stack.Screen name="skills/install" options={{ presentation: 'modal', title: 'Install skills', ...dialog }} />
-              <Stack.Screen name="plugins/index" options={{ headerShown: false, ...full }} />
+              <Stack.Screen name="plugins/index" options={tab('plugins', { headerShown: false, ...full })} />
               <Stack.Screen name="plugins/list" options={{ headerShown: false }} />
               <Stack.Screen name="plugins/plugin" options={{ headerShown: false }} />
               <Stack.Screen name="plugins/settings" options={{ headerShown: false }} />

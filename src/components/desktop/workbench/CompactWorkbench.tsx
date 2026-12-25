@@ -9,6 +9,7 @@ import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ShareWorkbenchGesture } from '@/components/drawerGestures';
+import { LineIcon } from '@/components/LineIcon';
 import { useNativeSideChatAsk } from '@/lib/ask';
 import { PANEL_MAX } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
@@ -31,7 +32,7 @@ const tools = [
   ['agents', 'git-branch', 'Subagents', 'Follow delegated work'],
   ['board', 'trello', 'Kanban', 'Plan tasks and track progress'],
   ['swarm', 'users', 'Swarm board', 'Teams, tasks and shared board of /megaswarm'],
-  ['workflows', 'activity', 'Workflows', 'Saved multi-step tasks and their runs'],
+  ['workflows', 'sitemap', 'Workflows', 'Saved multi-step tasks and their runs'],
   ['details', 'bar-chart-2', 'Details', 'This chat’s context, cache and time'],
   ['browser', 'globe', 'Browser', 'Open a website'],
   ['terminal', 'terminal', 'Terminal', terminalDetail],
@@ -162,7 +163,7 @@ function Panel({ open, drawer }: { open: boolean; drawer?: boolean }) {
             <View key={tab.id} style={[styles.row, active === tab && { backgroundColor: colors.surface }]}>
               <Pressable accessibilityRole="tab" accessibilityState={{ selected: active === tab }} style={styles.select}
                 onPress={() => { useWorkbench.getState().activate(paneId, tab.id); setChoosing(false); }}>
-                <Feather name={tools.find(([kind]) => kind === tab.kind)?.[1] ?? 'file'} size={17} color={colors.textSecondary} />
+                <LineIcon name={tools.find(([kind]) => kind === tab.kind)?.[1] ?? 'file'} size={17} color={colors.textSecondary} />
                 <Text numberOfLines={1} style={[styles.name, { color: colors.text }]}>{title(tab)}</Text>
               </Pressable>
               <Button icon="x" label={'Close ' + title(tab)} onPress={() => { closeTab(tab); if (tabs.length === 1) setChoosing(false); }} />
@@ -181,7 +182,7 @@ function Panel({ open, drawer }: { open: boolean; drawer?: boolean }) {
               }
               setChoosing(false);
             }} style={({ pressed }) => [styles.row, styles.tool, pressed && { backgroundColor: colors.surfaceHover }]}>
-              <View style={[styles.tile, { backgroundColor: colors.surface }]}><Feather name={icon} size={19} color={colors.text} /></View>
+              <View style={[styles.tile, { backgroundColor: colors.surface }]}><LineIcon name={icon} size={19} color={colors.text} /></View>
               <View style={styles.flex}>
                 <Text style={[styles.name, { color: colors.text }]}>{label}</Text>
                 <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{detail}</Text>

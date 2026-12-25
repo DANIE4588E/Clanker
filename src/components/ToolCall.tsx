@@ -16,6 +16,7 @@ import type { Workspace } from '@/lib/workspace';
 import { reachFile, useReplyHost } from '@/lib/useReplyHost';
 import { useWorkspace } from '@/lib/useWorkspace';
 import { CodeBlock } from './CodeBlock';
+import { LineIcon, type LineIconName } from './LineIcon';
 import { SubagentCall } from './Subagents';
 import { NestedScroll } from './NestedScroll';
 import { pluginOfTool, pluginTools } from '@/lib/plugins/catalog';
@@ -58,9 +59,9 @@ const ICONS: Record<string, keyof typeof Feather.glyphMap> = {
 };
 
 /** A call's icon; a tool_call call takes that of the tool it runs. */
-export const toolIcon = (name: string, input: Record<string, unknown> = {}): keyof typeof Feather.glyphMap => {
+export const toolIcon = (name: string, input: Record<string, unknown> = {}): LineIconName => {
   const tool = callTool(name, input);
-  return ICONS[tool] ?? toolOf(tool)?.icon ?? (pluginOfTool(tool) ? 'grid' : 'tool');
+  return ICONS[tool] ?? toolOf(tool)?.icon ?? (pluginOfTool(tool) ? 'plug' : 'tool');
 };
 
 const toolOf = (name: string) => {
@@ -310,7 +311,7 @@ function PlainToolCall({ part }: { part: ToolPart }) {
         accessibilityLabel={`${label}, ${writing ? 'writing' : approval ? 'waiting for your approval' : running ? 'running' : failed ? 'failed' : 'done'}`}
         style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
       >
-        <Feather name={toolIcon(part.name, part.input)} size={14} color={failed ? colors.danger : colors.textSecondary} />
+        <LineIcon name={toolIcon(part.name, part.input)} size={14} color={failed ? colors.danger : colors.textSecondary} />
         <Text numberOfLines={1} style={[styles.label, { color: failed ? colors.danger : colors.textSecondary }]}>
           {label}
         </Text>

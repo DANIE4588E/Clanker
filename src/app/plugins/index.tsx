@@ -3,12 +3,12 @@ import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DesktopPageHeader, HeaderIconButton, pageColumn } from '@/components/desktop/DesktopPage';
 import { EdgeFade } from '@/components/EdgeFade';
 import { usePluginMenu } from '@/components/PluginActions';
 import { PluginTile } from '@/components/PluginIcon';
 import { PluginHeader, PluginRow, SectionHeading } from '@/components/PluginRow';
+import { useBelowScreen, useBottomInset } from '@/components/tabFrameContext';
 import { CATEGORY_TITLES, newPlugins, PLUGINS, pluginTools, popularPlugins, type PluginCategory, type PluginDef } from '@/lib/plugins/catalog';
 import { refreshStaleMcpTools } from '@/lib/plugins/mcp';
 import { useWideLayout } from '@/lib/layout';
@@ -27,7 +27,8 @@ const CATEGORIES: PluginCategory[] = ['google', 'microsoft', 'productivity', 'le
 /** The plugin store: what's installed, what's popular and new, every category, and search. */
 export default function PluginsScreen() {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottom = useBottomInset();
+  const below = useBelowScreen();
   const installed = usePlugins((s) => s.installed);
   const tools = useSettings((s) => s.tools);
   const { show, menu } = usePluginMenu();
@@ -82,7 +83,7 @@ export default function PluginsScreen() {
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       {!wide && <PluginHeader title="Plugins" />}
       <ScrollView
-        contentContainerStyle={wide ? styles.wideScroll : { paddingBottom: insets.bottom + 110 }}
+        contentContainerStyle={wide ? styles.wideScroll : { paddingBottom: bottom + 110 }}
         keyboardShouldPersistTaps="handled"
       >
         {/* In the scrolling area, so the scrollbar narrows it and the rows alike. */}
@@ -160,7 +161,7 @@ export default function PluginsScreen() {
       </ScrollView>
 
       {!wide && (
-      <KeyboardStickyView offset={{ opened: insets.bottom }} style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
+      <KeyboardStickyView offset={{ opened: below }} style={[styles.bottom, { paddingBottom: bottom + 12 }]}>
         <EdgeFade solid="bottom" style={styles.fade} />
         <View style={[styles.search, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
           <Feather name="search" size={20} color={colors.textSecondary} />

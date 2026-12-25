@@ -1,4 +1,3 @@
-import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
@@ -12,6 +11,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import type { SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { LineIcon, type LineIconName } from '@/components/LineIcon';
 import { OverlayPortal } from '@/components/OverlayHost';
 import type { Colors } from '@/lib/theme';
 import { popupRadius, useTheme } from '@/lib/theme';
@@ -19,16 +19,14 @@ import { useWideLayout } from '@/lib/layout';
 
 export type AttachAction = 'camera' | 'photos' | 'files' | 'plugins';
 
-type Icon = keyof typeof Feather.glyphMap;
-
-const ITEMS: { key: AttachAction; icon: Icon; label: string }[] = [
+const ITEMS: { key: AttachAction; icon: LineIconName; label: string }[] = [
   { key: 'camera', icon: 'camera', label: 'Camera' },
   { key: 'photos', icon: 'image', label: 'Photos' },
   { key: 'files', icon: 'paperclip', label: 'Files' },
 ];
 
 // Connected plugins, skills and commands, for browsing without typing "@" or "/" (see MentionMenu).
-const SLASH_ITEMS: { key: AttachAction; icon: Icon; label: string }[] = [{ key: 'plugins', icon: 'grid', label: 'Plugins' }];
+const SLASH_ITEMS: { key: AttachAction; icon: LineIconName; label: string }[] = [{ key: 'plugins', icon: 'plug', label: 'Plugins' }];
 
 // Enter: strong ease-out so the card feels instant; exit: shorter, dismissal should be snappy.
 const ENTER = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1) };
@@ -160,7 +158,7 @@ function Row({
   wide,
 }: {
   label: string;
-  icon: Icon;
+  icon: LineIconName;
   /** Where on the master progress this row starts coming in. */
   start: number;
   open: SharedValue<number>;
@@ -198,10 +196,10 @@ function Row({
         accessibilityLabel={label}
       >
         {wide ? (
-          <Feather name={icon} size={16} color={colors.textSecondary} />
+          <LineIcon name={icon} size={16} color={colors.textSecondary} />
         ) : (
           <View style={[styles.iconCircle, { backgroundColor: colors.surfaceHover }]}>
-            <Feather name={icon} size={19} color={colors.text} />
+            <LineIcon name={icon} size={19} color={colors.text} />
           </View>
         )}
         <Text style={[styles.label, wide && styles.labelWide, { color: colors.text }]}>{label}</Text>
