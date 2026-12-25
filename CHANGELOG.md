@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.50
 
 ## Navigation
 - **Switching tabs on a phone is quicker.** Each switch used to redraw the whole sidebar, every chat in it included, and build the next page from nothing. The sidebar is now left alone, and the other tabs' pages are made ready while the app is idle.
