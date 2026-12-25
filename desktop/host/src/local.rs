@@ -93,6 +93,8 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/whatsapp/messages", post(whatsapp_messages))
         .route("/local/whatsapp/search", post(whatsapp_search))
         .route("/local/whatsapp/unanswered", post(whatsapp_unanswered))
+        .route("/local/whatsapp/picture", post(whatsapp_picture))
+        .route("/local/whatsapp/open", post(whatsapp_open))
         .route("/local/whatsapp/send", post(whatsapp_send))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
@@ -627,6 +629,32 @@ async fn whatsapp_unanswered(State(s): State<AppState>, headers: HeaderMap, uri:
         })
         .await?;
     Ok(Json(json!({ "seq": seq, "messages": messages, "userAt": user_at })))
+}
+
+#[derive(Deserialize)]
+struct WhatsAppPicture {
+    chat: String,
+    id: String,
+}
+
+/// The picture in a message, as a JPEG.
+async fn whatsapp_picture(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: WhatsAppPicture = parse(&body)?;
+    Ok(Json(s.whatsapp.picture(req.chat, req.id).await?))
+}
+
+#[derive(Deserialize)]
+struct WhatsAppLink {
+    url: String,
+}
+
+/// Opens a link someone sent, which may only lead out to the internet (see `public_web`).
+async fn whatsapp_open(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: WhatsAppLink = parse(&body)?;
+    let page = crate::public_web::open(&req.url).await.map_err(|e| ApiError::bad(format!("The link couldn’t be opened: {e}.")))?;
+    Ok(Json(json!(page)))
 }
 
 async fn whatsapp_send(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {

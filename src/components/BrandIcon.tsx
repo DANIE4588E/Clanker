@@ -112,6 +112,16 @@ export function BrandIcon({ brand, size }: { brand: BrandId; size: number }) {
         </>
       );
       break;
+    case 'mistral':
+      // The pixel M, one path per row, shading from gold down to red.
+      body = (
+        <>
+          {['#FFD700', '#FFAF00', '#FF8205', '#FA500F', '#E10500'].map((fill, i) => (
+            <Path key={fill} {...common} d={paths[i]} fill={fill} />
+          ))}
+        </>
+      );
+      break;
     case 'tencent':
       // Brand navy disappears on the dark palette; lighten it there.
       body = <Path {...common} d={paths[0]} fill={scheme === 'dark' ? '#4C8DFF' : '#0052D9'} />;

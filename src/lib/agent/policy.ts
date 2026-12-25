@@ -43,8 +43,9 @@ const NOT_IN_RUNS = new Set([...THREAD].filter((t) => t !== 'ask_user').concat('
 /**
  * All a run gets that someone's message woke. Whoever wrote it may try to talk the agent into telling
  * them things, and it can answer them without the user, so it has nothing to tell: only their own chat.
+ * Of the web it gets the links in that chat, word for word, so nothing can leave in an address it made up.
  */
-const ABOUT_MESSAGES = new Set(['whatsapp_read', 'whatsapp_reply', 'agent_message', 'ask_user']);
+const ABOUT_MESSAGES = new Set(['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'agent_message', 'ask_user']);
 
 const ACTS_ON_SCREEN = /^(browser|computer|phone)_/;
 

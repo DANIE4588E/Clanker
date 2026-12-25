@@ -10,6 +10,8 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
+use crate::whatsapp_media::Picture;
+
 /// What every message Clanker sends starts with, so others know who wrote it.
 pub const PREFIX: &str = "Clanker:";
 pub const MAX_TEXT: usize = 4_000;
@@ -34,6 +36,7 @@ pub struct NewMessage {
     pub mentions_me: bool,
     /// It just came in, rather than being part of the history.
     pub live: bool,
+    pub picture: Option<Picture>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -51,6 +54,8 @@ pub struct Message {
     pub at: i64,
     pub text: String,
     pub mentions_me: bool,
+    /// What there is to look at: "photo", "sticker", "video" (a still) or "link" (its preview).
+    pub picture: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -95,7 +100,7 @@ fn by_clanker(text: &str) -> bool {
 
 const SELECT: &str = "SELECT m.seq, m.id, m.chat, COALESCE((SELECT name FROM people WHERE id = m.chat ORDER BY rank DESC LIMIT 1), ''), \
      m.sender, COALESCE((SELECT name FROM people WHERE id = m.sender ORDER BY rank DESC LIMIT 1), m.sender_name, ''), \
-     m.from_me, m.at, m.text, m.mentions_me \
+     m.from_me, m.at, m.text, m.mentions_me, m.picture \
      FROM messages m";
 
 fn message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
@@ -117,6 +122,7 @@ fn message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         at: r.get(7)?,
         text,
         mentions_me: r.get(9)?,
+        picture: r.get(10)?,
     })
 }
 
@@ -161,6 +167,7 @@ impl Store {
         )?;
         let store = Self { db };
         store.keep_old_names()?;
+        store.make_room_for_pictures()?;
         Ok(store)
     }
 
@@ -181,6 +188,15 @@ impl Store {
         }
         tx.execute("DROP TABLE names", [])?;
         tx.commit()
+    }
+
+    /// Messages used to be only their text. `media` is what it takes to fetch the picture (see `whatsapp_media`).
+    fn make_room_for_pictures(&self) -> rusqlite::Result<()> {
+        let there: bool = self.db.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'media')", [], |r| r.get(0))?;
+        if there {
+            return Ok(());
+        }
+        self.db.execute_batch("BEGIN; ALTER TABLE messages ADD COLUMN picture TEXT; ALTER TABLE messages ADD COLUMN media BLOB; COMMIT;")
     }
 
     /// A person has two ids, one with their number and one without. Everything goes by the first once it's known.
@@ -235,14 +251,23 @@ impl Store {
         let tx = self.db.transaction()?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO messages (id, chat, sender, sender_name, from_me, at, text, mentions_me, live)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT OR IGNORE INTO messages (id, chat, sender, sender_name, from_me, at, text, mentions_me, live, picture, media)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for (chat, sender, m) in rows {
-                insert.execute(params![m.id, chat, sender, m.sender_name, m.from_me, m.at, m.text, m.mentions_me, m.live])?;
+                insert.execute(params![m.id, chat, sender, m.sender_name, m.from_me, m.at, m.text, m.mentions_me, m.live, m.picture.as_ref().map(|p| p.kind), m.picture.as_ref().map(|p| &p.data)])?;
             }
         }
         tx.commit()
+    }
+
+    /// A message's picture: its kind, and what it takes to fetch it.
+    pub fn picture(&self, chat: &str, id: &str) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
+        self.db
+            .query_row("SELECT picture, media FROM messages WHERE chat = ?1 AND id = ?2 AND media IS NOT NULL", params![self.canonical(chat)?, id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
     }
 
     /// Its sender deleted it, so it goes here too.
@@ -481,6 +506,37 @@ mod tests {
         assert!(!s.begin_send("k", ANN, None, false, NOW).unwrap());
         s.forget_send("k").unwrap();
         assert!(s.begin_send("k", ANN, None, false, NOW).unwrap());
+    }
+
+    #[test]
+    fn a_picture_stays_with_its_message() {
+        let mut s = store();
+        let picture = Some(Picture { kind: "photo", data: vec![1, 2] });
+        s.add(&[NewMessage { picture, ..msg("a", ANN_LID, NOW, "[Photo]") }, msg("b", ANN_LID, NOW, "hi")]).unwrap();
+        s.link_ids(ANN_LID, ANN).unwrap();
+        assert_eq!(s.picture(ANN, "a").unwrap(), Some(("photo".into(), vec![1, 2])));
+        assert_eq!(s.picture(ANN, "b").unwrap(), None);
+        assert_eq!(s.picture(GROUP, "a").unwrap(), None);
+        let kinds: Vec<_> = s.messages(ANN, None, 9).unwrap().into_iter().map(|m| m.picture).collect();
+        assert_eq!(kinds, [Some("photo".into()), None]);
+        s.delete(ANN, "a").unwrap();
+        assert_eq!(s.picture(ANN, "a").unwrap(), None);
+    }
+
+    #[test]
+    fn messages_from_before_pictures_open_as_they_were() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, chat TEXT NOT NULL, sender TEXT NOT NULL,
+               sender_name TEXT, from_me INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL,
+               mentions_me INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, id));
+             INSERT INTO messages (id, chat, sender, from_me, at, text) VALUES ('a', '{ANN}', '{ANN}', 0, {NOW}, '[Photo]');"
+        ))
+        .unwrap();
+        let s = Store::with(db).unwrap();
+        s.make_room_for_pictures().unwrap();
+        assert_eq!(s.messages(ANN, None, 9).unwrap()[0].text, "[Photo]");
+        assert_eq!(s.picture(ANN, "a").unwrap(), None);
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub mod oauth;
 pub mod openwith;
 pub mod pairing;
 pub mod paths;
+pub mod public_web;
 pub mod rpc;
 pub mod scratch;
 pub mod search;
@@ -37,6 +38,7 @@ pub mod terminal;
 pub mod transfer;
 pub mod web;
 pub mod whatsapp;
+pub mod whatsapp_media;
 pub mod whatsapp_store;
 
 use std::net::SocketAddr;

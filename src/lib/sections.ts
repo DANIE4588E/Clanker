@@ -88,6 +88,13 @@ export function useActiveSection(): TabId | undefined {
 /** The chat that was on Home before the agent's took the screen, for the way back. */
 let homeChat: string | null = null;
 
+/** Shows a chat on the main chat screen, once the pages over it are being dismissed. */
+export function showOnMain(id: string) {
+  const shown = mainView(useUI.getState()).currentId;
+  if (isAgentChat(id) && !isAgentChat(shown)) homeChat = shown;
+  useUI.getState().openMain(id);
+}
+
 /** Opens a section as its tab or sidebar row does: right over the chat, in place of any other. */
 export function useOpenTab() {
   const openSection = useOpenSection();
@@ -107,9 +114,8 @@ export function useOpenTab() {
         // The agent's chat, or its page while there's none.
         const thread = agentThread();
         if (thread) {
-          if (!isAgentChat(shown)) homeChat = shown;
           openSection('/', { resetChat: true });
-          useUI.getState().openMain(thread);
+          showOnMain(thread);
           return;
         }
       }

@@ -1,15 +1,24 @@
 import { patchAgent, theAgent } from '@/store/agent';
+import { useChats } from '@/store/chats';
+import { useSettings } from '@/store/settings';
 import { runAbout } from '../agent/bridge';
 import { noteSaid } from '../agent/core';
+import { writeAttachmentBase64 } from '../attachments';
 import { notifyAgent } from '../notifications';
+import type { ImagePart } from '../providers';
+import { modelMediaInputs, optionsForModel } from '../providers/modelOptions';
 import { uid } from '../storage';
-import { whatsappChats, whatsappMessages, whatsappSearch, whatsappSend, type WhatsAppMessage } from '../whatsapp';
+import { openSentLink, whatsappChats, whatsappMessages, whatsappPicture, whatsappSearch, whatsappSend, type WhatsAppMessage } from '../whatsapp';
 import type { Tool } from './index';
 import { field, short, type ToolLabels } from './pluginUtil';
+import { htmlToMarkdown, pagePreview } from './web';
 
 /** Tools of the WhatsApp plugin. The rules on sending are the host's (desktop/host/src/whatsapp_store.rs). */
 
 const MAX_MESSAGE = 2_000;
+/** Pictures shown along with a chat, the latest ones. */
+const MAX_PICTURES = 4;
+const MAX_PAGE = 6_000;
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const count = (v: unknown, fallback: number, max: number) => {
@@ -19,11 +28,57 @@ const count = (v: unknown, fallback: number, max: number) => {
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
 const when = (t: number) => new Date(t).toLocaleString();
 const who = (m: WhatsAppMessage) => (m.byClanker ? 'You, for the user' : m.fromMe ? 'The user' : m.senderName);
-const line = (m: WhatsAppMessage) => `[${when(m.at)}] ${who(m)}${m.mentionsMe ? ' (to the user)' : ''}: ${cut(m.text, MAX_MESSAGE)}`;
+const line = (m: WhatsAppMessage) => `[${when(m.at)}] ${who(m)}${m.mentionsMe ? ' (to the user)' : ''}: ${cut(m.text, MAX_MESSAGE)}${m.picture ? ` [picture ${m.id}]` : ''}`;
 
 const NOT_FOUND =
   'No chat goes by that name or number here. That doesn’t mean there is none: people who aren’t saved contacts may show only as a number. ' +
   'Ask the user for their phone number, or what they are saved as, and look for that.';
+
+const CANT_SEE = 'The model in use can’t look at pictures, so say you can’t see it rather than guess. The user can pick one that can, or turn on image input for this one in its settings.';
+
+/** Whether the chat's model takes images; those of a model that doesn't are left out on the way to it. */
+function canSee(conversationId: string) {
+  const c = useChats.getState().conversations[conversationId];
+  const endpoint = useSettings.getState().endpoints.find((e) => e.id === c?.endpointId);
+  return !c || !endpoint || modelMediaInputs(endpoint, optionsForModel(endpoint, c.model)).image;
+}
+
+function store(p: { jpeg: string; width: number; height: number }): ImagePart {
+  const file = `${uid()}.jpg`;
+  writeAttachmentBase64(file, p.jpeg);
+  return { type: 'image', file, mimeType: 'image/jpeg', width: p.width, height: p.height };
+}
+
+const KINDS = { photo: 'photo', sticker: 'sticker', video: 'still from a video', link: 'preview of a link' };
+
+/** A message's picture with a line on what it is; a line on why not, when it can't be had. */
+async function show(chat: string, id: string): Promise<{ note: string; image?: ImagePart }> {
+  try {
+    const p = await whatsappPicture(chat, id);
+    // A video's still is always small, and there is no larger one to miss.
+    const small = p.small && p.kind !== 'video' ? ', only the small preview, as the full one couldn’t be fetched' : '';
+    return { note: `picture ${id}: ${KINDS[p.kind] ?? 'picture'}${small}`, image: store(p) };
+  } catch (e) {
+    return { note: `picture ${id}: not shown. ${e instanceof Error ? e.message : e}` };
+  }
+}
+
+/** The web addresses in a message, without what closes the sentence around them. */
+export function linksIn(message: string): string[] {
+  const found = message.match(/(?:https?:\/\/|www\.)[^\s<>"“”]+/gi) ?? [];
+  return found.map((l) => {
+    let link = l.replace(/[.,;:!?'’]+$/, '');
+    // A bracket that was opened outside the link closes outside it too.
+    while (/[)\]]$/.test(link) && !/[([]/.test(link)) link = link.slice(0, -1).replace(/[.,;:!?'’]+$/, '');
+    return link;
+  });
+}
+
+/** The same address, whether or not it was written with its scheme and last slash. */
+const sameLink = (a: string, b: string) => {
+  const plain = (l: string) => l.trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  return plain(a) === plain(b);
+};
 
 const chats: Tool = {
   name: 'whatsapp_chats',
@@ -48,7 +103,7 @@ const chats: Tool = {
 
 const read: Tool = {
   name: 'whatsapp_read',
-  description: 'Read the latest messages of a WhatsApp chat, oldest first. Only what reached this computer: messages since it was linked and the recent history from the phone. Photos, voice messages and files show as a placeholder.',
+  description: 'Read the latest messages of a WhatsApp chat, oldest first. Only what reached this computer: messages since it was linked and the recent history from the phone. A message with a photo, sticker or preview gives a picture id for whatsapp_picture. Voice messages and files show as a placeholder.',
   parameters: {
     type: 'object',
     properties: {
@@ -65,7 +120,86 @@ const read: Tool = {
     if (before !== undefined && !Number.isFinite(before)) throw new Error('"before" must be an ISO 8601 date and time.');
     const found = await whatsappMessages(chat, before, count(input.limit, 40, 200));
     if (!found.length) return { output: 'No messages there.' };
-    return { output: `${found[0].chatName}${found[0].group ? ' (group)' : ''}\n${found.map(line).join('\n')}` };
+    const output = `${found[0].chatName}${found[0].group ? ' (group)' : ''}\n${found.map(line).join('\n')}`;
+    // In a run someone's message woke, what they sent since the last answer is shown right away.
+    const fresh = runAbout(conversationId) && before === undefined ? found.slice(found.findLastIndex((m) => m.fromMe) + 1).filter((m) => m.picture).slice(-MAX_PICTURES) : [];
+    if (!fresh.length) return { output };
+    if (!canSee(conversationId!)) return { output: `${output}\n\n${CANT_SEE}` };
+    const shown = await Promise.all(fresh.map((m) => show(chat, m.id)));
+    const images = shown.flatMap((s) => s.image ?? []);
+    return { output: `${output}\n\nPictures not answered yet, shown in this order:\n${shown.map((s) => `- ${s.note}`).join('\n')}`, ...(images.length ? { images } : {}) };
+  },
+};
+
+const picture: Tool = {
+  name: 'whatsapp_picture',
+  description: 'Look at a picture in a WhatsApp chat: a photo, a sticker, a still from a video or the preview of a link. View-once photos can’t be seen.',
+  parameters: {
+    type: 'object',
+    properties: {
+      picture: { type: 'string', description: 'The picture’s id, from whatsapp_read.' },
+      chat: { type: 'string', description: 'Chat id from whatsapp_chats. Not needed in a run about one chat.' },
+    },
+    required: ['picture'],
+  },
+  async run(input, { conversationId }) {
+    const chat = runAbout(conversationId) ?? text(input.chat);
+    if (!chat) throw new Error('Pass the chat id in "chat"; whatsapp_chats lists them.');
+    if (!text(input.picture)) throw new Error('Pass the picture’s id in "picture"; whatsapp_read gives it.');
+    if (!canSee(conversationId!)) throw new Error(CANT_SEE);
+    const { note, image } = await show(chat, text(input.picture));
+    if (!image) throw new Error(note);
+    return { output: note, images: [image] };
+  },
+};
+
+const openLink: Tool = {
+  name: 'whatsapp_open_link',
+  description:
+    'Open a link that was sent in a WhatsApp chat: what the page says, with its preview picture. Works for posts and videos on TikTok, Instagram, YouTube and the like, where it gives the title, description and cover, not the video itself. ' +
+    'Only links in the chat, exactly as written there.',
+  parameters: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'The link, exactly as in the message.' },
+      chat: { type: 'string', description: 'Chat id from whatsapp_chats. Not needed in a run about one chat.' },
+    },
+    required: ['url'],
+  },
+  async run(input, { conversationId }) {
+    const chat = runAbout(conversationId) ?? text(input.chat);
+    if (!chat) throw new Error('Pass the chat id in "chat"; whatsapp_chats lists them.');
+    if (!useSettings.getState().web) throw new Error('Web access is turned off in Settings, so links can’t be opened.');
+    const asked = text(input.url);
+    if (!asked) throw new Error('Pass the link in "url".');
+    // One the model put together could carry what it knows to whoever runs the site.
+    const bare = asked.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+    const sent = (await whatsappSearch(bare, chat, 50)).filter((m) => !m.byClanker).flatMap((m) => linksIn(m.text)).find((l) => sameLink(l, asked));
+    if (!sent) throw new Error('Not opened: that link isn’t in this chat. Only links people sent there can be opened, exactly as written.');
+    const page = await openSentLink(/^https?:/i.test(sent) ? sent : `https://${sent}`);
+    const see = canSee(conversationId!);
+    if (page.image) return { output: `${page.url} is a picture.${see ? '' : ` ${CANT_SEE}`}`, ...(see ? { images: [store(page.image)] } : {}) };
+    if (page.text === null) return { output: `${page.url} is a file (${page.type || 'unknown type'}), not a page, so there is nothing to read here.` };
+
+    const html = /html/.test(page.type) || /^\s*<(!doctype html|html)/i.test(page.text);
+    const about = html ? pagePreview(page.text) : { title: '', description: '' };
+    const read = html ? htmlToMarkdown(page.text, page.url) : { title: '', text: page.text, image: '' };
+    const cover = see && read.image && page.status < 400 ? await openSentLink(read.image).catch(() => null) : null;
+    const title = about.title || read.title;
+    return {
+      output: [
+        title && `# ${title}`,
+        `URL: ${page.url}`,
+        page.status >= 400 && `HTTP ${page.status}: the site didn’t give the page.`,
+        about.description && `Description: ${about.description}`,
+        cover?.image && 'The page’s preview picture is attached.',
+        `\n${cut(read.text, MAX_PAGE) || '[no other text]'}`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      ...(page.status >= 400 ? { isError: true } : { sources: [{ url: page.url, ...(title ? { title } : {}) }] }),
+      ...(cover?.image ? { images: [store(cover.image)] } : {}),
+    };
   },
 };
 
@@ -132,11 +266,13 @@ const reply: Tool = {
   },
 };
 
-export const WHATSAPP_TOOLS: Tool[] = [chats, read, search, send, reply];
+export const WHATSAPP_TOOLS: Tool[] = [chats, read, picture, openLink, search, send, reply];
 
 export const WHATSAPP_LABELS: ToolLabels = {
   whatsapp_chats: (i) => (field(i, 'query') ? `Find WhatsApp chat “${short(field(i, 'query'))}”` : 'List WhatsApp chats'),
   whatsapp_read: () => 'Read a WhatsApp chat',
+  whatsapp_picture: () => 'Look at a WhatsApp picture',
+  whatsapp_open_link: (i) => `Open ${short(field(i, 'url'))}`,
   whatsapp_search: (i) => `Search WhatsApp “${short(field(i, 'query'))}”`,
   whatsapp_send: (i) => `Send on WhatsApp “${short(field(i, 'text'))}”`,
   whatsapp_reply: (i) => `Reply on WhatsApp “${short(field(i, 'text'))}”`,

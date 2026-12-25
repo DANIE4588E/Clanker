@@ -411,6 +411,19 @@ function mainContent(html: string) {
   return body.replace(PAGE_CHROME, '');
 }
 
+/** What a page says about itself for link previews: its title and description. */
+export function pagePreview(html: string) {
+  const said = (names: string) => {
+    for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+      if (!new RegExp(`\\b(?:property|name)\\s*=\\s*["'](?:${names})["']`, 'i').test(tag)) continue;
+      const text = attr(tag, 'content').replace(/\s+/g, ' ').trim();
+      if (text) return text;
+    }
+    return '';
+  };
+  return { title: said('og:title|twitter:title'), description: said('og:description|twitter:description|description') };
+}
+
 /** The page's preview image (og:image or twitter:image), as an absolute URL. */
 function previewImage(html: string, url: string) {
   const tag = html.match(/<meta\b[^>]*\b(?:property|name)\s*=\s*["'](?:og:image(?::url)?|twitter:image)["'][^>]*>/i)?.[0];

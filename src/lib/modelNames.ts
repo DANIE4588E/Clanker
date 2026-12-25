@@ -17,7 +17,8 @@ export type BrandId =
   | 'xiaomi'
   | 'tencent'
   | 'hermes'
-  | 'meta';
+  | 'meta'
+  | 'mistral';
 
 export const BRAND_IDS: BrandId[] = [
   'openai',
@@ -32,6 +33,7 @@ export const BRAND_IDS: BrandId[] = [
   'tencent',
   'hermes',
   'meta',
+  'mistral',
 ];
 
 export function isBrandId(v: unknown): v is BrandId {
@@ -52,6 +54,8 @@ const SEGMENT_BRANDS: [RegExp, BrandId][] = [
   [/hermes/i, 'hermes'],
   // Meta's Muse and Llama models; `llama-swap` and `llama.cpp` are servers, not Llama.
   [/\bmuse(\d|\b)|meta-?llama|\bllama-?[1-9]|^meta$/i, 'meta'],
+  // Mistral names each line differently (Magistral, Devstral, Pixtral); spelled out so `astral` stays out.
+  [/mistral|ministral|magistral|devstral|codestral|mathstral|leanstral|mixtral|pixtral|voxtral|nemochonk/i, 'mistral'],
   [/\bchatgpt|\bgpt|text-embedding|davinci|whisper|(^|[^0-9a-z])o[1-9]([.-]|$)/i, 'openai'],
 ];
 
@@ -96,6 +100,7 @@ export function brandOfEndpoint(endpoint: { baseUrl: string; name?: string; type
   if (/hunyuan|tencentcloud\.com/i.test(host)) return 'tencent';
   if (/xiaomi|mimo/i.test(host)) return 'xiaomi';
   if (/api\.llama\.com|llama\.developer\.meta\.com/i.test(host)) return 'meta';
+  if (/(^|\.)mistral\.ai/i.test(host)) return 'mistral';
   const named = segmentBrand(endpoint.name ?? '') ?? (endpoint.type === 'anthropic' ? 'anthropic' : endpoint.type === 'gemini' ? 'google' : undefined);
   return named;
 }

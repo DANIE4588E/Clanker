@@ -19,6 +19,7 @@ use whatsapp_rust::wacore::types::events::{EventHandler, InboundMessage};
 use whatsapp_rust::wacore_binary::jid::JidExt;
 use whatsapp_rust::waproto::whatsapp as wa;
 
+use crate::whatsapp_media::{self, picture};
 use crate::whatsapp_store::{outgoing, NewMessage, Store};
 use crate::{now_ms, ApiError, ApiResult};
 
@@ -223,6 +224,22 @@ impl WhatsApp {
         })
         .await
         .map_err(failed)?
+    }
+
+    /// The picture in a message, fetched from WhatsApp now.
+    pub async fn picture(&self, chat: String, id: String) -> ApiResult<Value> {
+        let (kind, data) = self
+            .read(move |db| db.picture(&chat, &id))
+            .await?
+            .ok_or_else(|| ApiError::not_found("That message has no picture kept here. Ones that came before Clanker could look at pictures have none."))?;
+        let client = {
+            let bot = self.bot.lock().await;
+            let connected = self.status.lock().unwrap().state == LinkState::Connected;
+            bot.as_ref().filter(|_| connected).map(|b| b.client())
+        };
+        let (jpeg, small) =
+            whatsapp_media::fetch(client.as_deref(), &data).await.map_err(|e| ApiError::bad(format!("The picture couldn’t be fetched: {e}.")))?;
+        Ok(json!({ "kind": kind, "jpeg": jpeg.jpeg, "width": jpeg.width, "height": jpeg.height, "small": small }))
     }
 
     /// Sends a message, always with the prefix. One the user didn't see has to pass `may_answer`.
@@ -469,6 +486,7 @@ impl Sink {
             from_me: src.is_from_me,
             at: m.info.timestamp.as_millis(),
             mentions_me: self.means_me(&m.message),
+            picture: picture(&m.message),
             text,
             live: true,
         };
@@ -486,7 +504,12 @@ impl Sink {
     /// Mentioned by name, or answered.
     fn means_me(&self, m: &wa::Message) -> bool {
         let base = m.get_base_message();
-        let Some(ctx) = base.extended_text_message.as_option().and_then(|t| t.context_info.as_option()) else { return false };
+        let ctx = (base.extended_text_message.as_option().and_then(|t| t.context_info.as_option()))
+            .or_else(|| base.image_message.as_option().and_then(|i| i.context_info.as_option()))
+            .or_else(|| base.video_message.as_option().and_then(|v| v.context_info.as_option()))
+            .or_else(|| base.sticker_message.as_option().and_then(|s| s.context_info.as_option()))
+            .or_else(|| base.document_message.as_option().and_then(|d| d.context_info.as_option()));
+        let Some(ctx) = ctx else { return false };
         let is_me = |id: &str| self.me.iter().any(|mine| bare(mine) == bare(id));
         ctx.mentioned_jid.iter().any(|j| is_me(j)) || ctx.participant.as_deref().is_some_and(is_me)
     }
@@ -552,6 +575,7 @@ fn past(chat: &str, w: &wa::WebMessageInfo) -> Option<NewMessage> {
         from_me,
         at: i64::try_from(w.message_timestamp?).ok()?.checked_mul(1000)?,
         text: describe(w.message.as_option()?)?,
+        picture: picture(w.message.as_option()?),
         mentions_me: false,
         live: false,
     })
@@ -590,12 +614,24 @@ fn describe(m: &wa::Message) -> Option<String> {
     if let Some(p) = poll {
         return Some(format!("[Poll: {}]", p.name.as_deref().unwrap_or("untitled")));
     }
-    base.text_content().filter(|t| !t.trim().is_empty()).map(str::to_string)
+    let text = base.text_content().filter(|t| !t.trim().is_empty())?;
+    Some(match base.extended_text_message.as_option().and_then(preview) {
+        Some(p) => format!("{text}\n[Link preview: {p}]"),
+        None => text.to_string(),
+    })
+}
+
+/// What the sender's app put under a link.
+fn preview(t: &wa::message::ExtendedTextMessage) -> Option<String> {
+    let said = [&t.title, &t.description].into_iter().flatten().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty());
+    let line: String = said.collect::<Vec<_>>().join(". ").chars().take(400).collect();
+    (!line.is_empty()).then_some(line)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::whatsapp_media::with;
     use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt;
 
     #[test]
@@ -603,6 +639,15 @@ mod tests {
         assert_eq!(describe(&wa::Message::text("hi")).as_deref(), Some("hi"));
         assert_eq!(describe(&wa::Message::text("  ")), None);
         assert_eq!(describe(&wa::Message::default()), None);
+        let link = with(|m: &mut wa::Message| {
+            m.extended_text_message = with(|t: &mut wa::message::ExtendedTextMessage| {
+                t.text = Some("https://a.com".into());
+                t.title = Some("A  video".into());
+                t.description = Some("By\nAnn".into());
+            })
+            .into();
+        });
+        assert_eq!(describe(&link).as_deref(), Some("https://a.com\n[Link preview: A video. By Ann]"));
     }
 
     #[test]

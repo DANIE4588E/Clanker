@@ -6,7 +6,7 @@ import { DesktopCard } from '@/components/desktop/DesktopDialog';
 import { confirm, notify } from '@/components/Dialogs';
 import { Row, Section, ToggleRow } from '@/components/Form';
 import { Markdown } from '@/components/Markdown';
-import { openChat } from '@/components/ReplyNotifications';
+import { useOpenChat } from '@/components/openChat';
 import { SKILL_SOURCES } from '@/components/SkillActions';
 import { deleteSkill, listSkillFiles, parseSkillMd, readSkillMd, skillFile } from '@/lib/skills';
 import { useWideLayout } from '@/lib/layout';
@@ -33,6 +33,7 @@ export default function SkillScreen() {
   const setEnabled = useSkills((s) => s.setEnabled);
   const chat = useChats((s) => (skill?.conversationId ? s.conversations[skill.conversationId] : undefined));
   const [preview, setPreview] = useState<{ path: string; text: string } | null>(null);
+  const openChat = useOpenChat();
   const wide = useWideLayout();
   const [updating, setUpdating] = useState(false);
 
@@ -129,10 +130,7 @@ export default function SkillScreen() {
             icon="message-circle"
             title={skill.source === 'model' || skill.source === 'auto' ? 'Learned in' : 'Last improved in'}
             detail={chat.title}
-            onPress={() => {
-              if (router.canDismiss()) router.dismissAll();
-              openChat(chat.id);
-            }}
+            onPress={() => openChat(chat.id)}
           />
         )}
         {fromWeb && (

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type HostInstance, type ScrollViewInstance, type ViewStyle } from 'react-native';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import { HorizontalScroll } from '@/components/HorizontalScroll';
-import { openChat } from '@/components/ReplyNotifications';
+import { useOpenChat } from '@/components/openChat';
 import { useWebImagePaste } from '@/components/useWebImagePaste';
 import { attachmentUri, deleteAttachment, importBlobs, pickImages } from '@/lib/attachments';
 import { boardKeyFor, boardProject } from '@/lib/board';
@@ -66,6 +66,7 @@ export function BoardTab() {
   const [hint, setHint] = useState<Drag>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const dragged = useRef(false);
+  const openChat = useOpenChat();
 
   if (!screen) {
     return (
@@ -375,6 +376,7 @@ function Card({ task, remote, onStart, onView, onMenu, onDragStart, onEdit, wasD
     const conversation = task.chatId ? s.conversations[task.chatId] : undefined;
     return conversation && (isWorking(conversation) ? 'working' : 'idle');
   });
+  const openChat = useOpenChat();
   const working = chat === 'working';
   const startable = (task.column === 'ready' || task.column === 'backlog') && !remote;
   return (

@@ -26,14 +26,14 @@ function harness() {
   const { useUI } = load('src/store/ui.ts', {
     zustand: require('zustand'), '@/lib/storage': { uid: () => `layer-${++serial}` },
   });
-  const conversations = { main: {}, projectChat: {}, otherChat: {} };
+  const conversations = { main: {}, projectChat: { projectId: 'project' }, otherChat: {}, agentChat: { agent: { role: 'thread' } } };
   let cleanup;
   const { useChatLayer } = load('src/lib/useChatLayer.ts', {
     react: { useLayoutEffect: (effect) => { cleanup = effect(); } },
     '@/store/ui': { useUI }, '@/store/chats': { useChats: { getState: () => ({ conversations }) } },
   });
   const stack = StackRouter({ initialRouteName: '(drawer)' });
-  const names = ['(drawer)', 'projects/[id]', 'projects/chat', 'schedules/index', 'schedules/edit', 'library/index', 'settings/index', 'settings/general', 'settings/providers', 'skills/index'];
+  const names = ['(drawer)', 'projects/[id]', 'projects/chat', 'schedules/index', 'schedules/edit', 'library/index', 'settings/index', 'settings/general', 'settings/providers', 'skills/index', 'agent/index'];
   const options = { routeNames: names, routeParamList: {}, routeGetIdList: {} };
   let state = { key: 'test-stack', stale: false, type: 'stack', index: 0, routeNames: names, routeKeySeq: 1, routes: [{ key: 'drawer', name: '(drawer)' }] };
   const mounted = new Map();
@@ -62,11 +62,11 @@ function harness() {
     dismiss: (count) => queue.push({ type: 'POP', payload: { count } }),
     push: (href) => {
       const pathname = typeof href === 'string' ? href : href.pathname;
-      const name = pathname.slice(1) + (['/schedules', '/library', '/settings', '/skills'].includes(pathname) ? '/index' : '');
+      const name = pathname.slice(1) + (['/schedules', '/library', '/settings', '/skills', '/agent'].includes(pathname) ? '/index' : '');
       queue.push({ type: 'PUSH', payload: { name, params: href.params } });
     },
   };
-  const { useOpenSection } = load('src/lib/layout.ts', {
+  const layout = load('src/lib/layout.ts', {
     // Expo SDK 58 wraps the app stack in a synthetic __root navigator. A flat mock
     // hides bugs where section navigation mistakenly inspects that outer stack.
     'expo-router': { router, useNavigationContainerRef: () => ({ getRootState: () => ({
@@ -74,10 +74,31 @@ function harness() {
     }) }) },
     react: { useCallback: (callback) => callback }, 'react-native': {},
   });
-  const openSection = useOpenSection();
+  const openSection = layout.useOpenSection();
+  const useChats = { getState: () => ({ conversations }) };
+  const workbench = { key: null, open: false, setOpen: (open) => { workbench.open = open; } };
+  const sections = load('src/lib/sections.ts', {
+    'expo-router': {}, react: { useCallback: (callback) => callback }, '@/lib/layout': { ...layout, useWideLayout: () => false },
+    '@/store/agent': { useAgent: { getState: () => ({ agents: { a: { state: { threadId: 'agentChat' } } } }) } }, '@/store/chats': { useChats }, '@/store/ui': load('src/store/ui.ts', {
+      zustand: { create: () => () => useUI }, '@/lib/storage': {},
+    }),
+  });
+  const { useOpenChat } = load('src/components/openChat.ts', {
+    react: { useCallback: (callback) => callback }, 'react-native': { Dimensions: { get: () => ({ width: 400 }) }, Platform: { OS: 'android' } },
+    '@/lib/layout': layout, '@/lib/sections': sections, '@/store/chats': { useChats }, '@/store/ui': { useUI }, '@/store/workbench': { useWorkbench: { getState: () => workbench } },
+    './ProjectMenu': { openProjectChat: (projectId, chat) => {
+      router.push({ pathname: '/projects/[id]', params: { id: projectId } });
+      router.push({ pathname: '/projects/chat', params: { project: projectId, chat } });
+    } },
+  });
+  const openChat = useOpenChat();
   useUI.getState().openMain('main');
   return {
-    useUI, conversations, openSection, flush,
+    useUI, conversations, openSection, flush, workbench,
+    openTab(id) { sections.useOpenTab()(id); flush(); },
+    /** As a tapped notification does. */
+    openChat(id) { const found = openChat(id); flush(); return found; },
+    get top() { return state.routes[state.index].name; },
     section(href, opts) { openSection(href, opts); flush(); },
     project(chat = 'projectChat') {
       router.push({ pathname: '/projects/[id]', params: { id: 'project' } });
@@ -223,3 +244,55 @@ for (const project of [false, true]) {
     assert.equal(h.useUI.getState().currentId, chatId);
   });
 }
+
+// ---- Opening a chat from a notification ------------------------------------------------------------
+
+for (const [from, go] of Object.entries({
+  'the chat itself': () => {},
+  'another main chat': (h) => h.useUI.getState().openMain('otherChat'),
+  'a page over it': (h) => h.section('/settings'),
+  'pages piled up over it': (h) => (h.section('/schedules'), h.push('/schedules/edit')),
+  'the agent’s page': (h) => h.section('/agent'),
+  'a project chat': (h) => h.project('otherChat'),
+  'a page over a project chat': (h) => (h.project('otherChat'), h.section('/library')),
+})) {
+  for (const [id, project] of [['main', false], ['projectChat', true], ['agentChat', false]]) {
+    test(`a notification opens ${id} from ${from}`, () => {
+      const h = harness();
+      go(h);
+      h.useUI.getState().setDrawerOpen(true);
+      assert.equal(h.openChat(id), true);
+      assert.equal(h.top, project ? 'projects/chat' : '(drawer)');
+      assert.equal(h.state.routes.length, project ? 3 : 1);
+      assert.equal(h.useUI.getState().currentId, id);
+      assert.equal(h.useUI.getState().drawerOpen, false);
+    });
+  }
+}
+
+test('a notification for the project chat under other pages returns to that screen', () => {
+  const h = harness();
+  h.project();
+  const chatRoute = h.state.routes[h.state.index];
+  h.section('/settings');
+  h.openChat('projectChat');
+  assert.equal(h.state.routes[h.state.index], chatRoute);
+});
+
+test('a phone’s workbench over the chat is put away, and a chat that isn’t here opens nothing', () => {
+  const h = harness();
+  Object.assign(h.workbench, { key: 'chat:main', open: true });
+  h.section('/settings');
+  assert.equal(h.openChat('gone'), false);
+  assert.equal(h.top, 'settings/index');
+  assert.equal(h.workbench.open, true);
+  h.openChat('main');
+  assert.equal(h.workbench.open, false);
+});
+
+test('Home goes back to the chat from before the agent’s notification', () => {
+  const h = harness();
+  h.openChat('agentChat');
+  h.openTab('home');
+  assert.equal(h.useUI.getState().currentId, 'main');
+});

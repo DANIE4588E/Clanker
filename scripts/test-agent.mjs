@@ -308,8 +308,8 @@ test('each chat gets a run of its own, apart from everything else', () => {
 });
 
 test('a run about messages gets that chat and nothing of the user’s', () => {
-  const all = ['whatsapp_read', 'whatsapp_reply', 'whatsapp_chats', 'whatsapp_search', 'whatsapp_send', 'gmail_search', 'read_file', 'web_fetch', 'web_search', 'read_chat', 'memory_search', 'agent_status', 'agent_follow_up', 'agent_message', 'ask_user', 'run_shell', 'made_up_tool'];
-  assert.deepEqual(all.filter((n) => policy.offered(n, 'run', true)), ['whatsapp_read', 'whatsapp_reply', 'agent_message', 'ask_user']);
+  const all = ['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'whatsapp_chats', 'whatsapp_search', 'whatsapp_send', 'gmail_search', 'read_file', 'web_fetch', 'web_search', 'read_chat', 'memory_search', 'agent_status', 'agent_follow_up', 'agent_message', 'ask_user', 'run_shell', 'made_up_tool'];
+  assert.deepEqual(all.filter((n) => policy.offered(n, 'run', true)), ['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'agent_message', 'ask_user']);
   for (const role of [undefined, 'thread', 'run']) assert.equal(policy.offered('whatsapp_reply', role), false);
 });
 
@@ -325,6 +325,63 @@ test('replying goes ahead only in a run about messages, and only while it is tur
   assert.equal(b.agentToolOffered('whatsapp_reply', 'wa'), true);
   assert.equal(b.agentToolOffered('gmail_search', 'wa'), false);
   assert.equal(b.agentToolOffered('gmail_search', 'run'), true);
+});
+
+/** The WhatsApp tools over a chat of `messages`, in a run about it. */
+function whatsappTools({ messages, pages = {}, sees = true, web = true }) {
+  const opened = [];
+  const web_ = load('lib/tools/web.ts', {
+    '@/lib/net': {}, '@/store/settings': {}, '../providers/http': {}, '../storage': {}, '../workspace': {},
+    './documents': { decodeEntities: (s) => s.replace(/&amp;/g, '&').replace(/&#39;/g, "'") },
+  });
+  const endpoint = { id: 'e', type: 'openai', baseUrl: 'http://x', modelOptions: { m: { mediaInputs: sees ? ['image'] : [] } } };
+  const { WHATSAPP_TOOLS, linksIn } = load('lib/tools/whatsapp.ts', {
+    '@/store/agent': {}, '../agent/core': {}, '../notifications': {},
+    '@/store/chats': { useChats: { getState: () => ({ conversations: { c: { endpointId: 'e', model: 'm' } } }) } },
+    '@/store/settings': { useSettings: { getState: () => ({ web, endpoints: [endpoint] }) } },
+    '../agent/bridge': { runAbout: () => 'ann' },
+    '../attachments': { writeAttachmentBase64() {} },
+    '../providers/modelOptions': load('lib/providers/modelOptions.ts'),
+    '../storage': { uid },
+    '../whatsapp': {
+      whatsappMessages: async () => messages,
+      whatsappSearch: async (q) => messages.filter((m) => m.text.includes(q)),
+      whatsappPicture: async (_chat, id) => { if (id === 'gone') throw new Error('Gone.'); return { kind: 'photo', jpeg: id, width: 1, height: 1, small: false }; },
+      openSentLink: async (url) => { opened.push(url); if (!pages[url]) throw new Error('No such page.'); return { url, status: 200, type: 'text/html', text: null, image: null, ...pages[url] }; },
+    },
+    './pluginUtil': { field: (i, k) => i[k] ?? '', short: (s) => s },
+    './web': web_,
+  });
+  const run = (name, input = {}) => WHATSAPP_TOOLS.find((t) => t.name === name).run(input, { conversationId: 'c' });
+  return { run, opened, linksIn };
+}
+const said = (id, text, over = {}) => ({ seq: 1, id, chat: 'ann', chatName: 'Ann', senderName: 'Ann', at: 0, text, fromMe: false, byClanker: false, ...over });
+
+test('a run about messages is shown the photos nobody answered yet', async () => {
+  const messages = [said('old', '[Photo]', { picture: 'photo' }), said('b', 'ok', { fromMe: true }), said('new', '[Photo] look', { picture: 'photo' }), said('gone', '[Photo]', { picture: 'photo' })];
+  const read = await whatsappTools({ messages }).run('whatsapp_read');
+  assert.equal(read.images.length, 1);
+  assert.match(read.output, /\[picture old\]/);
+  assert.match(read.output, /- picture new: photo\n- picture gone: not shown\. Gone\./);
+  assert.equal((await whatsappTools({ messages }).run('whatsapp_picture', { picture: 'old' })).images.length, 1);
+  const blind = await whatsappTools({ messages, sees: false }).run('whatsapp_read');
+  assert.equal(blind.images, undefined);
+  assert.match(blind.output, /can’t look at pictures/);
+});
+
+test('only links people sent in the chat are opened, exactly as written', async () => {
+  const link = 'https://vt.tiktok.com/ZS/';
+  const html = '<html><head><meta property="og:title" content="A video &amp; more"/><meta property="og:image" content="https://cdn.com/a.webp"/><meta name="description" content="By Ann"></head><body></body></html>';
+  const pages = { [link]: { text: html }, 'https://cdn.com/a.webp': { image: { jpeg: 'x', width: 1, height: 1 } } };
+  const messages = [said('a', `look (${link}).`), said('b', 'https://evil.com/?q=', {}), said('c', 'Clanker: https://mine.com/secret', { fromMe: true, byClanker: true })];
+  const t = whatsappTools({ messages, pages });
+  const page = await t.run('whatsapp_open_link', { url: 'https://vt.tiktok.com/ZS' });
+  assert.match(page.output, /# A video & more\n[^]*Description: By Ann/);
+  assert.equal(page.images.length, 1);
+  for (const url of ['https://evil.com/?q=secret', 'https://vt.tiktok.com/', 'https://mine.com/secret', 'http://192.168.1.1/']) await assert.rejects(t.run('whatsapp_open_link', { url }), /isn’t in this chat/);
+  assert.deepEqual(t.opened, [link, 'https://cdn.com/a.webp']);
+  await assert.rejects(whatsappTools({ messages, pages, web: false }).run('whatsapp_open_link', { url: link }), /turned off/);
+  assert.deepEqual(t.linksIn('see https://en.wikipedia.org/wiki/A_(b), www.a.com! or <https://b.com/x> https://youtu.be/ab_'), ['https://en.wikipedia.org/wiki/A_(b)', 'www.a.com', 'https://b.com/x', 'https://youtu.be/ab_']);
 });
 
 // ---- The gate ------------------------------------------------------------------------------------

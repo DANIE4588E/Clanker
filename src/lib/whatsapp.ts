@@ -35,7 +35,15 @@ export type WhatsAppMessage = {
   at: number;
   text: string;
   mentionsMe: boolean;
+  /** What there is to look at (see whatsappPicture): a photo, a sticker, a video's still or a link's preview. */
+  picture?: 'photo' | 'sticker' | 'video' | 'link' | null;
 };
+
+/** `small`: only the preview that came with the message, as the full picture couldn't be had. */
+export type WhatsAppPicture = { kind: NonNullable<WhatsAppMessage['picture']>; jpeg: string; width: number; height: number; small: boolean };
+
+/** A link opened by the host. `text` is a page's HTML; a file that is neither page nor picture has neither. */
+export type OpenedLink = { url: string; status: number; type: string; text: string | null; image: { jpeg: string; width: number; height: number } | null };
 
 const call = <T>(path: string, body?: unknown) => localJson<T>(`/local/whatsapp/${path}`, body);
 
@@ -81,6 +89,12 @@ async function ask<T>(path: string, body: unknown): Promise<T> {
 export const whatsappChats = (query: string, limit: number) => ask<WhatsAppChat[]>('chats', { query, limit });
 export const whatsappMessages = (chat: string, before: number | undefined, limit: number) => ask<WhatsAppMessage[]>('messages', { chat, before, limit });
 export const whatsappSearch = (query: string, chat: string | undefined, limit: number) => ask<WhatsAppMessage[]>('search', { query, chat, limit });
+
+/** The picture in a message, fetched from WhatsApp now. */
+export const whatsappPicture = (chat: string, id: string) => ask<WhatsAppPicture>('picture', { chat, id });
+
+/** Opens a link someone sent. The host refuses addresses on this computer or its network, redirects included. */
+export const openSentLink = (url: string) => call<OpenedLink>('open', { url });
 
 /** What others wrote since `after` that nobody answered; without `after`, only how far things are now. */
 export const whatsappUnanswered = (after: number | undefined) => ask<{ seq: number; messages: WhatsAppMessage[]; userAt: Record<string, number> }>('unanswered', { after });

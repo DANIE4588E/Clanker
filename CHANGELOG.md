@@ -1,3 +1,19 @@
+# Unreleased
+
+## Notifications
+- **Clicking a notification always opens its chat.** On desktop and phone, it did nothing if that chat was the last one open but you were on another page, such as Settings or the Agent page. It now goes back to the chat from wherever you are, closing the sidebar, or a phone’s side panel, if it was in the way. The always-on agent’s notifications do the same.
+- **Chats still syncing open when they arrive.** Tapping a notification for a chat your phone didn’t have yet did nothing. It now waits up to 15 seconds for it, and tells you if it can’t be found.
+- **Home remembers your chat.** After opening the agent’s chat from a notification, Home takes you back to the chat you had open.
+
+## Always-on agent
+- **It sees the photos people send you on WhatsApp.** Answering for you, it used to get only the word “Photo” and say the picture came through blank. It now looks at photos, stickers, the cover of a video and link previews before it replies. View-once photos stay unseen. Pictures that arrived before this update can't be looked at.
+- **It opens links people send.** For a TikTok, Instagram or YouTube link it gets the title, description and cover picture; for other pages, the text. It can only open links that were sent in that chat, exactly as written, and never an address on your computer or home network. The site sees a visit from your internet address, and turning off web access in Settings stops it.
+- **Replying to you with a photo in a group counts.** Only text replies and mentions used to reach the agent.
+- **Both work in your own chats too.** Ask Clanker about a photo or link in any WhatsApp chat.
+
+## Models
+- **Mistral models have their icon.** The orange pixel M now shows beside them in the model picker and wherever else a model's icon appears. It covers Mistral, Mixtral, Ministral, Magistral, Devstral, Codestral, Pixtral, Voxtral and NemoChonk, plus Mistral's own API as a provider.
+
 # Clanker 1.3.0-beta.50
 
 ## Navigation
