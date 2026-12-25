@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
@@ -15,6 +15,14 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 const MAX_OUTPUT: usize = 256 * 1024;
+
+/// How much of the latest output of a command still running can be looked at (see `Processes::peek`).
+const TAIL: usize = 8 * 1024;
+
+/// How long a command whose shell has exited waits for the rest of its output. What the shell and
+/// the programs it waited for wrote is already in the pipes and takes no time to read; past this,
+/// only something it left running (a server, `adb`'s daemon) is holding them open.
+const LEFT_OPEN_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +50,8 @@ pub struct ExecResult {
     pub exit_code: i32,
     pub timed_out: bool,
     pub truncated: bool,
+    /// The command finished but left a program running that still holds its output open.
+    pub left_open: bool,
 }
 
 /// Running commands by the caller's id, so they can be killed.
@@ -55,6 +65,19 @@ pub struct Processes {
 struct Run {
     tree: Arc<Tree>,
     killed: Arc<AtomicBool>,
+    started: Instant,
+    stdout: Arc<Output>,
+    stderr: Arc<Output>,
+}
+
+/// The latest output of a command that is still running.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Peek {
+    pub stdout: String,
+    pub stderr: String,
+    /// How long ago it last wrote anything, or started if it hasn't.
+    pub quiet_ms: u64,
 }
 
 /// Which shell commands run in, for tool descriptions.
@@ -277,6 +300,8 @@ fn unwrap_native_errors(text: &str) -> String {
 #[derive(Default)]
 struct Output {
     read: Mutex<(Vec<u8>, bool)>,
+    /// The end of everything written, also past MAX_OUTPUT, and when the last of it came.
+    tail: Mutex<(Vec<u8>, Option<Instant>)>,
 }
 
 impl Output {
@@ -287,6 +312,19 @@ impl Output {
         let room = MAX_OUTPUT.saturating_sub(bytes.len());
         bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
         *truncated |= chunk.len() > room;
+        drop(read);
+        let mut tail = self.tail.lock().unwrap();
+        let (bytes, at) = &mut *tail;
+        bytes.extend_from_slice(chunk);
+        let over = bytes.len().saturating_sub(TAIL);
+        bytes.drain(..over);
+        *at = Some(Instant::now());
+    }
+
+    /// The latest output, and when it came.
+    fn latest(&self) -> (String, Option<Instant>) {
+        let tail = self.tail.lock().unwrap();
+        (String::from_utf8_lossy(&tail.0).into_owned(), tail.1)
     }
 
     fn take(&self) -> (Vec<u8>, bool) {
@@ -304,18 +342,14 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut r: R, output: Arc<Outp
     }
 }
 
-/// Waits for a reader to finish. Once the command was killed, the reader gets two seconds and no
-/// more: a grandchild that left the process group keeps the pipes open until it exits itself,
-/// which can be long after the shell it came from is gone. What the reader read by then is kept,
-/// so a command that was stopped still shows its output. A command that exited on its own is read
-/// to the end, so none of its output is lost.
-async fn reader_output(mut task: JoinHandle<()>, output: &Output, bounded: bool) -> (Vec<u8>, bool) {
-    if !bounded {
-        let _ = task.await;
-    } else if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
-        task.abort();
-    }
-    output.take()
+/// Waits for a reader to finish, until `deadline` and no longer: a process that outlives the shell
+/// keeps the pipes open until it exits itself, which can be never. What was read by then is kept.
+/// Returns that, and whether the pipe was still open. The reader then goes on emptying the pipe, so
+/// a program left running doesn't fail or block when it writes.
+async fn reader_output(mut task: JoinHandle<()>, output: &Output, deadline: tokio::time::Instant) -> (Vec<u8>, bool, bool) {
+    let open = tokio::time::timeout_at(deadline, &mut task).await.is_err();
+    let (bytes, truncated) = output.take();
+    (bytes, truncated, open)
 }
 
 /// Whether the status is a process that was ended by a signal rather than exiting on its own.
@@ -479,11 +513,20 @@ impl Processes {
         .await
         .map_err(std::io::Error::other)??;
         let killed = Arc::new(AtomicBool::new(false));
-        self.running.lock().unwrap().insert(req.id.clone(), Run { tree: Arc::clone(&tree), killed: Arc::clone(&killed) });
-        // After `child`, so it's dropped first: the shell must still be there to find its children by.
-        let mut entry = Entry { processes: self, id: req.id.clone(), tree: Arc::clone(&tree), finished: false };
         let stdout_out = Arc::new(Output::default());
         let stderr_out = Arc::new(Output::default());
+        self.running.lock().unwrap().insert(
+            req.id.clone(),
+            Run {
+                tree: Arc::clone(&tree),
+                killed: Arc::clone(&killed),
+                started: Instant::now(),
+                stdout: Arc::clone(&stdout_out),
+                stderr: Arc::clone(&stderr_out),
+            },
+        );
+        // After `child`, so it's dropped first: the shell must still be there to find its children by.
+        let mut entry = Entry { processes: self, id: req.id.clone(), tree: Arc::clone(&tree), finished: false };
         let stdout = tokio::spawn(read_capped(child.stdout.take().unwrap(), Arc::clone(&stdout_out)));
         let stderr = tokio::spawn(read_capped(child.stderr.take().unwrap(), Arc::clone(&stderr_out)));
         let timeout = Duration::from_millis(req.timeout_ms.clamp(1000, 3 * 60 * 60 * 1000));
@@ -499,13 +542,13 @@ impl Processes {
         // It stays among the running ones until its output ends: what the shell left behind may hold
         // that open, and can still be stopped.
         tree.exited.store(true, Ordering::SeqCst);
-        // A command that was killed, by this timeout, by a caller's `kill` or by a signal from
-        // elsewhere, may have left a grandchild holding its pipes open, so its readers are given
-        // only so long to finish. One that exited on its own is read to the end, even when it
-        // failed: a non-zero exit says nothing about the pipes.
-        let bounded = timed_out || by_signal || killed.load(Ordering::SeqCst);
-        let (out, t1) = reader_output(stdout, &stdout_out, bounded).await;
-        let (err, t2) = reader_output(stderr, &stderr_out, bounded).await;
+        // One deadline for both, so a program holding both open is waited for once.
+        let stopped = timed_out || by_signal || killed.load(Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + if stopped { Duration::from_secs(2) } else { LEFT_OPEN_GRACE };
+        let (out, t1, open1) = reader_output(stdout, &stdout_out, deadline).await;
+        let (err, t2, open2) = reader_output(stderr, &stderr_out, deadline).await;
+        // A stop can also come during that wait.
+        let left_open = (open1 || open2) && !stopped && !killed.load(Ordering::SeqCst);
         entry.finished = true;
         drop(entry);
         let (stdout, stderr) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
@@ -516,7 +559,17 @@ impl Processes {
             exit_code,
             timed_out,
             truncated: t1 || t2,
+            left_open,
         })
+    }
+
+    /// What a running command has written lately; None once it has ended.
+    pub fn peek(&self, id: &str) -> Option<Peek> {
+        let running = self.running.lock().unwrap();
+        let run = running.get(id)?;
+        let ((stdout, out_at), (stderr, err_at)) = (run.stdout.latest(), run.stderr.latest());
+        let last = out_at.max(err_at).unwrap_or(run.started);
+        Some(Peek { stdout, stderr: unwrap_native_errors(&stderr), quiet_ms: last.elapsed().as_millis() as u64 })
     }
 
     pub fn kill(&self, id: &str) -> bool {
@@ -566,15 +619,49 @@ mod tests {
     #[tokio::test]
     async fn a_bounded_reader_keeps_what_it_read() {
         // The writer stays open, so the reader never reaches the end of its input: the bounded
-        // wait gives up after two seconds and still reports the bytes it had by then.
+        // wait gives up at its deadline and still reports the bytes it had by then.
         let (mut writer, reader) = tokio::io::duplex(64);
         let output = Arc::new(Output::default());
         let task = tokio::spawn(read_capped(reader, Arc::clone(&output)));
         tokio::io::AsyncWriteExt::write_all(&mut writer, b"partial").await.unwrap();
-        let (bytes, truncated) = reader_output(task, &output, true).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        let (bytes, truncated, open) = reader_output(task, &output, deadline).await;
+        assert!(open);
         assert_eq!(String::from_utf8_lossy(&bytes), "partial");
         assert!(!truncated);
         drop(writer);
+    }
+
+    #[tokio::test]
+    async fn the_latest_output_shows_while_a_command_runs() {
+        let output = Output::default();
+        output.push(&vec![b'a'; MAX_OUTPUT]);
+        output.push(b"the end");
+        let (tail, at) = output.latest();
+        assert_eq!(tail.len(), TAIL);
+        assert!(tail.ends_with("athe end") && at.is_some());
+
+        let p = Arc::new(Processes::default());
+        let command = if cfg!(windows) { "Write-Output working; Start-Sleep -Seconds 30" } else { "echo working; sleep 30" };
+        let req = ExecRequest { id: "peek".into(), command: command.into(), cwd: String::new(), timeout_ms: 60_000, env: HashMap::new() };
+        let running = {
+            let p = Arc::clone(&p);
+            tokio::spawn(async move { p.run(req, &std::env::temp_dir()).await.unwrap() })
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let peek = loop {
+            match p.peek("peek") {
+                Some(peek) if !peek.stdout.is_empty() => break peek,
+                _ => assert!(Instant::now() < deadline, "it never showed any output"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(peek.stdout.trim(), "working");
+        assert!(peek.quiet_ms < 5_000);
+        assert!(p.kill("peek"));
+        // Looking took nothing from the result.
+        assert_eq!(running.await.unwrap().stdout.trim(), "working");
+        assert!(p.peek("peek").is_none());
     }
 
     #[cfg(windows)]
@@ -729,12 +816,28 @@ mod tests {
             tokio::spawn(async move { p.run(req, &std::env::temp_dir()).await.unwrap() })
         };
         let pid = pid_in(&file).await;
-        // Time for the shell itself to exit.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Time for the shell itself to exit, but within LEFT_OPEN_GRACE.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let stopped = p.kill("left");
         assert!(gone(pid).await, "a child outlived the stop");
         assert!(stopped);
         tokio::time::timeout(Duration::from_secs(5), running).await.expect("a stopped command never returned").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_program_holding_the_output_does_not_hold_the_command() {
+        let p = Processes::default();
+        let file = std::env::temp_dir().join(format!("clanker-exec-holding-{}", std::process::id()));
+        // It keeps the command's output for a minute, which used to be how long this took.
+        let command = format!("Write-Output before; {}", nested(&file, true));
+        let dir = std::env::temp_dir();
+        let run = p.run(request("holding", command), &dir);
+        let r = tokio::time::timeout(Duration::from_secs(20), run).await.expect("it waited for the program").unwrap();
+        assert_eq!((r.stdout.trim(), r.exit_code, r.timed_out, r.left_open), ("before", 0, false, true));
+        let pid = pid_in(&file).await;
+        // Ends it too.
+        assert!(!gone(pid).await, "it went with the command");
     }
 
     #[cfg(windows)]

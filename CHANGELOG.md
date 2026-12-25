@@ -1,3 +1,20 @@
+# Unreleased
+
+## Navigation
+- **Switching tabs on a phone is quicker.** Each switch used to redraw the whole sidebar, every chat in it included, and build the next page from nothing. The sidebar is now left alone, and the other tabs' pages are made ready while the app is idle.
+- **Tabs move when you switch.** The highlight glides to the tab you tapped straight away, its icon brightens, and the page fades in from that side. With reduced motion on, they change without moving.
+
+## Tools
+- **Commands no longer hang after they've finished.** If a command left a program running, such as a server or `adb`, the agent could wait on it for as long as that program ran, even past the command's time limit. It now carries on within about three seconds, is told the program is still running, and the program stays open.
+- **Slow commands move to the background.** After 2 minutes the agent stops waiting and gets on with other work while the command carries on. Commands may now run for 10 minutes unless the agent sets another limit, instead of 1.
+- **The agent hears when a background job ends.** If it had finished its turn, it's woken with the result and carries on. A job that's still running is mentioned after 5, 10 and 20 minutes, then every 30, with its latest output. One that has printed nothing for 5 minutes is pointed out too, as it may be stuck.
+- **Stop a background job from the chat.** Commands left running show under the reply, each with a Stop button.
+- **The agent can see a running command's output.** Checking on a job used to say only that there was no result yet. This works on desktop.
+
+## Workflows
+- **Adding a block no longer crashes the app on some Android phones.** The wires between blocks were drawn as one picture of the whole workflow, which could get too big for the phone as blocks spread out, such as on a Galaxy Z Fold. Only the part on screen is drawn now, however large the workflow is.
+- **Moving blocks and pulling wires is smoother.** Every movement of your finger or mouse used to redraw the whole editor, with all of its blocks and wires. Now only what you're moving is redrawn. Other wires find their way around a block once you drop it.
+
 # Clanker 1.3.0-beta.49
 
 ## Navigation

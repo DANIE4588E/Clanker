@@ -22,6 +22,7 @@ import { SelectionMenu } from '@/components/desktop/SelectionMenu';
 import { SidebarHeaderButton } from '@/components/SidebarDrawer';
 import { MermaidHost } from '@/components/study/mermaid';
 import { TabFrame } from '@/components/TabFrame';
+import { TabPreload } from '@/components/TabPreload';
 import { UpdateCheck } from '@/components/Updates';
 import { resumeInterruptedReplies } from '@/lib/chat';
 import { startChatMemory } from '@/lib/chatMemory';
@@ -55,8 +56,8 @@ function SettingsBack() {
     <HeaderBack
       label="Back to Settings"
       onPress={() => {
-        const routes = navigation.getState()?.routes ?? [];
-        if (routes[routes.length - 2]?.name === 'settings/index') navigation.goBack();
+        const state = navigation.getState();
+        if (state?.routes[(state.index ?? 0) - 1]?.name === 'settings/index') navigation.goBack();
         else router.replace('/settings');
       }}
     />
@@ -172,7 +173,7 @@ export function AppRoot() {
   // The tabs are read as the stack asks, not followed: every screen would be drawn again for each drop.
   const tab =
     (id: TabId, options: NativeStackNavigationOptions) =>
-    ({ route, navigation }: { route: { key?: string }; navigation: { getState: () => { routes: readonly { key: string }[] } } }): NativeStackNavigationOptions =>
+    ({ route, navigation }: { route: { key?: string }; navigation: { getState: () => { routes: readonly { key: string; isPreloaded?: boolean }[] } } }): NativeStackNavigationOptions =>
       !wide && useNav.getState().tabs.includes(id) && isTabRoot(navigation.getState().routes, route.key)
         ? { ...options, animation: 'none', headerBackVisible: false, headerLeft: () => <SidebarHeaderButton id={id} /> }
         : options;
@@ -281,6 +282,7 @@ export function AppRoot() {
               <Stack.Screen name="oauth2redirect" options={{ headerShown: false, presentation: 'transparentModal', animation: 'none' }} />
             </Stack>
             </DesktopShell>
+            <TabPreload />
             <OverlayHost />
             <GoalSheetHost />
             <SwarmSetupSheetHost />

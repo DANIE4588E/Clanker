@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -15,7 +15,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import Feather from '@expo/vector-icons/Feather';
-import { router } from 'expo-router';
+import { router, useIsFocused } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
 import { useWideLayout } from '@/lib/layout';
 import {
@@ -38,12 +38,13 @@ import {
   type Spot,
   type TabId,
 } from '@/lib/navLayout';
-import { SECTIONS, TAB_ROUTES, useActiveSection, useOpenTab } from '@/lib/sections';
+import { pageOfTab, SECTIONS, TAB_ROUTES, useAgentOnMain, useOpenTab } from '@/lib/sections';
 import { useTheme } from '@/lib/theme';
 import { useNav } from '@/store/nav';
 import { useUI } from '@/store/ui';
 import { onRightClick, sayBarFull, usePinMenu } from './PinMenu';
-import { BarContext, FrameContext, useTabFrame, type Frame } from './tabFrameContext';
+import { BarContext, FrameContext, SettledFocusContext, useSettledFocus, useTabFrame, type Frame } from './tabFrameContext';
+import { addPage, arrive, goingTo, highlight, setOff, side, startOf, stay } from './tabMotion';
 import { MenuBars, SectionBadge, SectionIcon, SectionTileIcon } from './SectionIcon';
 
 /** How long to hold before one lifts, and how far it then has to go to count as dragged. */
@@ -53,6 +54,12 @@ const SETTLE = LinearTransition.duration(180);
 /** How long a dropped one takes to slide into its place. */
 const DROP_MS = 130;
 const POP = { damping: 16, stiffness: 320 };
+/** How far to the side a tab's page starts as it comes in. */
+const ENTER_SHIFT = 20;
+/** The widest the highlight behind a tab gets. */
+const TAB_MAX = 84;
+/** How strong the icon of a tab that isn't open is. */
+const DIM = 0.66;
 
 /** The round button at a page's own header: the sidebar's on a tab, and back on any other page. */
 export function PageLeadButton() {
@@ -76,12 +83,17 @@ export function PageLeadButton() {
  */
 export function TabFrame({ name, root, children }: { name: string; root: boolean; children: ReactNode }) {
   const id = TAB_ROUTES[name];
-  return id ? (
-    <Framed id={id} root={root}>
-      {children}
-    </Framed>
-  ) : (
-    children
+  const focused = useDeferredValue(useIsFocused());
+  return (
+    <SettledFocusContext.Provider value={focused}>
+      {id ? (
+        <Framed id={id} root={root}>
+          {children}
+        </Framed>
+      ) : (
+        children
+      )}
+    </SettledFocusContext.Provider>
   );
 }
 
@@ -118,6 +130,15 @@ function Framed({ id, root, children }: { id: TabId; root: boolean; children: Re
   const dragged = useSharedValue(false);
   const landing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(landing.current), []);
+  // How far the page has come in after a tap on its tab. Once it's in place it has no transform, which
+  // on the web would hold what's fixed to the window.
+  const [start0] = useState(() => startOf(id));
+  const enter = useSharedValue(start0);
+  useLayoutEffect(() => addPage(id, enter), [id, enter]);
+  const pageStyle = useAnimatedStyle(() => {
+    const p = enter.get();
+    return { opacity: p, transform: p < 1 ? [{ translateX: (1 - p) * ENTER_SHIFT * side.get() }] : [] };
+  });
   // The bar's top in the frame, for the UI thread.
   const barTop = useSharedValue(0);
 
@@ -257,7 +278,7 @@ function Framed({ id, root, children }: { id: TabId; root: boolean; children: Re
         barTop.set(height - barHeight);
       }}
     >
-      <View style={styles.page}>{children}</View>
+      <Animated.View style={[styles.page, pageStyle]}>{children}</Animated.View>
       {whole || !tabBar ? (
         tabBar
       ) : (
@@ -347,15 +368,39 @@ export function TileFace({ id }: { id: FeatureId }) {
   );
 }
 
-function TabBar({ id: own, at, dragging, height, target }: { id: TabId; at: Arrangement; dragging: TabId | null; height: number; target: boolean }) {
+/** Memoized, with its icons: every tab page has one mounted, and they'd all be drawn again with each switch. */
+const TabBar = memo(function TabBar({ id: own, at, dragging, height, target }: { id: TabId; at: Arrangement; dragging: TabId | null; height: number; target: boolean }) {
   const { colors } = useTheme();
   const openTab = useOpenTab();
   const frame = useTabFrame()!;
-  const section = useActiveSection();
+  const agents = useAgentOnMain();
+  const focused = useIsFocused();
+  // Only on a page already up: one that was built unseen would have its tabs fly in from the corner.
+  const settled = useSettledFocus();
   const { width } = useWindowDimensions();
   const slot = (width - BAR_PADDING * 2) / at.tabs.length;
   // The agent's chat is on the chat's screen, and Home's when the Agent has no tab.
-  const active = own === 'home' && section === 'agent' && at.tabs.includes('agent') ? 'agent' : own;
+  const active = own === 'home' && agents && at.tabs.includes('agent') ? 'agent' : own;
+  const index = at.tabs.indexOf(active);
+  // Before the first frame, or the page would show in place and then come in.
+  useLayoutEffect(() => {
+    if (focused && index >= 0) arrive(active, index, own);
+  }, [focused, active, index, own]);
+
+  // The highlight keeps up with the tabs as they make room for one, or close up after it.
+  const slotWidth = useSharedValue(slot);
+  useEffect(() => slotWidth.set(withTiming(slot, { duration: 180 })), [slot, slotWidth]);
+  const pill = Math.min(slot, TAB_MAX);
+  const pillStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: BAR_PADDING + (highlight.get() + 0.5) * slotWidth.get() - pill / 2 }],
+  }));
+
+  const press = (id: TabId) => {
+    if (frame.held() || id === (goingTo() ?? active)) return;
+    // Changed their mind before the other had opened.
+    if (id === active) return stay(index, own);
+    setOff({ id, index: at.tabs.indexOf(id), page: pageOfTab(id) }, { index, page: own }, () => openTab(id));
+  };
   return (
     <View
       accessibilityRole="tablist"
@@ -364,16 +409,19 @@ function TabBar({ id: own, at, dragging, height, target }: { id: TabId; at: Arra
         { height, paddingBottom: height - BAR_HEIGHT, backgroundColor: colors.background, borderTopColor: target ? colors.accent : 'transparent' },
       ]}
     >
+      <Animated.View
+        pointerEvents="none"
+        testID="tab-pill"
+        style={[styles.pill, { width: pill, backgroundColor: colors.surface }, index < 0 && styles.hidden, pillStyle]}
+      />
       {drawn(frame.saved.tabs, at.tabs).map(({ id, index }) => (
         <Animated.View
           key={id}
-          layout={SETTLE}
+          layout={settled ? SETTLE : undefined}
           style={[styles.slot, { width: slot, left: BAR_PADDING + Math.max(index, 0) * slot }, id === dragging && styles.gone, index < 0 && styles.hidden]}
         >
           <Pressable
-            onPress={() => {
-              if (!frame.held() && id !== active) openTab(id);
-            }}
+            onPress={() => press(id)}
             accessibilityRole="tab"
             accessibilityLabel={SECTIONS[id].label}
             aria-selected={id === active}
@@ -384,9 +432,9 @@ function TabBar({ id: own, at, dragging, height, target }: { id: TabId; at: Arra
                   ...onRightClick((anchor) => !frame.held() && frame.showMenu(id, anchor)),
                 }
               : null)}
-            style={({ pressed }) => [styles.tab, id === active && { backgroundColor: colors.surface }, pressed && { opacity: 0.6 }]}
+            style={styles.tab}
           >
-            <SectionIcon id={id} size={23} color={id === active ? colors.text : colors.textSecondary} />
+            <TabIcon id={id} index={index} />
             <View pointerEvents="none" style={styles.tabBadge}>
               <SectionBadge id={id} hidden={at.more} />
             </View>
@@ -395,7 +443,21 @@ function TabBar({ id: own, at, dragging, height, target }: { id: TabId; at: Arra
       ))}
     </View>
   );
-}
+});
+
+/** Brightens and grows a little as the highlight reaches it, wherever that comes from. */
+const TabIcon = memo(function TabIcon({ id, index }: { id: TabId; index: number }) {
+  const { colors } = useTheme();
+  const style = useAnimatedStyle(() => {
+    const near = Math.max(0, 1 - Math.abs(highlight.get() - index));
+    return { opacity: DIM + (1 - DIM) * near, transform: [{ scale: 0.94 + 0.06 * near }] };
+  });
+  return (
+    <Animated.View style={style}>
+      <SectionIcon id={id} size={24} color={colors.text} />
+    </Animated.View>
+  );
+});
 
 const styles = StyleSheet.create({
   frame: { flex: 1 },
@@ -409,7 +471,8 @@ const styles = StyleSheet.create({
   },
   slot: { position: 'absolute', top: (BAR_HEIGHT - 46) / 2, alignItems: 'center' },
   hidden: { opacity: 0 },
-  tab: { width: '100%', maxWidth: 84, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  pill: { position: 'absolute', left: 0, top: (BAR_HEIGHT - 46) / 2, height: 44, borderRadius: 22 },
+  tab: { width: '100%', maxWidth: TAB_MAX, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   tabBadge: { position: 'absolute', top: 2, left: '58%' },
   gone: { opacity: 0.2 },
   lifted: {

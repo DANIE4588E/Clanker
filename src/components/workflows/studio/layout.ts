@@ -122,6 +122,24 @@ export function routeWire(a: Point, b: Point, blocks: Box[]): { d: string } {
   };
 }
 
+/** The box a wire's path fits in, from its points and curve handles (a curve never leaves those). */
+export function pathBounds(d: string): { x0: number; y0: number; x1: number; y1: number } {
+  const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  for (const [, cmd, args] of d.matchAll(/([MCH])([^MCH]*)/g)) {
+    const n = args.trim().split(/\s+/).map(Number);
+    n.forEach((v, i) => {
+      if (cmd === 'H' || i % 2 === 0) {
+        b.x0 = Math.min(b.x0, v);
+        b.x1 = Math.max(b.x1, v);
+      } else {
+        b.y0 = Math.min(b.y0, v);
+        b.y1 = Math.max(b.y1, v);
+      }
+    });
+  }
+  return b;
+}
+
 // ── Layout ──────────────────────────────────────────────────────────────────
 
 /** Steps nothing leads into: they run as soon as the workflow starts. */

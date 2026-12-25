@@ -1,5 +1,5 @@
 import { useWorkbench } from '@/store/workbench';
-import { router, useFocusEffect, useIsFocused } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import * as Haptics from '@/lib/haptics';
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import { Alert, AppState, Platform, StyleSheet, Text, View } from 'react-native';
@@ -39,7 +39,7 @@ import { useSettings, findOrchestrator, type ModelRef, type OrchestratorPair } f
 import { mainView, useUI } from '@/store/ui';
 import { CHAT_COLUMN_MAX, useWideLayout } from '@/lib/layout';
 import { SwarmPanelDock, useSwarmBoard } from './SwarmPanel';
-import { useBottomInset } from './tabFrameContext';
+import { useBottomInset, useSettledFocus } from './tabFrameContext';
 import { useBackends } from '@/store/backends';
 import { refreshRemoteBackend, resumeRemoteChat } from '@/lib/remote/chat';
 import { onAsk } from '@/lib/ask';
@@ -121,7 +121,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
   const covered = useWorkbench((s) => !wide && s.open);
   // The swarm board takes a strip on the right when the window has room beside the chat column.
   const swarmDock = useSwarmBoard(currentId);
-  const focused = useIsFocused();
+  const focused = useSettledFocus();
   // Committed effort tier reported by the dock; the quiet page glow shows at max only.
   const [pageTier, setPageTier] = useState<EffortTier>(0);
   useFocusEffect(useCallback(() => {

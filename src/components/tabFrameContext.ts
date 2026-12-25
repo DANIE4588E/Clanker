@@ -26,6 +26,14 @@ export const useTabFrame = () => useContext(FrameContext);
  */
 export const BarContext = createContext(false);
 
+/**
+ * Whether the screen is the one in front, told once the screen that took over is up. Following it
+ * straight away (useIsFocused) drew a whole chat again in the same breath as each tab switch, which
+ * is what the switch then waited for. Outside any screen it's true.
+ */
+export const SettledFocusContext = createContext(true);
+export const useSettledFocus = () => useContext(SettledFocusContext);
+
 /** The system bar's space under a screen, which the tab bar takes when it's there. */
 export function useBottomInset() {
   const insets = useSafeAreaInsets();

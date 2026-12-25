@@ -30,6 +30,20 @@ const L = load('studio/layout.ts', { '../model': model });
 
 const step = (id, kind = 'agent', extra = {}) => ({ id, title: id, kind, text: 'x', ...extra });
 
+test('a wire’s bounds hold its whole path, lanes and curve handles included', () => {
+  const plain = L.wire({ x: 0, y: 10 }, { x: 300, y: 200 }).d;
+  assert.deepEqual(L.pathBounds(plain), { x0: 0, y0: 10, x1: 300, y1: 200 });
+  // A wire going backwards bulges out past both of its ends.
+  const back = L.pathBounds(L.wire({ x: 300, y: 0 }, { x: 0, y: 50 }).d);
+  assert.ok(back.x0 < 0 && back.x1 > 300);
+  // Routed around a block, it reaches the lane it takes.
+  const { d } = L.routeWire({ x: 0, y: 100 }, { x: 1000, y: 100 }, [{ x: 400, y: 0, w: 200, h: 220 }]);
+  assert.match(d, /H/);
+  const b = L.pathBounds(d);
+  assert.ok(b.y0 < 0 || b.y1 > 220);
+  assert.ok(b.x0 === 0 && b.x1 === 1000);
+});
+
 test('layout puts each step one column past its inputs, with no overlaps', () => {
   const g = { steps: [step('a'), step('b'), step('c'), step('d', 'join')], edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }, { from: 'b', to: 'd' }, { from: 'c', to: 'd' }] };
   const pos = L.studioLayout(g);

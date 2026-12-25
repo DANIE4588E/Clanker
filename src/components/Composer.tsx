@@ -3,7 +3,6 @@ import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
 import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
-import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { ActivityIndicator, Dimensions, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type GestureResponderEvent, type HostInstance, type TextInputInstance, type TextStyle } from 'react-native';
 import Animated, { Easing, interpolate, useAnimatedStyle, withTiming, type SharedValue } from 'react-native-reanimated';
@@ -83,6 +82,7 @@ import type { SubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { DictationBar } from '@/components/DictationBar';
 import { DictationPill } from '@/components/DictationPill';
 import { ComputerRunCard } from '@/components/ComputerRunCard';
+import { useSettledFocus } from '@/components/tabFrameContext';
 import { speechOffered } from '@/lib/speech';
 import { uid } from '@/lib/storage';
 import { useDictation } from '@/store/dictation';
@@ -633,7 +633,7 @@ export function Composer({
   // cursor leaves that mention.
   const [dismissed, setDismissed] = useState<{ start: number; token: string } | null>(null);
   // Only while typing; remote chats have nothing for "/".
-  const screenFocused = useIsFocused();
+  const screenFocused = useSettledFocus();
   const typed = keyboardVisible && !hidden && screenFocused && selection.start === selection.end ? mentionTrigger(text, cursor) : null;
   const closed = dismissed && typed && typed.start === dismissed.start && text.startsWith(dismissed.token, typed.start);
   if (dismissed && !closed) setDismissed(null);

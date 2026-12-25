@@ -50,7 +50,7 @@ import { useFadeText } from './StreamFade';
 import { ThinkingIndicator } from './ThinkingIndicator';
 import { AgentReports, AgentsWaiting } from './Subagents';
 import { LineIcon, type LineIconName } from './LineIcon';
-import { ToolCall, toolIcon } from './ToolCall';
+import { RunningJobs, ToolCall, toolIcon } from './ToolCall';
 import { filesOf, TurnFiles } from './TurnFiles';
 import { WokeLine } from './WokeLine';
 
@@ -613,6 +613,9 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   const sources = useMemo(() => (assistant && finished ? sourcesOf(content) : []), [assistant, finished, content]);
   const made = useMemo(() => (assistant && !streamingReply ? filesOf(content) : []), [assistant, streamingReply, content]);
 
+  // Shown under the reply, as the calls that started them fold away with the work.
+  const jobsLeft = content.filter((p): p is ToolPart => p.type === 'tool' && p.background?.status === 'running');
+
   const copy = async () => {
     await Clipboard.setStringAsync(text);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -623,6 +626,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
   // The app's own nudge to keep a /goal going: a quiet line rather than a message from the user.
   // Subagents' reports, brought in by the app: folded, as they're for the model.
   if (message.role === 'user' && message.auto === 'agents') return <AgentReports text={text} />;
+  if (message.role === 'user' && message.auto === 'jobs') return <AgentReports text={text} jobs />;
 
   // What woke the always-on agent, above what it did or said.
   if (message.role === 'user' && message.auto === 'wake') {
@@ -855,6 +859,7 @@ function MessageBubbleInner({ conversationId, message: row, isLast, onRegenerate
         );
       })}
       {workStep}
+      {!streaming && !side && jobsLeft.length > 0 && <RunningJobs parts={jobsLeft} conversationId={conversationId} />}
       {streaming && message.awaitingAgents && <AgentsWaiting conversationId={conversationId} />}
       {!!message.workflowRunId && <WorkflowLink runId={message.workflowRunId} chatId={conversationId} label="View run" />}
       {Object.entries(message.workflowLinks ?? {}).map(([id, summary]) => (

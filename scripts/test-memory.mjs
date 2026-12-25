@@ -308,7 +308,7 @@ test('the context note shows a recalled memory once, and only after a user messa
       '../context': { historyUnits: () => [...units], compressedKeys: () => new Set(), historyTokens: () => 1, tokensOf: () => 1, formatTokens: String },
       '../projects': { workspaceFor: () => ({ walkAsync: async () => [] }) },
       '../permissions': { MODE_LABEL: {}, chatMode: () => 'auto' },
-      '../jobs': { jobsOf: () => [], describeJob: () => '' },
+      '../jobs': { jobsOf: () => [], describeJob: () => '', markTold: () => {} },
       './agents': { workingAgentLines: () => [] },
     },
     true

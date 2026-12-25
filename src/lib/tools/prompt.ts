@@ -3,7 +3,7 @@ import { desktopConfig } from '@/platform/desktop';
 import { isWorking, useChats, type Goal } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { compressedKeys, compressionNudge, formatTokens, historyTokens, historyUnits } from '../context';
-import { describeJob, jobsOf } from '../jobs';
+import { describeJob, jobsOf, markTold } from '../jobs';
 import { fitRecall, listMemories, memoriesFor, memoriesNow, memoryDiff, memoryOn, memorySection, recallFor } from '../memory';
 import { PLAN_RULES, todoText } from '../planning';
 import { MODE_LABEL, chatMode } from '../permissions';
@@ -253,9 +253,11 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>,
   const runList = runTools.length > 1 ? `${runTools.slice(0, -1).join(', ')} or ${runTools[runTools.length - 1]}` : runTools[0];
   const jobsSection = lines(
     '# Background jobs',
-    `Pass background: true to ${runList} for long work (big conversions, data processing, slow downloads) and keep going with independent steps meanwhile. A background job works on a snapshot of the workspace taken when it starts and saves its files when it ends, so don't edit the same files in the meantime. Don't poll or wait on a job while you have other useful work: its status appears in the context note on every step. Before your final answer, collect every job whose result still matters with job_output (wait: true only when you're blocked on it)${
-      has('job_kill') ? ' and stop the rest with job_kill' : ''
-    }.`
+    `Pass background: true to ${runList} for long work (big conversions, data processing, slow downloads) and keep going with independent steps meanwhile. A background job works on a snapshot of the workspace taken when it starts and saves its files when it ends, so don't edit the same files in the meantime. Don't poll or wait on a job while you have other useful work: its status appears in the context note on every step. Collect every job whose result still matters with job_output (wait: true only when you're blocked on it and it should end soon)${
+      has('job_kill') ? ' and stop the ones you no longer need with job_kill' : ''
+    }.`,
+    has('run_shell') && 'A run_shell command still going after 2 minutes moves to the background by itself, without being interrupted.',
+    "When all that's left depends on a job, say what you're waiting for and end your turn: the app sends you a message with the result when it ends, and now and then one with its latest output while it's still running. Give your final answer once you have the result."
   );
 
   const askFirst = ask ? 'ask the user with ask_user' : 'ask the user in chat and wait for their answer';
@@ -472,6 +474,7 @@ export async function writeContextNote(opts: { conversationId: string; replyId: 
   // Jobs whose result the model has read are left out: the list goes with every step, and a long
   // reply runs hundreds of them. job_output still lists them all.
   const jobs = jobsOf(opts.conversationId).filter((j) => j.status === 'running' || !j.collected);
+  markTold(jobs);
   const agents = workingAgentLines(opts.conversationId);
   const shared = conversation.projectId && Object.values(useChats.getState().conversations).some(
     (other) => other.id !== conversation.id && other.projectId === conversation.projectId &&

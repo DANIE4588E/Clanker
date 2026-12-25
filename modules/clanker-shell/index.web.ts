@@ -1,7 +1,7 @@
 import { desktopConfig, localExec, localJson } from '../../src/platform/desktop';
-import type { ShellResult } from './index';
+import type { ShellPeek, ShellResult } from './index';
 
-export type { ShellResult } from './index';
+export type { ShellPeek, ShellResult } from './index';
 
 /**
  * The desktop app's shell: commands run through the desktop host (PowerShell on Windows, sh
@@ -10,6 +10,7 @@ export type { ShellResult } from './index';
 type ClankerShellModule = {
   exec(id: string, command: string, cwd: string, timeoutMs: number, env: Record<string, string>): Promise<ShellResult>;
   kill(id: string): void;
+  peek?(id: string): Promise<ShellPeek | null>;
 };
 
 // "/C:/x" (from a file:///C:/x URI) is "C:/x" to Windows programs.
@@ -30,6 +31,9 @@ export const ClankerShell: ClankerShellModule | null = desktopConfig()
       },
       kill(id) {
         void localJson('/local/exec/kill', { id }).catch(() => {});
+      },
+      async peek(id) {
+        return (await localJson<{ peek: ShellPeek | null }>('/local/exec/peek', { id })).peek;
       },
     }
   : null;

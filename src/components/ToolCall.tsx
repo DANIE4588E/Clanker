@@ -3,6 +3,7 @@ import { Image } from 'expo-image';
 import { memo, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { attachmentUri } from '@/lib/attachments';
+import { stopJob } from '@/lib/chat';
 import { openWorkspaceFile, shareWorkspaceFile } from '@/lib/openFile';
 import type { ToolPart } from '@/lib/providers';
 import { HANDOFF, handoffSummary, handoffText, type Phase } from '@/lib/orchestrationView';
@@ -373,11 +374,35 @@ function PlainToolCall({ part }: { part: ToolPart }) {
   );
 }
 
+/** Commands and scripts a finished reply left running, each with a way to stop it: the reply's own Stop button is gone by then. */
+export function RunningJobs({ parts, conversationId }: { parts: ToolPart[]; conversationId: string }) {
+  const { colors } = useTheme();
+  return parts.map((part) => (
+    <View key={part.id} style={styles.row}>
+      <ActivityIndicator size="small" color={colors.textTertiary} style={styles.spinner} />
+      <Text numberOfLines={1} style={[styles.meta, styles.jobLabel, { color: colors.textSecondary }]}>
+        Still running: {describeCall(part.name, part.input)}
+      </Text>
+      <Pressable
+        onPress={() => stopJob(conversationId, part.background!.job)}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="Stop this background job"
+        style={({ pressed }) => [styles.jobStop, pressed && { opacity: 0.5 }]}
+      >
+        <Text style={[styles.approvalButtonText, { color: colors.danger }]}>Stop</Text>
+      </Pressable>
+    </View>
+  ));
+}
+
 export const ToolCall = memo(ToolCallInner);
 
 const styles = StyleSheet.create({
   container: { marginVertical: 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, alignSelf: 'flex-start', maxWidth: '100%' },
+  jobLabel: { flexShrink: 1 },
+  jobStop: { paddingHorizontal: 6, paddingVertical: 6 },
   label: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
   meta: { fontSize: 12 },
   spinner: { transform: [{ scale: 0.7 }], marginVertical: -4 },

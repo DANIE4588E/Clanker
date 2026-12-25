@@ -53,19 +53,35 @@ export const sectionAt = (path: string): TabId | undefined => BY_PATH[path];
 
 /**
  * Whether a screen is opened as a tab: right over the chat, as a tab press puts it. Deeper in, over
- * the More page or Settings, it's a page to go back from.
+ * the More page or Settings, it's a page to go back from. One built ahead of time (see TabPreload)
+ * waits after the open ones, to be opened as a tab.
  */
-export function isTabRoot(routes: readonly { key: string }[], key: string | undefined) {
-  return routes.findIndex((r) => r.key === key) <= 1;
+export function isTabRoot(routes: readonly { key: string; isPreloaded?: boolean }[], key: string | undefined) {
+  const at = routes.findIndex((r) => r.key === key);
+  return at <= 1 || !!routes[at].isPreloaded;
 }
 
 const isAgentChat = (id: string | null) => !!id && !!useChats.getState().conversations[id]?.agent;
 
+/** The agent's own chat, once it has one: its tab opens that, on the chat's screen, rather than its page. */
+export function agentThread(): string | undefined {
+  const id = Object.values(useAgent.getState().agents)[0]?.state.threadId;
+  return id && useChats.getState().conversations[id] ? id : undefined;
+}
+
+/** The tab whose screen a tab opens: Home's for the agent's chat, otherwise its own. */
+export const pageOfTab = (id: TabId): TabId => (id === 'agent' && agentThread() ? 'home' : id);
+
+/** Whether the main chat screen has one of the agent's chats on it, in front or not. */
+export function useAgentOnMain(): boolean {
+  const main = useUI((s) => mainView(s).currentId);
+  return useChats((s) => !!main && !!s.conversations[main]?.agent);
+}
+
 /** The section on screen. The agent's chat shows on the main chat screen, but it's the Agent's. */
 export function useActiveSection(): TabId | undefined {
   const id = sectionAt(usePathname());
-  const main = useUI((s) => mainView(s).currentId);
-  const agents = useChats((s) => !!main && !!s.conversations[main]?.agent);
+  const agents = useAgentOnMain();
   return id === 'home' && agents ? 'agent' : id;
 }
 
@@ -89,8 +105,8 @@ export function useOpenTab() {
       }
       if (id === 'agent') {
         // The agent's chat, or its page while there's none.
-        const thread = Object.values(useAgent.getState().agents)[0]?.state.threadId;
-        if (thread && useChats.getState().conversations[thread]) {
+        const thread = agentThread();
+        if (thread) {
           if (!isAgentChat(shown)) homeChat = shown;
           openSection('/', { resetChat: true });
           useUI.getState().openMain(thread);

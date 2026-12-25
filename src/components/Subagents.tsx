@@ -578,12 +578,16 @@ export function AgentsWaiting({ conversationId }: { conversationId: string }) {
 }
 
 /** The message the app sent the model with subagents' reports: one quiet line, the reports folded under it. */
-export function AgentReports({ text }: { text: string }) {
+/** `jobs`: news of background jobs rather than of subagents, folded the same way. */
+export function AgentReports({ text, jobs }: { text: string; jobs?: boolean }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
   const titles = [...text.matchAll(/^## (agent-\w+: .+)$/gm)].map((m) => m[1]);
   const kind = text.startsWith('[Subagent message') ? 'Message' : 'Report';
-  const label = titles.length === 1 ? `${kind} from ${titles[0].replace(/^agent-\w+: /, '')}` : `${kind}s from subagents (${titles.length})`;
+  const jobNews = jobs ? [...text.matchAll(/^## j\w+ \w+ ".*": (running|done|error)/gm)].map((m) => m[1]) : [];
+  const jobWord = jobNews.length > 1 ? `${jobNews.length} background jobs` : 'Background job';
+  const jobState = jobNews.every((s) => s === 'running') ? 'still running' : jobNews.includes('error') ? 'failed' : 'finished';
+  const label = jobs ? `${jobWord}${jobNews.length > 1 && new Set(jobNews).size > 1 ? ': update' : ` ${jobState}`}` : titles.length === 1 ? `${kind} from ${titles[0].replace(/^agent-\w+: /, '')}` : `${kind}s from subagents (${titles.length})`;
   return (
     <View style={styles.reports}>
       <Pressable
@@ -601,7 +605,7 @@ export function AgentReports({ text }: { text: string }) {
       </Pressable>
       {open && (
         <NestedScroll style={[styles.reportsBody, { backgroundColor: colors.surface }]} contentContainerStyle={styles.briefContent}>
-          <Markdown value={text.replace(/^\[Subagent (?:report|message)s?\. The app sends this, not the user\.\]\s*/, '')} />
+          <Markdown value={text.replace(/^\[(?:Subagent (?:report|message)s?|Background job update)\. The app sends this, not the user\.\]\s*/, '')} />
         </NestedScroll>
       )}
     </View>

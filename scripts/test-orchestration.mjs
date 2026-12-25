@@ -170,6 +170,7 @@ function simulate(script, options = {}) {
     stopChatFlows: noop,
     stopChatAgents: noop,
     killChatJobs: noop,
+    tellJobs: noop,
     endPhoneRun: noop,
     flushJsonStorage: noop,
     isSubscriptionType: noop,

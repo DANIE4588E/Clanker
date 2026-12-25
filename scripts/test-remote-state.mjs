@@ -46,6 +46,7 @@ function app({ snapshot } = {}) {
     } },
     '@/lib/tools/phone': { onPhoneStop() {} },
     '@/lib/board': { setTaskStarter() {} },
+    '@/lib/jobs': { onJobNews() {} },
   };
   function load(filename) {
     if (mocks[filename]) return mocks[filename];

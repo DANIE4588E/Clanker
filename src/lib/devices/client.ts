@@ -18,7 +18,7 @@ export type DeviceEntry = { name: string; dir: boolean; size: number; mtime: num
 export type SearchMatch = { path: string; line: number; text: string };
 export type SearchResult = { matches: SearchMatch[]; total: number; files: number };
 export type GlobResult = { entries: { path: string; size: number; mtime: number }[]; truncated: boolean };
-export type ExecResult = { stdout: string; stderr: string; exitCode: number; timedOut: boolean; truncated: boolean };
+export type ExecResult = { stdout: string; stderr: string; exitCode: number; timedOut: boolean; truncated: boolean; leftOpen?: boolean };
 export type DeviceInfo = {
   deviceId: string;
   name: string;

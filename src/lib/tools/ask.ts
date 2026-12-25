@@ -32,7 +32,7 @@ function scheduledTurn(conversationId: string) {
   const messages = useChats.getState().conversations[conversationId]?.messages ?? [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.role === 'user' && m.auto !== 'goal' && m.auto !== 'agents') return m.auto === 'schedule';
+    if (m.role === 'user' && m.auto !== 'goal' && m.auto !== 'agents' && m.auto !== 'jobs') return m.auto === 'schedule';
   }
   return false;
 }

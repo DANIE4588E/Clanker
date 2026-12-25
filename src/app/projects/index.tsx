@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { router, Stack } from 'expo-router';
+import { router, Stack, useIsFocused } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { deviceIcon } from '@/components/ChatMenu';
@@ -21,6 +21,10 @@ function projectDate(ms: number) {
 
 /** Every project, pinned ones first, then by latest activity. Long-press one for its menu. */
 export default function ProjectsScreen() {
+  // Built ahead of being opened (see TabPreload), the list goes in then too.
+  const focused = useIsFocused();
+  const [ahead] = useState(!focused);
+  if (ahead) return <ProjectsList />;
   return (
     <Opening label="Opening projects…">
       <ProjectsList />

@@ -62,6 +62,24 @@ export function useSheetInset() {
   return Platform.OS === 'web' && width >= WIDE_MIN_WIDTH ? Math.round((width - SHEET_MAX) / 2) : 0;
 }
 
+type StackState = {
+  index?: number;
+  routeNames?: readonly string[];
+  routes: readonly { name: string; state?: StackState }[];
+};
+
+/**
+ * The app's own stack. SDK 58 has a synthetic __root stack above our layout, whose single route
+ * isn't the active page. Routes after `index` are ones built ahead of time (see TabPreload).
+ */
+export function appStack(root: StackState | undefined): StackState | undefined {
+  let state = root;
+  while (state && !state.routeNames?.includes('(drawer)') && !state.routes.some((r) => r.name === '(drawer)')) {
+    state = state.routes[state.index ?? state.routes.length - 1]?.state;
+  }
+  return state;
+}
+
 /**
  * Opens a desktop section above the last chat, keeping that screen (and its project layers)
  * mounted. Switching sections replaces only the pages above it, so returning shows the same
@@ -70,17 +88,7 @@ export function useSheetInset() {
 export function useOpenSection() {
   const navigation = useNavigationContainerRef();
   return useCallback((href: Href, { resetChat = false }: { resetChat?: boolean } = {}) => {
-    // SDK 58 has a synthetic __root stack above our layout. Find the app stack,
-    // rather than treating that outer stack's single route as the active page.
-    type SectionState = {
-      index?: number;
-      routeNames?: readonly string[];
-      routes: readonly { name: string; state?: SectionState }[];
-    };
-    let state: SectionState | undefined = navigation.getRootState();
-    while (state && !state.routeNames?.includes('(drawer)') && !state.routes.some((r) => r.name === '(drawer)')) {
-      state = state.routes[state.index ?? state.routes.length - 1]?.state;
-    }
+    const state = appStack(navigation.getRootState());
     const routes = state?.routes ?? [];
     const index = state?.index ?? routes.length - 1;
     let chatIndex = 0;

@@ -1,8 +1,8 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, type HostInstance, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, MouseButton, PointerType, usePanGesture, usePinchGesture } from 'react-native-gesture-handler';
-import Svg, { Circle, Defs, Path, Pattern, Rect } from 'react-native-svg';
+import Svg, { Circle, Defs, G, Path, Pattern, Rect } from 'react-native-svg';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
 import * as Haptics from '@/lib/haptics';
 import { useTheme } from '@/lib/theme';
@@ -24,6 +24,7 @@ import {
   inPort,
   nextTitle,
   outPort,
+  pathBounds,
   rootIds,
   startHeight,
   startSpot,
@@ -57,6 +58,8 @@ type View3 = { tx: number; ty: number; scale: number };
 /** A wire being dragged: from a port (`a`) to the pointer (`b`). `grabbed` marks one pulled off the
  *  block it led into: let go on empty canvas and it's gone, on a block and it's moved there. */
 type Wiring = { from: string; when?: 'true' | 'false'; a: Point; b: Point; b0: Point; target: string | null; grabbed?: boolean };
+/** Blocks being dragged and where they are now. The graph itself changes once, when they're let go. */
+type Moving = { ids: ReadonlySet<string>; at: ReadonlyMap<string, Point> };
 type Picker = { from: string; when?: 'true' | 'false'; at: Point };
 
 const MIN_SCALE = 0.25;
@@ -93,6 +96,10 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
   // The click that ends a background drag also reaches the sheet; it mustn't clear the selection.
   const bgDragged = useRef(0);
   const [wiring, setWiring] = useState<Wiring | null>(null);
+  /** The same wire, kept current between frames for the gesture callbacks. */
+  const wiringNow = useRef<Wiring | null>(null);
+  const [moving, setMoving] = useState<Moving | null>(null);
+  const movingNow = useRef<Moving | null>(null);
   const [picker, setPicker] = useState<Picker | null>(null);
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: MenuItem[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -115,12 +122,40 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
   const pinchBase = useRef<View3>(view);
 
   // Gesture callbacks read the newest props and view through this, so they can stay stable.
-  const live = useRef({ graph, onGraph, view, size, wiring, startPos, selected });
+  const live = useRef({ graph, onGraph, view, size, startPos, selected });
   useEffect(() => {
-    live.current = { graph, onGraph, view, size, wiring, startPos, selected };
+    live.current = { graph, onGraph, view, size, startPos, selected };
   });
 
-  const start = startPos;
+  // A finger can move several times between two frames; only the last of those is drawn.
+  const nextDraw = useRef<(() => void) | null>(null);
+  const drawFrame = useRef(0);
+  const drawSoon = useCallback((draw: () => void) => {
+    nextDraw.current = draw;
+    if (drawFrame.current) return;
+    drawFrame.current = requestAnimationFrame(() => {
+      drawFrame.current = 0;
+      const run = nextDraw.current;
+      nextDraw.current = null;
+      run?.();
+    });
+  }, []);
+  /** Ends a run of `drawSoon`: what was still waiting is drawn now, or dropped. */
+  const drawNow = useCallback((drop?: boolean) => {
+    if (drawFrame.current) cancelAnimationFrame(drawFrame.current);
+    drawFrame.current = 0;
+    const run = nextDraw.current;
+    nextDraw.current = null;
+    if (!drop) run?.();
+  }, []);
+  useEffect(() => () => drawNow(true), [drawNow]);
+
+  const start = moving?.at.get(START) ?? startPos;
+  /** The graph as drawn: dragged blocks at the pointer. Blocks that aren't moving stay the same objects. */
+  const shown = useMemo<FlowGraph>(
+    () => (moving ? { ...graph, steps: graph.steps.map((s) => (moving.at.has(s.id) ? { ...s, ...moving.at.get(s.id) } : s)) } : graph),
+    [graph, moving]
+  );
   const roots = useMemo(() => rootIds(graph), [graph]);
 
   // Notices fade on their own.
@@ -347,17 +382,23 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
       onDragMove(_id: string, dx: number, dy: number) {
         const k = live.current.view.scale;
         const bases = dragBase.current;
-        const at = (b: Point) => ({ x: Math.round(b.x + dx / k), y: Math.round(b.y + dy / k) });
-        const sb = bases.get(START);
-        if (sb) setStartPos(at(sb));
-        const g = live.current.graph;
-        if ([...bases.keys()].some((k2) => k2 !== START)) {
-          commit({ ...g, steps: g.steps.map((s) => (bases.has(s.id) ? { ...s, ...at(bases.get(s.id)!) } : s)) });
-        }
+        const at = new Map([...bases].map(([id, b]) => [id, { x: Math.round(b.x + dx / k), y: Math.round(b.y + dy / k) }] as const));
+        movingNow.current = { ids: movingNow.current?.ids ?? new Set(bases.keys()), at };
+        drawSoon(() => setMoving(movingNow.current));
       },
-      onDragEnd() {},
+      onDragEnd() {
+        drawNow(true);
+        const m = movingNow.current;
+        movingNow.current = null;
+        setMoving(null);
+        if (!m) return;
+        const sp = m.at.get(START);
+        if (sp) setStartPos(sp);
+        const g = live.current.graph;
+        if (g.steps.some((s) => m.at.has(s.id))) commit({ ...g, steps: g.steps.map((s) => (m.at.has(s.id) ? { ...s, ...m.at.get(s.id) } : s)) });
+      },
     }),
-    [commit, setSelected]
+    [commit, drawNow, drawSoon, setSelected]
   );
 
   // ── Wires ─────────────────────────────────────────────────────────────────
@@ -369,13 +410,18 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
     return outPort({ x: s?.x ?? 0, y: s?.y ?? 0 }, s?.kind ?? 'agent', when);
   }, []);
 
+  const holdWire = useCallback((w: Wiring | null) => {
+    wiringNow.current = w;
+    setWiring(w);
+  }, []);
+
   const port = useMemo(
     () => ({
       onStart(from: string, when?: 'true' | 'false') {
         const a = portPoint(from, when);
         setPicker(null);
         setSelected(from === START ? null : from);
-        setWiring({ from, when, a, b: a, b0: a, target: null });
+        holdWire({ from, when, a, b: a, b0: a, target: null });
       },
       /** Takes hold of the wire that ends at `to`'s input (the newest, when several do) by its end. */
       onGrab(to: string) {
@@ -391,20 +437,21 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
         // The wire leaves the graph now; dropping it on a block puts it back there.
         if (edge) commit({ ...g, edges: g.edges.filter((e) => e !== edge) });
         else commit({ ...g, steps: g.steps.map((x) => (x.id === to ? { ...x, detached: true } : x)) });
-        setWiring({ from, when: edge?.when, a: portPoint(from, edge?.when), b: end, b0: end, target: to, grabbed: true });
+        holdWire({ from, when: edge?.when, a: portPoint(from, edge?.when), b: end, b0: end, target: to, grabbed: true });
       },
       onMove(dx: number, dy: number) {
-        setWiring((w) => {
-          if (!w) return w;
-          const k = live.current.view.scale;
-          const b = { x: w.b0.x + dx / k, y: w.b0.y + dy / k };
-          const hit = hitBlock(live.current.graph, b, heights.current, w.from);
-          return { ...w, b, target: hit?.id ?? null };
-        });
+        const w = wiringNow.current;
+        if (!w) return;
+        const k = live.current.view.scale;
+        const b = { x: w.b0.x + dx / k, y: w.b0.y + dy / k };
+        const hit = hitBlock(live.current.graph, b, heights.current, w.from);
+        wiringNow.current = { ...w, b, target: hit?.id ?? null };
+        drawSoon(() => setWiring(wiringNow.current));
       },
       onEnd() {
-        const w = live.current.wiring;
-        setWiring(null);
+        drawNow(true);
+        const w = wiringNow.current;
+        holdWire(null);
         if (!w) return;
         if (w.target) connect(w.from, w.target, w.when);
         else if (w.grabbed) setNotice('Wire removed.');
@@ -416,7 +463,7 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
         setPicker({ from, when, at: { x: a.x + 40, y: a.y } });
       },
     }),
-    [commit, connect, portPoint, setSelected]
+    [commit, connect, drawNow, drawSoon, holdWire, portPoint, setSelected]
   );
 
   const pick = (p: Pick) => {
@@ -454,14 +501,19 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
     },
     onUpdate: (e) => {
       if (bgMode.current === 'pan') {
-        setView({ ...panBase.current, tx: panBase.current.tx + e.translationX, ty: panBase.current.ty + e.translationY });
+        const next = { ...panBase.current, tx: panBase.current.tx + e.translationX, ty: panBase.current.ty + e.translationY };
+        drawSoon(() => setView(next));
         return;
       }
       const b = { x0: e.x - e.translationX, y0: e.y - e.translationY, x1: e.x, y1: e.y };
-      setBox(b);
-      setSel(inBox(b));
+      drawSoon(() => {
+        setBox(b);
+        const hit = inBox(b);
+        setSel((cur) => (cur.size === hit.size && [...hit].every((id) => cur.has(id)) ? cur : hit));
+      });
     },
     onDeactivate: () => {
+      drawNow();
       bgDragged.current = Date.now();
       setBox(null);
     },
@@ -475,8 +527,12 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
       panBase.current = live.current.view;
       setPicker(null);
     },
-    onUpdate: (e) => setView({ ...panBase.current, tx: panBase.current.tx + e.translationX, ty: panBase.current.ty + e.translationY }),
+    onUpdate: (e) => {
+      const next = { ...panBase.current, tx: panBase.current.tx + e.translationX, ty: panBase.current.ty + e.translationY };
+      drawSoon(() => setView(next));
+    },
     onDeactivate: () => {
+      drawNow();
       bgDragged.current = Date.now();
     },
   });
@@ -489,8 +545,9 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
     onUpdate: (e) => {
       const { w, h } = live.current.size;
       const next = zoomAround(pinchBase.current, e.scale, w / 2, h / 2);
-      if (next.scale >= MIN_SCALE) setView(next);
+      if (next.scale >= MIN_SCALE) drawSoon(() => setView(next));
     },
+    onDeactivate: () => drawNow(),
   });
 
   // Wheel: scroll pans, Ctrl/⌘ + scroll (and trackpad pinch) zooms around the pointer.
@@ -577,57 +634,69 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
 
   // ── Drawing ───────────────────────────────────────────────────────────────
 
-  const wires = useMemo(() => {
-    const list: { key: string; d: string; color: string; hot: boolean }[] = [];
-    const byId = new Map(graph.steps.map((s) => [s.id, s]));
-    const boxes: (Box & { id: string })[] = [
-      { id: START, x: start.x, y: start.y, w: START_W, h: measured.get(START) ?? startHeight(inputs.length) },
-      ...graph.steps.map((s) => ({ id: s.id, x: s.x ?? 0, y: s.y ?? 0, w: NODE_W, h: measured.get(s.id) ?? estHeight(s) })),
-    ];
-    const route = (from: string, to: string, a: Point, b: Point) => routeWire(a, b, boxes.filter((o) => o.id !== from && o.id !== to)).d;
-    for (const id of roots) {
-      const s = byId.get(id)!;
-      if (s.detached) continue;
-      const from = outPort(start, 'start');
-      const to = inPort({ x: s.x ?? 0, y: s.y ?? 0 });
-      list.push({ key: `start:${id}`, d: route(START, id, from, to), color: colors.success, hot: selected.has(id) });
-    }
-    for (const e of graph.edges) {
-      const a = byId.get(e.from);
-      const b = byId.get(e.to);
-      if (!a || !b) continue;
-      const from = outPort({ x: a.x ?? 0, y: a.y ?? 0 }, a.kind, e.when);
-      const to = inPort({ x: b.x ?? 0, y: b.y ?? 0 });
-      const color = e.when === 'true' ? colors.success : e.when === 'false' ? colors.danger : KIND_META[a.kind].color(colors);
-      list.push({ key: `${e.from}:${e.when ?? ''}:${e.to}`, d: route(e.from, e.to, from, to), color, hot: selected.has(e.from) || selected.has(e.to) });
-    }
-    return list;
-  }, [graph, roots, start, colors, selected, measured, inputs.length]);
+  /** Wires of a graph, for the ones `keep` lets through. */
+  const drawWires = useCallback(
+    (g: FlowGraph, startAt: Point, keep: (from: string, to: string) => boolean): Wire[] => {
+      const list: Wire[] = [];
+      const byId = new Map(g.steps.map((s) => [s.id, s]));
+      const boxes: (Box & { id: string })[] = [
+        { id: START, x: startAt.x, y: startAt.y, w: START_W, h: measured.get(START) ?? startHeight(inputs.length) },
+        ...g.steps.map((s) => ({ id: s.id, x: s.x ?? 0, y: s.y ?? 0, w: NODE_W, h: measured.get(s.id) ?? estHeight(s) })),
+      ];
+      const route = (from: string, to: string, a: Point, b: Point) => routeWire(a, b, boxes.filter((o) => o.id !== from && o.id !== to)).d;
+      for (const id of roots) {
+        const s = byId.get(id);
+        if (!s || s.detached || !keep(START, id)) continue;
+        const from = outPort(startAt, 'start');
+        const to = inPort({ x: s.x ?? 0, y: s.y ?? 0 });
+        list.push({ key: `start:${id}`, d: route(START, id, from, to), color: colors.success, hot: selected.has(id) });
+      }
+      for (const e of g.edges) {
+        const a = byId.get(e.from);
+        const b = byId.get(e.to);
+        if (!a || !b || !keep(e.from, e.to)) continue;
+        const from = outPort({ x: a.x ?? 0, y: a.y ?? 0 }, a.kind, e.when);
+        const to = inPort({ x: b.x ?? 0, y: b.y ?? 0 });
+        const color = e.when === 'true' ? colors.success : e.when === 'false' ? colors.danger : KIND_META[a.kind].color(colors);
+        list.push({ key: `${e.from}:${e.when ?? ''}:${e.to}`, d: route(e.from, e.to, from, to), color, hot: selected.has(e.from) || selected.has(e.to) });
+      }
+      return list;
+    },
+    [roots, colors, selected, measured, inputs.length]
+  );
+  // During a drag only the wires on the moving blocks are redrawn, on a small sheet of their own.
+  // The rest stay as they are (and find their way around the block again once it's let go).
+  const movingIds = moving?.ids;
+  const wirePaths = useMemo(
+    () => drawWires(graph, startPos, (from, to) => !movingIds?.has(from) && !movingIds?.has(to)).map(wirePath),
+    [drawWires, graph, startPos, movingIds]
+  );
+  const movingWires = useMemo(
+    () => (movingIds ? drawWires(shown, start, (from, to) => movingIds.has(from) || movingIds.has(to)) : []),
+    [drawWires, shown, start, movingIds]
+  );
 
-  // The layer is sized to the drawing, snapped to a coarse grid so it rarely changes while dragging.
+  // The blocks' layer is sized to hold them all, snapped to a coarse grid so it rarely changes while dragging.
   const origin = useMemo(() => {
     let x0 = start.x;
     let y0 = start.y;
     let x1 = start.x + START_W;
     let y1 = start.y + 400;
-    for (const s of graph.steps) {
+    for (const s of shown.steps) {
       x0 = Math.min(x0, s.x ?? 0);
       y0 = Math.min(y0, s.y ?? 0);
       x1 = Math.max(x1, (s.x ?? 0) + NODE_W);
       y1 = Math.max(y1, (s.y ?? 0) + estHeight(s) + 200);
     }
-    if (wiring) {
-      x0 = Math.min(x0, wiring.b.x);
-      y0 = Math.min(y0, wiring.b.y);
-      x1 = Math.max(x1, wiring.b.x);
-      y1 = Math.max(y1, wiring.b.y);
-    }
     const snap = (v: number) => Math.floor(v / 1000) * 1000;
     const ox = snap(x0 - 400);
     const oy = snap(y0 - 400);
     return { x: ox, y: oy, w: Math.ceil((x1 + 400 - ox) / 1000) * 1000, h: Math.ceil((y1 + 400 - oy) / 1000) * 1000 };
-  }, [graph.steps, start, wiring]);
+  }, [shown.steps, start]);
   const originPoint = useMemo(() => ({ x: origin.x, y: origin.y }), [origin.x, origin.y]);
+  const startAt = useMemo(() => ({ x: start.x - origin.x, y: start.y - origin.y }), [start.x, start.y, origin.x, origin.y]);
+  const selectStart = useCallback(() => setSelected(START), [setSelected]);
+  const measureStart = useCallback((h: number) => measure1(START, h), [measure1]);
 
   const refs = useMemo(
     () =>
@@ -651,21 +720,25 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
   }, [picker, graph]);
 
   const gap = GRID * view.scale;
+  // The dots repeat, so a sheet one dot larger than the canvas only ever slides by part of a gap.
+  const slide = (t: number) => (((t % gap) + gap) % gap) - gap;
+  // The settled wires' sheet reaches past the canvas by `over`, and slides with it while you pan. It's
+  // drawn again only when that margin runs out.
+  const over = { x: Math.ceil(size.w * 0.4), y: Math.ceil(size.h * 0.4) };
+  const anchor = { x: over.x ? Math.round(view.tx / over.x) * over.x : 0, y: over.y ? Math.round(view.ty / over.y) * over.y : 0 };
+  const wiringPath = wiring && wire(wiring.a, wiring.b).d;
+  const livePaths = [...movingWires.map((w) => w.d), ...(wiringPath ? [wiringPath] : [])];
+  const sheet = livePaths.length ? sheetFor(livePaths, view, size) : null;
   const wiringKey = wiring ? (wiring.when ? `${wiring.from}:${wiring.when}` : wiring.from) : null;
   const scr = (p: Point) => ({ x: view.tx + p.x * view.scale, y: view.ty + p.y * view.scale });
 
   return (
     <View ref={vpRef} style={[styles.viewport, { backgroundColor: colors.background }]} onLayout={onLayout}>
       {/* Dotted sheet that pans and scales with the view. */}
-      {gap >= 9 && (
-        <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
-          <Defs>
-            <Pattern id="studio-dots" patternUnits="userSpaceOnUse" x={view.tx % gap} y={view.ty % gap} width={gap} height={gap}>
-              <Circle cx={gap / 2} cy={gap / 2} r={Math.max(0.8, 1.1 * view.scale)} fill={colors.border} />
-            </Pattern>
-          </Defs>
-          <Rect width="100%" height="100%" fill="url(#studio-dots)" />
-        </Svg>
+      {gap >= 9 && size.w > 0 && size.h > 0 && (
+        <View pointerEvents="none" style={[styles.sheet, { transform: [{ translateX: slide(view.tx) }, { translateY: slide(view.ty) }] }]}>
+          <Dots w={size.w + gap} h={size.h + gap} gap={gap} r={Math.max(0.8, 1.1 * view.scale)} color={colors.border} />
+        </View>
       )}
 
       <GestureDetector gesture={pinch}>
@@ -685,6 +758,26 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
         </GestureDetector>
       </GestureDetector>
 
+      {/* Wires, under the blocks. These sheets are only about as big as the canvas on screen: Android
+          draws an Svg into a bitmap of its full size, so one covering the whole graph would crash the
+          app, and redrawing a big one for every move of a finger is slow. */}
+      {size.w > 0 && size.h > 0 && (
+        <View pointerEvents="none" style={[styles.sheet, { transform: [{ translateX: view.tx - anchor.x - over.x / 2 }, { translateY: view.ty - anchor.y - over.y / 2 }] }]}>
+          <WireSheet w={size.w + over.x} h={size.h + over.y} tx={anchor.x + over.x / 2} ty={anchor.y + over.y / 2} scale={view.scale}>
+            {wirePaths}
+          </WireSheet>
+        </View>
+      )}
+      {sheet && (
+        <View pointerEvents="none" style={[styles.sheet, { transform: [{ translateX: sheet.x }, { translateY: sheet.y }] }]}>
+          <WireSheet w={sheet.w} h={sheet.h} tx={view.tx - sheet.x} ty={view.ty - sheet.y} scale={view.scale}>
+            {movingWires.map(wirePath)}
+            {wiringPath && <Path d={wiringPath} stroke={colors.accent} strokeWidth={2.2} strokeDasharray="6 5" fill="none" strokeLinecap="round" />}
+            {wiring && <Circle cx={wiring.b.x} cy={wiring.b.y} r={5} fill={colors.accent} />}
+          </WireSheet>
+        </View>
+      )}
+
       <View
         pointerEvents="box-none"
         style={[
@@ -699,35 +792,27 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
           },
         ]}
       >
-        <Svg width={origin.w} height={origin.h} viewBox={`${origin.x} ${origin.y} ${origin.w} ${origin.h}`} style={StyleSheet.absoluteFill} pointerEvents="none">
-          {wires.map((w) => (
-            <Path key={w.key} d={w.d} stroke={w.color} strokeWidth={w.hot ? 2.6 : 2} strokeOpacity={w.hot ? 1 : 0.7} fill="none" strokeLinecap="round" />
-          ))}
-          {wiring && <Path d={wire(wiring.a, wiring.b).d} stroke={colors.accent} strokeWidth={2.2} strokeDasharray="6 5" fill="none" strokeLinecap="round" />}
-          {wiring && <Circle cx={wiring.b.x} cy={wiring.b.y} r={5} fill={colors.accent} />}
-        </Svg>
-
         {viewing && (
           <>
-            <ViewStart at={{ x: start.x - origin.x, y: start.y - origin.y }} inputs={inputs} values={viewing.values} inLoop={inLoop} onMeasure={(h) => measure1(START, h)} />
+            <ViewStart at={startAt} inputs={inputs} values={viewing.values} inLoop={inLoop} onMeasure={measureStart} />
             {graph.steps.map((s) => (
               <ViewBlock key={s.id} step={s} origin={originPoint} state={viewing.states?.get(s.id)} onOpen={viewing.onOpen} onOpenLoop={onOpenLoop} onMeasure={measure1} />
             ))}
           </>
         )}
         {!viewing && <StartBlock
-          at={{ x: start.x - origin.x, y: start.y - origin.y }}
+          at={startAt}
           inputs={inputs}
           inLoop={inLoop}
           selected={selected.has(START)}
           wiring={wiringKey === START}
           onInputs={onInputs}
-          onSelect={() => setSelected(START)}
-          onMeasure={(h) => measure1(START, h)}
+          onSelect={selectStart}
+          onMeasure={measureStart}
           drag={drag}
           port={port}
         />}
-        {!viewing && graph.steps.map((s) => (
+        {!viewing && shown.steps.map((s) => (
           <StepBlock
             key={s.id}
             step={s}
@@ -824,6 +909,44 @@ export function StudioCanvas({ graph, inputs, inLoop, onGraph, onInputs, onOpenL
   );
 }
 
+type Wire = { key: string; d: string; color: string; hot: boolean };
+
+const wirePath = (w: Wire) => (
+  <Path key={w.key} d={w.d} stroke={w.color} strokeWidth={w.hot ? 2.6 : 2} strokeOpacity={w.hot ? 1 : 0.7} fill="none" strokeLinecap="round" />
+);
+
+/** The part of the canvas some wires cross, in screen points; null when they're all out of view. */
+function sheetFor(paths: string[], v: View3, size: { w: number; h: number }): Box | null {
+  const pad = 10;
+  const all = paths.map(pathBounds);
+  const x0 = Math.max(0, Math.floor(v.tx + Math.min(...all.map((b) => b.x0)) * v.scale - pad));
+  const y0 = Math.max(0, Math.floor(v.ty + Math.min(...all.map((b) => b.y0)) * v.scale - pad));
+  const x1 = Math.min(Math.ceil(size.w), Math.ceil(v.tx + Math.max(...all.map((b) => b.x1)) * v.scale + pad));
+  const y1 = Math.min(Math.ceil(size.h), Math.ceil(v.ty + Math.max(...all.map((b) => b.y1)) * v.scale + pad));
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+
+const WireSheet = memo(function WireSheet({ w, h, tx, ty, scale, children }: { w: number; h: number; tx: number; ty: number; scale: number; children: ReactNode }) {
+  return (
+    <Svg width={w} height={h}>
+      <G transform={`translate(${tx} ${ty}) scale(${scale})`}>{children}</G>
+    </Svg>
+  );
+});
+
+const Dots = memo(function Dots({ w, h, gap, r, color }: { w: number; h: number; gap: number; r: number; color: string }) {
+  return (
+    <Svg width={w} height={h}>
+      <Defs>
+        <Pattern id="studio-dots" patternUnits="userSpaceOnUse" x={0} y={0} width={gap} height={gap}>
+          <Circle cx={gap / 2} cy={gap / 2} r={r} fill={color} />
+        </Pattern>
+      </Defs>
+      <Rect width={w} height={h} fill="url(#studio-dots)" />
+    </Svg>
+  );
+});
+
 function CtrlBtn({ icon, label, onPress, disabled }: { icon: keyof typeof Feather.glyphMap; label: string; onPress(): void; disabled?: boolean }) {
   const { colors } = useTheme();
   return (
@@ -846,6 +969,7 @@ function CtrlBtn({ icon, label, onPress, disabled }: { icon: keyof typeof Feathe
 const styles = StyleSheet.create({
   viewport: { flex: 1, overflow: 'hidden' },
   layer: { position: 'absolute' },
+  sheet: { position: 'absolute', left: 0, top: 0 },
   box: { position: 'absolute', borderWidth: 1, borderRadius: 4, zIndex: 30 },
   emptyWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   empty: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, maxWidth: 420 },

@@ -269,6 +269,7 @@ async function shellOnDevice(t: DeviceTarget, input: any, ctx: Ctx): Promise<Out
     if (r.stdout) parts.push(r.stdout.replace(/\n$/, ''));
     if (r.stderr) parts.push(`[stderr]\n${r.stderr.replace(/\n$/, '')}`);
     if (r.truncated) parts.push('[output past 256 KB was dropped]');
+    if (r.leftOpen) parts.push('[still running: a program this command started; its later output is not shown]');
     parts.push(r.timedOut ? '[timed out; the process was killed]' : `[exit code: ${r.exitCode}]`);
     return { output: clip(parts.join('\n\n')), isError: r.timedOut || r.exitCode !== 0 };
   } finally {

@@ -217,7 +217,7 @@ export type ToolReport = {
 
 const FOOT_CODE = /^\[exit code: (-?\d+)\]$/;
 const FOOT_TIMEOUT = /^\[timed out; the process was killed\]$/;
-const CLOSE_NOTE = /^\[(?:stderr\]|output past 256 KB was dropped\]|files written: |files deleted: )/;
+const CLOSE_NOTE = /^\[(?:stderr\]|output past 256 KB was dropped\]|still running: a program this command started|files written: |files deleted: )/;
 const OPEN_NOTE = /^\[(?:error\]|Hidden files |Snapshot skipped )/;
 
 /** Sorts one of the tool's own blocks into the report. */

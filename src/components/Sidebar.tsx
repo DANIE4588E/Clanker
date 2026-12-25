@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -22,7 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePlaces } from '@/lib/devices/listing';
 import { useSyncing } from '@/lib/devices/sync';
 import { useOpenSection } from '@/lib/layout';
-import { FEATURE_IDS, isFeature, type TabId } from '@/lib/navLayout';
+import { FEATURE_IDS, isFeature, type FeatureId, type TabId } from '@/lib/navLayout';
 import { SECTIONS, useActiveSection, useOpenTab } from '@/lib/sections';
 import { useTheme } from '@/lib/theme';
 import {
@@ -136,8 +136,6 @@ type Props = {
 
 export function Sidebar({ desktop = false }: Props) {
   const openSection = useOpenSection();
-  const openTab = useOpenTab();
-  const active = useActiveSection();
   const { colors } = useTheme();
   const safeInsets = useSafeAreaInsets();
   const insets = desktop ? { top: 0, bottom: 0 } : safeInsets;
@@ -145,10 +143,6 @@ export function Sidebar({ desktop = false }: Props) {
     if (!desktop) useUI.getState().setDrawerOpen(false);
   }, [desktop]);
   const conversations = useChatList();
-  // A phone's sidebar is the main screen's; a desktop's sits beside whatever is open.
-  const openId = useUI((s) => (desktop ? s : mainView(s)).currentId);
-  // A phone's opens from every tab, and only on Home is that chat the one on screen.
-  const currentId = desktop || active === 'home' ? openId : null;
   const projects = useProjects((s) => s.projects);
   const showArchived = useSettings((s) => s.showArchived);
   const { hostOf, awayOf, listed: hasSomething } = usePlaces();
@@ -310,10 +304,6 @@ export function Sidebar({ desktop = false }: Props) {
   );
 
   const { show: showPinMenu, menu: pinMenu } = usePinMenu();
-  const pinned = useNav((s) => s.sidebar);
-  // A desktop lists the projects themselves further down. Whatever has no row here is under More.
-  const rows: TabId[] = [...(desktop ? [] : (['home'] as const)), ...pinned.filter((id) => !desktop || id !== 'projects'), 'more'];
-  const tucked = FEATURE_IDS.filter((id) => !pinned.includes(id));
 
   const openProject = useCallback(
     (p: Project) => {
@@ -334,12 +324,11 @@ export function Sidebar({ desktop = false }: Props) {
   const renderItem = useCallback(
     ({ item, section }: { item: Item; section: Section }) => {
       const chatRow = (c: Conversation, nested: boolean) => (
-        <ChatRow
+        <ListedChat
           key={c.id}
           chat={c}
           // Under its project already, it needn't say which project it's in.
           projectName={nested || !c.projectId ? undefined : projects[c.projectId]?.name}
-          current={c.id === currentId}
           desktop={desktop}
           nested={nested}
           away={!!awayOf(c.projectId)}
@@ -419,7 +408,7 @@ export function Sidebar({ desktop = false }: Props) {
       const row = chatRow(item.chat, false);
       return section.recents ? <Collapse open={!recentsShut}>{row}</Collapse> : row;
     },
-    [colors, currentId, projects, select, goTo, openProject, newProjectChat, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, schedulesFolded, recentsShut, hostOf, awayOf]
+    [colors, projects, select, goTo, openProject, newProjectChat, showChatMenu, showProjectMenu, desktop, draggedId, dropProjectId, beginDrag, projectsFolded, schedulesFolded, recentsShut, hostOf, awayOf]
   );
 
   const renderSectionHeader = useCallback(
@@ -462,118 +451,150 @@ export function Sidebar({ desktop = false }: Props) {
   );
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.sidebar, paddingTop: insets.top + 8 }]}>
-      {desktop && (
-        <View style={styles.desktopTop}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Collapse sidebar (Ctrl+Shift+S)"
-            onPress={useUI.getState().toggleSidebar}
-            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.desktopIcon, (pressed || hovered) && { backgroundColor: colors.surfaceHover }]}>
-            <Feather name="sidebar" size={19} color={colors.textSecondary} />
-          </Pressable>
-          <Text style={[styles.desktopTitle, styles.grow, { color: colors.text }]}>Chats</Text>
-          <Syncing onPress={() => goTo('/settings/devices')} />
-          <Pressable
-            onPress={() => select(null)}
-            hitSlop={8}
-            style={({ pressed }) => [styles.desktopIcon, pressed && { backgroundColor: colors.surfaceHover }]}
-            accessibilityLabel="New chat"
-          >
-            <Feather name="edit" size={18} color={colors.text} />
-          </Pressable>
+    <CurrentChat desktop={desktop}>
+      <View style={[styles.container, { backgroundColor: colors.sidebar, paddingTop: insets.top + 8 }]}>
+        {desktop && (
+          <View style={styles.desktopTop}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Collapse sidebar (Ctrl+Shift+S)"
+              onPress={useUI.getState().toggleSidebar}
+              style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.desktopIcon, (pressed || hovered) && { backgroundColor: colors.surfaceHover }]}>
+              <Feather name="sidebar" size={19} color={colors.textSecondary} />
+            </Pressable>
+            <Text style={[styles.desktopTitle, styles.grow, { color: colors.text }]}>Chats</Text>
+            <Syncing onPress={() => goTo('/settings/devices')} />
+            <Pressable
+              onPress={() => select(null)}
+              hitSlop={8}
+              style={({ pressed }) => [styles.desktopIcon, pressed && { backgroundColor: colors.surfaceHover }]}
+              accessibilityLabel="New chat"
+            >
+              <Feather name="edit" size={18} color={colors.text} />
+            </Pressable>
+          </View>
+        )}
+        <View style={styles.top}>
+          <View style={[styles.search, { backgroundColor: colors.surface }, desktop && styles.searchDesktop]}>
+            <Feather name="search" size={16} color={colors.textTertiary} />
+            <TextInput
+              ref={searchInput}
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Search"
+              placeholderTextColor={colors.textTertiary}
+              style={[styles.searchInput, { color: colors.text }, desktop && styles.searchInputDesktop]}
+            />
+          </View>
+          {!desktop && <Syncing onPress={() => goTo('/settings/devices')} />}
+          {!desktop && (
+            <Pressable onPress={() => select(null)} hitSlop={8} style={styles.newChatIcon} accessibilityLabel="New chat">
+              <Feather name="edit" size={20} color={colors.text} />
+            </Pressable>
+          )}
         </View>
-      )}
-      <View style={styles.top}>
-        <View style={[styles.search, { backgroundColor: colors.surface }, desktop && styles.searchDesktop]}>
-          <Feather name="search" size={16} color={colors.textTertiary} />
-          <TextInput
-            ref={searchInput}
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search"
-            placeholderTextColor={colors.textTertiary}
-            style={[styles.searchInput, { color: colors.text }, desktop && styles.searchInputDesktop]}
+
+        {/* Anywhere in the list a project doesn't claim, a dragged chat drops out of its project. */}
+        <View style={styles.grow} {...(desktop ? dropProps(LOOSE) : null)}>
+          <SectionList
+            ListHeaderComponent={<SectionRows desktop={desktop} closeDrawer={closeDrawer} onMenu={showPinMenu} />}
+            sections={sections}
+            keyExtractor={itemKey}
+            stickySectionHeadersEnabled={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: 12 }}
+            renderSectionHeader={renderSectionHeader}
+            renderItem={renderItem}
+            // Not an empty list's placeholder: the desktop's Projects section is there with no chats yet.
+            ListFooterComponent={
+              hasChats ? undefined : (
+                <Text style={[styles.empty, { color: colors.textTertiary }]}>
+                  {query ? 'No chats found' : 'Your chats will appear here'}
+                </Text>
+              )
+            }
           />
         </View>
-        {!desktop && <Syncing onPress={() => goTo('/settings/devices')} />}
-        {!desktop && (
-          <Pressable onPress={() => select(null)} hitSlop={8} style={styles.newChatIcon} accessibilityLabel="New chat">
-            <Feather name="edit" size={20} color={colors.text} />
+
+        <Pressable
+          onPress={() => goTo('/settings')}
+          style={({ pressed }) => [
+            styles.footer,
+            { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 },
+            pressed && { opacity: 0.6 },
+          ]}
+        >
+          <View style={[styles.avatar, { backgroundColor: colors.surfaceHover }]}>
+            <Feather name="settings" size={16} color={colors.text} />
+          </View>
+          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Settings</Text>
+        </Pressable>
+
+        {projectMenu}
+        {pinMenu}
+        {chatMenu}
+        {drag && <DragCard drag={drag} />}
+      </View>
+    </CurrentChat>
+  );
+}
+
+/**
+ * The chat on screen, for its row alone. The sidebar is mounted under every page, and a long chat
+ * list drawn again for each switch of tabs or chats is most of what the switch then waits for.
+ */
+const CurrentChatContext = createContext<string | null>(null);
+
+function CurrentChat({ desktop, children }: { desktop: boolean; children: ReactNode }) {
+  const active = useActiveSection();
+  // A phone's sidebar is the main screen's; a desktop's sits beside whatever is open.
+  const openId = useUI((s) => (desktop ? s : mainView(s)).currentId);
+  // A phone's opens from every tab, and only on Home is that chat the one on screen.
+  return <CurrentChatContext.Provider value={desktop || active === 'home' ? openId : null}>{children}</CurrentChatContext.Provider>;
+}
+
+function ListedChat(props: Omit<ChatRowProps, 'current'>) {
+  return <ChatRow {...props} current={useContext(CurrentChatContext) === props.chat.id} />;
+}
+
+/** The sections' rows above the chats. */
+function SectionRows({ desktop, closeDrawer, onMenu }: { desktop: boolean; closeDrawer: () => void; onMenu: (id: FeatureId, anchor: MenuAnchor) => void }) {
+  const { colors } = useTheme();
+  const openTab = useOpenTab();
+  const active = useActiveSection();
+  const pinned = useNav((s) => s.sidebar);
+  // A desktop lists the projects themselves further down. Whatever has no row here is under More.
+  const rows: TabId[] = [...(desktop ? [] : (['home'] as const)), ...pinned.filter((id) => !desktop || id !== 'projects'), 'more'];
+  const tucked = FEATURE_IDS.filter((id) => !pinned.includes(id));
+  return (
+    <>
+      {rows.map((id) => {
+        const feature = isFeature(id) ? id : null;
+        return (
+          <Pressable
+            key={id}
+            accessibilityRole="button"
+            accessibilityState={{ selected: id === active }}
+            onPress={() => {
+              closeDrawer();
+              if (desktop) openTab(id);
+              else if (id !== active) afterDrawerStarts(() => openTab(id));
+            }}
+            onLongPress={feature && !desktop ? (e) => onMenu(feature, anchorOf(e)) : undefined}
+            {...(feature ? onRightClick((anchor) => onMenu(feature, anchor)) : null)}
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+              styles.item,
+              styles.row,
+              desktop && styles.itemDesktop,
+              id === active && { backgroundColor: colors.surface },
+              (pressed || hovered) && { backgroundColor: colors.surfaceHover },
+            ]}
+          >
+            <SectionIcon id={id} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
+            <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{SECTIONS[id].label}</Text>
+            <SectionBadge id={id} hidden={tucked} />
           </Pressable>
-        )}
-      </View>
-
-      {/* Anywhere in the list a project doesn't claim, a dragged chat drops out of its project. */}
-      <View style={styles.grow} {...(desktop ? dropProps(LOOSE) : null)}>
-        <SectionList
-          ListHeaderComponent={
-            <>
-              {rows.map((id) => {
-                const feature = isFeature(id) ? id : null;
-                return (
-                  <Pressable
-                    key={id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: id === active }}
-                    onPress={() => {
-                      closeDrawer();
-                      if (desktop) openTab(id);
-                      else if (id !== active) afterDrawerStarts(() => openTab(id));
-                    }}
-                    onLongPress={feature && !desktop ? (e) => showPinMenu(feature, anchorOf(e)) : undefined}
-                    {...(feature ? onRightClick((anchor) => showPinMenu(feature, anchor)) : null)}
-                    style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-                      styles.item,
-                      styles.row,
-                      desktop && styles.itemDesktop,
-                      id === active && { backgroundColor: colors.surface },
-                      (pressed || hovered) && { backgroundColor: colors.surfaceHover },
-                    ]}
-                  >
-                    <SectionIcon id={id} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
-                    <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{SECTIONS[id].label}</Text>
-                    <SectionBadge id={id} hidden={tucked} />
-                  </Pressable>
-                );
-              })}
-            </>
-          }
-          sections={sections}
-          keyExtractor={itemKey}
-          stickySectionHeadersEnabled={false}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: 12 }}
-          renderSectionHeader={renderSectionHeader}
-          renderItem={renderItem}
-          // Not an empty list's placeholder: the desktop's Projects section is there with no chats yet.
-          ListFooterComponent={
-            hasChats ? undefined : (
-              <Text style={[styles.empty, { color: colors.textTertiary }]}>
-                {query ? 'No chats found' : 'Your chats will appear here'}
-              </Text>
-            )
-          }
-        />
-      </View>
-
-      <Pressable
-        onPress={() => goTo('/settings')}
-        style={({ pressed }) => [
-          styles.footer,
-          { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 },
-          pressed && { opacity: 0.6 },
-        ]}
-      >
-        <View style={[styles.avatar, { backgroundColor: colors.surfaceHover }]}>
-          <Feather name="settings" size={16} color={colors.text} />
-        </View>
-        <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Settings</Text>
-      </Pressable>
-
-      {projectMenu}
-      {pinMenu}
-      {chatMenu}
-      {drag && <DragCard drag={drag} />}
-    </View>
+        );
+      })}
+    </>
   );
 }
 

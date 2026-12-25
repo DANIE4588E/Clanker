@@ -1,5 +1,5 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/ContextMenu';
@@ -60,7 +60,7 @@ export function Studio({
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: MenuItem[] } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [help, setHelp] = useState(false);
-  const [ghost, setGhost] = useState<{ kind: StepKind; x: number; y: number } | null>(null);
+  const ghost = useRef<((g: Ghost | null) => void) | null>(null);
   const canvas = useRef<StudioHandle | null>(null);
   const root = useRef<HostInstance>(null);
   const [rootWin, setRootWin] = useState({ x: 0, y: 0 });
@@ -99,13 +99,13 @@ export function Studio({
     start(kind: StepKind, x: number, y: number) {
       canvas.current?.measure();
       measureRoot();
-      setGhost({ kind, x, y });
+      ghost.current?.({ kind, x, y });
     },
     move(kind: StepKind, x: number, y: number) {
-      setGhost({ kind, x, y });
+      ghost.current?.({ kind, x, y });
     },
     end(kind: StepKind, x: number, y: number) {
-      setGhost(null);
+      ghost.current?.(null);
       canvas.current?.dropBlock(kind, x, y);
     },
     tap(kind: StepKind) {
@@ -330,14 +330,7 @@ export function Studio({
         </View>
       </View>
 
-      {ghost && (
-        <View pointerEvents="none" style={[styles.ghost, { left: ghost.x - rootWin.x - 70, top: ghost.y - rootWin.y - 20, backgroundColor: colors.surface, borderColor: colors.accent }]}>
-          <View style={[styles.palIcon, { backgroundColor: tint(KIND_META[ghost.kind].color(colors), 0.16) }]}>
-            <Feather name={KIND_META[ghost.kind].icon} size={14} color={KIND_META[ghost.kind].color(colors)} />
-          </View>
-          <Text style={[styles.palTitle, { color: colors.text }]}>{KIND_LABELS[ghost.kind]}</Text>
-        </View>
-      )}
+      <PaletteGhost showRef={ghost} root={rootWin} />
 
       <ContextMenu anchor={menu?.anchor ?? null} items={menu?.items ?? []} onClose={() => setMenu(null)} />
     </View>
@@ -345,6 +338,31 @@ export function Studio({
 }
 
 // ── Palette ─────────────────────────────────────────────────────────────────
+
+type Ghost = { kind: StepKind; x: number; y: number };
+
+/** The block under the finger while it's dragged out of the palette. It keeps its own place, so
+ *  following the finger doesn't redraw the whole studio. */
+function PaletteGhost({ showRef, root }: { showRef: MutableRefObject<((g: Ghost | null) => void) | null>; root: { x: number; y: number } }) {
+  const { colors } = useTheme();
+  const [ghost, setGhost] = useState<Ghost | null>(null);
+  useEffect(() => {
+    showRef.current = setGhost;
+    return () => {
+      showRef.current = null;
+    };
+  }, [showRef]);
+  if (!ghost) return null;
+  const color = KIND_META[ghost.kind].color(colors);
+  return (
+    <View pointerEvents="none" style={[styles.ghost, { left: ghost.x - root.x - 70, top: ghost.y - root.y - 20, backgroundColor: colors.surface, borderColor: colors.accent }]}>
+      <View style={[styles.palIcon, { backgroundColor: tint(color, 0.16) }]}>
+        <Feather name={KIND_META[ghost.kind].icon} size={14} color={color} />
+      </View>
+      <Text style={[styles.palTitle, { color: colors.text }]}>{KIND_LABELS[ghost.kind]}</Text>
+    </View>
+  );
+}
 
 type PaletteDrag = {
   start(kind: StepKind, x: number, y: number): void;

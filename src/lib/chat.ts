@@ -16,7 +16,7 @@ import { attachmentDevicePath, deleteAttachment, duplicateAttachment, duplicateI
 import { selfHandle } from './devices/tools';
 import { resolveUploads, stillUploading, trackQueue, uploaded, uploadFailed, uploadOf } from './uploads';
 import { askEverywhere } from '@/store/asks';
-import { killChatJobs } from './jobs';
+import { getJob, hasRunningJobs, killChatJobs, killJob, onJobNews, takeJobNews } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, tokensOf, unitsOf } from './context';
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, lastWriters, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
@@ -140,12 +140,12 @@ function postUserMessage(...args: Parameters<typeof showUserMessage>) {
  * looking up its @mentions can take a while, and the message shouldn't wait for that to show. With
  * attachments still uploading, that's done once they're in, and rejects if one couldn't be.
  */
-function showUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm' | 'wake', note?: string): () => void | Promise<void> {
+function showUserMessage(id: string, text: string, attachments: AttachmentPart[], replacing?: string, auto?: Message['auto'], note?: string): () => void | Promise<void> {
   // /goal and permission modes change the chat's setup as they are sent; anything else the user
   // sends starts the count of automatic turns over and picks up a goal the app paused.
   const chats = useChats.getState();
   // Subagents' reports, swarm goals and what woke the always-on agent are the app's, not commands, whatever they say.
-  const commands = auto !== 'agents' && auto !== 'task' && auto !== 'swarm' && auto !== 'wake';
+  const commands = auto !== 'agents' && auto !== 'task' && auto !== 'swarm' && auto !== 'wake' && auto !== 'jobs';
   const goalCmd = commands ? goalCommand(text) : null;
   if (goalCmd) {
     applyGoalCommand(id, goalCmd);
@@ -223,7 +223,7 @@ function completeUserMessage(id: string, messageId: string, text: string, attach
     resolved =
       auto === 'goal' && goal
         ? { context: goalNudgeContext(goal, useChats.getState().conversations[id]?.todos, goalMaxTurns()), mentions: [], grants: [] }
-        : auto === 'agents' || auto === 'wake'
+        : auto === 'agents' || auto === 'wake' || auto === 'jobs'
           ? { mentions: [], grants: [] }
           : resolveMentions(id, text, attached);
   } catch {
@@ -307,7 +307,7 @@ function leavePlanIfNeeded(id: string) {
 const heroMode = () => useSettings.getState().newChatMode;
 
 /** Starts a new conversation (when `conversationId` is null) or continues one, and streams the reply. */
-export const sendMessage = engineSync('sendMessage', (conversationId: string | null, text: string, attachments: AttachmentPart[], auto?: 'goal'): string => {
+export const sendMessage = engineSync('sendMessage', (conversationId: string | null, text: string, attachments: AttachmentPart[], auto?: 'goal' | 'jobs'): string => {
   if (isRemoteChat(conversationId)) return sendRemoteMessage(conversationId, text, attachments);
   const { active } = currentView();
   if (!active) throw new Error('Add an endpoint in Settings to start chatting.');
@@ -647,6 +647,11 @@ export const stopStreaming = engineSync('stopStreaming', whereItRuns('stopStream
   const c = useChats.getState().conversations[conversationId];
   return c && isWorking(c) ? { result: undefined } : false;
 }));
+
+/** Stops one background job of a chat, whether or not its reply is over. */
+export const stopJob = engineSync('stopJob', whereItRuns('stopJob', (conversationId: string, jobId: string) => {
+  if (getJob(jobId)?.conversationId === conversationId) killJob(jobId);
+}, 'tell'));
 
 // The Stop button on the phone-control overlay stops the replies operating the phone.
 onPhoneStop(stopStreaming);
@@ -1823,6 +1828,8 @@ async function runCompletion(
   }
   // A goal the user stopped mid-reply waits for them rather than starting again on its own.
   if (controller.signal.aborted) pauseGoal(id, 'You stopped the reply.');
+  // A job that ended after the model last heard of it.
+  if (!stopped && !wrapUp) tellJobs(id);
   // With nothing queued, a goal not yet marked done keeps the work going; not after "Answer now",
   // which asks for the work to stop. goal_done is looked up now rather than among the reply's
   // tools, since a goal set by steering arrives after those were picked.
@@ -1846,6 +1853,26 @@ function carryOn(id: string, send: () => void) {
 }
 
 /**
+ * Brings a chat whose reply is over the news of its background jobs, as a message from the app that
+ * the model goes on from. A chat that is busy, or was left stopped or failed, keeps it: the reply
+ * under way or the next one has the jobs in its context note, and what's left is told when it ends.
+ */
+function tellJobs(id: string) {
+  const c = useChats.getState().conversations[id];
+  if (!c || controllers.has(id) || runOf(c) || c.queue?.length) return;
+  const last = c.messages[c.messages.length - 1];
+  if (last?.role !== 'assistant' || last.status !== 'done' || last.interrupted) return;
+  const text = takeJobNews(id, (messageId) => c.messages.some((m) => m.id === messageId));
+  if (!text) return;
+  try {
+    carryOn(id, () => sendMessage(id, text, [], 'jobs'));
+  } catch {
+    // No model to send with; job_output still has the result.
+  }
+}
+onJobNews(tellJobs);
+
+/**
  * Sends the next turn toward the chat's goal for the user. It pauses the goal instead when the
  * limit of automatic turns in a row is reached, or after replies without a single tool call: the
  * model is then likely done or waiting for the user, and another nudge would only repeat itself.
@@ -1855,6 +1882,8 @@ function keepGoalGoing(id: string, worked: boolean) {
   const goal = chats.conversations[id]?.goal;
   // Plan mode holds a goal still: the plan, once approved, takes its place.
   if (!goalActive(goal) || chatMode(id) === 'plan') return;
+  // Only waiting for a background job, which wakes the chat itself (see tellJobs).
+  if (!worked && hasRunningJobs(id)) return;
   const idle = worked ? 0 : (goal.idle ?? 0) + 1;
   if (idle >= GOAL_IDLE_LIMIT) {
     chats.setGoal(id, { ...goal, idle, paused: { reason: 'The model stopped making progress and may be waiting for you. Reply to carry on.' } });

@@ -71,6 +71,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/exec", post(run))
         .route("/local/exec/socket", get(run_socket))
         .route("/local/exec/kill", post(kill))
+        .route("/local/exec/peek", post(peek))
         .route("/local/term/shells", get(term_shells))
         .route("/local/term/list", get(term_list))
         .route("/local/term/open", post(term_open))
@@ -457,6 +458,17 @@ async fn kill(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Byt
     }
     let k: K = parse(&body)?;
     Ok(Json(json!({ "killed": s.exec.kill(&k.id) })))
+}
+
+/// The latest output of a command still running: `{ peek }`, null once it has ended.
+async fn peek(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    #[derive(Deserialize)]
+    struct P {
+        id: String,
+    }
+    let p: P = parse(&body)?;
+    Ok(Json(json!({ "peek": s.exec.peek(&p.id) })))
 }
 
 async fn term_shells(State(s): State<AppState>, headers: HeaderMap, uri: Uri) -> ApiResult<Json<Value>> {

@@ -83,9 +83,10 @@ export interface Message {
    * A user message the app sent on the user's behalf: 'goal' keeps a goal going, 'agents' brings
    * the reports of subagents that worked in the background, 'schedule' is a schedule's prompt sent
    * when it came due (see lib/schedules), 'task' starts a chat on a task board card (see lib/board),
-   * 'wake' says what woke the always-on agent (see lib/agent).
+   * 'wake' says what woke the always-on agent (see lib/agent), 'jobs' tells of a background job (see
+   * lib/jobs).
    */
-  auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm' | 'wake';
+  auto?: 'goal' | 'agents' | 'schedule' | 'task' | 'swarm' | 'wake' | 'jobs';
   /**
    * On a schedule's prompt, the model its run started on. A run cut off by the app closing is picked
    * up where it left off (see resumeInterruptedReplies in lib/chat), and an orchestrated chat runs

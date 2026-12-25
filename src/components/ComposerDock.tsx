@@ -1,5 +1,4 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useIsFocused } from 'expo-router';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, findNodeHandle, Keyboard, Platform, Pressable, StyleSheet, Text, View, type TextInputInstance } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -28,7 +27,7 @@ import { EffortAmbient } from './EffortAmbient';
 import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
 import { SwarmCard } from './SwarmCard';
-import { useBelowScreen } from './tabFrameContext';
+import { useBelowScreen, useSettledFocus } from './tabFrameContext';
 import { QueuedMessages } from './QueuedMessages';
 import { useChatOrchestrator, orchestratorLabel } from './ModelPicker';
 import { setChatRun, useRun } from '@/lib/devices/runs';
@@ -210,7 +209,7 @@ export function ComposerDock({
   const effortOpen = useUI((s) => s.effortOpen);
   const setEffortOpen = useUI((s) => s.setEffortOpen);
   // Screens under the one on top keep their dock mounted; only the visible one shows the slider.
-  const focused = useIsFocused();
+  const focused = useSettledFocus();
   const showEffort = focused && effortOpen && !!effort;
   // The tier under the knob while the slider is up (including a mid-drag preview). It lights the
   // selector's starry backdrop; the committed tier lights the quieter page glow.

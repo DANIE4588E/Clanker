@@ -15,6 +15,7 @@ function load(source, modules, globals = {}) {
 
 const jobs = load(read('lib/jobs.ts'), {
   '@/store/chats': { useChats: { getState: () => ({ patchTool() {} }) } },
+  './devices/timers': { noHold: (t) => (t.unref?.(), t) },
   './tools/observe': { observeWrites() {} },
   './workspace': { workspaceFilesChanged() {} },
 });

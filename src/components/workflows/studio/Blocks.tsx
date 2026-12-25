@@ -414,9 +414,43 @@ export type StepBlockProps = {
   openMenu: OpenMenu;
 };
 
-export const StepBlock = memo(function StepBlock({
+/** Whether two versions of a step differ in nothing but where they sit. */
+function sameButPlace(a: FlowStep, b: FlowStep): boolean {
+  if (a === b) return true;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof FlowStep)[]);
+  for (const k of keys) if (k !== 'x' && k !== 'y' && a[k] !== b[k]) return false;
+  return true;
+}
+
+/** Moving a block only redraws this frame; its fields are left alone (see StepBody). */
+export const StepBlock = memo(function StepBlock(props: StepBlockProps) {
+  const { step, origin, selected, dropTarget, onMeasure } = props;
+  const { colors } = useTheme();
+  const onLayout = useCallback((e: LayoutChangeEvent) => onMeasure(step.id, e.nativeEvent.layout.height), [onMeasure, step.id]);
+  return (
+    <View
+      onLayout={onLayout}
+      style={[
+        styles.block,
+        {
+          left: (step.x ?? 0) - origin.x,
+          top: (step.y ?? 0) - origin.y,
+          width: NODE_W,
+          backgroundColor: colors.surface,
+          borderColor: dropTarget || selected ? colors.accent : colors.border,
+        },
+        blockShadow(colors, selected || dropTarget),
+        { zIndex: selected ? 3 : 1 },
+      ]}
+    >
+      <StepBody {...props} />
+    </View>
+  );
+});
+
+/** Everything inside a block. It takes the block's place in its props but must not draw from it. */
+const StepBody = memo(function StepBody({
   step,
-  origin,
   selected,
   dropTarget,
   idle,
@@ -426,7 +460,6 @@ export const StepBlock = memo(function StepBlock({
   onPatch,
   onMenu,
   onOpenLoop,
-  onMeasure,
   drag,
   port,
   openMenu,
@@ -438,7 +471,6 @@ export const StepBlock = memo(function StepBlock({
   // Where the caret last sat in the block's main field, so inserted values land there.
   const caret = useRef<{ start: number; end: number } | null>(null);
   const patch = useCallback((p: Partial<FlowStep>) => onPatch(step.id, p), [onPatch, step.id]);
-  const onLayout = useCallback((e: LayoutChangeEvent) => onMeasure(step.id, e.nativeEvent.layout.height), [onMeasure, step.id]);
   const select = useCallback(() => onSelect(step.id), [onSelect, step.id]);
   // Folded blocks show just their header and a one-line summary; wires and ports stay put.
   const [collapsed, setCollapsed] = useState(false);
@@ -468,24 +500,9 @@ export const StepBlock = memo(function StepBlock({
       {step.kind === 'agent' && step.model ? `  ·  ${step.model}` : ''}
     </Text>
   );
-  const ring = dropTarget ? colors.accent : selected ? colors.accent : colors.border;
 
   return (
-    <View
-      onLayout={onLayout}
-      style={[
-        styles.block,
-        {
-          left: (step.x ?? 0) - origin.x,
-          top: (step.y ?? 0) - origin.y,
-          width: NODE_W,
-          backgroundColor: colors.surface,
-          borderColor: ring,
-        },
-        blockShadow(colors, selected || dropTarget),
-        { zIndex: selected ? 3 : 1 },
-      ]}
-    >
+    <>
       <Header
         id={step.id}
         icon={meta.icon}
@@ -657,9 +674,27 @@ export const StepBlock = memo(function StepBlock({
           <OutPort id={step.id} top={PORT_Y} color={color} active={wiringFrom === step.id} drag={port} />
         </>
       )}
-    </View>
+    </>
   );
-});
+}, sameBody);
+
+function sameBody(a: StepBlockProps, b: StepBlockProps): boolean {
+  return (
+    sameButPlace(a.step, b.step) &&
+    a.selected === b.selected &&
+    a.dropTarget === b.dropTarget &&
+    a.idle === b.idle &&
+    a.wiringFrom === b.wiringFrom &&
+    a.refs === b.refs &&
+    a.onSelect === b.onSelect &&
+    a.onPatch === b.onPatch &&
+    a.onMenu === b.onMenu &&
+    a.onOpenLoop === b.onOpenLoop &&
+    a.drag === b.drag &&
+    a.port === b.port &&
+    a.openMenu === b.openMenu
+  );
+}
 
 /** Which workflow the step starts, and a field for each input it takes. */
 function CallFields({ call, refs, onChange, openMenu }: { call: NonNullable<FlowStep['call']>; refs: RefGroup[]; onChange(call: NonNullable<FlowStep['call']>): void; openMenu: OpenMenu }) {

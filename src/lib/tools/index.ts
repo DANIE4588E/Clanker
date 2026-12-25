@@ -10,7 +10,7 @@ import { untilAborted } from '../abort';
 import { importAsset } from '../attachments';
 import { grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, retrieveOutput, searchContext } from '../context';
-import { describeJob, getJob, jobsOf, killJob, startJob, waitForJob } from '../jobs';
+import { describeJob, getJob, type Job, jobsOf, killJob, look, markTold, runOrMove, startJob, waitForJob } from '../jobs';
 import { SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
 import { listMemories, memoryInPool, memoryOn, readChat, searchChats, searchMemories, similarMemories } from '../memory';
 import { gateToolCall } from '../permissions';
@@ -117,6 +117,8 @@ export type ToolContext = {
   unattended?: boolean;
   /** The user allowed this very call, saved from a background run of the always-on agent (see lib/agent). */
   approved?: boolean;
+  /** Whether this call may leave a background job: whoever makes it can collect the result. */
+  jobs?: boolean;
   /** Whose reads count for read-before-write: the chat's model or the subagent (see ./observe). */
   observer: string;
   /** The folder the chat's file tools work in. */
@@ -530,13 +532,14 @@ function background(
   ctx: ToolContext,
   tool: string,
   label: string,
-  run: (signal: AbortSignal, jobId: string) => Promise<ToolOutcome>
+  run: (signal: AbortSignal, jobId: string) => Promise<ToolOutcome>,
+  peek?: Job['peek']
 ): ToolOutcome {
-  const job = startJob({ conversationId: ctx.conversationId, messageId: ctx.messageId, toolId: ctx.callId, tool, label, run });
+  const job = startJob({ conversationId: ctx.conversationId, messageId: ctx.messageId, toolId: ctx.callId, tool, label, run, peek });
   return {
     output:
-      `Started background job ${job.id}. Keep working; its status shows in the job list of the system prompt. ` +
-      'Collect the result with job_output (wait only if you are blocked on it), or stop it with job_kill.',
+      `Started background job ${job.id}. Keep working; its status shows in the context note. ` +
+      'Collect the result with job_output (wait only if you are blocked on it), or stop it with job_kill. With nothing else to do, you can end your turn: you are told when it ends.',
   };
 }
 
@@ -655,15 +658,21 @@ function desktopShellDescription() {
     `Run a command on this computer (${c.os}) with ${shell}, in the chat's workspace folder. ` +
     (c.os === 'windows' ? 'TEMP and TMP point to Clanker’s shell-tmp cache, not the usual Windows temp directory; what is left there untouched for a day is deleted. ' : '') +
     "The computer's installed programs are available (for example git, python, node or a package manager, if installed): prefer them to run_python / run_javascript for real builds, tests and tools. " +
+    'It returns once the command itself ends; programs it leaves running stay open. Run servers and watchers as background jobs instead, where you have them, so they can be stopped. ' +
     'Commands run as the user, so be careful with anything that changes files outside the workspace.'
   );
 }
 
 const SHELL_PARAMS = {
   command: { type: 'string' },
-  timeout_seconds: { type: 'number', description: 'Default 60 (600 in the background), max 1800.' },
+  timeout_seconds: { type: 'number', description: 'How long it may run before it is killed. Default 600, max 1800. You wait for at most 120 of them: a command still going then moves to the background.' },
   background: BACKGROUND_PARAM,
 };
+/** For whoever can't have background jobs, and so waits for the whole of it. */
+const SHELL_TIMEOUT_ALONE = { type: 'number', description: 'How long it may run before it is killed. Default 120, max 1800.' };
+
+/** A command that takes longer than this goes on as a background job, so the model isn't held up. */
+const MOVE_AFTER_MS = 120_000;
 
 const runShell: Tool = {
   name: 'run_shell',
@@ -693,10 +702,25 @@ const runShell: Tool = {
   async run(input, ctx) {
     const command = str(input.command, 'command');
     if (!shellAvailable()) throw new ToolError('This device has no shell of its own: pass device to run on one of your other devices.');
-    if (!input.background) return shell(ctx.workspace, command, seconds(input.timeout_seconds, 60, 1800), ctx.signal);
-    return background(ctx, 'run_shell', command.split('\n')[0].slice(0, 60), (signal) =>
-      shell(ctx.workspace, command, seconds(input.timeout_seconds, 600, 1800), signal)
-    );
+    if (!ctx.jobs) return shell(ctx.workspace, command, seconds(input.timeout_seconds, 120, 1800), ctx.signal);
+    const id = uid();
+    const label = command.split('\n')[0].slice(0, 60);
+    const run = async (signal: AbortSignal) => {
+      const outcome = await shell(ctx.workspace, command, seconds(input.timeout_seconds, 600, 1800), signal, id);
+      // As a job it ends after its call did, which is where this is done otherwise.
+      if (outcome.files?.length) forgetSynced(ctx.workspace, outcome.files);
+      return outcome;
+    };
+    const peek = ClankerShell?.peek && (() => ClankerShell!.peek!(id));
+    if (input.background) return background(ctx, 'run_shell', label, run, peek);
+    const r = await runOrMove({ conversationId: ctx.conversationId, messageId: ctx.messageId, toolId: ctx.callId, tool: 'run_shell', label, run, peek }, MOVE_AFTER_MS, ctx.signal);
+    if ('outcome' in r) return r.outcome;
+    return {
+      output:
+        `Still running after ${MOVE_AFTER_MS / 60_000} minutes, so it moved to the background as job ${r.job.id}. It was not interrupted: don't run it again, and leave alone the files it is working on. ` +
+        'Go on with other steps, or if everything left depends on it, end your turn: you are told when it ends. job_output shows how it is doing, job_kill stops it.' +
+        (r.job.latest ? `\n\nIts output so far:\n${clip(r.job.latest.text) || '(none)'}` : ''),
+    };
   },
 };
 
@@ -717,10 +741,9 @@ async function shellTemp() {
   return tmp;
 }
 
-export async function shell(ws: Workspace, command: string, timeoutMs: number, signal: AbortSignal): Promise<ToolOutcome> {
+export async function shell(ws: Workspace, command: string, timeoutMs: number, signal: AbortSignal, id = uid()): Promise<ToolOutcome> {
   if (!ClankerShell) throw new ToolError('The shell is not available in this build of the app.');
   await ws.ready();
-  const id = uid();
   const [before, tmp] = await Promise.all([snapshot(ws), shellTemp()]);
   if (signal.aborted) throw new ToolError('Stopped.');
   const onAbort = () => ClankerShell!.kill(id);
@@ -738,6 +761,7 @@ export async function shell(ws: Workspace, command: string, timeoutMs: number, s
   if (r.stdout) parts.push(r.stdout.replace(/\n$/, ''));
   if (r.stderr) parts.push(`[stderr]\n${r.stderr.replace(/\n$/, '')}`);
   if (r.truncated) parts.push('[output past 256 KB was dropped]');
+  if (r.leftOpen) parts.push('[still running: a program this command started; its later output is not shown]');
   parts.push(r.timedOut ? '[timed out; the process was killed]' : `[exit code: ${r.exitCode}]`);
   return { output: clip(parts.join('\n\n')), isError: r.timedOut || r.exitCode !== 0, files: await changedSince(ws, before) };
 }
@@ -747,7 +771,7 @@ export async function shell(ws: Workspace, command: string, timeoutMs: number, s
 const jobOutput: Tool = {
   name: 'job_output',
   description:
-    "Get a background job's status and, once it has finished, its full result. Without job_id, lists this chat's jobs. " +
+    "Get a background job's status with its latest output and, once it has finished, its full result. Without job_id, lists this chat's jobs. " +
     'Set wait to block until the job finishes (up to timeout_seconds); only do that when you have nothing else to do.',
   parameters: {
     type: 'object',
@@ -767,7 +791,11 @@ const jobOutput: Tool = {
       throw new ToolError(`No job "${input.job_id}" in this chat. Jobs don't survive an app restart.`);
     }
     if (job.status === 'running' && input.wait) await waitForJob(job, seconds(input.timeout_seconds, 60, 600), signal);
-    if (job.status === 'running') return { output: `${describeJob(job)}. No result yet.` };
+    if (job.status === 'running') {
+      await look(job);
+      markTold([job]);
+      return { output: `${describeJob(job)}. No result yet.${job.latest ? `\n\nIts latest output:\n${job.latest.text || '(none)'}` : ''}` };
+    }
     job.collected = true;
     const outcome = job.outcome!;
     return { output: `${describeJob(job)}.\n\n${outcome.output}`, isError: outcome.isError, files: outcome.files };
@@ -1401,6 +1429,7 @@ const jobsOn = () => toolOn('job_output');
 
 function withoutBackground(parameters: Tool['parameters']) {
   const { background: _, ...properties } = parameters.properties as Record<string, unknown>;
+  if (properties.timeout_seconds === SHELL_PARAMS.timeout_seconds) properties.timeout_seconds = SHELL_TIMEOUT_ALONE;
   return { ...parameters, properties };
 }
 
@@ -1516,12 +1545,13 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
     }
   }
   try {
-    const input = jobsOn() && !ctx.agent && !ctx.approved ? call.input : { ...call.input, background: undefined };
+    const jobs = jobsOn() && !ctx.agent && !ctx.swarm && !ctx.approved && agentRole(ctx.conversationId) !== 'run';
+    const input = jobs ? call.input : { ...call.input, background: undefined };
     const workspace = workspaceFor(ctx.conversationId);
     const read = call.name === 'read_file' && !ctx.side && typeof input.path === 'string' && !grantedAt(ctx.conversationId, input.path)
       ? input.path : undefined;
     const before = read && signature(workspace, read);
-    const outcome = await untilAborted(tool.run(input, { ...ctx, callId: call.id, workspace, observer }), ctx.signal);
+    const outcome = await untilAborted(tool.run(input, { ...ctx, jobs, callId: call.id, workspace, observer }), ctx.signal);
     if (!outcome.isError && !ctx.side && call.name !== presentFiles.name) {
       // Don't grant edit permission for a newer version than the one returned by an async read.
       if (read && before === signature(workspace, read)) markObserved(observer, [read]);

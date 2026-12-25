@@ -10,7 +10,7 @@ import { onRightClick, usePinMenu } from '@/components/PinMenu';
 import { MenuBars, SectionBadge, SectionTileIcon } from '@/components/SectionIcon';
 import { openSidebar } from '@/components/SidebarDrawer';
 import { TileFace } from '@/components/TabFrame';
-import { useTabFrame } from '@/components/tabFrameContext';
+import { useSettledFocus, useTabFrame } from '@/components/tabFrameContext';
 import { useWideLayout } from '@/lib/layout';
 import { drawn, GRID, tileWidth, type FeatureId } from '@/lib/navLayout';
 import { SECTIONS, useOpenTab } from '@/lib/sections';
@@ -37,6 +37,8 @@ function PhoneMore() {
   const { width } = useWindowDimensions();
   const openTab = useOpenTab();
   const { at, saved, dragging, setGrid, showMenu, held } = useTabFrame()!;
+  // As with the bar's tabs, they only move on a page that's already up.
+  const settled = useSettledFocus();
   // Where the tiles are, for the frame: the scroller's place in it, and how far it's scrolled.
   const place = useRef({ y: 0, height: 0, scroll: 0 });
   const report = () => {
@@ -79,7 +81,7 @@ function PhoneMore() {
         {drawn(saved.more, at.more).map(({ id, index }) => (
           <Animated.View
             key={id}
-            layout={SETTLE}
+            layout={settled ? SETTLE : undefined}
             style={[
               styles.place,
               { width: w, left: GRID.side + (Math.max(index, 0) % 2) * (w + GRID.gap), top: GRID_TOP + Math.floor(Math.max(index, 0) / 2) * (GRID.tile + GRID.gap) },
