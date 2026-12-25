@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.51
 
 ## Notifications
 - **Clicking a notification always opens its chat.** On desktop and phone, it did nothing if that chat was the last one open but you were on another page, such as Settings or the Agent page. It now goes back to the chat from wherever you are, closing the sidebar, or a phone’s side panel, if it was in the way. The always-on agent’s notifications do the same.
