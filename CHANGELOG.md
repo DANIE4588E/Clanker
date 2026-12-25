@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.49
 
 ## Navigation
 - **The sidebar is shorter.** Schedules, Workflows, Library, Skills, Plugins and Usage now live under More, which opens a page with all of them. If a workflow needs you while it's tucked away there, More shows the count.
