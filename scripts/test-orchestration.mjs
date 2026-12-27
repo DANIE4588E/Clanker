@@ -111,6 +111,8 @@ function simulate(script, options = {}) {
     ensureMemoryBase: noop,
     prepareRecall: async () => {},
     ensureSkillBase: noop,
+    findSkillsFor: async () => {},
+    skillFolder: noop,
     systemPrompt: () => {
       options.onPrepare?.();
       return '';
@@ -369,6 +371,21 @@ test('overflow retry keeps the executor and does not replay a successful tool', 
   assert.equal(out.last.status, 'done', out.last.error);
   assert.deepEqual(out.ran, ['run_shell']);
   assert.deepEqual(out.models, ['strong', 'cheap', 'cheap', 'cheap', 'strong']);
+});
+
+test('a reply resumed on another model keeps what each response before ran on', async () => {
+  const old = {
+    id: 'old', role: 'assistant', content: [], interrupted: 'Stopped', model: 'before', endpointId: 'z', orchestration: { name: 'Earlier' },
+    steps: [{ tokens: 1, ms: 1 }, { tokens: 1, ms: 1, role: 'executor', model: 'small', endpointId: 'y' }],
+  };
+  const out = await simulate(['Done'], { resume: { resumeMessageId: 'old' }, chat: { messages: [{ role: 'user', content: [] }, old] } });
+  const reply = out.c.messages.find((m) => m.id === 'old');
+  assert.equal(reply.model, 'strong');
+  assert.deepEqual(reply.steps, [
+    { tokens: 1, ms: 1, model: 'before', endpointId: 'z' },
+    { tokens: 1, ms: 1, role: 'executor', model: 'small', endpointId: 'y', orchestrator: 'Earlier' },
+  ]);
+  assert.equal(out.steps[0].orchestrator, 'Mix');
 });
 
 test('continue resumes an interrupted reply in place under planner review', async () => {

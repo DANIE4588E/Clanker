@@ -27,6 +27,8 @@ export type AgentEvent = {
   askId?: string;
   /** A message: the WhatsApp chat it's in. */
   chat?: string;
+  /** A message: said to the agent itself, rather than to the user. */
+  talk?: true;
   /** The user asked for it, so active hours and the daily limit don't hold it back. */
   byUser?: true;
   /** The run handling it now. */
@@ -100,8 +102,11 @@ export type AgentConfig = {
   maxRuns: number;
   /** Rounds of tool calls a run. */
   maxSteps: number;
-  /** `whatsapp`: new messages wake it, and it answers them for the user or tells them. Set in the WhatsApp plugin's permissions. */
-  watch: { apps: boolean; clanker: boolean; whatsapp?: boolean };
+  /**
+   * `whatsapp`: new messages wake it, and it answers them for the user or tells them. `talk`: people can talk
+   * to it in WhatsApp chats (on unless turned off, see talks). Both are set in the WhatsApp plugin's permissions.
+   */
+  watch: { apps: boolean; clanker: boolean; whatsapp?: boolean; talk?: boolean };
 };
 
 /** What the agent has going on. Only the device it lives on changes it. */
@@ -120,6 +125,8 @@ export type AgentState = {
   heard?: number;
   /** Chats taken in further than `heard`, which waits for the slowest: the last message of each. */
   took?: Record<string, number>;
+  /** The same as `heard` for what is said to the agent itself (see noteSpoken). */
+  spoken?: number;
   /** Why it can't work now, for the user. */
   problem?: string;
   /** The last things it sent, so other devices can announce them. */
@@ -158,7 +165,7 @@ export const AGENT_DEFAULTS = {
   to: '22:00',
   maxRuns: 0,
   maxSteps: 40,
-  watch: { apps: true, clanker: true, whatsapp: true },
+  watch: { apps: true, clanker: true, whatsapp: true, talk: true },
 } as const satisfies Partial<AgentConfig>;
 
 export const MAX_INSTRUCTIONS = 8_000;
@@ -177,12 +184,18 @@ export const BURST_MS = 45_000;
 export const TALKING_MS = 5 * MIN;
 export const TALKING_QUIET_MS = MIN;
 export const TALKING_BURST_MS = 3 * MIN;
+/** Someone talking to the agent itself is waiting for it, so it only makes sure they finished. */
+export const TALK_QUIET_MS = 2_000;
+export const TALK_BURST_MS = 10_000;
 /** Older messages aren't answered any more (AUTO_MAX_AGE_MS in desktop/host/src/whatsapp_store.rs). */
 const STALE_MS = 12 * HOUR;
 export const KEEP_RUNS = 40;
 export const KEEP_ASKS = 40;
 const KEEP_SAID = 20;
 const MAX_RESULT = 6_000;
+
+/** Whether people can talk to it on WhatsApp. An agent from before there was a choice has none saved. */
+export const talks = (c: Pick<AgentConfig, 'watch'>) => c.watch.talk !== false;
 
 export const emptyState = (): AgentState => ({ inbox: [], followUps: [], asks: [], runs: [], outbox: [] });
 
@@ -303,17 +316,50 @@ export function noteHappenings(s: AgentState, found: Happening[] | null, now: nu
   };
 }
 
-export type HeardMessage = { seq: number; chat: string; chatName: string; group: boolean; senderName: string; at: number; text: string };
+export type HeardMessage = { seq: number; chat: string; chatName: string; group: boolean; senderName: string; fromMe?: boolean; at: number; text: string };
 /** `userAt`: when the user last wrote in each chat. */
 export type Heard = { seq: number; messages: HeardMessage[]; userAt?: Record<string, number> };
+
+const clip = (t: string) => (t.length > 1000 ? `${t.slice(0, 1000)}…` : t);
+
+/** An event for one chat's new messages. */
+const messageEvent = (chat: string, list: HeardMessage[], now: number, id: () => string): AgentEvent => ({
+  id: id(),
+  kind: 'message',
+  at: now,
+  chat,
+  text: `${list[0].chatName}${list[0].group ? ' (group)' : ''}\n${list.slice(-20).map((m) => `${m.fromMe ? 'The user' : m.senderName}: ${clip(m.text)}`).join('\n')}`,
+});
+
+function byChat(messages: HeardMessage[]) {
+  const chats = new Map<string, HeardMessage[]>();
+  for (const m of messages) chats.set(m.chat, [...(chats.get(m.chat) ?? []), m]);
+  return chats;
+}
+
+/** Takes in what was said to the agent itself, by the user or anyone else: an event for each chat. */
+export function noteSpoken(s: AgentState, heard: Heard, now: number, id: () => string): AgentState {
+  if (s.spoken === undefined || heard.seq < s.spoken) return { ...s, spoken: heard.seq };
+  if (!heard.messages.length) return s;
+  const times = heard.messages.map((m) => m.at);
+  if (Math.max(...times) + TALK_QUIET_MS > now && Math.min(...times) + TALK_BURST_MS > now) return s;
+  const fresh = byChat(heard.messages.filter((m) => m.at + STALE_MS > now));
+  return {
+    ...s,
+    spoken: heard.seq,
+    inbox: [
+      ...s.inbox,
+      ...[...fresh].map(([chat, list]): AgentEvent => ({ ...messageEvent(chat, list, now, id), talk: true, ...(list.some((m) => m.fromMe) ? { byUser: true } : {}) })),
+    ],
+  };
+}
 
 /** Takes in the messages nobody answered yet: an event for each chat, once its messages have stopped coming. */
 export function noteMessages(s: AgentState, heard: Heard, now: number, id: () => string): AgentState {
   // The first look, or after linking anew: only what comes from here on.
   if (s.heard === undefined || heard.seq < s.heard) return { ...s, heard: heard.seq, took: undefined };
   if (!heard.messages.length) return s;
-  const chats = new Map<string, HeardMessage[]>();
-  for (const m of heard.messages) if (m.seq > (s.took?.[m.chat] ?? 0)) chats.set(m.chat, [...(chats.get(m.chat) ?? []), m]);
+  const chats = byChat(heard.messages.filter((m) => m.seq > (s.took?.[m.chat] ?? 0)));
   const ready = new Map<string, HeardMessage[]>();
   let waiting = Infinity;
   for (const [chat, list] of chats) {
@@ -328,22 +374,12 @@ export function noteMessages(s: AgentState, heard: Heard, now: number, id: () =>
   // One chat that waits doesn't hold up the others, nor are those taken in twice.
   const took = { ...s.took };
   for (const [chat, list] of ready) took[chat] = list[list.length - 1].seq;
-  const clip = (t: string) => (t.length > 1000 ? `${t.slice(0, 1000)}…` : t);
   const fresh = [...ready].map(([chat, list]) => [chat, list.filter((m) => m.at + STALE_MS > now)] as const).filter(([, list]) => list.length);
   return {
     ...s,
     heard: waiting < Infinity ? waiting - 1 : heard.seq,
     took: waiting < Infinity ? took : undefined,
-    inbox: [
-      ...s.inbox,
-      ...fresh.map(([chat, list]): AgentEvent => ({
-        id: id(),
-        kind: 'message',
-        at: now,
-        chat,
-        text: `${list[0].chatName}${list[0].group ? ' (group)' : ''}\n${list.slice(-20).map((m) => `${m.senderName}: ${clip(m.text)}`).join('\n')}`,
-      })),
-    ],
+    inbox: [...s.inbox, ...fresh.map(([chat, list]) => messageEvent(chat, list, now, id))],
   };
 }
 
@@ -354,6 +390,8 @@ export type Batch = {
   chatId?: string;
   /** The WhatsApp chat it's about, when messages there woke it. */
   about?: string;
+  /** They were said to the agent itself. */
+  talk?: true;
 };
 
 /** What the next run takes on, or null when nothing may run now. */
@@ -379,12 +417,17 @@ export function nextBatch(a: Agent, now: number): Batch | null {
     if (!under) return false;
     // The brief has a time of its own, which may be before the active hours.
     if (e.kind === 'brief') return true;
+    // Active hours are for what it does unasked. Here someone is talking to it.
+    if (e.talk) return true;
     return active && (e.kind !== 'clanker' || settled);
   });
   if (!ready.length) return null;
   // Someone is waiting, and what they wrote stays apart from everything else: a run for each chat.
-  const message = ready.find((e) => e.kind === 'message' && e.chat);
-  if (message) return { events: ready.filter((e) => e.kind === 'message' && e.chat === message.chat), counted: true, about: message.chat };
+  const message = ready.find((e) => e.talk && e.chat) ?? ready.find((e) => e.kind === 'message' && e.chat);
+  if (message) {
+    const events = ready.filter((e) => e.kind === 'message' && e.chat === message.chat);
+    return { events, counted: !events.some((e) => e.byUser), about: message.chat, ...(message.talk ? { talk: true } : {}) };
+  }
   return { events: ready, counted: !ready.some((e) => e.byUser || e.kind === 'manual') };
 }
 

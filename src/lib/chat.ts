@@ -33,7 +33,8 @@ import { painted } from './paint';
 import { workspaceFor, workspaceOf } from './projects';
 import { parsePartialJson } from './partialJson';
 import { firstLine } from './quotes';
-import { ensureSkillBase } from './skills';
+import { ensureSkillBase, skillFolder } from './skills';
+import { findSkillsFor } from './skills/found';
 import { reviewSkills, shouldReviewSkills } from './skills/review';
 import {
   getAdapter,
@@ -378,6 +379,8 @@ export function startAgentRun(r: {
   chatId?: string;
   /** The WhatsApp chat it's about. It then knows nothing else: no memory, and a folder of its own. */
   about?: string;
+  /** The agent itself was spoken to there. */
+  talk?: boolean;
   title: string;
   text: string;
   note: string;
@@ -388,7 +391,7 @@ export function startAgentRun(r: {
   if (r.chatId && controllers.has(r.chatId)) throw new Error('That run is still going.');
   const id = r.chatId ?? chats.create(r.model.endpointId, r.model.model, {
     ...(r.about ? { memory: false as const } : {}),
-    agent: { id: r.agentId, role: 'run', thread: r.threadId, ...(r.about ? { about: r.about } : {}) },
+    agent: { id: r.agentId, role: 'run', thread: r.threadId, ...(r.about ? { about: r.about } : {}), ...(r.talk ? { talk: true } : {}) },
   });
   if (!r.chatId) chats.rename(id, r.title, true);
   // Every device sees it's written here.
@@ -1195,6 +1198,14 @@ async function runCompletion(
     useChats.getState().updateMessage(id, replyId, {
       // What the failed response got through is taken back, so it's asked for again whole.
       ...(failed?.failedAt != null ? { content: failed.content.slice(0, failed.failedAt), failedAt: undefined } : {}),
+      // The reply takes on the model it goes on with, so the responses so far keep the one that made them.
+      ...(failed?.steps ? {
+        steps: failed.steps.map((s) => ({
+          ...s,
+          ...(!s.model && failed.model ? { model: failed.model, ...(failed.endpointId ? { endpointId: failed.endpointId } : {}) } : {}),
+          ...(s.role && !s.orchestrator && failed.orchestration ? { orchestrator: failed.orchestration.name } : {}),
+        })),
+      } : {}),
       status: 'streaming',
       error: undefined,
       interrupted: undefined,
@@ -1336,6 +1347,8 @@ async function runCompletion(
   // With every tool turned off one by one, the chat runs as if tools were off altogether. On-device
   // models only get them when turned on for the model: the prompt they add is slow to read on a phone.
   const toolsOn = settings.tools && (endpoint.type !== 'local' || localToolsOn(planner.model));
+  // Skills installed for other agents since the last reply are offered in this one.
+  if (toolsOn) await findSkillsFor(skillFolder(id));
   const offered = toolsOn ? availableTools(id) : [];
   const enabled = offered.length ? offered : undefined;
   if ((orchestration && (!enabled || (executor.endpoint.type === 'local' && !localToolsOn(executor.model)))) ||
@@ -1537,7 +1550,7 @@ async function runCompletion(
       const measured = (stats: StepStats | null) => stats && ({
         ...stats, ...(stats.input ? { estimate } : {}),
         at: sentAt, took: Date.now() - sentAt, ...(firstChunkAt ? { wait: firstChunkAt - sentAt } : {}),
-        ...(role ? { role, reason, model, endpointId: endpoint.id } : {}),
+        ...(role ? { role, reason, model, endpointId: endpoint.id, orchestrator: pair?.name } : {}),
       });
       for (let attempt = 0; ; attempt++) {
         try {
@@ -1700,6 +1713,7 @@ async function runCompletion(
         status: 'running',
         step: stepId,
         ...(source ? { orchestratorSource: source } : {}),
+        ...(role ? { role } : {}),
         ...(c.signature ? { signature: c.signature } : {}),
         ...(i === 0 && result.thinking ? { thinking: result.thinking } : {}),
         ...(i === 0 && result.reasoningField ? { reasoningField: result.reasoningField } : {}),

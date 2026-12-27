@@ -60,7 +60,12 @@ export const useSkills = create<SkillsState>()(
 mirror('skills', useSkills);
 
 /** A skill as a chat's system prompt lists it. */
-export type SkillRef = { name: string; description: string };
+export type SkillRef = {
+  name: string;
+  description: string;
+  /** Installed for another agent (see store/foundSkills) rather than in Clanker. */
+  found?: true;
+};
 
 /** The skills models are offered, by name. */
 export function enabledSkills(skills = useSkills.getState().skills): SkillRef[] {

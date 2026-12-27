@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Row, Section, ToggleRow } from '@/components/Form';
-import { AGENT_DEFAULTS } from '@/lib/agent/core';
+import { AGENT_DEFAULTS, talks } from '@/lib/agent/core';
 import { addPlugin, reconnectPlugin, removePlugin, signOutProvider } from '@/components/PluginActions';
 import { PluginTile } from '@/components/PluginIcon';
 import { PluginHeader, usePluginStatus } from '@/components/PluginRow';
@@ -42,8 +42,26 @@ function AnswerRow({ write }: { write: boolean }) {
   );
 }
 
+/** Whether anyone in a WhatsApp chat can talk to the always-on agent there. */
+function TalkRow({ write }: { write: boolean }) {
+  const watch = useAgent((s) => s.agents[AGENT_ID]?.config.watch);
+  return (
+    <ToggleRow
+      icon="message-circle"
+      title="Talk to Clanker in chats"
+      detail={
+        !watch ? 'Starts once you set up the always-on agent' : write ? 'You or anyone else can say “Hi Clanker” in any chat, and it joins in' : 'Needs “Allow changes” to answer'
+      }
+      value={watch ? talks({ watch }) : AGENT_DEFAULTS.watch.talk}
+      disabled={!watch || !write}
+      onValueChange={(talk) => watch && useAgent.getState().configure({ watch: { ...watch, talk } })}
+    />
+  );
+}
+
 const ANSWER_NOTE =
-  'In groups the always-on agent only answers messages that mention you or reply to you. While answering it sees that one chat, and none of your mail, files, notes or memories. Outside its active hours, messages wait.';
+  'Say “Clanker” or reply to one of its messages to talk to it, at any hour. For a few minutes after it answers, you can go on without its name.\n\n' +
+  'Answering for you, in groups it only takes messages that mention you or reply to you, and outside its active hours they wait. Either way it sees that one chat, and none of your mail, files, notes or memories.';
 
 /** A plugin's settings: whether agents may change things, its account, and removing it. */
 export default function PluginSettingsScreen() {
@@ -107,11 +125,13 @@ export default function PluginSettingsScreen() {
             />
             {/* What's allowed here says nothing about the device the agent lives on. */}
             {answers && <AnswerRow write={write || agentAway} />}
+            {answers && <TalkRow write={write || agentAway} />}
           </Section>
         )}
         {answers && status === 'absent' && agentAway && (
           <Section title="Permissions" footer={ANSWER_NOTE}>
             <AnswerRow write />
+            <TalkRow write />
           </Section>
         )}
 

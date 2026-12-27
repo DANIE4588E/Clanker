@@ -670,7 +670,10 @@ export function Composer({
   const pool = triggerChar === '@' ? atPool : commands;
   // Opened from the plus menu: plugins, skills and commands, gathered as it opens.
   const browsing = popover === 'browse';
-  const browsed = useMemo(() => (browsing ? [...browseSections(), ...workflowSections] : []), [browsing, workflowSections]);
+  const browsed = useMemo(() => (browsing ? [...browseSections(conversationId), ...workflowSections] : []),
+    // A new chat's project decides which skills it has.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [browsing, workflowSections, conversationId, chosenProjectId]);
   const query = trigger?.query;
   // Typed up to a slash, an "@" looks inside the folder, chat or Library named so far (gathered
   // once for each), and what follows filters what's there.

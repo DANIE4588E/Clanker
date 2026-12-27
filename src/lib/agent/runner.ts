@@ -7,7 +7,7 @@ import { canDo } from '@/lib/schedules/claims';
 import { flushJsonStorage, uid } from '@/lib/storage';
 import { executeTool } from '@/lib/tools';
 import { ANSWERED, answerHeading, NO_ANSWER, questionsOf } from '@/lib/tools/questions';
-import { whatsappReady, whatsappUnanswered } from '@/lib/whatsapp';
+import { whatsappReady, whatsappSpoken, whatsappUnanswered, whatsappWrites } from '@/lib/whatsapp';
 import { isDesktop, isWebClient } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
 import { patchAgent, theAgent, useAgent } from '@/store/agent';
@@ -28,10 +28,12 @@ import {
   noteHappenings,
   noteMessages,
   noteSaid,
+  noteSpoken,
   pendingAsks,
   prune,
   recover,
   settleAsk,
+  talks,
   type Agent,
   type AgentEvent,
   type Batch,
@@ -178,6 +180,7 @@ async function run(a: Agent, batch: Batch, threadId: string) {
       text: wokeText(batch.events),
       note: runNote(a, threadId, batch.events, !!resumed, resumed ? useChats.getState().conversations[resumed]?.agent?.about : batch.about),
       about: batch.about,
+      talk: batch.talk,
       model: { endpointId: c.endpointId, model: c.model },
       maxSteps: c.maxSteps,
     });
@@ -204,33 +207,41 @@ async function run(a: Agent, batch: Batch, threadId: string) {
 }
 
 let listening = false;
-/** Asks for new WhatsApp messages, when the user has the agent answer them. They're only taken in while it may act on them. */
+/** Whether people can talk to it on WhatsApp now. It couldn't answer with changes off. */
+const listensToTalk = (c: Agent['config']) => talks(c) && !c.paused && whatsappWrites();
+
+/** Asks for new WhatsApp messages: what's said to the agent, and what it answers for the user. They're only taken in while it may act on them. */
 async function listen(a: Agent) {
   const { config: c } = a;
-  if (!c.watch.whatsapp) {
-    if (a.state.heard !== undefined) patchAgent((s) => ({ ...s, heard: undefined, took: undefined }));
-    return;
-  }
-  if (listening || c.paused || !inActiveHours(c, Date.now()) || !whatsappReady()) return;
+  const talk = listensToTalk(c);
+  if (!c.watch.whatsapp && a.state.heard !== undefined) patchAgent((s) => ({ ...s, heard: undefined, took: undefined }));
+  // What was said to it meanwhile is no longer waited for, so it doesn't answer all of that at once.
+  if (!talk && a.state.spoken !== undefined) patchAgent((s) => ({ ...s, spoken: undefined }));
+  const answers = !!c.watch.whatsapp && !c.paused && inActiveHours(c, Date.now());
+  if (listening || !(talk || answers) || !whatsappReady()) return;
   listening = true;
-  try {
-    const heard = await whatsappUnanswered(a.state.heard);
+  const before = theAgent()?.state.inbox.length ?? 0;
+  // Not connected right now, when one fails; the plugin says so when it needs the user.
+  const take = async <T>(ask: Promise<T>, still: (now: Agent) => boolean, note: (heard: T) => void) => {
+    const heard = await ask.catch(() => null);
     const now = theAgent();
-    if (!livesHere(now) || !now.config.watch.whatsapp) return;
-    const waiting = now.state.inbox.length;
-    patchAgent((s) => noteMessages(s, heard, Date.now(), uid));
-    if (theAgent()!.state.inbox.length > waiting) tick(false);
-  } catch {
-    // Not connected right now; the plugin says so when it needs the user.
+    if (heard && livesHere(now) && still(now)) note(heard);
+  };
+  try {
+    await Promise.all([
+      talk && take(whatsappSpoken(a.state.spoken), (now) => listensToTalk(now.config), (heard) => patchAgent((s) => noteSpoken(s, heard, Date.now(), uid))),
+      answers && take(whatsappUnanswered(a.state.heard, talk), (now) => !!now.config.watch.whatsapp, (heard) => patchAgent((s) => noteMessages(s, heard, Date.now(), uid))),
+    ]);
   } finally {
     listening = false;
   }
+  if ((theAgent()?.state.inbox.length ?? 0) > before) tick(false);
 }
 
 /** The look for messages in between ticks (exported for tests). */
 export function hear() {
   const a = loaded() ? theAgent() : undefined;
-  if (hosting && a?.config.watch.whatsapp && livesHere(a) && awake()) void listen(a);
+  if (hosting && livesHere(a) && (a.config.watch.whatsapp || talks(a.config)) && awake()) void listen(a);
 }
 
 /** Looks at what has come up and starts a run on it when it can (exported for tests). */

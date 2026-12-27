@@ -588,6 +588,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     const signal = final ? rt.controller.signal : rt.stepController.signal;
     const before = rt.content.length;
     const taken = new Set(rt.content.flatMap((p) => (p.type === 'tool' ? [p.id] : [])));
+    let sentAt = Date.now();
     let firstChunkAt = 0;
     let chars = 0;
     let streamed = false;
@@ -604,6 +605,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
       try {
         const messages = await buildWire(unitsOf(history()), [], wire);
         const estimate = overhead + sizeOf(rt.content);
+        sentAt = Date.now();
         // Raced against its signal, so Stop and Report now don't wait on a provider slow to notice.
         result = await untilAborted(getAdapter(endpoint.type).stream({
           endpoint,
@@ -674,7 +676,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
 
     const toolChars = result.toolCalls.reduce((n, c) => n + c.name.length + JSON.stringify(c.input).length, 0);
     const stats = stepStats(result.usage, chars + toolChars, firstChunkAt ? Date.now() - firstChunkAt : 0);
-    if (stats) rt.run.steps = [...(rt.run.steps ?? []), { ...stats, at: Date.now() }];
+    if (stats) rt.run.steps = [...(rt.run.steps ?? []), { ...stats, at: sentAt, took: Date.now() - sentAt, ...(firstChunkAt ? { wait: firstChunkAt - sentAt } : {}) }];
     if (windowFull) {
       reportFrom = before;
       interrupted = 'Stopped: its context window is full';

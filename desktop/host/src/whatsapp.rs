@@ -20,7 +20,7 @@ use whatsapp_rust::wacore_binary::jid::JidExt;
 use whatsapp_rust::waproto::whatsapp as wa;
 
 use crate::whatsapp_media::{self, picture};
-use crate::whatsapp_store::{outgoing, NewMessage, Store};
+use crate::whatsapp_store::{by_clanker, outgoing, NewMessage, SentAs, Store};
 use crate::{now_ms, ApiError, ApiResult};
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(45);
@@ -76,6 +76,9 @@ pub struct Send {
     /// The user didn't see it first.
     #[serde(default)]
     pub auto: bool,
+    /// With `auto`: Clanker was spoken to, rather than answering for the user.
+    #[serde(default)]
+    pub talk: bool,
 }
 
 fn failed(e: impl std::fmt::Display) -> ApiError {
@@ -242,7 +245,7 @@ impl WhatsApp {
         Ok(json!({ "kind": kind, "jpeg": jpeg.jpeg, "width": jpeg.width, "height": jpeg.height, "small": small }))
     }
 
-    /// Sends a message, always with the prefix. One the user didn't see has to pass `may_answer`.
+    /// Sends a message, always with the prefix. One the user didn't see has to pass `may_answer`, or `may_talk`.
     pub async fn send(&self, m: Send) -> ApiResult<Value> {
         let text = outgoing(&m.text).map_err(ApiError::bad)?;
         if m.key.trim().is_empty() {
@@ -262,16 +265,22 @@ impl WhatsApp {
         let to: Jid = chat.parse().map_err(|_| ApiError::bad("That isn’t a chat that can be written to."))?;
 
         let now = now_ms() as i64;
-        let (key, to_chat, answers, auto) = (m.key.clone(), chat.clone(), m.answers.clone(), m.auto);
+        let (key, to_chat, answers) = (m.key.clone(), chat.clone(), m.answers.clone());
+        let sent_as = match (m.auto, m.talk) {
+            (false, _) => SentAs::Asked,
+            (true, false) => SentAs::ForUser,
+            (true, true) => SentAs::Talk,
+        };
         let allowed = self
             .read(move |db| {
-                if auto {
+                if sent_as != SentAs::Asked {
                     let Some(id) = answers.as_deref() else { return Ok(Err("An automatic message has to answer one.".to_string())) };
-                    if let Err(why) = db.may_answer(&to_chat, id, now)? {
+                    let may = if sent_as == SentAs::Talk { db.may_talk(&to_chat, id, now)? } else { db.may_answer(&to_chat, id, now)? };
+                    if let Err(why) = may {
                         return Ok(Err(why));
                     }
                 }
-                Ok(if db.begin_send(&key, &to_chat, answers.as_deref(), auto, now)? {
+                Ok(if db.begin_send(&key, &to_chat, answers.as_deref(), sent_as, now)? {
                     Ok(())
                 } else {
                     Err("This message was already sent, or may have been. Read the chat before trying again.".to_string())
@@ -486,6 +495,7 @@ impl Sink {
             from_me: src.is_from_me,
             at: m.info.timestamp.as_millis(),
             mentions_me: self.means_me(&m.message),
+            to_clanker: self.answers_clanker(&m.message),
             picture: picture(&m.message),
             text,
             live: true,
@@ -503,15 +513,18 @@ impl Sink {
 
     /// Mentioned by name, or answered.
     fn means_me(&self, m: &wa::Message) -> bool {
-        let base = m.get_base_message();
-        let ctx = (base.extended_text_message.as_option().and_then(|t| t.context_info.as_option()))
-            .or_else(|| base.image_message.as_option().and_then(|i| i.context_info.as_option()))
-            .or_else(|| base.video_message.as_option().and_then(|v| v.context_info.as_option()))
-            .or_else(|| base.sticker_message.as_option().and_then(|s| s.context_info.as_option()))
-            .or_else(|| base.document_message.as_option().and_then(|d| d.context_info.as_option()));
-        let Some(ctx) = ctx else { return false };
-        let is_me = |id: &str| self.me.iter().any(|mine| bare(mine) == bare(id));
-        ctx.mentioned_jid.iter().any(|j| is_me(j)) || ctx.participant.as_deref().is_some_and(is_me)
+        let Some(ctx) = context(m) else { return false };
+        ctx.mentioned_jid.iter().any(|j| self.is_mine(j)) || ctx.participant.as_deref().is_some_and(|p| self.is_mine(p))
+    }
+
+    /// It quotes something Clanker wrote from this account.
+    fn answers_clanker(&self, m: &wa::Message) -> bool {
+        let Some(ctx) = context(m) else { return false };
+        ctx.participant.as_deref().is_some_and(|p| self.is_mine(p)) && ctx.quoted_message.as_option().and_then(describe).is_some_and(|t| by_clanker(&t))
+    }
+
+    fn is_mine(&self, id: &str) -> bool {
+        self.me.iter().any(|mine| bare(mine) == bare(id))
     }
 
     fn on_history(&mut self, h: &whatsapp_rust::wacore::types::events::LazyHistorySync) {
@@ -558,6 +571,16 @@ impl Sink {
     }
 }
 
+/// Whom a message mentions, and what it answers.
+fn context(m: &wa::Message) -> Option<&wa::ContextInfo> {
+    let base = m.get_base_message();
+    (base.extended_text_message.as_option().and_then(|t| t.context_info.as_option()))
+        .or_else(|| base.image_message.as_option().and_then(|i| i.context_info.as_option()))
+        .or_else(|| base.video_message.as_option().and_then(|v| v.context_info.as_option()))
+        .or_else(|| base.sticker_message.as_option().and_then(|s| s.context_info.as_option()))
+        .or_else(|| base.document_message.as_option().and_then(|d| d.context_info.as_option()))
+}
+
 /// An id's user part, without the device.
 fn bare(id: &str) -> &str {
     id.split(['@', ':']).next().unwrap_or(id)
@@ -577,6 +600,7 @@ fn past(chat: &str, w: &wa::WebMessageInfo) -> Option<NewMessage> {
         text: describe(w.message.as_option()?)?,
         picture: picture(w.message.as_option()?),
         mentions_me: false,
+        to_clanker: false,
         live: false,
     })
 }
@@ -648,6 +672,29 @@ mod tests {
             .into();
         });
         assert_eq!(describe(&link).as_deref(), Some("https://a.com\n[Link preview: A video. By Ann]"));
+    }
+
+    #[test]
+    fn answering_clankers_message_speaks_to_it() {
+        let sink = Sink { status: Default::default(), store: Default::default(), linked: PathBuf::new(), me: vec!["6591@s.whatsapp.net".into()] };
+        let quoting = |who: &str, text: &str| {
+            with(|m: &mut wa::Message| {
+                m.extended_text_message = with(|t: &mut wa::message::ExtendedTextMessage| {
+                    t.text = Some("how come?".into());
+                    t.context_info = with(|c: &mut wa::ContextInfo| {
+                        c.participant = Some(who.into());
+                        c.quoted_message = wa::Message::text(text).into();
+                    })
+                    .into();
+                })
+                .into();
+            })
+        };
+        assert!(sink.answers_clanker(&quoting("6591:3@s.whatsapp.net", "Clanker: hi")));
+        assert!(!sink.answers_clanker(&quoting("6591@s.whatsapp.net", "hi")));
+        // Someone else's Clanker.
+        assert!(!sink.answers_clanker(&quoting("6592@s.whatsapp.net", "Clanker: hi")));
+        assert!(!sink.answers_clanker(&wa::Message::text("Clanker: hi")));
     }
 
     #[test]

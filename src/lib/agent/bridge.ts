@@ -3,7 +3,7 @@ import { useChats } from '@/store/chats';
 import { pluginOfTool, pluginTools } from '../plugins/catalog';
 import { uid } from '../storage';
 import { questionsOf } from '../tools/questions';
-import { MAX_ASKS, pendingAsks, sameAsk, type AgentAsk } from './core';
+import { MAX_ASKS, pendingAsks, sameAsk, talks, type AgentAsk } from './core';
 import { grantKey, needsUser, offered, type AgentRole } from './policy';
 
 /**
@@ -21,12 +21,22 @@ export function agentRole(conversationId: string | null | undefined): AgentRole 
 export const runAbout = (conversationId: string | null | undefined): string | undefined =>
   conversationId ? useChats.getState().conversations[conversationId]?.agent?.about : undefined;
 
+/** Whether that run is one where the agent itself was spoken to. */
+export const runTalks = (conversationId: string | null | undefined): boolean =>
+  !!conversationId && !!useChats.getState().conversations[conversationId]?.agent?.talk;
+
+/** Whether the user still has it answer in a run about messages. */
+export function mayReply(conversationId: string | null | undefined): boolean {
+  const config = theAgent()?.config;
+  return !!config && !!runAbout(conversationId) && (runTalks(conversationId) ? talks(config) : !!config.watch.whatsapp);
+}
+
 /** Whether the chat gets the tool, as far as the always-on agent goes. */
 export function agentToolOffered(name: string, conversationId: string | null | undefined): boolean {
   const role = agentRole(conversationId);
   const messages = !!runAbout(conversationId);
   if (!offered(name, role, messages)) return false;
-  if (messages) return name !== 'whatsapp_reply' || !!theAgent()?.config.watch.whatsapp;
+  if (messages) return name !== 'whatsapp_reply' || mayReply(conversationId);
   return role !== 'run' || theAgent()?.config.watch.apps !== false || !pluginOfTool(name);
 }
 
@@ -58,7 +68,7 @@ export function deferCall(
   call: AgentCall,
   ctx: { conversationId: string; messageId?: string; elsewhere: boolean; title: string }
 ): { output: string; isError?: true } | undefined {
-  // The user turned this on, and the host only lets it answer the message that woke the run.
+  // The user turned this on, and the host only lets it answer what woke the run.
   if (call.name === 'whatsapp_reply' && runAbout(ctx.conversationId)) return undefined;
   const questions = call.name === 'ask_user' ? questionsOf(call.input) : null;
   // One without a question gets the tool's own error.

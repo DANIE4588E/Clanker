@@ -33,6 +33,7 @@ import '@/lib/local/endpoint';
 import { DIALOG_ROUTES, useWideLayout } from '@/lib/layout';
 import { startPresence } from '@/lib/presence';
 import { isTabRoot, type TabId } from '@/lib/sections';
+import { startFoundSkills } from '@/lib/skills/found';
 import { installWorkflowSkill } from '@/lib/skills/workflowCreation';
 import { applyTheme, useTheme } from '@/lib/theme';
 import { isWebClient } from '@/platform/desktop';
@@ -105,6 +106,8 @@ export function AppRoot() {
   useEffect(() => {
     if (!isWebClient()) return installWorkflowSkill();
   }, []);
+
+  useEffect(() => startFoundSkills(), []);
 
   useEffect(() => startChatMemory(), []);
 
@@ -270,6 +273,7 @@ export function AppRoot() {
               <Stack.Screen name="workflows/index" options={tab('workflows', { title: 'Workflows', ...top, ...full })} />
               <Stack.Screen name="skills/index" options={tab('skills', { title: 'Skills', headerShown: !wide, ...full })} />
               <Stack.Screen name="skills/skill" options={{ title: '' }} />
+              <Stack.Screen name="skills/found" options={{ title: '' }} />
               <Stack.Screen name="skills/edit" options={{ title: '' }} />
               <Stack.Screen name="skills/install" options={{ presentation: 'modal', title: 'Install skills', ...dialog }} />
               <Stack.Screen name="plugins/index" options={tab('plugins', { headerShown: false, ...full })} />

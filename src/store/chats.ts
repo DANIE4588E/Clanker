@@ -133,6 +133,8 @@ export type StepStats = {
   /** The role that made this response, and why it had the turn (see lib/orchestration). */
   role?: 'planner' | 'executor';
   reason?: string;
+  /** The Orchestrator's name then: a chat can move from one to another. Older responses go by the reply's. */
+  orchestrator?: string;
 };
 
 export type ReplyStats = { tokensPerSec?: number; cacheHit?: number };
@@ -293,6 +295,8 @@ export interface Conversation {
     thread?: string;
     /** A run woken by WhatsApp messages: the chat they're in, the only thing it gets to see. */
     about?: string;
+    /** Such a run where the agent itself was spoken to. */
+    talk?: boolean;
   };
 }
 

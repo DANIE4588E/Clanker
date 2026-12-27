@@ -27,7 +27,7 @@ import { ToolCall } from './ToolCall';
 
 type AgentPart = ToolPart & { agent: AgentRun };
 
-const STATUS_LABEL: Record<AgentRun['status'], string> = {
+export const STATUS_LABEL: Record<AgentRun['status'], string> = {
   queued: 'waiting for a slot',
   running: 'working',
   done: 'done',
@@ -35,13 +35,13 @@ const STATUS_LABEL: Record<AgentRun['status'], string> = {
   stopped: 'stopped',
 };
 
-function duration(ms: number) {
+export function duration(ms: number) {
   const s = Math.max(1, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
 /** Milliseconds since `since`, ticking every second while `live`. */
-function useElapsed(since: number, live: boolean) {
+export function useElapsed(since: number, live: boolean) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!live) return;
@@ -92,9 +92,12 @@ export function openAgents(conversationId: string, agent?: string) {
   router.push({ pathname: '/chats/agents', params: { chat: conversationId, agent } });
 }
 
-function StatusMark({ part, size = 14 }: { part: AgentPart; size?: number }) {
+function StatusMark({ part, size }: { part: AgentPart; size?: number }) {
+  return <StatusIcon status={useShown(part)} size={size} />;
+}
+
+export function StatusIcon({ status, size = 14 }: { status: AgentRun['status']; size?: number }) {
   const { colors } = useTheme();
-  const status = useShown(part);
   if (status === 'running' || status === 'queued') return <ActivityIndicator size="small" color={colors.textTertiary} style={styles.spinner} />;
   const icon = status === 'done' ? 'check-circle' : status === 'error' ? 'alert-circle' : 'slash';
   return <Feather name={icon} size={size} color={status === 'done' ? colors.success : status === 'error' ? colors.danger : colors.textTertiary} />;

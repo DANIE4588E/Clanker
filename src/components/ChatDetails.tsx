@@ -2,18 +2,24 @@ import Feather from '@expo/vector-icons/Feather';
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop, Text as SvgText } from 'react-native-svg';
-import { chatDetails, spanText, type ChatDetails, type Compression, type RequestPoint } from '@/lib/chatDetails';
+import { agentDetails, chatDetails, spanText, type AgentUse, type ChatDetails, type Compression, type OrchestratorUse, type RequestPoint, type WorkDetails } from '@/lib/chatDetails';
 import { formatTokens } from '@/lib/context';
 import { friendlyModelName } from '@/lib/modelNames';
+import type { Role } from '@/lib/orchestration';
+import { ROLE_LABEL } from '@/lib/orchestrationView';
+import { shownStatus } from '@/lib/subagents';
 import { useTheme } from '@/lib/theme';
 import { toolGroup } from '@/lib/tools/group';
 import { useContextUsage, useThrottledConversation } from '@/lib/usage';
+import { isWorking, type Conversation } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { CHROME, SERIES } from './Chart';
 import { contextParts } from './ContextUsage';
+import { duration, openAgents, StatusIcon, STATUS_LABEL, useElapsed } from './Subagents';
 
 const TOOLS_SHOWN = 6;
 const FOLDS_SHOWN = 5;
+const AGENTS_SHOWN = 8;
 const BY: Record<Compression['by'], string> = { app: 'By Clanker', model: 'By the model', you: 'By you, with /compact' };
 
 const percent = (n: number) => `${Math.round(n * 100)}%`;
@@ -32,7 +38,8 @@ function useModelName() {
 
 /**
  * How a chat has used its context and time: what fills the context now, every request's size and
- * cache hits, where the time went, and what was compressed. Follows the chat live while `visible`.
+ * cache hits, where the time went, and what was compressed, then the same for each of an
+ * Orchestrator's two models and each subagent. Follows the chat live while `visible`.
  */
 export function ChatDetailsView({ conversationId, visible }: { conversationId: string | null; visible: boolean }) {
   const { colors, scheme } = useTheme();
@@ -54,14 +61,21 @@ export function ChatDetailsView({ conversationId, visible }: { conversationId: s
   }
   if (!details) return null;
   const palette = SERIES[scheme];
+  const { roles, orchestrators } = details;
+  // One Orchestrator's card already says what each model did, unless others worked here too.
+  const rolesSayIt = orchestrators.length === 1 && roles.reduce((n, r) => n + r.details.responses, 0) === details.responses;
   return (
     <ScrollView contentContainerStyle={styles.content}>
       <NowCard conversationId={conversationId} visible={visible} />
-      {details.points.length > 0 && <HistoryCard details={details} conversationId={conversationId} visible={visible} />}
+      {details.points.length > 0 && <HistoryCard details={details} conversation={conversation} conversationId={conversationId} visible={visible} />}
       <TimeCard details={details} palette={palette} />
       <TotalsCard details={details} />
+      {orchestrators.map((o) => (
+        <OrchestratorCard key={o.name ?? ''} orchestrator={o} palette={palette} />
+      ))}
+      {details.agents.length > 0 && <AgentsCard agents={details.agents} conversationId={conversationId} working={!!conversation && isWorking(conversation)} />}
       {details.tools.length > 0 && <ToolsCard details={details} color={palette[3]} />}
-      {details.models.length > 1 && <ModelsCard details={details} />}
+      {details.models.length > 1 && !rolesSayIt && <ModelsCard details={details} />}
       {details.compressions.length > 0 && <FoldsCard folds={details.compressions} />}
     </ScrollView>
   );
@@ -161,26 +175,60 @@ function niceMax(max: number) {
   return ([1, 1.5, 2, 3, 4, 5, 6, 8].find((n) => n * mag >= max) ?? 10) * mag;
 }
 
-function HistoryCard({ details, conversationId, visible }: { details: ChatDetails; conversationId: string; visible: boolean }) {
+type HistoryProps = { details: ChatDetails; conversation?: Conversation; conversationId: string; visible: boolean };
+
+function HistoryCard({ details, conversation, conversationId, visible }: HistoryProps) {
   const { colors, scheme } = useTheme();
   const nameOf = useModelName();
   const usage = useContextUsage(conversationId, true, visible);
   const triggerShare = useSettings((s) => s.compression.trigger);
   const [picked, setPicked] = useState<number | null>(null);
-  const { points } = details;
+  const [role, setRole] = useState<Role | null>(null);
+  // The two models read the chat at different sizes, so each can be charted alone.
+  const { roles, one, points, cacheHit, sizes, hits } = useMemo(() => {
+    const roles = details.roles.filter((r) => r.details.points.length);
+    const one = roles.length > 1 ? roles.find((r) => r.role === role) : undefined;
+    const { points, cacheHit } = one?.details ?? details;
+    return { roles, one, points, cacheHit, sizes: points.map((p) => p.input), hits: points.map((p) => (p.cached != null ? p.cached / p.input : null)) };
+  }, [details, role]);
   const point = picked != null ? points[picked] : undefined;
-  const sizes = useMemo(() => points.map((p) => p.input), [points]);
-  const hits = useMemo(() => points.map((p) => (p.cached != null ? p.cached / p.input : null)), [points]);
   const peak = sizes.reduce((a, b) => Math.max(a, b), 0);
-  const limit = usage && !usage.remote ? (usage.budget * triggerShare) / 100 : undefined;
+  const last = points[points.length - 1];
+  // The limit is that of the model the chat is on now: it says nothing about one role alone, about
+  // requests from before a switch, or at all until the new model has been sent one.
+  const current = last.role ? !!conversation?.orchestratorId : !conversation?.orchestratorId && last.model === conversation?.model;
+  const limitFrom = Math.max(0, points.findLastIndex((p) => p.switched));
+  const limit = usage && !usage.remote && !one && current ? (usage.budget * triggerShare) / 100 : undefined;
   // The limit only joins the scale once the chat gets near it, so a small chat isn't a flat line.
   const top = niceMax(limit && peak > limit / 2 ? Math.max(peak, limit) : peak);
   const folded = details.compressions.length;
   const palette = SERIES[scheme];
-  const chart = { points, picked: point ? picked : null, onPick: setPicked, foldColor: palette[3] };
+  const chart = { points, picked: point ? picked : null, onPick: setPicked, foldColor: palette[3], switchColor: palette[6] };
+  const switches = points.filter((p) => p.switched).length;
 
   return (
     <Card title="Context over time" value={plural(points.length, 'request')}>
+      {roles.length > 1 && (
+        <View style={[styles.filters, { backgroundColor: colors.surface }]}>
+          {[null, ...roles.map((r) => r.role)].map((r) => {
+            const selected = r === (one?.role ?? null);
+            return (
+              <Pressable
+                key={r ?? 'all'}
+                onPress={() => {
+                  setRole(r);
+                  setPicked(null);
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                style={({ pressed }) => [styles.filter, selected && { backgroundColor: colors.segmentThumb }, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={[styles.filterText, { color: selected ? colors.text : colors.textSecondary }]}>{r ? ROLE_LABEL[r] : 'All'}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
       <View style={styles.readout}>
         <Text style={[styles.readoutValue, { color: colors.text }]}>
           {formatTokens(point ? point.input : peak)}
@@ -188,13 +236,13 @@ function HistoryCard({ details, conversationId, visible }: { details: ChatDetail
         </Text>
         <Text numberOfLines={1} style={[styles.readoutLine, { color: colors.textSecondary }]}>
           {point
-            ? [`Request ${picked! + 1}`, when(point.at), point.model && nameOf(point.model)].filter(Boolean).join(' · ')
-            : folded
-              ? `Compressed ${plural(folded, 'time')}`
-              : 'Never compressed'}
+            ? [`Request ${picked! + 1}`, when(point.at), point.role && ROLE_LABEL[point.role], point.model && nameOf(point.model)].filter(Boolean).join(' · ')
+            : [folded ? `Compressed ${plural(folded, 'time')}` : 'Never compressed', switches > 0 && `model switched ${plural(switches, 'time')}`]
+                .filter(Boolean)
+                .join(' · ')}
         </Text>
         <Text numberOfLines={1} style={[styles.readoutLine, { color: colors.textTertiary }]}>
-          {point ? pointLine(point) : 'Pick a spot on the chart to see that request'}
+          {point ? pointLine(point, nameOf) : 'Pick a spot on the chart to see that request'}
         </Text>
       </View>
       <Plot
@@ -204,15 +252,16 @@ function HistoryCard({ details, conversationId, visible }: { details: ChatDetail
         height={132}
         color={palette[0]}
         limit={limit && limit <= top ? limit : undefined}
+        limitFrom={limitFrom}
         tick={(v) => formatTokens(Math.round(v))}
         label={`Tokens sent with each request, ${formatTokens(peak)} at most`}
       />
-      {details.cacheHit != null && (
+      {cacheHit != null && (
         <>
           <View style={[styles.head, styles.subhead]}>
             <Text style={[styles.title, { color: colors.textSecondary }]}>Cache hits</Text>
             <Text style={[styles.headValue, { color: colors.textTertiary }]}>
-              {point ? (point.cached != null ? percent(point.cached / point.input) : 'Not reported') : `${percent(details.cacheHit)} overall`}
+              {point ? (point.cached != null ? percent(point.cached / point.input) : 'Not reported') : `${percent(cacheHit)} overall`}
             </Text>
           </View>
           <Plot
@@ -222,7 +271,7 @@ function HistoryCard({ details, conversationId, visible }: { details: ChatDetail
             height={64}
             color={palette[2]}
             tick={percent}
-            label={`Share of each request that was cached, ${percent(details.cacheHit)} overall`}
+            label={`Share of each request that was cached, ${percent(cacheHit)} overall`}
           />
         </>
       )}
@@ -234,15 +283,23 @@ function HistoryCard({ details, conversationId, visible }: { details: ChatDetail
             <Text style={[styles.end, { color: colors.textTertiary }]}>Compressed</Text>
           </View>
         )}
+        {switches > 0 && (
+          <View style={styles.key}>
+            <View style={[styles.keyMark, { borderColor: palette[6], borderStyle: 'solid' }]} />
+            <Text style={[styles.end, { color: colors.textTertiary }]}>Model switched</Text>
+          </View>
+        )}
         {points.length > 1 && <Text style={[styles.end, { color: colors.textTertiary }]}>{when(points[points.length - 1].at)}</Text>}
       </View>
     </Card>
   );
 }
 
-function pointLine(p: RequestPoint) {
+function pointLine(p: RequestPoint, nameOf: (model: string) => string) {
   const saved = p.folds.reduce((n, f) => n + (f.saved ?? 0), 0);
+  const to = p.orchestrator ?? (p.model && nameOf(p.model));
   return [
+    p.switched && (to ? `Switched to ${to}` : 'Model switched'),
     p.folds.length > 0 && (saved ? `Compressed, freed ~${formatTokens(saved)}` : 'Compressed'),
     `${formatTokens(p.tokens)} written`,
     p.took != null && `took ${spanText(p.took)}`,
@@ -260,15 +317,18 @@ type PlotProps = {
   height: number;
   color: string;
   foldColor: string;
+  switchColor: string;
   limit?: number;
+  /** The first request the limit holds for. */
+  limitFrom?: number;
   picked: number | null;
   onPick: (index: number | null) => void;
   tick: (value: number) => string;
   label: string;
 };
 
-/** A line over the chat's requests, dashed where history was compressed. Pointing at it (or a tap) picks a request. */
-const Plot = memo(function Plot({ points, values, top, height, color, foldColor, limit, picked, onPick, tick, label }: PlotProps) {
+/** A line over the chat's requests, dashed where history was compressed and marked where the model was switched. Pointing at it (or a tap) picks a request. */
+const Plot = memo(function Plot({ points, values, top, height, color, foldColor, switchColor, limit, limitFrom = 0, picked, onPick, tick, label }: PlotProps) {
   const { colors, scheme } = useTheme();
   const chrome = CHROME[scheme];
   const [width, setWidth] = useState(0);
@@ -349,13 +409,24 @@ const Plot = memo(function Plot({ points, values, top, height, color, foldColor,
             ))}
             {limit != null && (
               <>
-                <Line x1={LEFT} x2={LEFT + plotW} y1={y(limit)} y2={y(limit)} stroke={colors.danger} strokeOpacity={0.6} strokeDasharray="2 4" strokeWidth={1} />
-                <SvgText x={LEFT + 4} y={y(limit) + (y(limit) < 20 ? 12 : -5)} fontSize={10} fontFamily={FONT} fill={chrome.muted}>
+                <Line x1={limitFrom ? x(limitFrom) : LEFT} x2={LEFT + plotW} y1={y(limit)} y2={y(limit)} stroke={colors.danger} strokeOpacity={0.6} strokeDasharray="2 4" strokeWidth={1} />
+                {/* Against the right edge when it starts late, where there's no room after its start, and under it, clear of the line. */}
+                <SvgText
+                  x={limitFrom ? LEFT + plotW : LEFT + 4}
+                  y={y(limit) + (limitFrom || y(limit) < 20 ? 12 : -5)}
+                  fontSize={10}
+                  fontFamily={FONT}
+                  fill={chrome.muted}
+                  textAnchor={limitFrom ? 'end' : 'start'}
+                >
                   Compression limit
                 </SvgText>
               </>
             )}
             <Path d={area} fill={`url(#${gradient})`} />
+            {points.map((p, i) =>
+              p.switched ? <Line key={`s${i}`} x1={x(i)} x2={x(i)} y1={TOP} y2={TOP + height} stroke={switchColor} strokeWidth={1} /> : null
+            )}
             {points.map((p, i) =>
               p.folds.length ? (
                 <Line key={i} x1={x(i)} x2={x(i)} y1={TOP} y2={TOP + height} stroke={foldColor} strokeWidth={1} strokeDasharray="3 3" />
@@ -440,12 +511,171 @@ function TotalsCard({ details }: { details: ChatDetails }) {
         <Stat label="Written" value={formatTokens(details.tokens)} />
         {only?.speed != null && <Stat label="Tokens per second" value={only.speed.toFixed(only.speed < 10 ? 1 : 0)} />}
       </View>
-      {agents && (
+      {agents.length > 0 && (
         <Text style={[styles.note, { color: colors.textTertiary }]}>
-          {plural(agents.count, 'subagent')} used {formatTokens(agents.tokens)} more, not counted here.
+          {plural(agents.length, 'subagent')} used {formatTokens(agents.reduce((n, a) => n + a.tokens, 0))} more, not counted here.
         </Text>
       )}
     </Card>
+  );
+}
+
+/** The numbers of one role or subagent: its tokens, then its context, time and tools. */
+function Breakdown({ details }: { details: WorkDetails }) {
+  const { colors } = useTheme();
+  const { points, time, tools, untimed, responses } = details;
+  const calls = tools.reduce((n, t) => n + t.calls, 0);
+  const failed = tools.reduce((n, t) => n + t.failed, 0);
+  const speed = details.models.length === 1 ? details.models[0].speed : undefined;
+  const model = time.waiting + time.writing;
+  const last = points.at(-1);
+  return (
+    <View style={styles.breakdown}>
+      <View style={styles.pair}>
+        {details.input > 0 && <Stat label="Sent" value={formatTokens(details.input)} />}
+        {details.cached != null && (
+          <Stat label={details.cacheHit != null ? `Cached, ${percent(details.cacheHit)}` : 'Cached'} value={formatTokens(details.cached)} />
+        )}
+        <Stat label="Written" value={formatTokens(details.tokens)} />
+        {speed != null && <Stat label="Tok/s" value={speed.toFixed(speed < 10 ? 1 : 0)} />}
+      </View>
+      <View style={styles.rows}>
+        <Row label="Responses" value={responses.toLocaleString('en-US')} />
+        {last && <Row label="Context, last request" value={formatTokens(last.input)} />}
+        {/* Without the wait recorded, all that's known is how long it wrote for. */}
+        {model > 0 && <Row label={untimed === responses ? 'Model writing' : 'Model time'} value={spanText(model)} />}
+        {details.firstToken != null && <Row label="First token, average" value={spanText(details.firstToken)} />}
+        {calls > 0 && <Row label="Tools" note={[plural(calls, 'call'), failed > 0 && `${failed} failed`].filter(Boolean).join(', ')} value={spanText(time.tools)} />}
+      </View>
+      {calls > 0 && (
+        <Text style={[styles.note, { color: colors.textTertiary }]}>
+          {[...tools]
+            .sort((a, b) => b.calls - a.calls)
+            .slice(0, TOOLS_SHOWN)
+            .map((t) => `${t.label} ×${t.calls}`)
+            .join(' · ')}
+          {tools.length > TOOLS_SHOWN ? ` · ${tools.length - TOOLS_SHOWN} more` : ''}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+/** One Orchestrator's models, each with its own numbers. */
+function OrchestratorCard({ orchestrator, palette }: { orchestrator: OrchestratorUse; palette: string[] }) {
+  const { colors } = useTheme();
+  const nameOf = useModelName();
+  const color: Record<Role, string> = { planner: palette[6], executor: palette[2] };
+  const roles = orchestrator.roles.map((r) => ({ ...r, key: `${r.role}:${r.model}`, total: r.details.input + r.details.tokens }));
+  const total = roles.reduce((n, r) => n + r.total, 0);
+  return (
+    <Card title="Orchestrator" value={orchestrator.name}>
+      {total > 0 && <SplitBar parts={roles.map((r) => ({ key: r.key, value: r.total, color: color[r.role] }))} total={total} />}
+      {roles.map((r, i) => (
+        <View key={r.key} style={[styles.section, i > 0 && [styles.divided, { borderTopColor: colors.border }]]}>
+          <View>
+            <Row
+              color={color[r.role]}
+              label={ROLE_LABEL[r.role]}
+              value={`${formatTokens(r.total)} tokens`}
+              share={total ? percent(r.total / total) : undefined}
+            />
+            {!!r.model && (
+              <Text numberOfLines={2} style={[styles.modelLine, styles.underDot, { color: colors.textTertiary }]}>
+                {nameOf(r.model)}
+              </Text>
+            )}
+          </View>
+          <Breakdown details={r.details} />
+        </View>
+      ))}
+    </Card>
+  );
+}
+
+/** Every subagent the chat started, newest first, each opening to its own numbers. */
+function AgentsCard({ agents, conversationId, working }: { agents: AgentUse[]; conversationId: string; working: boolean }) {
+  const [all, setAll] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  // Newest first, with those a subagent started still right under it.
+  const shown = useMemo(() => {
+    const families: AgentUse[][] = [];
+    for (const a of agents) {
+      if (a.part.agent.depth > 1 && families.length) families[families.length - 1].push(a);
+      else families.push([a]);
+    }
+    return families.reverse().flat();
+  }, [agents]);
+  return (
+    <Card title="Subagents" value={`${formatTokens(agents.reduce((n, a) => n + a.tokens, 0))} tokens`}>
+      <View style={styles.agents}>
+        {(all ? shown : shown.slice(0, AGENTS_SHOWN)).map((a) => (
+          <AgentItem
+            key={a.key}
+            agent={a}
+            conversationId={conversationId}
+            working={working}
+            open={open === a.key}
+            onToggle={() => setOpen(open === a.key ? null : a.key)}
+          />
+        ))}
+      </View>
+      {shown.length > AGENTS_SHOWN && <More open={all} label={`Show all ${shown.length}`} onPress={() => setAll(!all)} />}
+    </Card>
+  );
+}
+
+type AgentItemProps = { agent: AgentUse; conversationId: string; working: boolean; open: boolean; onToggle: () => void };
+
+function AgentItem({ agent, conversationId, working, open, onToggle }: AgentItemProps) {
+  const { colors } = useTheme();
+  const nameOf = useModelName();
+  const run = agent.part.agent;
+  const status = shownStatus(agent.part, working);
+  const elapsed = useElapsed(run.startedAt, status === 'running');
+  const time = status === 'running' ? duration(elapsed) : run.finishedAt && status !== 'queued' ? duration(run.finishedAt - run.startedAt) : '';
+  return (
+    <View style={{ paddingLeft: Math.min(run.depth - 1, 4) * 16 }}>
+      <Pressable
+        onPress={onToggle}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={`Subagent ${run.description}, ${STATUS_LABEL[status]}`}
+        style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.agent, (pressed || hovered) && { backgroundColor: colors.surfaceHover }]}
+      >
+        <StatusIcon status={status} />
+        <View style={styles.agentText}>
+          <Text numberOfLines={open ? undefined : 1} style={[styles.agentTitle, { color: colors.text }]}>
+            {run.description}
+          </Text>
+          <Text numberOfLines={1} style={[styles.agentLine, { color: colors.textTertiary }]}>
+            {[nameOf(run.model), agent.tokens > 0 && `${formatTokens(agent.tokens)} tokens`, status === 'done' ? time : [STATUS_LABEL[status], time].filter(Boolean).join(status === 'running' ? ' ' : ' after ')]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+        </View>
+        <Feather name={open ? 'chevron-up' : 'chevron-down'} size={14} color={colors.textTertiary} />
+      </Pressable>
+      {open && <AgentBreakdown agent={agent} conversationId={conversationId} live={status === 'running'} />}
+    </View>
+  );
+}
+
+function AgentBreakdown({ agent, conversationId, live }: { agent: AgentUse; conversationId: string; live: boolean }) {
+  const { colors } = useTheme();
+  const run = agent.part.agent;
+  const details = useMemo(() => agentDetails(run, toolGroup), [run]);
+  return (
+    <View style={styles.agentOpen}>
+      {details.responses || details.tools.length ? (
+        <Breakdown details={details} />
+      ) : (
+        <Text style={[styles.note, { color: colors.textTertiary }]}>Its numbers appear once its model has replied.</Text>
+      )}
+      <Pressable onPress={() => openAgents(conversationId, agent.key)} accessibilityRole="button" hitSlop={8} style={styles.more}>
+        <Text style={[styles.moreText, { color: colors.accentText }]}>{live ? 'Watch it work' : 'See what it did'}</Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -571,6 +801,20 @@ const styles = StyleSheet.create({
   toolFill: { height: 3, borderRadius: 2, minWidth: 2 },
   models: { gap: 12 },
   modelLine: { fontSize: 12, marginTop: 3, fontVariant: ['tabular-nums'] },
+  underDot: { paddingLeft: 16 },
+  filters: { flexDirection: 'row', alignSelf: 'flex-start', borderRadius: 10, padding: 3, gap: 2 },
+  filter: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+  filterText: { fontSize: 12, fontWeight: '500' },
+  section: { gap: 14 },
+  divided: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 14 },
+  breakdown: { gap: 14 },
+  // Rows reach past the card's text, so their hover has room around it.
+  agents: { gap: 2, marginHorizontal: -8 },
+  agent: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 8, borderRadius: 10 },
+  agentText: { flex: 1, minWidth: 0, gap: 2 },
+  agentTitle: { fontSize: 13 },
+  agentLine: { fontSize: 12, fontVariant: ['tabular-nums'] },
+  agentOpen: { gap: 14, paddingLeft: 32, paddingRight: 8, paddingTop: 8, paddingBottom: 14 },
   more: { alignSelf: 'flex-start' },
   moreText: { fontSize: 13, fontWeight: '500' },
 });

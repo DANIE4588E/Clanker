@@ -1,7 +1,7 @@
 import { uid } from '@/lib/storage';
 import { patchAgent, theAgent, useAgent } from '@/store/agent';
 import { agentRole } from '../agent/bridge';
-import { MAX_FOLLOW_UPS, MAX_INSTRUCTIONS, MAX_MESSAGE, pendingAsks, runsToday, type Agent } from '../agent/core';
+import { MAX_FOLLOW_UPS, MAX_INSTRUCTIONS, MAX_MESSAGE, pendingAsks, runsToday, talks, type Agent } from '../agent/core';
 import { wokeText } from '../agent/prompt';
 import type { Tool } from './index';
 
@@ -109,7 +109,7 @@ const status: Tool = {
     const list = (title: string, items: string[]) => `${title}:\n${items.length ? items.map((i) => `- ${i}`).join('\n') : '- none'}`;
     return {
       output: [
-        `${c.paused ? 'Paused by the user. ' : ''}${c.everyHours ? `Check-ins every ${c.everyHours} h, ${c.from} to ${c.to} (${c.timezone})` : 'No check-ins'}; ${c.brief ? `morning brief at ${c.brief}` : 'no morning brief'}; ${runsToday(a, Date.now())}${c.maxRuns ? ` of ${c.maxRuns}` : ''} background runs today.${c.watch.whatsapp ? ' Answers WhatsApp messages for the user in runs of their own.' : ''}`,
+        `${c.paused ? 'Paused by the user. ' : ''}${c.everyHours ? `Check-ins every ${c.everyHours} h, ${c.from} to ${c.to} (${c.timezone})` : 'No check-ins'}; ${c.brief ? `morning brief at ${c.brief}` : 'no morning brief'}; ${runsToday(a, Date.now())}${c.maxRuns ? ` of ${c.maxRuns}` : ''} background runs today.${c.watch.whatsapp ? ' Answers WhatsApp messages for the user in runs of their own.' : ''}${talks(c) ? ' People can talk to you in WhatsApp chats by saying “Clanker”; those runs see only that chat.' : ''}`,
         list('Waiting for the user', pendingAsks(s).map((q) => `${q.title} (since ${when(q.at)})`)),
         list('Follow-ups', s.followUps.map((f) => `${f.id}: ${when(f.at)}: ${f.text}`)),
         list('Recently answered', s.asks.filter((q) => q.answeredAt && q.status !== 'pending').slice(-8).map((q) => `${q.title}: ${q.status === 'unsure' ? 'may have run' : q.status}`)),

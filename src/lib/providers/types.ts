@@ -61,6 +61,8 @@ export type Source = {
 export type ToolPart = {
   /** Endpoint/model that owns private replay metadata in a mixed-model chat. */
   orchestratorSource?: string;
+  /** The role that made the call in an orchestrated chat (see lib/orchestration). Shown only, in the Details tab. */
+  role?: 'planner' | 'executor';
   type: 'tool';
   id: string;
   name: string;
@@ -133,7 +135,7 @@ export type AgentRun = {
   /** Its thoughts, text and tool calls; tool outputs are clipped for keeping. */
   content: ContentPart[];
   /** Its responses' numbers, counted in Usage under its model. */
-  steps?: { tokens: number; ms: number; input?: number; cached?: number; at?: number }[];
+  steps?: { tokens: number; ms: number; input?: number; cached?: number; at?: number; wait?: number; took?: number }[];
   startedAt: number;
   finishedAt?: number;
   error?: string;

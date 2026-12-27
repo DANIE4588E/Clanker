@@ -1,7 +1,10 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { useChats, type Conversation } from '@/store/chats';
+import { foundSkillsIn, type FoundSkill } from '@/store/foundSkills';
 import { useSettings } from '@/store/settings';
 import { enabledSkills, useSkills, type Skill, type SkillRef } from '@/store/skills';
+import { projectOf } from '../projects';
+import { projectFolder } from '../workspace';
 
 /**
  * Skills, in the format Claude Code, DeepSeek Harness and Hermes Agent share: a folder holding a
@@ -18,6 +21,10 @@ export const MAX_SKILL_BYTES = 10 * 1024 * 1024;
 // Descriptions in the system prompt are cut to this, and the whole list to the total.
 const LISTED_DESCRIPTION_CHARS = 400;
 const LISTED_TOTAL_CHARS = 12_000;
+// Those installed for other agents come after, with limits of their own, so that a computer full of
+// them doesn't cut short the descriptions of the user's.
+const FOUND_DESCRIPTION_CHARS = 250;
+const FOUND_TOTAL_CHARS = 6_000;
 
 export const SKILL_FILE = 'SKILL.md';
 
@@ -80,13 +87,15 @@ function frontmatterEntries(lines: string[]): { entries: Entry[]; close: number 
 export function parseSkillMd(text: string) {
   const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
   const parsed = frontmatterEntries(lines);
-  if (!parsed) return { name: '', description: '', body: lines.join('\n').trim(), hasFrontmatter: false };
+  if (!parsed) return { name: '', description: '', body: lines.join('\n').trim(), hasFrontmatter: false, manual: false };
   const get = (key: string) => parsed.entries.find((e) => e.key === key)?.value ?? '';
   return {
     name: get('name'),
     description: get('description').replace(/\s+/g, ' ').trim(),
     body: lines.slice(parsed.close + 1).join('\n').trim(),
     hasFrontmatter: true,
+    /** Only for when the user names it, as Claude Code and DeepSeek Harness read it. */
+    manual: get('disable-model-invocation').toLowerCase() === 'true',
   };
 }
 
@@ -339,29 +348,62 @@ export function deleteSkill(name: string) {
 /** Whether models may create and improve skills, with skill_manage and the after-reply review. */
 export const skillsLearn = () => useSettings.getState().skillsAuto;
 
+/** The folder on this computer whose skills a chat gets besides the user's: its project's. Null is the chat about to be started. */
+export function skillFolder(conversationId: string | null | undefined) {
+  const project = projectOf(conversationId);
+  return project && projectFolder(project.id);
+}
+
+/** The skills installed for other agents that a chat may use. */
+export const foundSkills = (conversationId: string | null | undefined): FoundSkill[] =>
+  foundSkillsIn(skillFolder(conversationId), useSkills.getState().skills);
+
+/** Every skill a chat may use: Clanker's own that are on, then those installed for other agents. */
+export function usableSkills(conversationId: string | null | undefined): SkillRef[] {
+  return [...enabledSkills(), ...foundSkills(conversationId).map(({ name, description }) => ({ name, description, found: true as const }))];
+}
+
+/** The ones models are told of: all but those that ask to be used only when the user names them. */
+export function offeredSkills(conversationId: string | null | undefined): SkillRef[] {
+  const manual = new Set(foundSkills(conversationId).filter((s) => s.manual).map((s) => s.name));
+  return usableSkills(conversationId).filter((s) => !s.found || !manual.has(s.name));
+}
+
+export const readFoundMd = (skill: FoundSkill) => new File(skill.dir, SKILL_FILE).textSync();
+
+/** The SKILL.md of a skill a chat may use, wherever it is. */
+export function usableSkillMd(name: string, conversationId: string | null | undefined) {
+  const found = foundSkills(conversationId).find((s) => s.name === name);
+  return found ? readFoundMd(found) : readSkillMd(name);
+}
+
 /** The skills a chat's system prompt lists: its snapshot, or the current ones before it has one. */
 export function skillsFor(conversationId: string | null | undefined): SkillRef[] {
   const base = conversationId ? useChats.getState().conversations[conversationId]?.skillBase : undefined;
-  return base ?? enabledSkills();
+  return base ?? offeredSkills(conversationId);
 }
 
 /** Freezes the skills a chat's system prompt lists, on its first request with tools. */
 export function ensureSkillBase(conversationId: string) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation || conversation.skillBase) return;
-  useChats.getState().setSkillBase(conversationId, enabledSkills());
+  useChats.getState().setSkillBase(conversationId, offeredSkills(conversationId));
 }
 
 const clipLine = (s: string, max: number) => (s.length > max ? `${s.slice(0, max).trimEnd()}…` : s);
 
+const skillLine = (s: SkillRef) => `${s.name}: ${clipLine(s.description, s.found ? FOUND_DESCRIPTION_CHARS : LISTED_DESCRIPTION_CHARS)}`;
+
 function listed(skills: SkillRef[]) {
-  let total = 0;
   const lines: string[] = [];
+  let total = 0;
+  let foundTotal = 0;
   for (const s of skills) {
-    const line = `- ${s.name}: ${clipLine(s.description, LISTED_DESCRIPTION_CHARS)}`;
-    total += line.length;
+    const line = `- ${skillLine(s)}`;
+    if (s.found) foundTotal += line.length;
+    else total += line.length;
     // Past the budget, names alone, so every skill can still be found.
-    lines.push(total > LISTED_TOTAL_CHARS ? `- ${s.name}` : line);
+    lines.push((s.found ? foundTotal > FOUND_TOTAL_CHARS : total > LISTED_TOTAL_CHARS) ? `- ${s.name}` : line);
   }
   return lines.join('\n');
 }
@@ -390,14 +432,14 @@ export function skillsSection(skills: SkillRef[], opts: { manage: boolean }) {
 /** Skills added, changed and removed since the chat's snapshot, as lines for its context note. */
 export function skillsDiff(conversation: Conversation) {
   const base = conversation.skillBase ?? [];
-  const current = enabledSkills();
+  const current = offeredSkills(conversation.id);
   const before = new Map(base.map((s) => [s.name, s]));
   const now = new Set(current.map((s) => s.name));
   const lines: string[] = [];
   for (const s of current) {
     const old = before.get(s.name);
-    if (!old) lines.push(`+ ${s.name}: ${clipLine(s.description, LISTED_DESCRIPTION_CHARS)}`);
-    else if (old.description !== s.description) lines.push(`~ ${s.name}: ${clipLine(s.description, LISTED_DESCRIPTION_CHARS)}`);
+    if (!old) lines.push(`+ ${skillLine(s)}`);
+    else if (old.description !== s.description) lines.push(`~ ${skillLine(s)}`);
   }
   for (const s of base) if (!now.has(s.name)) lines.push(`- ${s.name} (no longer available)`);
   return lines.join('\n');

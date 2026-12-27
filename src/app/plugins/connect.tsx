@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { browserSignIn, settleConnecting } from '@/components/PluginActions';
 import { PluginTile } from '@/components/PluginIcon';
 import { QrCode } from '@/components/QrCode';
+import { talks } from '@/lib/agent/core';
 import * as Haptics from '@/lib/haptics';
 import {
   checkDeviceAuth,
@@ -285,7 +286,8 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
   const [failure, setFailure] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const answers = useAgent((s) => !!s.agents[AGENT_ID]?.config.watch.whatsapp);
+  const watch = useAgent((s) => s.agents[AGENT_ID]?.config.watch);
+  const does = watch && [watch.whatsapp && 'answer new messages without asking you first', talks({ watch }) && 'join in when anyone says “Clanker” in a chat'].filter(Boolean).join(', and ');
   const linked = useRef(onLinked);
   useEffect(() => {
     linked.current = onLinked;
@@ -348,11 +350,11 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
                 Your messages are kept unencrypted on this computer until you remove the plugin. What an agent reads goes to the model you use and into its chat, which may sync to your other devices.
               </Text>
             </View>
-            {answers && (
+            {!!does && (
               <View style={[styles.note, { backgroundColor: colors.surface }]}>
                 <Feather name="corner-up-left" size={18} color={colors.textSecondary} />
                 <Text style={[styles.noteText, { color: colors.text }]}>
-                  Your always-on agent will answer new messages without asking you first. You can turn that off in this plugin’s settings.
+                  Your always-on agent will {does}. You can turn that off in this plugin’s settings.
                 </Text>
               </View>
             )}

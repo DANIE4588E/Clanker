@@ -79,9 +79,6 @@ const mentions = load('mentions.ts', {
   '@/platform/desktop': { desktopConfig: () => null },
   '@/store/chats': { useChats: { getState: () => ({ conversations }) }, messageCount: (c) => c.messages.length },
   '@/store/library': { useLibrary: { getState: () => ({ deleted: {}, purged: {} }) } },
-  '@/store/skills': {
-    useSkills: { getState: () => ({ skills: { 'pdf-tools': { name: 'pdf-tools', description: 'PDFs', enabled: true } } }) },
-  },
   './commands': commands,
   './quotes': quotes,
   './library': {
@@ -102,7 +99,7 @@ const mentions = load('mentions.ts', {
     workspaceFor: (id) => workspaces[id] ?? workspaceOf(`chat:${id}`, {}),
     workspaceKeyOf: (c) => `chat:${c.id}`,
   },
-  './skills': { readSkillMd: (name) => `INSTRUCTIONS FOR ${name}` },
+  './skills': { usableSkills: () => [{ name: 'pdf-tools', description: 'PDFs' }], usableSkillMd: (name) => `INSTRUCTIONS FOR ${name}` },
   './tools': { toolOn: (name) => toolsOn.has(name) },
   './workspace': {
     projectWorkspace: () => workspace,

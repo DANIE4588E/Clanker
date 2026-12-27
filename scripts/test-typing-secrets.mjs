@@ -66,7 +66,7 @@ async function reviewPrompt(calls, { request = 'Log me in', reply = 'Done' } = {
     '../storage': { apiKeys: {} },
     '../tools/deferred': load('tools/deferred'),
     '../tools/describe': { describeCall: (name) => name },
-    './index': { skillsLearn: () => true },
+    './index': { skillsLearn: () => true, offeredSkills: () => [], foundSkills: () => [] },
   });
   await review.reviewSkills('c', 'r', { id: 'e', type: 'openai' }, undefined, 'm');
   assert.match(prompt, /<steps>/);

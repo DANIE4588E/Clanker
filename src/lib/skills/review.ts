@@ -1,11 +1,11 @@
 import { messageText, useChats } from '@/store/chats';
 import { resolveTaskModel, thinkingEffort, useSettings } from '@/store/settings';
-import { enabledSkills, useSkills } from '@/store/skills';
+import { useSkills } from '@/store/skills';
 import { getAdapter, type Endpoint, type ToolPart } from '../providers';
 import { apiKeys } from '../storage';
 import { callTarget, TOOL_CALL } from '../tools/deferred';
 import { describeCall } from '../tools/describe';
-import { buildSkillMd, patchSkillMd, readSkillMd, saveSkill, skillsLearn, slugify } from './index';
+import { buildSkillMd, foundSkills, offeredSkills, patchSkillMd, readSkillMd, saveSkill, skillsLearn, slugify } from './index';
 
 /**
  * Self-improving skills, after Hermes Agent: once a reply has done real work, a background request
@@ -190,7 +190,7 @@ async function reviewOnce(
       return [];
     }
   });
-  const existing = enabledSkills();
+  const existing = offeredSkills(conversationId);
   // Anything the agent typed into a field is masked wherever it reappears, before the clipping that
   // follows: cut first and a password could survive in pieces.
   const secrets = typedTexts(calls);
@@ -260,7 +260,7 @@ async function reviewOnce(
       const { description, body } = decision;
       const name = typeof decision.name === 'string' ? slugify(decision.name) : '';
       if (!name || typeof description !== 'string' || typeof body !== 'string') return;
-      if (useSkills.getState().skills[name]) return;
+      if (useSkills.getState().skills[name] || foundSkills(conversationId).some((s) => s.name === name)) return;
       const skill = saveSkill({ skillMd: buildSkillMd(name, description, body), name, source: 'auto', conversationId });
       saved = { name: skill.name, created: true };
     } else if (decision.action === 'patch') {

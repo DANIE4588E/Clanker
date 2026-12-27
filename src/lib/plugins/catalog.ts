@@ -649,7 +649,7 @@ export const PLUGINS: PluginDef[] = [
       { name: 'whatsapp_open_link', title: 'Open links', detail: 'Only links that were sent in the chat', icon: 'link' },
       { name: 'whatsapp_search', title: 'Search messages', detail: 'Find messages by their text', icon: 'search' },
       { name: 'whatsapp_send', title: 'Send messages', detail: 'When you ask for it, starting with “Clanker:”', write: true, icon: 'send' },
-      { name: 'whatsapp_reply', title: 'Answer for you', detail: 'Only the always-on agent, while “Answer WhatsApp for me” is on', write: true, icon: 'corner-up-left' },
+      { name: 'whatsapp_reply', title: 'Answer in chats', detail: 'Only the always-on agent, for you or when someone talks to it', write: true, icon: 'corner-up-left' },
     ],
   },
   {

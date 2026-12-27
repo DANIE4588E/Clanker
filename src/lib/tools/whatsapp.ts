@@ -1,7 +1,7 @@
-import { patchAgent, theAgent } from '@/store/agent';
+import { patchAgent } from '@/store/agent';
 import { useChats } from '@/store/chats';
 import { useSettings } from '@/store/settings';
-import { runAbout } from '../agent/bridge';
+import { mayReply, runAbout, runTalks } from '../agent/bridge';
 import { noteSaid } from '../agent/core';
 import { writeAttachmentBase64 } from '../attachments';
 import { notifyAgent } from '../notifications';
@@ -19,6 +19,11 @@ const MAX_MESSAGE = 2_000;
 /** Pictures shown along with a chat, the latest ones. */
 const MAX_PICTURES = 4;
 const MAX_PAGE = 6_000;
+/** Where the user wrote this recently, they see Clanker's answers for themselves. */
+const THERE_MS = 5 * 60_000;
+
+/** How far a run has read the chat it's about, so its reply counts for no message it never saw. */
+const readTo = new Map<string, number>();
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const count = (v: unknown, fallback: number, max: number) => {
@@ -120,9 +125,11 @@ const read: Tool = {
     if (before !== undefined && !Number.isFinite(before)) throw new Error('"before" must be an ISO 8601 date and time.');
     const found = await whatsappMessages(chat, before, count(input.limit, 40, 200));
     if (!found.length) return { output: 'No messages there.' };
+    const talk = runTalks(conversationId);
+    if (talk && before === undefined) readTo.set(conversationId!, Math.max(...found.map((m) => m.seq)));
     const output = `${found[0].chatName}${found[0].group ? ' (group)' : ''}\n${found.map(line).join('\n')}`;
     // In a run someone's message woke, what they sent since the last answer is shown right away.
-    const fresh = runAbout(conversationId) && before === undefined ? found.slice(found.findLastIndex((m) => m.fromMe) + 1).filter((m) => m.picture).slice(-MAX_PICTURES) : [];
+    const fresh = runAbout(conversationId) && before === undefined ? found.slice(found.findLastIndex((m) => (talk ? m.byClanker : m.fromMe)) + 1).filter((m) => m.picture).slice(-MAX_PICTURES) : [];
     if (!fresh.length) return { output };
     if (!canSee(conversationId!)) return { output: `${output}\n\n${CANT_SEE}` };
     const shown = await Promise.all(fresh.map((m) => show(chat, m.id)));
@@ -245,7 +252,7 @@ const send: Tool = {
 const reply: Tool = {
   name: 'whatsapp_reply',
   description:
-    'Answer the person whose message woke you, in the chat they wrote in, on the user’s behalf. It goes out at once and starts with “Clanker:”, which is added for you. One reply per run.',
+    'Answer the messages that woke you, in the chat they were written in. It goes out at once and starts with “Clanker:”, which is added for you. One reply per run.',
   parameters: {
     type: 'object',
     properties: { text: { type: 'string', description: 'The reply, plain text, without the “Clanker:”. Short, in their language.' } },
@@ -253,13 +260,17 @@ const reply: Tool = {
   },
   async run(input, { conversationId, messageId, callId }) {
     const chat = runAbout(conversationId);
-    if (!chat || !theAgent()?.config.watch.whatsapp) throw new Error('Not sent: answering WhatsApp messages is turned off.');
+    if (!chat || !mayReply(conversationId)) throw new Error('Not sent: answering WhatsApp messages is turned off.');
+    const talk = runTalks(conversationId);
+    const read = readTo.get(conversationId!);
+    if (talk && read === undefined) throw new Error('Not sent: read the chat with whatsapp_read first.');
     const recent = await whatsappMessages(chat, undefined, 50);
-    const to = recent.findLast((m) => !m.fromMe && (!m.group || m.mentionsMe));
+    const to = recent.findLast((m) => (talk ? !m.byClanker && m.seq <= read! : !m.fromMe && (!m.group || m.mentionsMe)));
     if (!to) throw new Error('Not sent: there is no message to answer.');
-    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, text: text(input.text), answers: to.id, auto: true });
+    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, text: text(input.text), answers: to.id, auto: true, ...(talk ? { talk } : {}) });
+    if (talk && recent.some((m) => m.fromMe && !m.byClanker && m.at + THERE_MS > Date.now())) return { output: `Sent: ${sent.text}` };
     // Nobody was asked first, so the user hears of it on all their devices.
-    const said = { id: uid(), at: Date.now(), text: text(input.text), title: `Answered ${to.chatName} on WhatsApp`, chatId: conversationId! };
+    const said = { id: uid(), at: Date.now(), text: text(input.text), title: `Answered ${talk && to.group ? 'in ' : ''}${to.chatName} on WhatsApp`, chatId: conversationId! };
     patchAgent((s) => noteSaid(s, said));
     void notifyAgent(said.chatId, said.title, said);
     return { output: `Sent: ${sent.text}` };

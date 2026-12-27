@@ -22,6 +22,23 @@ pub const AUTO_LIMIT: i64 = 10;
 pub const AUTO_WINDOW_MS: i64 = 10 * 60_000;
 /// A message older than this isn't answered on its own any more.
 pub const AUTO_MAX_AGE_MS: i64 = 12 * 3_600_000;
+/// The same limit for a chat people are talking with Clanker in, where answers come quicker.
+pub const TALK_LIMIT: i64 = 30;
+/// Once Clanker spoke to them, people go on without its name for this long, or until this many
+/// messages went by without it.
+const TALK_OPEN_MS: i64 = 5 * 60_000;
+const TALK_DRIFT: i64 = 8;
+
+/// How a message came to be sent, as kept in `sends.auto`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SentAs {
+    /// The user had it sent.
+    Asked = 0,
+    /// It answered someone for the user.
+    ForUser = 1,
+    /// Clanker was spoken to, and answered.
+    Talk = 2,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewMessage {
@@ -37,6 +54,8 @@ pub struct NewMessage {
     /// It just came in, rather than being part of the history.
     pub live: bool,
     pub picture: Option<Picture>,
+    /// It answers something Clanker wrote. One that names Clanker needs no mark.
+    pub to_clanker: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -94,9 +113,33 @@ pub fn outgoing(text: &str) -> Result<String, String> {
     Ok(format!("{PREFIX} {body}"))
 }
 
-fn by_clanker(text: &str) -> bool {
+pub fn by_clanker(text: &str) -> bool {
     text.trim_start().get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
 }
+
+/// Whether a message speaks to Clanker by name. Not one in a file's name or an address, nor in what
+/// `describe` in `whatsapp` adds to a message.
+fn names_clanker(text: &str) -> bool {
+    let text = text.split("\n[Link preview:").next().unwrap_or_default();
+    let text = text.strip_prefix('[').and_then(|t| t.split_once(']')).map_or(text, |(_, rest)| rest);
+    let joins = |c: char| matches!(c, '.' | '-' | '_');
+    text.split_whitespace()
+        .filter(|word| !word.contains(['/', '\\']))
+        .flat_map(|word| word.split(".."))
+        .flat_map(|word| word.split(move |c: char| !c.is_alphanumeric() && !joins(c)))
+        .any(|word| word.trim_matches(joins).eq_ignore_ascii_case("clanker"))
+}
+
+/// Messages to Clanker: they name it, answer it, or go on from what it just said. That counts from the
+/// message it answered, as people write on while it thinks. `?1` and `?2` are TALK_OPEN_MS and TALK_DRIFT.
+const TO_CLANKER: &str = "(m.live = 1 AND lower(ltrim(m.text)) NOT LIKE 'clanker:%' AND (m.to_clanker = 1 OR EXISTS (
+     SELECT 1 FROM sends s JOIN messages a ON a.chat = s.chat AND a.id = s.answers
+     WHERE s.chat = m.chat AND s.auto = 2 AND s.message_id IS NOT NULL AND m.seq > a.seq AND m.at BETWEEN a.at AND s.at + ?1
+       AND (SELECT COUNT(*) FROM messages x WHERE x.chat = m.chat AND x.seq > a.seq AND x.seq < m.seq) <= ?2)))";
+
+/// Clanker had seen it when it last answered. What came in while it was writing isn't answered by that.
+const SEEN: &str = "EXISTS (SELECT 1 FROM sends s JOIN messages a ON a.chat = s.chat AND a.id = s.answers
+     WHERE s.chat = m.chat AND s.auto > 0 AND s.message_id IS NOT NULL AND a.seq >= m.seq)";
 
 const SELECT: &str = "SELECT m.seq, m.id, m.chat, COALESCE((SELECT name FROM people WHERE id = m.chat ORDER BY rank DESC LIMIT 1), ''), \
      m.sender, COALESCE((SELECT name FROM people WHERE id = m.sender ORDER BY rank DESC LIMIT 1), m.sender_name, ''), \
@@ -163,11 +206,13 @@ impl Store {
              CREATE TABLE IF NOT EXISTS people (id TEXT NOT NULL, rank INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (id, rank));
              CREATE TABLE IF NOT EXISTS aliases (alias TEXT PRIMARY KEY, id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, chat TEXT NOT NULL, answers TEXT, auto INTEGER NOT NULL,
-               at INTEGER NOT NULL, message_id TEXT);",
+               at INTEGER NOT NULL, message_id TEXT);
+             CREATE INDEX IF NOT EXISTS sends_chat ON sends (chat, at);",
         )?;
         let store = Self { db };
         store.keep_old_names()?;
         store.make_room_for_pictures()?;
+        store.make_room_for_talk()?;
         Ok(store)
     }
 
@@ -190,10 +235,21 @@ impl Store {
         tx.commit()
     }
 
+    fn has_column(&self, name: &str) -> rusqlite::Result<bool> {
+        self.db.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1)", [name], |r| r.get(0))
+    }
+
+    /// Whether a message was to Clanker didn't use to be kept.
+    fn make_room_for_talk(&self) -> rusqlite::Result<()> {
+        if self.has_column("to_clanker")? {
+            return Ok(());
+        }
+        self.db.execute_batch("ALTER TABLE messages ADD COLUMN to_clanker INTEGER NOT NULL DEFAULT 0")
+    }
+
     /// Messages used to be only their text. `media` is what it takes to fetch the picture (see `whatsapp_media`).
     fn make_room_for_pictures(&self) -> rusqlite::Result<()> {
-        let there: bool = self.db.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'media')", [], |r| r.get(0))?;
-        if there {
+        if self.has_column("media")? {
             return Ok(());
         }
         self.db.execute_batch("BEGIN; ALTER TABLE messages ADD COLUMN picture TEXT; ALTER TABLE messages ADD COLUMN media BLOB; COMMIT;")
@@ -251,11 +307,13 @@ impl Store {
         let tx = self.db.transaction()?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO messages (id, chat, sender, sender_name, from_me, at, text, mentions_me, live, picture, media)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT OR IGNORE INTO messages (id, chat, sender, sender_name, from_me, at, text, mentions_me, live, picture, media, to_clanker)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             for (chat, sender, m) in rows {
-                insert.execute(params![m.id, chat, sender, m.sender_name, m.from_me, m.at, m.text, m.mentions_me, m.live, m.picture.as_ref().map(|p| p.kind), m.picture.as_ref().map(|p| &p.data)])?;
+                let to_clanker = m.to_clanker || names_clanker(&m.text);
+                let (kind, media) = (m.picture.as_ref().map(|p| p.kind), m.picture.as_ref().map(|p| &p.data));
+                insert.execute(params![m.id, chat, sender, m.sender_name, m.from_me, m.at, m.text, m.mentions_me, m.live, kind, media, to_clanker])?;
             }
         }
         tx.commit()
@@ -339,15 +397,24 @@ impl Store {
     }
 
     /// What others wrote to the user since `after` that still has no answer from them or from Clanker.
-    /// In a group, only what means them; another Clanker's messages are left out.
-    pub fn unanswered(&self, after: i64, limit: i64) -> rusqlite::Result<Vec<Message>> {
+    /// In a group, only what means them; another Clanker's messages are left out, and with `talks` so are
+    /// those to Clanker itself, which `spoken` has.
+    pub fn unanswered(&self, after: i64, limit: i64, talks: bool) -> rusqlite::Result<Vec<Message>> {
         let mut st = self.db.prepare_cached(&format!(
-            "{SELECT} WHERE m.seq > ?1 AND m.live = 1 AND m.from_me = 0
+            "{SELECT} WHERE m.seq > ?3 AND m.live = 1 AND m.from_me = 0
                AND (m.chat NOT LIKE '%@g.us' OR m.mentions_me = 1) AND lower(ltrim(m.text)) NOT LIKE 'clanker:%'
                AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.chat = m.chat AND x.from_me = 1 AND (x.at > m.at OR (x.at = m.at AND x.seq > m.seq)))
-             ORDER BY m.seq LIMIT ?2"
+               AND NOT (?5 AND {TO_CLANKER})
+             ORDER BY m.seq LIMIT ?4"
         ))?;
-        let rows = st.query_map(params![after, limit], message)?;
+        let rows = st.query_map(params![TALK_OPEN_MS, TALK_DRIFT, after, limit, talks], message)?;
+        rows.collect()
+    }
+
+    /// What was said to Clanker since `after` and not answered by it yet, by anyone in any chat, the user included.
+    pub fn spoken(&self, after: i64, limit: i64) -> rusqlite::Result<Vec<Message>> {
+        let mut st = self.db.prepare_cached(&format!("{SELECT} WHERE m.seq > ?3 AND {TO_CLANKER} AND NOT {SEEN} ORDER BY m.seq LIMIT ?4"))?;
+        let rows = st.query_map(params![TALK_OPEN_MS, TALK_DRIFT, after, limit], message)?;
         rows.collect()
     }
 
@@ -392,24 +459,47 @@ impl Store {
         if answered {
             return Ok(Err("It was already answered.".into()));
         }
+        self.under_limit(&chat, SentAs::ForUser, AUTO_LIMIT, now)
+    }
+
+    fn under_limit(&self, chat: &str, sent_as: SentAs, limit: i64, now: i64) -> rusqlite::Result<Result<(), String>> {
         let sent: i64 = self.db.query_row(
-            "SELECT COUNT(*) FROM sends WHERE chat = ?1 AND auto = 1 AND at > ?2",
-            params![chat, now - AUTO_WINDOW_MS],
+            "SELECT COUNT(*) FROM sends WHERE chat = ?1 AND auto = ?2 AND at > ?3",
+            params![chat, sent_as as i64, now - AUTO_WINDOW_MS],
             |r| r.get(0),
         )?;
-        if sent >= AUTO_LIMIT {
-            return Ok(Err(format!("{AUTO_LIMIT} automatic replies went to this chat in the last 10 minutes, so it is paused there for now.")));
+        if sent >= limit {
+            return Ok(Err(format!("{limit} automatic replies went to this chat in the last 10 minutes, so it is paused there for now.")));
         }
         Ok(Ok(()))
     }
 
+    /// Whether Clanker may speak in `chat`, having read it up to `answers`: only where it was spoken to
+    /// and hasn't answered that yet.
+    pub fn may_talk(&self, chat: &str, answers: &str, now: i64) -> rusqlite::Result<Result<(), String>> {
+        let chat = self.canonical(chat)?;
+        let read: Option<i64> = self.db.query_row("SELECT seq FROM messages WHERE chat = ?1 AND id = ?2", params![chat, answers], |r| r.get(0)).optional()?;
+        let Some(read) = read else {
+            return Ok(Err("There is no such message in that chat.".into()));
+        };
+        let spoken: bool = self.db.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM messages m WHERE m.chat = ?3 AND m.seq <= ?4 AND m.at > ?5 AND {TO_CLANKER} AND NOT {SEEN})"),
+            params![TALK_OPEN_MS, TALK_DRIFT, chat, read, now - AUTO_MAX_AGE_MS],
+            |r| r.get(0),
+        )?;
+        if !spoken {
+            return Ok(Err("Nobody there has spoken to Clanker since it last answered.".into()));
+        }
+        self.under_limit(&chat, SentAs::Talk, TALK_LIMIT, now)
+    }
+
     /// Takes note of a message about to go out. False when that very one was tried before: it may
     /// have gone out, so it isn't sent again.
-    pub fn begin_send(&self, key: &str, chat: &str, answers: Option<&str>, auto: bool, now: i64) -> rusqlite::Result<bool> {
+    pub fn begin_send(&self, key: &str, chat: &str, answers: Option<&str>, sent_as: SentAs, now: i64) -> rusqlite::Result<bool> {
         let chat = self.canonical(chat)?;
         let n = self.db.execute(
             "INSERT OR IGNORE INTO sends (key, chat, answers, auto, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![key, chat, answers, auto, now],
+            params![key, chat, answers, sent_as as i64, now],
         )?;
         Ok(n == 1)
     }
@@ -493,19 +583,105 @@ mod tests {
         s.add(&[msg("a", ANN, NOW, "hi")]).unwrap();
         for i in 0..AUTO_LIMIT {
             assert!(s.may_answer(ANN, "a", NOW).unwrap().is_ok());
-            assert!(s.begin_send(&format!("k{i}"), ANN, Some("a"), true, NOW).unwrap());
+            assert!(s.begin_send(&format!("k{i}"), ANN, Some("a"), SentAs::ForUser, NOW).unwrap());
         }
         assert!(s.may_answer(ANN, "a", NOW).unwrap().is_err());
         assert!(s.may_answer(ANN, "a", NOW + AUTO_WINDOW_MS + 1).unwrap().is_ok());
     }
 
+    /// Clanker answering `answers`, with its message in the chat.
+    fn talk(s: &mut Store, chat: &str, answers: &str, at: i64) {
+        assert_eq!(s.may_talk(chat, answers, at).unwrap(), Ok(()));
+        let id = format!("re-{answers}");
+        assert!(s.begin_send(&id, chat, Some(answers), SentAs::Talk, at).unwrap());
+        s.end_send(&id, &id).unwrap();
+        s.add(&[mine(&id, chat, at, "Clanker: hi")]).unwrap();
+    }
+
+    fn spoken(s: &Store) -> Vec<String> {
+        s.spoken(0, 99).unwrap().into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn knows_its_name() {
+        for yes in ["Hi Clanker", "clanker, you there?", "@Clanker?", "ok...CLANKER!!", "[Photo] clanker what is this", "clanker's wrong", "Clanker"] {
+            assert!(names_clanker(yes), "{yes}");
+        }
+        for no in ["hi", "clankers", "install clanker.apk", "https://github.com/x/clanker", "clanker-preview", "[Document: Clanker notes]", "look\n[Link preview: Clanker]", "[Photo"] {
+            assert!(!names_clanker(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn anyone_can_talk_to_clanker_and_go_on_without_its_name() {
+        for chat in [ANN, GROUP] {
+            let mut s = store();
+            s.add(&[msg("0", chat, NOW - 1000, "morning"), msg("a", chat, NOW, "Hi Clanker")]).unwrap();
+            assert_eq!(spoken(&s), ["a"]);
+            assert!(s.may_talk(chat, "0", NOW).unwrap().is_err());
+            talk(&mut s, chat, "a", NOW + 1000);
+            assert!(spoken(&s).is_empty());
+            assert!(s.may_talk(chat, "a", NOW + 1000).unwrap().is_err());
+            // The user, then the other person again.
+            s.add(&[mine("b", chat, NOW + 2000, "How are you")]).unwrap();
+            assert_eq!(spoken(&s), ["b"]);
+            talk(&mut s, chat, "b", NOW + 3000);
+            s.add(&[msg("c", chat, NOW + 4000, "good, you?"), msg("d", chat, NOW + 4000 + TALK_OPEN_MS, "lunch?")]).unwrap();
+            assert_eq!(spoken(&s), ["c"]);
+        }
+    }
+
+    #[test]
+    fn what_comes_in_while_clanker_writes_still_counts() {
+        let mut s = store();
+        s.add(&[msg("a", GROUP, NOW, "Hi Clanker"), mine("b", GROUP, NOW + 500, "How are you")]).unwrap();
+        assert_eq!(spoken(&s), ["a"]);
+        talk(&mut s, GROUP, "a", NOW + 1000);
+        assert_eq!(spoken(&s), ["b"]);
+    }
+
+    #[test]
+    fn a_conversation_that_moved_on_is_left_alone() {
+        let mut s = store();
+        s.add(&[msg("a", GROUP, NOW, "Hi Clanker")]).unwrap();
+        talk(&mut s, GROUP, "a", NOW);
+        for i in 0..20 {
+            s.add(&[msg(&format!("m{i}"), GROUP, NOW + 1, "chatter")]).unwrap();
+        }
+        assert_eq!(spoken(&s).len() as i64, TALK_DRIFT);
+        s.add(&[NewMessage { to_clanker: true, ..msg("q", GROUP, NOW + 2, "what about this") }]).unwrap();
+        assert_eq!(spoken(&s).last().unwrap(), "q");
+    }
+
+    #[test]
+    fn only_talk_opens_a_conversation() {
+        let mut s = store();
+        s.add(&[msg("a", ANN, NOW, "is he in?"), msg("x", ANN, NOW, "Clanker: hello, Clanker")]).unwrap();
+        // One that didn't go out opens nothing either.
+        assert!(s.begin_send("failed", ANN, Some("a"), SentAs::Talk, NOW).unwrap());
+        assert!(s.begin_send("k", ANN, Some("a"), SentAs::ForUser, NOW).unwrap());
+        s.end_send("k", "r").unwrap();
+        s.add(&[mine("r", ANN, NOW, "Clanker: I’ll pass it on"), msg("b", ANN, NOW + 1, "thanks")]).unwrap();
+        assert!(spoken(&s).is_empty());
+        assert!(s.may_talk(ANN, "b", NOW + 1).unwrap().is_err());
+    }
+
+    #[test]
+    fn talk_isnt_also_answered_for_the_user() {
+        let mut s = store();
+        s.add(&[msg("a", ANN, NOW, "clanker hi"), msg("b", ANN, NOW + 1, "free later?")]).unwrap();
+        let ids = |talks| s.unanswered(0, 9, talks).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(false), ["a", "b"]);
+        assert_eq!(ids(true), ["b"]);
+    }
+
     #[test]
     fn a_send_is_never_repeated_unless_it_failed() {
         let s = store();
-        assert!(s.begin_send("k", ANN, None, false, NOW).unwrap());
-        assert!(!s.begin_send("k", ANN, None, false, NOW).unwrap());
+        assert!(s.begin_send("k", ANN, None, SentAs::Asked, NOW).unwrap());
+        assert!(!s.begin_send("k", ANN, None, SentAs::Asked, NOW).unwrap());
         s.forget_send("k").unwrap();
-        assert!(s.begin_send("k", ANN, None, false, NOW).unwrap());
+        assert!(s.begin_send("k", ANN, None, SentAs::Asked, NOW).unwrap());
     }
 
     #[test]
@@ -633,7 +809,7 @@ mod tests {
         s.add(&[NewMessage { live: false, ..msg("old", ANN, NOW - 9, "old") }]).unwrap();
         let from = s.last_seq().unwrap();
         s.add(&[msg("a", ANN, NOW, "hi"), msg("g", GROUP, NOW, "all"), msg("bot", ANN, NOW, "Clanker: hi"), mine("m", GROUP, NOW - 1, "ok")]).unwrap();
-        let ids = |after| s.unanswered(after, 50).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        let ids = |after| s.unanswered(after, 50, true).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(ids(0), ["a"]);
         assert_eq!(ids(from), ["a"]);
         assert!(ids(s.last_seq().unwrap()).is_empty());

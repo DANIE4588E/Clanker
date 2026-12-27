@@ -93,6 +93,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/whatsapp/messages", post(whatsapp_messages))
         .route("/local/whatsapp/search", post(whatsapp_search))
         .route("/local/whatsapp/unanswered", post(whatsapp_unanswered))
+        .route("/local/whatsapp/spoken", post(whatsapp_spoken))
         .route("/local/whatsapp/picture", post(whatsapp_picture))
         .route("/local/whatsapp/open", post(whatsapp_open))
         .route("/local/whatsapp/send", post(whatsapp_send))
@@ -612,6 +613,9 @@ async fn whatsapp_search(State(s): State<AppState>, headers: HeaderMap, uri: Uri
 #[derive(Deserialize)]
 struct WhatsAppUnanswered {
     after: Option<i64>,
+    /// What was said to Clanker itself is asked for apart, so it's left out.
+    #[serde(default)]
+    talks: bool,
 }
 
 /// Without `after`, only how far things are, to listen from there on.
@@ -621,7 +625,7 @@ async fn whatsapp_unanswered(State(s): State<AppState>, headers: HeaderMap, uri:
     let (seq, messages, user_at) = s
         .whatsapp
         .read(move |db| {
-            let messages = req.after.map(|after| db.unanswered(after, 200)).transpose()?.unwrap_or_default();
+            let messages = req.after.map(|after| db.unanswered(after, 200, req.talks)).transpose()?.unwrap_or_default();
             // A full page has more behind it.
             let seq = if messages.len() == 200 { messages[199].seq } else { db.last_seq()? };
             let user_at = db.user_wrote(messages.iter().map(|m| m.chat.clone()).collect::<std::collections::HashSet<_>>().into_iter())?;
@@ -629,6 +633,26 @@ async fn whatsapp_unanswered(State(s): State<AppState>, headers: HeaderMap, uri:
         })
         .await?;
     Ok(Json(json!({ "seq": seq, "messages": messages, "userAt": user_at })))
+}
+
+#[derive(Deserialize)]
+struct WhatsAppSpoken {
+    after: Option<i64>,
+}
+
+/// What was said to Clanker itself, in the same way.
+async fn whatsapp_spoken(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
+    check(&s, &headers, &uri)?;
+    let req: WhatsAppSpoken = parse(&body)?;
+    let (seq, messages) = s
+        .whatsapp
+        .read(move |db| {
+            let messages = req.after.map(|after| db.spoken(after, 200)).transpose()?.unwrap_or_default();
+            let seq = if messages.len() == 200 { messages[199].seq } else { db.last_seq()? };
+            Ok((seq, messages))
+        })
+        .await?;
+    Ok(Json(json!({ "seq": seq, "messages": messages })))
 }
 
 #[derive(Deserialize)]

@@ -76,6 +76,9 @@ export function whatsappReady() {
   return !!plugin && pluginReady(plugin);
 }
 
+/** Whether the user lets it send there at all ("Allow changes"). */
+export const whatsappWrites = () => usePlugins.getState().installed.whatsapp?.write !== false;
+
 /** Calls the host for a tool; when that fails because the link ended, the plugin says so too. */
 async function ask<T>(path: string, body: unknown): Promise<T> {
   try {
@@ -96,11 +99,14 @@ export const whatsappPicture = (chat: string, id: string) => ask<WhatsAppPicture
 /** Opens a link someone sent. The host refuses addresses on this computer or its network, redirects included. */
 export const openSentLink = (url: string) => call<OpenedLink>('open', { url });
 
-/** What others wrote since `after` that nobody answered; without `after`, only how far things are now. */
-export const whatsappUnanswered = (after: number | undefined) => ask<{ seq: number; messages: WhatsAppMessage[]; userAt: Record<string, number> }>('unanswered', { after });
+/** What others wrote since `after` that nobody answered; without `after`, only how far things are now. `talks` leaves out what whatsappSpoken gives. */
+export const whatsappUnanswered = (after: number | undefined, talks: boolean) => ask<{ seq: number; messages: WhatsAppMessage[]; userAt: Record<string, number> }>('unanswered', { after, talks });
+
+/** What anyone, the user included, said to Clanker itself since `after`: by name, in answer to it, or going on from what it said. */
+export const whatsappSpoken = (after: number | undefined) => ask<{ seq: number; messages: WhatsAppMessage[] }>('spoken', { after });
 
 /**
  * Sends a message; the host puts "Clanker:" in front. `auto`: the user didn't see it first, so it has
- * to answer a message (`answers`) that the host agrees may be answered.
+ * to answer a message (`answers`) that the host agrees may be answered. `talk`: it was spoken to itself.
  */
-export const whatsappSend = (m: { key: string; chat: string; text: string; answers?: string; auto?: boolean }) => ask<{ id: string; text: string }>('send', m);
+export const whatsappSend = (m: { key: string; chat: string; text: string; answers?: string; auto?: boolean; talk?: boolean }) => ask<{ id: string; text: string }>('send', m);

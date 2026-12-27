@@ -2,13 +2,12 @@ import type Feather from '@expo/vector-icons/Feather';
 import { desktopConfig } from '@/platform/desktop';
 import { messageCount, useChats, type Conversation } from '@/store/chats';
 import { useLibrary } from '@/store/library';
-import { useSkills } from '@/store/skills';
 import { availableCommands, computerUseCommand, goalCommand, planCommand, studyCommand } from './commands';
 import { cachedFileExists, KIND_LABEL, libraryItems, loadLibraryStats, type LibraryItem } from './library';
 import { readChat } from './memory';
 import { PLUGINS, pluginReady, type PluginId } from './plugins/catalog';
 import { memoryPool, projectOf, workspaceFor, workspaceKeyOf } from './projects';
-import { readSkillMd } from './skills';
+import { usableSkillMd, usableSkills } from './skills';
 import { toolOn } from './tools';
 import type { ReadGrant } from './providers/types';
 import { splitQuotes } from './quotes';
@@ -426,9 +425,8 @@ function pluginSection(): MentionSection | null {
 }
 
 /** The skills models may use, as "@" offers them. */
-function skillSection(): MentionSection | null {
-  const data = Object.values(useSkills.getState().skills)
-    .filter((s) => s.enabled)
+function skillSection(conversationId: string | null): MentionSection | null {
+  const data = usableSkills(conversationId)
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(
       (s): MentionOption => ({
@@ -473,7 +471,7 @@ export function atSections(conversationId: string | null, remote: boolean): Ment
     return data.length ? [{ title: 'Library', data }] : [];
   }
   const sections: MentionSection[] = [];
-  for (const section of [pluginSection(), skillSection()]) if (section) sections.push(section);
+  for (const section of [pluginSection(), skillSection(conversationId)]) if (section) sections.push(section);
 
   const ws = workspaceOfChat(conversationId);
   const data = ws ? treeOptions(workspaceTree(ws), '') : [];
@@ -520,8 +518,8 @@ export function slashSections(commands: boolean): MentionSection[] {
 }
 
 /** What the composer's Plugins list offers: the plugins and skills ("@"), then the commands ("/"). */
-export function browseSections(): MentionSection[] {
-  return [pluginSection(), skillSection(), ...slashSections(true)].filter((s): s is MentionSection => !!s);
+export function browseSections(conversationId: string | null): MentionSection[] {
+  return [pluginSection(), skillSection(conversationId), ...slashSections(true)].filter((s): s is MentionSection => !!s);
 }
 
 /**
@@ -802,7 +800,7 @@ function skillTarget(fromId: string, name: string): Target {
     describe: (written) => {
       if (toolOn('skill_view', fromId)) return `- ${written}: use the skill "${name}". Load it with skill_view and follow it.`;
       try {
-        return `- ${written}: use the skill "${name}". Its instructions:\n<skill name="${name}">\n${clip(readSkillMd(name))}\n</skill>`;
+        return `- ${written}: use the skill "${name}". Its instructions:\n<skill name="${name}">\n${clip(usableSkillMd(name, fromId))}\n</skill>`;
       } catch {
         return `- ${written}: the skill "${name}", which couldn't be read.`;
       }
@@ -852,7 +850,7 @@ export function resolveMentions(
       at.push(...attached.map((name) => ({ label: name, describe: (w: string) => `- ${w}: the file "${name}" attached to this message.` })));
       at.push(...readableChats(conversationId).map((c) => chatTarget(conversationId, c)));
       at.push(...plugins());
-      for (const s of Object.values(useSkills.getState().skills)) if (s.enabled) at.push(skillTarget(conversationId, s.name));
+      for (const s of usableSkills(conversationId)) at.push(skillTarget(conversationId, s.name));
       return at;
     };
 

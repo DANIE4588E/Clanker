@@ -327,24 +327,54 @@ test('replying goes ahead only in a run about messages, and only while it is tur
   assert.equal(b.agentToolOffered('gmail_search', 'run'), true);
 });
 
+test('what is said to the agent wakes it quickly, at any hour, before anything else', () => {
+  const now = at('2026-12-23T23:30');
+  const start = core.noteSpoken(core.emptyState(), { seq: 5, messages: [] }, now, uid);
+  assert.equal(start.spoken, 5);
+  const ann = wrote('ann', now - 3_000, { text: 'Hi Clanker' });
+  assert.equal(core.noteSpoken(start, { seq: 6, messages: [{ ...ann, at: now - 500 }] }, now, uid), start);
+  const s = core.noteSpoken(start, { seq: 7, messages: [ann, wrote('bob', now - 3_000, { fromMe: true, senderName: 'Me', text: 'How are you' })] }, now, uid);
+  assert.deepEqual([s.spoken, s.heard], [7, undefined]);
+  assert.deepEqual(s.inbox.map((e) => [e.chat, e.talk, e.byUser, e.text]), [['ann', true, undefined, 'ann\nann: Hi Clanker'], ['bob', true, true, 'bob\nThe user: How are you']]);
+  const a = make({ maxRuns: 1 }, { inbox: [event('check'), event('message', { chat: 'cy' }), ...s.inbox], runs: [] });
+  const first = core.nextBatch(a, now);
+  assert.deepEqual([first.about, first.talk, first.counted, first.events.length], ['ann', true, true, 1]);
+  // Over the day's limit, the user themselves still gets through.
+  const full = { ...a, state: { ...a.state, runs: [{ id: 'r', at: now - MIN, counted: true, status: 'done', woke: [] }] } };
+  const second = core.nextBatch(full, now);
+  assert.deepEqual([second.about, second.talk, second.counted], ['bob', true, false]);
+});
+
+test('talking is on unless turned off, apart from answering for the user', () => {
+  const b = bridge();
+  b.conversations.wa = { id: 'wa', agent: { id: 'main', role: 'run', thread: 't', about: 'ann', talk: true } };
+  assert.equal(b.agentToolOffered('whatsapp_reply', 'wa'), true);
+  assert.equal(b.agentToolOffered('whatsapp_send', 'wa'), false);
+  b.agent().config.watch = { apps: true, clanker: true, whatsapp: true, talk: false };
+  assert.equal(b.agentToolOffered('whatsapp_reply', 'wa'), false);
+});
+
 /** The WhatsApp tools over a chat of `messages`, in a run about it. */
-function whatsappTools({ messages, pages = {}, sees = true, web = true }) {
+function whatsappTools({ messages, pages = {}, sees = true, web = true, talk = false }) {
   const opened = [];
+  const sent = [];
+  const told = [];
   const web_ = load('lib/tools/web.ts', {
     '@/lib/net': {}, '@/store/settings': {}, '../providers/http': {}, '../storage': {}, '../workspace': {},
     './documents': { decodeEntities: (s) => s.replace(/&amp;/g, '&').replace(/&#39;/g, "'") },
   });
   const endpoint = { id: 'e', type: 'openai', baseUrl: 'http://x', modelOptions: { m: { mediaInputs: sees ? ['image'] : [] } } };
   const { WHATSAPP_TOOLS, linksIn } = load('lib/tools/whatsapp.ts', {
-    '@/store/agent': {}, '../agent/core': {}, '../notifications': {},
+    '@/store/agent': { patchAgent() {} }, '../agent/core': {}, '../notifications': { notifyAgent: (_c, title) => void told.push(title) },
     '@/store/chats': { useChats: { getState: () => ({ conversations: { c: { endpointId: 'e', model: 'm' } } }) } },
     '@/store/settings': { useSettings: { getState: () => ({ web, endpoints: [endpoint] }) } },
-    '../agent/bridge': { runAbout: () => 'ann' },
+    '../agent/bridge': { runAbout: () => 'ann', runTalks: () => talk, mayReply: () => true },
     '../attachments': { writeAttachmentBase64() {} },
     '../providers/modelOptions': load('lib/providers/modelOptions.ts'),
     '../storage': { uid },
     '../whatsapp': {
       whatsappMessages: async () => messages,
+      whatsappSend: async (m) => (sent.push(m), { id: 'x', text: `Clanker: ${m.text}` }),
       whatsappSearch: async (q) => messages.filter((m) => m.text.includes(q)),
       whatsappPicture: async (_chat, id) => { if (id === 'gone') throw new Error('Gone.'); return { kind: 'photo', jpeg: id, width: 1, height: 1, small: false }; },
       openSentLink: async (url) => { opened.push(url); if (!pages[url]) throw new Error('No such page.'); return { url, status: 200, type: 'text/html', text: null, image: null, ...pages[url] }; },
@@ -353,7 +383,7 @@ function whatsappTools({ messages, pages = {}, sees = true, web = true }) {
     './web': web_,
   });
   const run = (name, input = {}) => WHATSAPP_TOOLS.find((t) => t.name === name).run(input, { conversationId: 'c' });
-  return { run, opened, linksIn };
+  return { run, opened, linksIn, sent, told };
 }
 const said = (id, text, over = {}) => ({ seq: 1, id, chat: 'ann', chatName: 'Ann', senderName: 'Ann', at: 0, text, fromMe: false, byClanker: false, ...over });
 
@@ -367,6 +397,26 @@ test('a run about messages is shown the photos nobody answered yet', async () =>
   const blind = await whatsappTools({ messages, sees: false }).run('whatsapp_read');
   assert.equal(blind.images, undefined);
   assert.match(blind.output, /can’t look at pictures/);
+});
+
+test('talking answers what was read, the user’s own messages included', async () => {
+  const messages = [said('a', 'Hi Clanker', { seq: 1 }), said('b', 'Clanker: Hi', { seq: 2, fromMe: true, byClanker: true }), said('c', 'How are you', { seq: 3, fromMe: true, picture: 'photo' })];
+  const t = whatsappTools({ messages, talk: true });
+  await assert.rejects(t.run('whatsapp_reply', { text: 'Fine' }), /read the chat/);
+  assert.equal((await t.run('whatsapp_read')).images.length, 1);
+  // It came in after the chat was read, so this doesn't answer it.
+  messages.push(said('d', 'and you?', { seq: 4 }));
+  await t.run('whatsapp_reply', { text: 'Fine' });
+  assert.deepEqual([t.sent[0].answers, t.sent[0].auto, t.sent[0].talk], ['c', true, true]);
+  assert.deepEqual(t.told, ['Answered Ann on WhatsApp']);
+  // The user is right there, so nothing needs announcing.
+  messages.push(said('e', 'nice', { seq: 5, fromMe: true, at: Date.now() }));
+  await t.run('whatsapp_read');
+  await t.run('whatsapp_reply', { text: ':)' });
+  assert.deepEqual([t.sent[1].answers, t.told.length], ['e', 1]);
+  const plain = whatsappTools({ messages });
+  await plain.run('whatsapp_reply', { text: 'x' });
+  assert.deepEqual([plain.sent[0].answers, plain.sent[0].talk], ['d', undefined]);
 });
 
 test('only links people sent in the chat are opened, exactly as written', async () => {
@@ -485,7 +535,12 @@ function app(config = {}, state = {}, features = {}) {
       },
     },
     '@/lib/tools/questions': { ANSWERED: 'A: ', answerHeading: () => '', NO_ANSWER: '(none)', questionsOf: () => [{}] },
-    '@/lib/whatsapp': { whatsappReady: () => !!features.heard, whatsappUnanswered: async (after) => (log.asked = after, features.heard()) },
+    '@/lib/whatsapp': {
+      whatsappReady: () => !!(features.heard || features.spoken),
+      whatsappWrites: () => features.writes !== false,
+      whatsappUnanswered: async (after, talks) => (log.asked = after, log.apart = talks, features.heard()),
+      whatsappSpoken: async (after) => { if (!features.spoken) throw new Error('An older host.'); return features.spoken(after); },
+    },
     '@/platform/desktop': { isDesktop: () => true, isWebClient: () => false },
     '@/platform/link': { engineAsync: (_n, fn) => fn, engineSync: (_n, fn) => fn },
     '@/store/agent': agents,
@@ -648,6 +703,28 @@ test('hears messages only when turned on, and runs on them', async () => {
   a.set({ watch: { apps: true, clanker: true } });
   a.runner.tick();
   assert.equal(a.agent().state.heard, undefined);
+});
+
+test('people can talk to it with answering for the user off, but not while paused or unable to write', async () => {
+  let seq = 5;
+  const spoken = () => ({ seq, messages: seq > 5 ? [wrote('ann', Date.now() - MIN, { fromMe: true })] : [] });
+  const a = app(quiet, {}, { spoken });
+  a.runner.tick();
+  await a.settle();
+  assert.equal(a.agent().state.spoken, 5);
+  seq = 6;
+  a.runner.hear();
+  await a.settle();
+  assert.deepEqual(a.log.runs.map((r) => [r.about, r.talk]), [['ann', true]]);
+  assert.equal(a.agent().state.heard, undefined);
+  await a.finish();
+  a.set({ paused: true });
+  a.runner.tick();
+  assert.equal(a.agent().state.spoken, undefined);
+  const locked = app(quiet, {}, { spoken, writes: false });
+  locked.runner.tick();
+  await locked.settle();
+  assert.equal(locked.agent().state.spoken, undefined);
 });
 
 test('Check now runs once, in a chat of its own; what it says waits until the chat is free', async () => {

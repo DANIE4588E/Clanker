@@ -1,8 +1,7 @@
-import Feather from '@expo/vector-icons/Feather';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
+import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import { useTheme } from '@/lib/theme';
+import { useAutosavedText } from '@/lib/useAutosavedText';
 import { MAX_INSTRUCTIONS_CHARS, useProjects } from '@/store/projects';
 
 /** A project's custom instructions, sent with every chat in it. */
@@ -10,25 +9,12 @@ export default function ProjectInstructionsScreen() {
   const { colors } = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const project = useProjects((s) => s.projects[id]);
-  const [text, setText] = useState(project?.instructions ?? '');
-
-  const save = () => {
-    if (project) useProjects.getState().update(project.id, { instructions: text.trim() });
-    router.back();
-  };
+  const field = useAutosavedText(project?.instructions ?? '', (instructions) => {
+    if (project) useProjects.getState().update(project.id, { instructions });
+  });
 
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.background }}>
-      <Stack.Screen
-        options={{
-          title: 'Instructions',
-          headerRight: () => (
-            <Pressable onPress={save} hitSlop={10} accessibilityLabel="Save">
-              <Feather name="check" size={24} color={colors.text} />
-            </Pressable>
-          ),
-        }}
-      />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={[styles.heading, { color: colors.text }]}>How should Clanker respond?</Text>
         <Text style={[styles.intro, { color: colors.text }]}>
@@ -36,8 +22,7 @@ export default function ProjectInstructionsScreen() {
           {project ? `"${project.name}"` : 'this project'}.
         </Text>
         <TextInput
-          value={text}
-          onChangeText={setText}
+          {...field}
           placeholder={'e.g. "Reference the latest JavaScript documentation. Keep answers short and focused."'}
           placeholderTextColor={colors.textTertiary}
           multiline
@@ -46,7 +31,7 @@ export default function ProjectInstructionsScreen() {
           style={[styles.input, { color: colors.text, backgroundColor: colors.surface, borderBottomColor: colors.textSecondary }]}
         />
         <Text style={[styles.count, { color: colors.textTertiary }]}>
-          {text.length} / {MAX_INSTRUCTIONS_CHARS}
+          Saved as you type · {field.value.length} / {MAX_INSTRUCTIONS_CHARS}
         </Text>
       </ScrollView>
     </KeyboardAvoidingView>

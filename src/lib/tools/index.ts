@@ -1,5 +1,5 @@
 import { WORKFLOW_TOOLS } from './workflows';
-import { Directory, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { desktopConfig, isDesktop, localJson } from '@/platform/desktop';
 import { hasDevices, reachableDevices, runOnDevice, targetsDevice, transferFileTool } from '@/lib/devices/tools';
@@ -20,20 +20,27 @@ import { memoryPool, workspaceFor } from '../projects';
 import {
   buildSkillMd,
   deleteSkill,
+  foundSkills,
   listSkillFiles,
+  offeredSkills,
   parseSkillMd,
   patchSkillMd,
+  readFoundMd,
   readSkillMd,
   removeSkillFile,
   saveSkill,
   SKILL_FILE,
   skillFile,
+  skillPath,
   skillsLearn,
   updateSkillMd,
+  usableSkills,
   withSkillFields,
   writeSkillFile,
 } from '../skills';
-import { enabledSkills, useSkills } from '@/store/skills';
+import { foundPath, foundSkillFiles } from '../skills/found';
+import type { FoundSkill } from '@/store/foundSkills';
+import { useSkills } from '@/store/skills';
 import type { ImagePart, Source, ToolCall, ToolPart, ToolSpec } from '../providers';
 import type { ReadGrant } from '../providers/types';
 import { forgetSynced, releaseWorker, runScript, type ScriptResult } from '../runtime';
@@ -1172,13 +1179,65 @@ const readChatTool: Tool = {
 /** Where a loaded skill's files are copied in the workspace, so its scripts can run there. */
 const skillCopyDir = (name: string) => `.skills/${name}`;
 
-function visibleSkill(name: string) {
+function noSkill(name: string, conversationId: string) {
+  const names = offeredSkills(conversationId).map((s) => s.name);
+  return new ToolError(`No skill "${name}". Available skills: ${names.length ? names.join(', ') : 'none'}.`);
+}
+
+/** One of Clanker's own skills, to change. */
+function ownSkill(name: string, conversationId: string) {
   const skill = useSkills.getState().skills[name];
-  if (!skill?.enabled) {
-    const names = enabledSkills().map((s) => s.name);
-    throw new ToolError(`No skill "${name}". Available skills: ${names.length ? names.join(', ') : 'none'}.`);
+  if (skill?.enabled) return skill;
+  const found = foundSkills(conversationId).find((s) => s.name === name);
+  if (found) {
+    throw new ToolError(
+      `"${name}" is installed for other agents, in ${foundPath(found)}, so skill_manage can't change it. Leave it as it is unless the user asks you to edit its files there.`
+    );
   }
-  return skill;
+  throw noSkill(name, conversationId);
+}
+
+/** Copies a skill's files into the workspace. Returns them as lines for the model. */
+function copySkillFiles(workspace: Workspace, name: string, files: { path: string; size: number }[], fileAt: (path: string) => File) {
+  const dir = skillCopyDir(name);
+  for (const f of files) {
+    const dest = `${dir}/${f.path}`;
+    workspace.ensureParent(dest);
+    const target = workspace.fileAt(dest);
+    if (target.exists) target.delete();
+    fileAt(f.path).copySync(target);
+  }
+  return files.map((f) => `- ${dir}/${f.path} (${formatSize(f.size)})`).join('\n');
+}
+
+function skillFileText(name: string, path: string, file: File, files: string[]) {
+  if (!file.exists) throw new ToolError(`Skill "${name}" has no file "${path}". Its files: ${files.join(', ') || 'none'}.`);
+  const bytes = file.bytesSync();
+  if (isBinary(bytes)) {
+    return `${path} is a binary file (${formatSize(bytes.length)}). Load the skill to copy it into the workspace at ${skillCopyDir(name)}/.`;
+  }
+  return clip(new TextDecoder().decode(bytes));
+}
+
+/** skill_view for a skill installed for another agent, which stays where it is. */
+async function viewFound(skill: FoundSkill, path: string, { workspace, planner }: ToolContext) {
+  const files = await foundSkillFiles(skill);
+  const fileAt = (p: string) => new File(skill.dir, ...p.split('/'));
+  if (path) return { output: skillFileText(skill.name, path, fileAt(skillPath(path)), files?.map((f) => f.path) ?? []) };
+  const text = clip(readFoundMd(skill));
+  const at = foundPath(skill);
+  const notes = [`This skill is installed for other agents, in ${at}. Where it names another agent's tools or commands, use yours that do the same.`];
+  if (!files) {
+    notes.push(`It has too many files to copy into the workspace: read them with skill_view, or use them where they are.`);
+  } else if (files.length && planner) {
+    notes.push(`Read-only preview. Executor must load the skill before using its files: ${files.map((f) => f.path).join(', ')}`);
+  } else if (files.length && workspace.external && skill.dir.startsWith(workspace.dir.uri)) {
+    const dir = workspace.normalizePath(at);
+    notes.push(`Its files are in the workspace (paths in ${SKILL_FILE} are relative to ${dir}/):\n${files.map((f) => `- ${dir}/${f.path} (${formatSize(f.size)})`).join('\n')}`);
+  } else if (files.length) {
+    notes.push(`Its files, copied into the workspace (paths in ${SKILL_FILE} are relative to ${skillCopyDir(skill.name)}/):\n${copySkillFiles(workspace, skill.name, files, fileAt)}`);
+  }
+  return { output: `${text}\n\n[${notes.join('\n')}]` };
 }
 
 /** Instructions from a model: a SKILL.md body, or a whole SKILL.md whose body is taken. */
@@ -1200,37 +1259,25 @@ const skillView: Tool = {
     },
     required: ['name'],
   },
-  async run(input, { workspace, planner }) {
-    const skill = visibleSkill(str(input.name, 'name'));
-    const path = str(input.file, 'file', false);
-    if (path && path.toLowerCase() !== SKILL_FILE.toLowerCase()) {
-      const file = skillFile(skill.name, path);
-      if (!file.exists) {
-        throw new ToolError(`Skill "${skill.name}" has no file "${path}". Its files: ${skill.files.join(', ') || 'none'}.`);
-      }
-      const bytes = file.bytesSync();
-      if (isBinary(bytes)) {
-        return {
-          output: `${path} is a binary file (${formatSize(bytes.length)}). Load the skill to copy it into the workspace at ${skillCopyDir(skill.name)}/.`,
-        };
-      }
-      return { output: clip(new TextDecoder().decode(bytes)) };
+  async run(input, ctx) {
+    const { workspace, planner, conversationId } = ctx;
+    const name = str(input.name, 'name');
+    const asked = str(input.file, 'file', false);
+    const path = asked.toLowerCase() === SKILL_FILE.toLowerCase() ? '' : asked;
+    const skill = useSkills.getState().skills[name];
+    if (!skill?.enabled) {
+      const found = foundSkills(conversationId).find((s) => s.name === name);
+      if (!found) throw noSkill(name, conversationId);
+      return viewFound(found, path, ctx);
     }
+    if (path) return { output: skillFileText(skill.name, path, skillFile(skill.name, path), skill.files) };
     const text = readSkillMd(skill.name);
     const files = listSkillFiles(skill.name);
     if (!files.length) return { output: clip(text) };
     if (planner) return { output: clip(text) + '\n\n[Read-only preview. Executor must load the skill before using its files: ' + skill.files.join(', ') + ']' };
-    const dir = skillCopyDir(skill.name);
-    for (const f of files) {
-      const dest = `${dir}/${f.path}`;
-      workspace.ensureParent(dest);
-      const target = workspace.fileAt(dest);
-      if (target.exists) target.delete();
-      skillFile(skill.name, f.path).copySync(target);
-    }
-    const listing = files.map((f) => `- ${dir}/${f.path} (${formatSize(f.size)})`).join('\n');
+    const listing = copySkillFiles(workspace, skill.name, files, (p) => skillFile(skill.name, p));
     return {
-      output: `${clip(text)}\n\n[This skill's files, copied into the workspace (paths in ${SKILL_FILE} are relative to ${dir}/):\n${listing}]`,
+      output: `${clip(text)}\n\n[This skill's files, copied into the workspace (paths in ${SKILL_FILE} are relative to ${skillCopyDir(skill.name)}/):\n${listing}]`,
     };
   },
 };
@@ -1277,12 +1324,15 @@ const skillManage: Tool = {
             : `A skill named "${name}" exists but the user turned it off. Pick another name.`
         );
       }
+      if (foundSkills(conversationId).some((s) => s.name === name)) {
+        throw new ToolError(`A skill named "${name}" is already installed for other agents on this computer. Use it, or pick another name.`);
+      }
       const content = str(input.content, 'content');
       const description = str(input.description, 'description', false) || parseSkillMd(content).description;
       const skill = saveSkill({ skillMd: buildSkillMd(name, description, bodyOf(content)), name, source: 'model', conversationId });
       return { output: `Saved skill "${skill.name}". New chats are offered it.` };
     }
-    const skill = visibleSkill(name);
+    const skill = ownSkill(name, conversationId);
     switch (action) {
       case 'patch': {
         const count = patchSkillMd(
@@ -1408,7 +1458,7 @@ function enabled(tool: Tool, conversationId?: string | null) {
   if (tool === webSearch || tool === webFetch) return webEnabled();
   if (MEMORY_TOOLS.includes(tool)) return conversationId !== undefined && memoryOn(conversationId);
   // Loading needs skills to load, unless the model may make them; making them needs the setting.
-  if (tool === skillView) return skillsLearn() || enabledSkills().length > 0;
+  if (tool === skillView) return skillsLearn() || usableSkills(conversationId).length > 0;
   if (tool === skillManage) return skillsLearn();
   return true;
 }

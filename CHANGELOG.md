@@ -1,3 +1,26 @@
+# Unreleased
+
+## Always-on agent
+- **Talk to Clanker in any WhatsApp chat.** Say “Hi Clanker” in a chat or group, or reply to one of its messages, and it answers there. That works for you and for everyone else in the chat. After it answers you can go on without its name for about 5 minutes, or until the chat moves on to something else. It stays quiet when a message isn't meant for it.
+- **It answers at any hour**, since active hours are for what it does unasked, and it waits only a couple of seconds for you to finish typing. In a chat it still sees only that chat, and none of your mail, files, notes or memories. If you wrote there in the last 5 minutes, you get no notification for its answer.
+- **It has its own switch.** “Talk to Clanker in chats” is under Plugins → WhatsApp → Settings, on by default and separate from “Answer WhatsApp for me”. It needs “Allow changes”, and pausing the agent stops it too.
+
+## Skills
+- **Skills you installed for other agents work here too.** On desktop, Clanker finds the ones in the folders Claude Code, Codex, DeepSeek Harness and others read (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.dsh/skills`) and offers them to models and in the "@" list. Install or remove one and the next reply knows, with nothing to import.
+- **Projects bring their own.** Chats in a folder project also get the skills in that folder, such as `.agents/skills` or `.claude/skills`, and in the folders above it in its repository.
+- **You choose which are used.** The Skills page lists them by folder, each with a switch, and one switch turns them all off. Those from Gemini CLI, Copilot, Cursor and OpenCode start off. A skill of your own with the same name is used instead, and Clanker never changes the files.
+
+## Details tab
+- **Each subagent has its own numbers.** The side panel's Details tab lists every subagent with its model, tokens and time. Open one for its tokens sent, cached and written, speed, context size, waiting and tool time, and which tools it used.
+- **Orchestrators are split by model.** The planner and the executor each show their own tokens, cache hits, speed, context, time and tools, and "Context over time" can chart either one alone. A chat moved between Orchestrators has a section for each, and a role given another model along the way shows each model apart.
+- **Model switches show on the chart.** "Context over time" marks where the chat was moved to another model or Orchestrator, and the compression limit is drawn only for the model it's on now.
+- **Continuing a cut-off reply on another model no longer moves its earlier usage.** What the first model had used was counted under the new one, here and on the Usage page. Replies already continued that way stay as they are.
+- **Subagents now record how long their first token took.** For older ones, only the time the model spent writing is known.
+
+## Settings
+- **Custom instructions save as you type.** Leaving the page without pressing Save used to throw away what you wrote. There's no Save button any more, and a project's instructions work the same way.
+- **Instructions changed on another device show up while the page is open.** The page used to keep the old text, and saving it would undo the other device's change.
+
 # Clanker 1.3.0-beta.51
 
 ## Notifications

@@ -7,7 +7,7 @@ import { choose, confirm } from '@/components/Dialogs';
 import { Disclosure, Input, Label, Section, ToggleRow } from '@/components/Form';
 import { Select, SelectField } from '@/components/Select';
 import { AGENT_FEATURE } from '@/lib/agent/bridge';
-import { AGENT_DEFAULTS, CHECK_HOURS, MAX_INSTRUCTIONS, type Agent, type AgentConfig } from '@/lib/agent/core';
+import { AGENT_DEFAULTS, CHECK_HOURS, MAX_INSTRUCTIONS, talks, type Agent, type AgentConfig } from '@/lib/agent/core';
 import { deleteAgent } from '@/lib/agent/runner';
 import { useOpenSection } from '@/lib/layout';
 import { friendlyModelName } from '@/lib/modelNames';
@@ -190,8 +190,11 @@ function AgentForm({ agent }: { agent?: Agent }) {
           />
           <ToggleRow icon="sun" title="Morning brief" detail="A short message on what matters today" value={briefOn} onValueChange={setBriefOn} />
         </Section>
-        {form.watch.whatsapp && (whatsapp || form.runOn !== selfDeviceId()) && (
-          <Text style={note}>With WhatsApp connected, it also answers new messages there without asking you first. You can turn that off in WhatsApp’s settings under Plugins.</Text>
+        {(form.watch.whatsapp || talks(form)) && (whatsapp || form.runOn !== selfDeviceId()) && (
+          <Text style={note}>
+            With WhatsApp connected, it also {[form.watch.whatsapp && 'answers new messages there without asking you first', talks(form) && 'joins in when someone says “Clanker” in a chat, at any hour'].filter(Boolean).join(', and ')}. You can turn
+            that off in WhatsApp’s settings under Plugins.
+          </Text>
         )}
         {briefOn && (
           <View style={styles.line}>

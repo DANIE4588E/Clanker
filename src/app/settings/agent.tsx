@@ -7,6 +7,7 @@ import { useTheme } from '@/lib/theme';
 import { countToolsOn, webDetail } from '@/lib/tools/summary';
 import { SEARCH_PROVIDERS } from '@/lib/tools/web';
 import { useSettings } from '@/store/settings';
+import { foundSkillsIn, useFoundSkills } from '@/store/foundSkills';
 import { useSkills } from '@/store/skills';
 
 /** Settings → Agent: the tools models can call on this phone. */
@@ -27,7 +28,9 @@ export default function AgentScreen() {
   const parallelism = useSettings((s) => s.subagentParallelism);
   const subagentDetail =
     parallelism > 0 ? `Up to ${parallelism} at once, ${depth} ${depth === 1 ? 'level' : 'levels'} deep` : 'Off';
-  const skillCount = useSkills((s) => Object.values(s.skills).filter((k) => k.enabled).length);
+  const ownSkills = useSkills((s) => s.skills);
+  const foundCount = useFoundSkills((s) => foundSkillsIn(undefined, ownSkills, s).length);
+  const skillCount = Object.values(ownSkills).filter((k) => k.enabled).length + foundCount;
   const pairs = useSettings((s) => s.orchestrators);
   const activePair = useSettings((s) => s.orchestrators.find((p) => p.id === s.activeOrchestratorId));
   const pairDetail = activePair

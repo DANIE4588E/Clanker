@@ -11,7 +11,7 @@ new Function('require', 'module', 'exports', outputText)((name) => {
   if (name === './context') return { withAbsorbed };
   throw new Error(`Unexpected import ${name}`);
 }, module, module.exports);
-const { chatDetails, spanText } = module.exports;
+const { agentDetails, chatDetails, spanText } = module.exports;
 
 const user = (createdAt) => ({ id: `u${createdAt}`, role: 'user', content: [], createdAt, status: 'done' });
 const reply = (createdAt, steps, content = [], more) => ({ id: `r${createdAt}`, role: 'assistant', model: 'big', content, createdAt, status: 'done', steps, ...more });
@@ -56,7 +56,83 @@ test('subagents started together take as long as the longest of them', () => {
   const d = chatDetails({ messages: [reply(1, [], [spawn(5000, 's1'), spawn(8000, 's1'), spawn(6000, 's1'), spawn(1000, 's2')])] });
   assert.equal(d.time.tools, 9000);
   assert.equal(d.tools[0].ms, 20_000, 'the tool list still adds them up');
-  assert.deepEqual(d.agents, { count: 8, tokens: 404 });
+  assert.equal(d.agents.length, 8);
+  assert.equal(d.agents.reduce((n, a) => n + a.tokens, 0), 404);
+});
+
+test('each subagent has its own numbers, and the key the Subagents tab finds it by', () => {
+  const nested = call('spawn_agent', 1, { id: 'n', agent: { model: 'tiny', depth: 2, startedAt: 6, steps: [{ tokens: 1, ms: 1 }], content: [] } });
+  const run = {
+    model: 'small', depth: 1, startedAt: 5, content: [call('read_file', 300), nested],
+    steps: [{ tokens: 10, ms: 100, input: 90, cached: 45, at: 5, wait: 50, took: 150 }, { tokens: 30, ms: 100, input: 110, cached: 105, at: 500, wait: 150, took: 250 }],
+  };
+  const d = chatDetails({ messages: [reply(1, [{ tokens: 7, ms: 1, input: 1 }], [call('spawn_agent', 1, { id: 's', agent: run })])] });
+  assert.deepEqual(d.agents.map((a) => [a.key, a.tokens]), [['r1/s', 240], ['r1/s/n', 1]]);
+  assert.equal(d.tokens, 7, 'the chat leaves them out');
+  const own = agentDetails(run);
+  assert.deepEqual([own.input, own.tokens, own.cached, own.cacheHit, own.firstToken], [200, 40, 150, 0.75, 100]);
+  assert.deepEqual(own.time, { waiting: 200, writing: 200, tools: 301, you: 0 });
+  assert.deepEqual(own.points.map((p) => p.input), [90, 110]);
+  assert.equal(own.models[0].model, 'small');
+});
+
+test('an orchestrated chat splits its numbers between the planner and the executor', () => {
+  const planner = { role: 'planner', model: 'big', endpointId: 'e' };
+  const executor = { role: 'executor', model: 'small', endpointId: 'e' };
+  const source = (r) => ({ orchestratorSource: JSON.stringify([r.endpointId, r.model]) });
+  const d = chatDetails({
+    messages: [
+      reply(1, [{ tokens: 5, ms: 10, input: 50 }]),
+      reply(2, [
+        { tokens: 10, ms: 100, input: 100, cached: 50, ...planner },
+        { tokens: 20, ms: 100, input: 200, cached: 200, ...executor },
+        { tokens: 30, ms: 100, input: 300, cached: 150, ...planner },
+      ], [
+        call('read_file', 100, source(planner)),
+        call('run_shell', 900, { ...source(executor), role: 'executor' }),
+        call('edit_file', 50, source(executor)),
+      ], { orchestration: { role: 'planner', model: 'big', reason: '', name: 'Duo' } }),
+    ],
+  });
+  assert.deepEqual(d.orchestrators.map((o) => [o.name, o.roles.map((r) => [r.role, r.model, r.details.input])]), [['Duo', [['planner', 'big', 400], ['executor', 'small', 200]]]]);
+  assert.deepEqual(d.points.map((p) => !!p.switched), [false, true, false, false], 'handing over is not a switch, leaving the plain model is');
+  assert.deepEqual(d.roles.map((r) => [r.role, r.details.responses, r.details.input, r.details.tokens, r.details.cacheHit]), [['planner', 2, 400, 40, 0.5], ['executor', 1, 200, 20, 1]]);
+  assert.deepEqual(d.roles.map((r) => r.details.tools.map((t) => t.label)), [['read_file'], ['run_shell', 'edit_file']]);
+  assert.deepEqual(d.roles.map((r) => r.details.points.map((p) => p.input)), [[100, 300], [200]]);
+  assert.equal(d.responses, 4, 'the chat still counts everything');
+  assert.deepEqual(chatDetails({ messages: [reply(1, [{ tokens: 5, ms: 10 }])] }).roles, []);
+});
+
+test('each Orchestrator the chat moved between keeps its own numbers', () => {
+  const step = (role, model, input, orchestrator) => ({ tokens: 1, ms: 1, input, role, model, endpointId: 'e', ...(orchestrator ? { orchestrator } : {}) });
+  const by = (role, model) => ({ role, orchestratorSource: JSON.stringify(['e', model]) });
+  const on = (name) => ({ orchestration: { role: 'planner', model: 'x', reason: '', name } });
+  const d = chatDetails({
+    messages: [
+      reply(1, [step('planner', 'a', 1), step('executor', 'b', 2)], [call('one', 1, by('planner', 'a')), call('two', 1, by('executor', 'b'))], on('First')),
+      // Cut off on First, carried on by Second, whose executor is First's too.
+      reply(2, [step('planner', 'a', 4, 'First'), step('planner', 'c', 8, 'Second'), step('executor', 'b', 16, 'Second')], [call('three', 1, by('planner', 'c')), call('four', 1, by('executor', 'b'))], on('Second')),
+      // Second given another planner in Settings.
+      reply(3, [step('planner', 'd', 32)], [], on('Second')),
+      reply(4, [{ tokens: 1, ms: 1, input: 64 }]),
+      reply(5, [{ tokens: 1, ms: 1, input: 128, model: 'other' }]),
+    ],
+  });
+  assert.deepEqual(d.orchestrators.map((o) => [o.name, o.roles.map((r) => [r.role, r.model, r.details.input, r.details.tools.map((t) => t.label).join()])]), [
+    ['Second', [['planner', 'c', 8, 'three'], ['planner', 'd', 32, ''], ['executor', 'b', 16, 'four']]],
+    ['First', [['planner', 'a', 5, 'one'], ['executor', 'b', 2, 'two']]],
+  ]);
+  assert.deepEqual(d.points.map((p) => !!p.switched), [false, false, false, true, false, true, true, true]);
+  assert.deepEqual(d.roles[0].details.points.map((p) => !!p.switched), [false, false, true, true]);
+});
+
+test('two roles on one model are told apart by the role alone', () => {
+  const step = (role) => ({ tokens: 1, ms: 1, role, model: 'big', endpointId: 'e' });
+  const source = { orchestratorSource: JSON.stringify(['e', 'big']) };
+  const d = chatDetails({
+    messages: [reply(1, [step('planner'), step('executor'), step('planner')], [call('read_file', 1, source), call('run_shell', 1, { ...source, role: 'executor' })])],
+  });
+  assert.deepEqual(d.roles.map((r) => r.details.tools.map((t) => t.label)), [[], ['run_shell']], 'a call that could be either is left out');
 });
 
 test('a response is counted under the model that made it', () => {

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { DesktopPageHeader, HeaderPillButton, pageColumn } from '@/components/desktop/DesktopPage';
 import { Row, Section, ToggleRow } from '@/components/Form';
+import { FoundSkills } from '@/components/FoundSkills';
 import { addSkill, SKILL_ICONS } from '@/components/SkillActions';
 import { friendlyModelName } from '@/lib/modelNames';
 import { useWideLayout } from '@/lib/layout';
@@ -94,6 +95,7 @@ export default function SkillsScreen() {
             </View>
           )}
           {!!total && !list.length && <Text style={[styles.none, { color: colors.textTertiary }]}>No skills found</Text>}
+          <FoundSkills query={query} wide />
         </ScrollView>
       </View>
     );
@@ -157,6 +159,7 @@ export default function SkillsScreen() {
         {!!total && !list.length && <Text style={[styles.none, { color: colors.textTertiary }]}>No skills found</Text>}
         <Row icon="plus" title="Add skill" tint="link" onPress={addSkill} />
       </Section>
+      <FoundSkills query={query} />
     </ScrollView>
   );
 }
