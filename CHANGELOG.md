@@ -1,4 +1,4 @@
-# Unreleased
+# Clanker 1.3.0-beta.52
 
 ## Always-on agent
 - **Talk to Clanker in any WhatsApp chat.** Say “Hi Clanker” in a chat or group, or reply to one of its messages, and it answers there. That works for you and for everyone else in the chat. After it answers you can go on without its name for about 5 minutes, or until the chat moves on to something else. It stays quiet when a message isn't meant for it.
