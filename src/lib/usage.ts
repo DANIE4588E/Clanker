@@ -152,8 +152,10 @@ function useCountedUsage(conversationId: string | null, enabled: boolean): Conte
 
   const messages = useMemo(() => {
     if (!enabled || remote || !conversation) return 0;
-    return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes);
-  }, [enabled, remote, conversation, replyId]);
+    // A planner is sent the executor's work in brief (see lib/chat).
+    const brief = role === 'planner' && endpoint && model ? JSON.stringify([endpoint.id, model]) : undefined;
+    return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes, brief);
+  }, [enabled, remote, conversation, replyId, role, endpoint, model]);
 
   // Read against what the server counted for this chat's last request, as the agent loop does; the
   // difference shows as history.

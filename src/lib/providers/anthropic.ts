@@ -1,26 +1,41 @@
 import { getJson, joinUrl, readSSE, request, streamError } from './http';
 import { isTopEffort } from './effort';
-import { optionsForModel } from './modelOptions';
+import { claudeOutputLimit, claudeVersion, optionsForModel } from './modelOptions';
 import type { Endpoint, ProviderAdapter, StreamUsage, ToolCall, Truncation, WireMessage } from './types';
 
 const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const CACHE = { type: 'ephemeral' };
+// Costs more to write than the usual 5 minutes, and far less than writing the history again.
+const LONG_CACHE = { type: 'ephemeral', ttl: '1h' };
+
+const isDirect = (endpoint: Endpoint) => /(^|\/\/|\.)(?:api\.)?anthropic\.com/i.test(endpoint.baseUrl);
+
+/**
+ * Where each chat's last request left a cache entry the next can read, by cacheKey: the index of the
+ * message. A breakpoint only finds entries up to 20 blocks before it, and an Orchestrator's other
+ * model can add far more than that between two requests of this one.
+ */
+const cacheEnds = new Map<string, number>();
+export const cacheEndOf = (cacheKey?: string) => (cacheKey ? cacheEnds.get(cacheKey) : undefined);
+
+/** Once a request was accepted. Its last turn may carry a one-off request, so it's the one before that counts. */
+export function keepCacheEnd(cacheKey: string | undefined, messages: WireMessage[]) {
+  if (!cacheKey) return;
+  const at = messages.flatMap((m, i) => (m.role === 'assistant' ? [] : [i])).at(-2);
+  if (at == null) cacheEnds.delete(cacheKey);
+  else cacheEnds.set(cacheKey, at);
+}
 
 // Thinking budgets for models that only take `type: "enabled"` (4.5-era and older).
 const EXTENDED_BUDGETS: Record<string, number> = { low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 30000 };
 
-/** Reads "claude-opus-4-6", "claude-3-5-sonnet" etc. as [4, 6] / [3, 5]; date suffixes → minor 0. */
-function modelVersion(model: string): [number, number] | null {
-  const m = model.toLowerCase().match(/claude-(?:(?:opus|sonnet|haiku)-)?(\d+)(?:[.-](\d+))?/);
-  if (!m) return null;
-  const minor = m[2] ? parseInt(m[2]) : 0;
-  return [parseInt(m[1]), minor > 20 ? 0 : minor];
-}
+// Of a model's own output limit, what a thinking budget leaves for the answer.
+const ANSWER_ROOM = 8192;
 
 /** Models before Opus 4.6 don't take adaptive thinking; they need `type: "enabled"` + a budget. */
 function isLegacyExtended(model: string) {
-  const v = modelVersion(model);
+  const v = claudeVersion(model);
   return !!v && (v[0] < 4 || (v[0] === 4 && v[1] <= 5));
 }
 
@@ -39,16 +54,15 @@ function thinkingBody(endpoint: Endpoint, model: string, effort?: string, maxOut
     const ceiling = isTopEffort(endpoint.efforts?.[model], effort);
     const budget = Math.min(
       ceiling ? EXTENDED_BUDGETS.max : EXTENDED_BUDGETS[effort] ?? 8192,
-      maxOutput ? maxOutput - 1 : Infinity
+      maxOutput ? maxOutput - 1 : (claudeOutputLimit(model) ?? Infinity) - ANSWER_ROOM
     );
     if (budget < 1024) return { thinking: { type: 'disabled' } };
-    return { thinking: { type: 'enabled', budget_tokens: budget }, max_tokens: budget + 8192 };
+    return { thinking: { type: 'enabled', budget_tokens: budget }, max_tokens: budget + ANSWER_ROOM };
   }
   // `display` is an Anthropic-first field; some proxies 400 on unknown fields, so only
   // send it to api.anthropic.com. Adaptive still enables thinking on the rest.
-  const direct = /(^|\/\/|\.)(?:api\.)?anthropic\.com/i.test(endpoint.baseUrl);
   return {
-    thinking: direct ? { type: 'adaptive', display: 'summarized' } : { type: 'adaptive' },
+    thinking: isDirect(endpoint) ? { type: 'adaptive', display: 'summarized' } : { type: 'adaptive' },
     max_tokens: 32000,
   };
 }
@@ -56,8 +70,19 @@ function thinkingBody(endpoint: Endpoint, model: string, effort?: string, maxOut
 export type AnthropicModel = {
   id: string;
   max_input_tokens?: number;
+  max_tokens?: number | null;
   capabilities?: { effort?: { supported?: boolean } & Record<string, { supported?: boolean } | boolean | undefined> };
 };
+
+/**
+ * The output limit the API reports, where it isn't the one the app already goes by. A limit that
+ * comes with a listing is saved as the model's setting, so leaving out the usual one keeps the
+ * setting free for a cap of the user's own, which refreshing the models would otherwise replace.
+ */
+export function outputLimitOfAnthropicModel(model: AnthropicModel) {
+  const limit = model.max_tokens;
+  return limit && limit > 0 && limit !== claudeOutputLimit(model.id) ? { maxOutputTokens: limit } : {};
+}
 
 /** Reads the levels marked supported in the model's capability tree, e.g. `effort.max.supported`. */
 export function effortsOfAnthropicModel(model: AnthropicModel) {
@@ -87,6 +112,8 @@ export function buildAnthropicBody({
   systemPrefix,
   effort,
   tools,
+  cacheEnd,
+  longCache,
 }: {
   endpoint: Endpoint;
   model: string;
@@ -95,10 +122,14 @@ export function buildAnthropicBody({
   systemPrefix?: string;
   effort?: string;
   tools?: { name: string; description: string; parameters: Record<string, unknown> }[];
+  /** See cacheEndOf. */
+  cacheEnd?: number;
+  longCache?: boolean;
 }) {
   // Anthropic only caches up to explicit breakpoints. History is append-only, so mark the end of
   // this request and the end of the previous one (the user turn before), so each request reads
-  // what the last one wrote; the system prompt gets one too, shared by every chat.
+  // what the last one wrote; the system prompt gets one too, shared by every chat. The fourth and last
+  // goes where this chat's previous request ended, when other turns have come in between.
   const wire = messages.map(toAnthropic);
   // When continuing mid-text, the final message is an assistant prefill: Anthropic rejects
   // trailing whitespace on it and rejects enabling thinking alongside a prefill.
@@ -114,25 +145,29 @@ export function buildAnthropicBody({
   }
   const prefilling = wire[wire.length - 1]?.role === 'assistant';
   const maxOutput = optionsForModel(endpoint, model)?.maxOutputTokens;
+  const outputLimit = maxOutput ?? claudeOutputLimit(model);
   const thinking = effort && !prefilling ? thinkingBody(endpoint, model, effort, maxOutput) : {};
-  for (const m of wire.filter((m) => m.role === 'user').slice(-2)) {
+  const cache = longCache && isDirect(endpoint) ? LONG_CACHE : CACHE;
+  const marked = new Set(wire.filter((m) => m.role === 'user').slice(-2));
+  const before = cacheEnd == null ? undefined : wire[cacheEnd];
+  if (before?.role === 'user') marked.add(before);
+  for (const m of marked) {
     const last = m.content.length - 1;
-    if (last >= 0) m.content[last] = { ...m.content[last], cache_control: CACHE };
+    if (last >= 0) m.content[last] = { ...m.content[last], cache_control: cache };
   }
   const systemBlocks: Record<string, unknown>[] = [];
-  if (systemPrefix) systemBlocks.push({ type: 'text', text: systemPrefix, cache_control: CACHE });
-  if (system) systemBlocks.push({ type: 'text', text: system, cache_control: CACHE });
+  if (systemPrefix) systemBlocks.push({ type: 'text', text: systemPrefix, ...(system ? {} : { cache_control: cache }) });
+  if (system) systemBlocks.push({ type: 'text', text: system, cache_control: cache });
 
   return {
     model,
     stream: true,
-    // Without thinking, 8192 is the cap; thinking counts toward max_tokens, and every
-    // model that takes effort allows at least 32K.
+    // For models not known by name. Thinking counts toward max_tokens, so it asks for more.
     max_tokens: 8192,
     ...(systemBlocks.length ? { system: systemBlocks } : {}),
     ...(effort && !prefilling && thinking.thinking?.type !== 'disabled' ? { output_config: { effort } } : {}),
     ...thinking,
-    ...(maxOutput ? { max_tokens: maxOutput } : {}),
+    ...(outputLimit ? { max_tokens: outputLimit } : {}),
     ...(tools?.length
       ? { tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) }
       : {}),
@@ -222,17 +257,19 @@ export const anthropic: ProviderAdapter = {
         id: m.id,
         efforts: effortsOfAnthropicModel(m),
         contextLength: m.max_input_tokens,
+        ...outputLimitOfAnthropicModel(m),
       })),
     };
   },
 
-  async stream({ endpoint, apiKey, model, messages, system, effort, tools, signal, onToken, onReasoning, onToolDraft }) {
-    const body = buildAnthropicBody({ endpoint, model, messages, system, effort, tools });
+  async stream({ endpoint, apiKey, model, messages, system, effort, tools, cacheKey, longCache, signal, onToken, onReasoning, onToolDraft }) {
+    const body = buildAnthropicBody({ endpoint, model, messages, system, effort, tools, cacheEnd: cacheEndOf(cacheKey), longCache });
     const res = await request(joinUrl(endpoint.baseUrl, 'v1/messages'), {
       headers: { Accept: 'text/event-stream', ...headers(endpoint, apiKey) },
       body,
       signal,
     });
+    keepCacheEnd(cacheKey, messages);
     return consumeAnthropicStream(res, { onToken, onReasoning, onToolDraft });
   },
 };

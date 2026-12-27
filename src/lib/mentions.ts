@@ -118,12 +118,19 @@ const baseName = (path: string) => path.split('/').pop() ?? path;
 /** A chat's name in mentions. */
 const chatName = (title: string) => oneLine(title) || 'Untitled chat';
 
-/** Chats another chat may read, newest first: not itself, not temporary, and not walled off by a project. */
-function readableChats(fromId: string | null): Conversation[] {
-  const pool = memoryPool(fromId);
+/** Whether a project with its own memory keeps the two chats apart, so that only the user naming one lets the other read it. */
+const walledOff = (fromId: string | null, c: Conversation) => memoryPool(c.id) !== memoryPool(fromId);
+
+/**
+ * Chats the user can point another chat at: not itself and not temporary. Newest first, but those a
+ * project walls off come last, so of two chats with the same name the one within reach is meant.
+ */
+function namedChats(fromId: string | null): Conversation[] {
   return Object.values(useChats.getState().conversations)
-    .filter((c) => c.id !== fromId && c.memory !== false && c.agent?.role !== 'run' && messageCount(c) > 0 && memoryPool(c.id) === pool)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .filter((c) => c.id !== fromId && c.memory !== false && c.agent?.role !== 'run' && messageCount(c) > 0)
+    .map((c) => ({ c, apart: walledOff(fromId, c) }))
+    .sort((a, b) => Number(a.apart) - Number(b.apart) || b.c.updatedAt - a.c.updatedAt)
+    .map(({ c }) => c);
 }
 
 /** A chat whose files are on this device (not one working on another computer). */
@@ -221,9 +228,9 @@ function workspaceTree(ws: Workspace, prefix = '', title = 'Workspace', chat?: s
   };
 }
 
-/** Other chats whose workspaces "@" can go into ("@Trip ideas/plans/"), newest first. */
+/** Other chats whose workspaces "@" can go into ("@Trip ideas/plans/"), in the order of namedChats. */
 function chatTrees(fromId: string | null): Tree[] {
-  return readableChats(fromId)
+  return namedChats(fromId)
     .filter(localChat)
     .map((c) => {
       const name = chatName(c.title);
@@ -386,12 +393,12 @@ export function atScope(conversationId: string | null, remote: boolean, scope: s
 /**
  * How a file or folder in a workspace on this device is mentioned in this chat (from the Files
  * tab, say): by its path in the chat's own workspace, after another chat's name in that chat's, or
- * as a Library file. Null when it can't be: a chat this one can't read, a folder of one.
+ * as a Library file. Null when it can't be: a temporary chat's, a folder of one.
  */
 export function mentionFor(conversationId: string | null, m: { workspace: string; path: string; folder: boolean }): string | null {
   const tail = `${m.path}${m.folder && m.path ? '/' : ''}`;
   if (workspaceOfChat(conversationId)?.key === m.workspace) return m.path ? tail : null;
-  const chat = readableChats(conversationId).find((c) => localChat(c) && workspaceKeyOf(c) === m.workspace);
+  const chat = namedChats(conversationId).find((c) => localChat(c) && workspaceKeyOf(c) === m.workspace);
   if (chat) return `${chatName(chat.title)}/${tail}`;
   if (m.folder) return null;
   for (const tree of libraryTrees()) {
@@ -480,14 +487,16 @@ export function atSections(conversationId: string | null, remote: boolean): Ment
   const library = libraryTrees();
   if (library.length) sections.push({ title: 'Library', data: [libraryRoot(), ...libraryFiles(library)] });
 
-  const chats = readableChats(conversationId).map((c): MentionOption => {
+  const home = projectOf(conversationId)?.id;
+  const chats = namedChats(conversationId).map((c): MentionOption => {
     const title = chatName(c.title);
+    const project = projectOf(c.id);
     return {
       key: `c:${c.id}`,
       kind: 'chat',
       label: title,
       title,
-      subtitle: whenLabel(c.updatedAt),
+      subtitle: project && project.id !== home ? `${project.name} · ${whenLabel(c.updatedAt)}` : whenLabel(c.updatedAt),
       match: [title.toLowerCase()],
       icon: 'message-square',
       // Its workspace can be gone into, when it's on this device.
@@ -552,7 +561,8 @@ export function splitQuery(query: string): { scope: string; leaf: string } {
 
 // ---- resolving a sent message ----------------------------------------------------------------
 
-type Target = { label: string; describe: (written: string) => string };
+/** `chat`: the id of a chat only the mention lets this one read (see walledOff). */
+type Target = { label: string; describe: (written: string) => string; chat?: string };
 
 const clip = (text: string) => (text.length > MAX_INLINE_CHARS ? `${text.slice(0, MAX_INLINE_CHARS)}\n[…cut short]` : text);
 
@@ -782,11 +792,12 @@ function chatTarget(fromId: string, c: Conversation): Target {
   const title = oneLine(c.title) || 'Untitled chat';
   return {
     label: title,
+    ...(walledOff(fromId, c) ? { chat: c.id } : {}),
     describe: (written) => {
       if (toolOn('read_chat', fromId)) return `- ${written}: the earlier chat "${title}" (chat_id ${c.id}). Read it with read_chat.`;
       // No tool to read it with (memory is off here): it comes along instead.
       try {
-        return `- ${written}: the earlier chat "${title}". Its transcript:\n<chat>\n${clip(readChat(fromId, c.id, 0))}\n</chat>`;
+        return `- ${written}: the earlier chat "${title}". Its transcript:\n<chat>\n${clip(readChat(fromId, c.id, 0, [c.id]))}\n</chat>`;
       } catch (e) {
         return `- ${written}: the earlier chat "${title}", which can't be read from here (${e instanceof Error ? e.message : String(e)}).`;
       }
@@ -813,8 +824,8 @@ function skillTarget(fromId: string, name: string): Target {
  * model (undefined when there is nothing to tell), and `mentions` lists them as written, for the chat
  * to show them apart. `attached` names the files sent with the message, which "@" can name too (a
  * Library file that can't be read where it is comes along as one). `grants` are the other chats'
- * files and folders it named, which the chat may read from then on (see lib/grants). Kept with the
- * message as it was sent, so the note stays the same in later requests. Without `commands` (a side
+ * files and folders it named, which the chat may read from then on (see lib/grants), and `chats` the
+ * chats of a project with its own memory it named, likewise. Kept with the message as it was sent, so the note stays the same in later requests. Without `commands` (a side
  * chat's message), a command in it is only text.
  */
 export function resolveMentions(
@@ -822,10 +833,11 @@ export function resolveMentions(
   text: string,
   attached: string[] = [],
   commands = true
-): { context?: string; mentions: string[]; grants: ReadGrant[] } {
+): { context?: string; mentions: string[]; grants: ReadGrant[]; chats?: string[] } {
   const notes: string[] = [];
   const mentions: string[] = [];
   const grants: ReadGrant[] = [];
+  const chats: string[] = [];
   const marks = marksIn(text);
 
   if (marks.length) {
@@ -848,7 +860,7 @@ export function resolveMentions(
         // Nothing in the workspace to point at.
       }
       at.push(...attached.map((name) => ({ label: name, describe: (w: string) => `- ${w}: the file "${name}" attached to this message.` })));
-      at.push(...readableChats(conversationId).map((c) => chatTarget(conversationId, c)));
+      at.push(...namedChats(conversationId).map((c) => chatTarget(conversationId, c)));
       at.push(...plugins());
       for (const s of usableSkills(conversationId)) at.push(skillTarget(conversationId, s.name));
       return at;
@@ -889,6 +901,7 @@ export function resolveMentions(
       seen.add(written.toLowerCase());
       mentions.push(written);
       lines.push(target.describe(written));
+      if (target.chat) chats.push(target.chat);
       for (const g of granted) {
         if (!grants.some((h) => h.workspace === g.workspace && h.path === g.path && h.folder === g.folder)) grants.push(g);
       }
@@ -922,5 +935,5 @@ export function resolveMentions(
   // The command too, as written at the start of the message's own text.
   const command = /^\/(goal|plan|study|computeruse)(?=\s|$)/i.exec(splitQuotes(text).text.trimStart())?.[0];
   if (command && (studying || computing || planning || (goal && 'goal' in goal))) mentions.push(command);
-  return { context: notes.length ? notes.join('\n\n') : undefined, mentions, grants };
+  return { context: notes.length ? notes.join('\n\n') : undefined, mentions, grants, ...(chats.length ? { chats } : {}) };
 }

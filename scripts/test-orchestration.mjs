@@ -85,12 +85,14 @@ function simulate(script, options = {}) {
       c.queue = q;
     },
     markReplyUnread() {},
+    finishThought() {},
   };
   const noop = () => undefined;
   const env = {
     ...core,
     ...load('abort'),
     ...load('providers/modelOptions'),
+    ...load('cutThinking'),
     controllers,
     wrapUps,
     useChats: { getState: () => store },
@@ -139,7 +141,8 @@ function simulate(script, options = {}) {
     buildWire: async () => [{ role: 'user', text: 'Task', images: [] }],
     computerStep: noop,
     recordMeasure: noop,
-    cutOff: noop,
+    cutOff: (result) => result.truncated,
+    OUTPUT_CUT_OFF: 'cut',
     stepStats: () => ({ input: 1, tokens: 2, ms: 3 }),
     recordStep: (_c, _m, step) => steps.push(step),
     uid: () => String(++serial),
@@ -164,6 +167,11 @@ function simulate(script, options = {}) {
         let next = script[requests.length - 1];
         if (typeof next === 'function') next = await next({ c, controllers, wrapUps, pair, request });
         if (typeof next === 'string') request.onToken(next);
+        if (next.cut != null) {
+          if (next.thought) request.onReasoning(next.thought);
+          if (next.cut) request.onToken(next.cut);
+          return { toolCalls: [], truncated: 'output' };
+        }
         return { toolCalls: typeof next === 'string' ? [] : [{ ...next, id: 'call0' }] };
       },
     }),
@@ -229,6 +237,35 @@ test('planner cannot execute hidden tools; execution and final review share one 
     ['high', 'high', 'high', 'low', 'low', 'high'],
   );
   assert.equal(out.last.content.at(-1).text, 'Verified');
+});
+test('a response cut off mid-thinking is carried on with its thoughts, and one cut off while writing is not', async () => {
+  const single = { chat: { orchestratorId: undefined } };
+  const cut = { cut: '', thought: 'Use a chunk size of 16.' };
+  const out = await simulate([shell, cut, shell, 'Done'], single);
+  const asked = out.requests.map((r) => r.messages.at(-1).text);
+  assert.equal(out.last.status, 'done', out.last.error);
+  assert.equal(out.last.interrupted, undefined);
+  assert.deepEqual(out.ran, ['run_shell', 'run_shell']);
+  assert.match(asked[2], /output token limit[\s\S]*Use a chunk size of 16\./);
+  // Only the request right after it.
+  assert.doesNotMatch(asked[3], /chunk size/);
+
+  // It gives up after two more tries, the last of them at the lowest effort.
+  const stuck = await simulate([cut, cut, cut], { ...single, settings: { endpoints: [
+    { id: 'a', baseUrl: 'https://example.com', type: 'openai', models: ['strong'], efforts: { strong: ['minimal', 'low'] } },
+  ] } });
+  assert.equal(stuck.requests.length, 3);
+  assert.deepEqual(stuck.requests.map((r) => r.effort), ['low', 'low', 'minimal']);
+  assert.ok(stuck.last.interrupted);
+
+  // Thinking written inline is closed, so the answer isn't read as part of it.
+  const inline = await simulate([{ cut: '<think>Plan A' }, 'Done'], single);
+  assert.match(inline.requests[1].messages.at(-1).text, /Plan A/);
+  assert.equal(inline.last.content.map((p) => p.text).join(''), '<think>Plan A\n</think>\n\nDone');
+
+  const writing = await simulate([{ cut: 'Half an answ', thought: 'Hm.' }], single);
+  assert.equal(writing.requests.length, 1);
+  assert.ok(writing.last.interrupted);
 });
 test('executor prose becomes a report, not a second answer', async () => {
   const out = await simulate([transfer, 'Tests passed', 'Checked']);
@@ -299,7 +336,7 @@ test('steering, Stop and Answer now interrupt the executor without another actio
   assert.deepEqual(now.ran, []);
 });
 test('long tasks checkpoint, transfer loops and step limits are bounded', async () => {
-  const long = await simulate([transfer, ...Array(8).fill(shell), 'Reviewed']);
+  const long = await simulate([transfer, ...Array(core.CHECKPOINT).fill(shell), 'Reviewed']);
   assert.match(long.steps.at(-1).reason, /checkpoint/);
   const looped = await simulate([...Array(16).fill(transfer), 'Enough']);
   assert.equal(looped.last.status, 'done', looped.last.error);
@@ -310,11 +347,11 @@ test('long tasks checkpoint, transfer loops and step limits are bounded', async 
 });
 
 test('long work outlives any number of checkpoints; only handoffs without work are a loop', async () => {
-  // Ten stretches of eight rounds: twenty transfers, past the limit, with work done in each.
-  const stretches = Array(10).fill([transfer, ...Array(8).fill(shell)]).flat();
+  // Ten stretches up to a checkpoint: twenty transfers, past the limit, with work done in each.
+  const stretches = Array(10).fill([transfer, ...Array(core.CHECKPOINT).fill(shell)]).flat();
   const long = await simulate([...stretches, 'Finished']);
   assert.equal(long.last.status, 'done', long.last.error);
-  assert.equal(long.ran.length, 80);
+  assert.equal(long.ran.length, 10 * core.CHECKPOINT);
   assert.equal(long.last.content.at(-1).text, 'Finished');
   assert.doesNotMatch(long.requests.at(-1).messages.at(-1).text, /limit/);
 
@@ -334,6 +371,26 @@ test('long work outlives any number of checkpoints; only handoffs without work a
     assert.equal(o.exhausted, exhausted, JSON.stringify(results));
     if (exhausted) assert.match(o.handoff('again', false, true).output, /limit/);
   }
+});
+
+test('what the planner says at a checkpoint adds to the plan, and a replan replaces it', () => {
+  const o = new core.Orchestration();
+  o.handoff('The whole plan', false, true);
+  assert.equal(o.reason, 'Executing plan');
+  for (let i = 0; i < core.CHECKPOINT; i++) o.afterBatch([{ name: 'edit_file', failed: false }]);
+  assert.equal(o.role, 'planner');
+  o.handoff('On track, carry on', false, true);
+  assert.equal(o.reason, 'Revised plan');
+  assert.match(o.request(), /The whole plan[\s\S]*On track, carry on/);
+  o.handoff('Stuck', false, true);
+  o.handoff('Another plan', false, true);
+  assert.match(o.request(), /Another plan/);
+  assert.doesNotMatch(o.request(), /The whole plan|On track/);
+});
+
+test('only the planner asks for a brief history and a long cache', async () => {
+  const out = await simulate([transfer, shell, transfer, 'Done']);
+  assert.deepEqual(out.requests.map((r) => !!r.longCache), [true, false, false, true]);
 });
 
 test('same model with distinct efforts still hands off, freezing both role choices', async () => {

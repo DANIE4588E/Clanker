@@ -99,7 +99,7 @@ function app({ model = true, fail = false, base } = {}) {
       './context': {},
       './memoryIndex': index,
       './memoryRank': rank,
-      './projects': { canSee: () => true, memoryPool: () => undefined },
+      './projects': { canSee: (_, c) => !c.apart, memoryPool: () => undefined },
       './providers': providers,
       './storage': storage,
       './tools/describe': {},
@@ -423,4 +423,11 @@ test('embedding requests in each provider’s own form, checked and in order', a
   await assert.rejects(run('openai', 'chatty'), /didn’t return embeddings/);
   for (const name of ['text-embedding-3-small', 'Qwen3-Embedding-0.6B', 'bge-m3', 'intfloat/e5-large']) assert.ok(embed.looksLikeEmbedding(name), name);
   for (const name of ['qwen3.8-flash-next', 'bge-reranker-v2', 'gpt-realtime']) assert.ok(!embed.looksLikeEmbedding(name), name);
+});
+
+test('read_chat opens a chat walled off by its project only when the user mentioned it', () => {
+  const { memory, useChats } = app();
+  useChats.getState().conversations.far = { id: 'far', title: 'Benchmarks', apart: true, createdAt: 0, messages: [{ role: 'user', status: 'done', createdAt: 0, content: [{ type: 'text', text: 'Run it' }] }] };
+  assert.throws(() => memory.readChat('c', 'far', 0), /walled off/);
+  assert.match(memory.readChat('c', 'far', 0, ['far']), /Run it/);
 });

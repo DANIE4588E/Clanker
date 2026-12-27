@@ -59,6 +59,9 @@ const conversations = {
   trip: { id: 'trip', title: 'Trip ideas', messages: [{}], updatedAt: 1 },
   temp: { id: 'temp', title: 'Morning secret', messages: [{}], updatedAt: 4, memory: false },
 };
+// Projects by chat, for the tests that put one in.
+const projects = {};
+const projectOf = (id) => projects[id];
 const plugins = [{ id: 'gmail', title: 'Gmail', summary: 'Mail' }];
 const pluginTools = { gmail_send: true, gmail_search: false };
 
@@ -94,8 +97,8 @@ const mentions = load('mentions.ts', {
   './memory': { readChat: (_from, id) => `TRANSCRIPT OF ${id}` },
   './plugins/catalog': catalog,
   './projects': {
-    memoryPool: () => undefined,
-    projectOf: () => undefined,
+    memoryPool: (id) => (projectOf(id)?.memory === 'project' ? projectOf(id).id : undefined),
+    projectOf,
     workspaceFor: (id) => workspaces[id] ?? workspaceOf(`chat:${id}`, {}),
     workspaceKeyOf: (c) => `chat:${c.id}`,
   },
@@ -375,6 +378,34 @@ test('a path the "@" list leaves out still counts when it is there on disk', () 
   assert.deepEqual(sent.mentions, ['@doom/.dev/', '@doom/.dev/run config.json']);
   assert.match(sent.context, /@doom\/\.dev\/: the folder "doom\/\.dev\/" in the workspace/);
   assert.match(sent.context, /the file "doom\/\.dev\/run config\.json" in the workspace/);
+});
+
+test('a chat in a project with its own memory can be mentioned, and then read', () => {
+  const benchmarks = { id: 'bench', name: 'Model Benchmarks', memory: 'project' };
+  Object.assign(projects, { solo: benchmarks, twin: benchmarks });
+  Object.assign(conversations, {
+    solo: { id: 'solo', title: 'Orchestrator-Only-Minecraft', messages: [{}], updatedAt: 9 },
+    twin: { id: 'twin', title: 'Trip ideas', messages: [{}], updatedAt: 10 },
+  });
+  try {
+    const hit = mentions.filterSections(mentions.atSections('current', false), 'orch').flatMap((s) => s.data);
+    assert.deepEqual(hit.map((o) => o.title), ['Orchestrator-Only-Minecraft']);
+    assert.match(hit[0].subtitle, /^Model Benchmarks · /);
+    const sent = mentions.resolveMentions('current', 'compare @Orchestrator-Only-Minecraft');
+    assert.match(sent.context, /chat_id solo\)\. Read it with read_chat/);
+    assert.deepEqual(sent.chats, ['solo']);
+    // Of two chats with one name, the one within reach; that needs nothing extra to be read.
+    const near = mentions.resolveMentions('current', '@Trip ideas');
+    assert.match(near.context, /chat_id trip\)/);
+    assert.equal(near.chats, undefined);
+    // The other way too, from inside the project.
+    assert.deepEqual(mentions.resolveMentions('solo', '@Morning standup').chats, ['standup']);
+  } finally {
+    for (const id of ['solo', 'twin']) {
+      delete projects[id];
+      delete conversations[id];
+    }
+  }
 });
 
 test('adds the /goal instructions (plan mode brings its own with /plan)', () => {

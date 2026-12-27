@@ -3,7 +3,7 @@ import { memo, useRef, useState, type Dispatch, type RefObject, type SetStateAct
 import { Keyboard, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import { parseTokens } from '@/lib/context';
 import { useWideLayout } from '@/lib/layout';
-import { defaultMediaInputs, modelMediaInputs, supportsVideoInput } from '@/lib/providers/modelOptions';
+import { claudeOutputLimit, defaultMediaInputs, modelMediaInputs, supportsVideoInput } from '@/lib/providers/modelOptions';
 import type { ModelMediaInput, ModelOptions, ProviderType } from '@/lib/providers/types';
 import { fonts, useTheme } from '@/lib/theme';
 import { resolveBudget } from '@/store/settings';
@@ -80,6 +80,8 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
   const endpoint = { type, baseUrl };
   const inputs = modelMediaInputs(endpoint, options);
   const videoAvailable = supportsVideoInput(endpoint);
+  // Anthropic's API is always sent a cap; the others are left to their own.
+  const outputLimit = type === 'anthropic' || type === 'claude' ? claudeOutputLimit(model) : undefined;
   const reasoningOn = levels.length > 0 && !options?.reasoningDisabled;
   // A desktop window picks a level from a menu under the control that was clicked, not a sheet.
   const wide = useWideLayout();
@@ -177,7 +179,7 @@ const ModelSettingsRow = memo(function ModelSettingsRow({
                 return value === undefined ? rest : { ...rest, [model]: value };
               })}
             />
-            <TokenField label="Max output tokens" value={options?.maxOutputTokens} placeholder="Provider default"
+            <TokenField label="Max output tokens" value={options?.maxOutputTokens} placeholder={outputLimit ? `${outputLimit} (model's limit)` : 'Provider default'}
               pendingRef={pendingRef} onCommit={(value) => editOptions((current) => ({ ...current, maxOutputTokens: value }))}
             />
           </View>

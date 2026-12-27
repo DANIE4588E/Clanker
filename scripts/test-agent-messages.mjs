@@ -18,12 +18,16 @@ function harness(turn, parallelism = 1, shell) {
     subagentSystemPrompt: noop, resolveEffort: noop, resolveBudget: noop, modelMediaInputs: noop, optionsForModel: noop,
     compressionLimits: () => ({ trigger: 50000, target: 10000 }), tokensOf: () => 0, estimateFor: (_, __, n) => n,
     CHARS_PER_TOKEN: 4, buildWire: same, unitsOf: same, withRequest: same, untilAborted: same, recordMeasure: noop,
-    cutOff: noop, isOverflow: noop, isDraft: () => false, stepStats: noop, interruptContent: same, isSubscriptionType: () => false,
-    forgetMeasure: noop, forgetAgent: noop, observerFor: noop, withText: (c, text) => [...c, { type: 'text', text }],
+    cutOff: (result) => result.truncated, isOverflow: noop, isDraft: () => false, stepStats: noop, interruptContent: same, isSubscriptionType: () => false,
+    forgetMeasure: noop, forgetAgent: noop, observerFor: noop, withReasoning: same, withText: (c, text) => [...c, { type: 'text', text }],
     messageText: ({ content }) => content.map((p) => p.text).join(''),
-    availableTools: () => [{}], getAdapter: () => ({ stream: async ({ messages, onToken }) => {
+    availableTools: () => [{}], getAdapter: () => ({ stream: async ({ messages, onToken, onReasoning }) => {
       const result = turn(messages[0].content[0].text, JSON.stringify(messages));
       if (typeof result === 'string') onToken(result);
+      if (result.thought) {
+        onReasoning(result.thought);
+        return { toolCalls: [], truncated: 'output' };
+      }
       return { toolCalls: typeof result === 'string' ? [] : [{ ...result, id: String(++id) }] };
     } }),
     executeTool: (call, context) => call.name === 'run_shell' ? shell(context.signal) : tools[call.name === 'spawn_agent' ? 'spawnAgent' : 'messageAgent'].run(call.input, { ...context, callId: call.id }),
@@ -35,6 +39,7 @@ function harness(turn, parallelism = 1, shell) {
     new Function('exports', 'require', js)(exports, () => deps);
     return exports;
   }
+  Object.assign(deps, load('cutThinking'));
   const tools = load('tools/agents');
   Object.assign(deps, tools, { defaultAgentModel: () => ({ endpoint, model: 'm' }) });
   const runtime = load('subagents');
@@ -52,6 +57,19 @@ function harness(turn, parallelism = 1, shell) {
 }
 const msg = (agent, message, wait = false) => ({ name: 'message_agent', input: { agent, message, wait } });
 const spawn = { name: 'spawn_agent', input: { description: 'Leaf', prompt: 'leaf' } };
+
+test('a subagent cut off mid-thinking goes on, and gives up after a few tries', async () => {
+  let turns = 0;
+  const h = harness(() => (turns++ ? 'finished' : { thought: 'planning' }));
+  await h.start();
+  assert.match(JSON.stringify(await h.next()), /finished/);
+  assert.equal(turns, 2);
+  let stuck = 0;
+  const s = harness(() => (stuck++, { thought: 'planning' }));
+  await s.start();
+  await s.next();
+  assert.equal(stuck, 3);
+});
 
 test('leaf can ask but cannot delegate or ask the user', () => {
   const { tools } = harness();

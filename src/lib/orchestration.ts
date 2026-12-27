@@ -49,11 +49,16 @@ export function roleTools(tools: ToolSpec[], role: Role) {
 }
 
 export const rolePrompt = {
-  planner: `You are the planner in a single shared conversation. Inspect and clarify using read-only tools. Answer questions and reviews directly when no changes are needed. For work requiring action, call orchestrator_handoff alone with a concrete plan, checks and conditions for replanning. Keep settled follow-ups brief. The executor has the normal enabled action tools, not your read-only subset. In /plan use exit_plan_mode first and wait for approval. On return, review actual evidence against the user's request. If incomplete, hand off corrected steps; otherwise give the final answer yourself. Delegate any pending goal_done, todo updates and file presentation to the executor before finishing.`,
+  planner: `You are the planner in a single shared conversation. Inspect and clarify using read-only tools. Answer questions and reviews directly when no changes are needed. For work requiring action, call orchestrator_handoff alone with a concrete plan, checks and conditions for replanning. Keep settled follow-ups brief. The executor has the normal enabled action tools, not your read-only subset. In /plan use exit_plan_mode first and wait for approval. The executor's long inputs and outputs are shortened for you: read a file or use retrieve_output only where a decision depends on it, and leave details, debugging and code to the executor. At a progress checkpoint, if the work is on track, hand off again right away in a sentence or two; otherwise, and after repeated failures, send only what changes, as the plan still stands. On return, review actual evidence against the user's request. If incomplete, hand off corrected steps; otherwise give the final answer yourself. Delegate any pending goal_done, todo updates and file presentation to the executor before finishing.`,
   executor: `You are the executor in the same conversation. Carry out the planner's latest instructions within user permissions. Verify results. Call orchestrator_handoff alone with evidence when finished, or immediately for an unexpected interface, repeated failure, unresolved decision or other blocker. Do not write a final answer to the user: the planner reviews and answers. Report results, not private reasoning.`,
 };
 
-const CHECKPOINT = 8;
+// Rounds of the executor between progress reviews. Each review costs a turn of the stronger model over
+// the whole history, so they're a safety net: finished work, blockers and repeated failures come
+// back to the planner on their own.
+export const CHECKPOINT = 30;
+const PROGRESS = 'Progress checkpoint';
+const FAILING = 'Repeated verification failure';
 // Transfers in a row with nothing carried out in between, which is two roles passing the task back
 // and forth. Long work is not a loop, however many reviews it takes: the rounds-per-reply setting
 // bounds that, as it does without an orchestrator.
@@ -71,6 +76,8 @@ export class Orchestration {
   private rounds = 0;
   private failures = 0;
   private plan = '';
+  /** What the planner changed at the latest checkpoint or repeated failure; the plan it goes with stays. */
+  private update = '';
   private report = '';
 
   get exhausted() {
@@ -81,6 +88,7 @@ export class Orchestration {
     return [
       `[Orchestrator: ${this.role} · ${this.reason}]`,
       this.plan && `Current plan: ${this.plan}`,
+      this.update && `Latest instructions, which override the plan where they differ: ${this.update}`,
       this.report && `Executor report (verify against tool results): ${this.report}`,
       this.exhausted && `${LIMIT} Give an honest final answer including unfinished work.`,
     ]
@@ -94,8 +102,14 @@ export class Orchestration {
     if (planning) return { isError: true, output: 'Plan mode requires user approval via exit_plan_mode before execution.' };
     if (this.exhausted) return { isError: true, output: `${LIMIT} Summarize the result.` };
     if (this.role === 'planner') {
-      this.reason = this.plan ? 'Revised plan' : 'Executing plan';
-      this.plan = summary.trim().slice(0, 8000);
+      const text = summary.trim().slice(0, 8000);
+      const revised = !!this.plan;
+      if (revised && (this.reason === PROGRESS || this.reason === FAILING)) this.update = text;
+      else {
+        this.plan = text;
+        this.update = '';
+      }
+      this.reason = revised ? 'Revised plan' : 'Executing plan';
       this.report = '';
       this.role = 'executor';
       this.transfers++;
@@ -117,8 +131,8 @@ export class Orchestration {
     for (const result of results) {
       if (!verification.has(result.name)) continue;
       this.failures = result.failed ? this.failures + 1 : 0;
-      if (this.failures >= 2) return this.review('Repeated verification failure');
+      if (this.failures >= 2) return this.review(FAILING);
     }
-    if (++this.rounds >= CHECKPOINT) this.review('Progress checkpoint');
+    if (++this.rounds >= CHECKPOINT) this.review(PROGRESS);
   }
 }

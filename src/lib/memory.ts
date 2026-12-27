@@ -272,12 +272,17 @@ function transcript(c: Conversation) {
     .join('\n\n');
 }
 
-/** The read_chat tool: a past chat's transcript, a page at a time. */
-export function readChat(fromId: string, chatId: string, offset: number) {
+/**
+ * The read_chat tool: a past chat's transcript, a page at a time. `named` are chats the user mentioned,
+ * which can be read across the wall of a project with its own memory.
+ */
+export function readChat(fromId: string, chatId: string, offset: number, named: string[] = []) {
   const c = useChats.getState().conversations[chatId];
   if (!c) throw new MemoryError(`No chat "${chatId}". Find chats with search_chats.`);
   if (c.memory === false) throw new MemoryError('That chat is a temporary chat, which other chats cannot read.');
-  if (!canSee(fromId, c)) throw new MemoryError('That chat is walled off from this one by a project with its own memory.');
+  if (!canSee(fromId, c) && !named.includes(chatId)) {
+    throw new MemoryError('That chat is walled off from this one by a project with its own memory. The user can let you read it by mentioning it with "@".');
+  }
   const text = transcript(c);
   const start = Math.max(0, offset);
   const page = text.slice(start, start + CHAT_PAGE_CHARS);

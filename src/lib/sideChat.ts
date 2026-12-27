@@ -11,6 +11,7 @@ import { interruptContent, isDraft } from './chatIndex';
 import { SIDE_TOOLS } from './commands';
 import { buildWire, historyUnits, unitsOf } from './context';
 import { CALL_CUT_OFF, cutOff, OUTPUT_CUT_OFF, WINDOW_FULL } from './contextSize';
+import { CLOSE_THINKING, continueThinking, THINKING_RETRIES, ThinkingWatch } from './cutThinking';
 import { resolveMentions } from './mentions';
 import { getAdapter, type AttachmentPart, type ContentPart, type Endpoint, type StreamResult, type ToolCallDraft, type ToolPart, type WireMessage } from './providers';
 import { modelMediaInputs, optionsForModel } from './providers/modelOptions';
@@ -148,12 +149,13 @@ function mentionsIn(chatId: string, text: string, attachments: AttachmentPart[])
   } catch {
     // The question goes as typed.
   }
-  const { context, mentions, grants } = resolved;
+  const { context, mentions, grants, chats } = resolved;
   if (!context && !mentions.length && !grants.length) return undefined;
   return {
     ...(context ? { context } : {}),
     ...(mentions.length ? { mentions } : {}),
     ...(grants.length ? { grants } : {}),
+    ...(chats?.length ? { chats } : {}),
   };
 }
 
@@ -296,12 +298,17 @@ async function answer(chatId: string, complete?: () => void | Promise<void>, fai
       notes: withTools ? chat.notes : undefined,
     });
 
-    // Other chats' files its questions mentioned, for it alone to read.
-    const grants = thread.flatMap((m) => m.content.flatMap((p) => (p.type === 'text' ? (p.grants ?? []) : [])));
+    // Other chats' files its questions mentioned, and chats, for it alone to read.
+    const asked = thread.flatMap((m) => m.content.flatMap((p) => (p.type === 'text' ? [p] : [])));
+    const grants = asked.flatMap((p) => p.grants ?? []);
+    const chats = asked.flatMap((p) => p.chats ?? []);
 
     let steps: NonNullable<SideMessage['steps']> = failed?.steps ?? [];
     let answered = false;
     let interrupted: string | undefined;
+    // After a response cut off mid-thinking (see lib/cutThinking).
+    let carried: string | undefined;
+    let cutThoughts = 0;
     for (let step = 1; ; step++) {
       const final = wrapUp;
       stepController = new AbortController();
@@ -310,10 +317,12 @@ async function answer(chatId: string, complete?: () => void | Promise<void>, fai
       const before = content.length;
       failedAt = before;
       const reply: SideMessage = { id: replyId, role: 'assistant', content: withInlineThoughts(content), createdAt: 0, status: 'streaming' };
-      const messages = joined(history, await buildWire(unitsOf([...thread, reply]), [], { ...wire, tagged: false }), request);
+      const asked = joined(history, await buildWire(unitsOf([...thread, reply]), [], { ...wire, tagged: false }), request);
+      const messages = carried ? withRequest(asked, carried) : asked;
       const taken = new Set(content.flatMap((p) => (p.type === 'tool' ? [p.id] : [])));
       let firstChunkAt = 0;
       let chars = 0;
+      const watch = new ThinkingWatch();
       const chunk = (n: number) => {
         firstChunkAt ||= Date.now();
         chars += n;
@@ -327,7 +336,7 @@ async function answer(chatId: string, complete?: () => void | Promise<void>, fai
           apiKey,
           model,
           // Answering now shouldn't mean a long think first.
-          effort: final && effort ? effort.levels[0] : effortLevel,
+          effort: (final || cutThoughts > 1) && effort ? effort.levels[0] : effortLevel,
           system,
           tools: withTools ? offered : undefined,
           cacheKey: chatId,
@@ -335,12 +344,14 @@ async function answer(chatId: string, complete?: () => void | Promise<void>, fai
           signal,
           onToken: (token) => {
             if (signal.aborted) return;
+            watch.onToken(token);
             thoughtDone();
             content = withText(content, token);
             chunk(token.length);
           },
           onReasoning: (token) => {
             if (signal.aborted) return;
+            watch.onReasoning(token);
             thinkingSince ||= Date.now();
             content = withReasoning(content, token);
             chunk(token.length);
@@ -384,10 +395,20 @@ async function answer(chatId: string, complete?: () => void | Promise<void>, fai
         break;
       }
       if (cut === 'output' && !result.toolCalls.length) {
+        const thoughts = watch.unfinished();
+        if (thoughts != null && !final && cutThoughts < THINKING_RETRIES) {
+          if (watch.inline) content = withText(content, CLOSE_THINKING);
+          carried = continueThinking(thoughts);
+          cutThoughts++;
+          show();
+          continue;
+        }
         answered = true;
         interrupted = OUTPUT_CUT_OFF;
         break;
       }
+      carried = undefined;
+      cutThoughts = 0;
       if (final || !withTools || !result.toolCalls.length) {
         answered = !!messageText({ content: withInlineThoughts(content.slice(before)) }).trim();
         if (final && !answered) interrupted = 'Stopped without an answer';
@@ -428,7 +449,7 @@ async function answer(chatId: string, complete?: () => void | Promise<void>, fai
           continue;
         }
         const started = Date.now();
-        const outcome = await executeTool(call, { signal, conversationId: chatId, messageId: replyId, step: stepId, budget, side: { grants } });
+        const outcome = await executeTool(call, { signal, conversationId: chatId, messageId: replyId, step: stepId, budget, side: { grants, chats } });
         settle(call, {
           status: outcome.isError ? 'error' : 'done',
           output: outcome.output,

@@ -239,7 +239,38 @@ test('providers serialize model output caps and video using their wire formats',
     model: claude, messages: [], effort: 'high' });
   assert.equal(limited.max_tokens, 2048);
   assert.equal(limited.thinking.budget_tokens, 2047);
-  assert.equal(buildAnthropicBody({ endpoint: anthropic, model: claude, messages: [] }).max_tokens, 8192);
+  assert.equal(buildAnthropicBody({ endpoint: anthropic, model: claude, messages: [] }).max_tokens, 64_000);
+});
+
+test('Claude models are asked for as much output as each can write', () => {
+  const deps = { '../storage': { uid: () => 'test' }, '@/lib/net': { fetch: async () => new Response('') } };
+  const { buildAnthropicBody, outputLimitOfAnthropicModel } = loadSrc('lib/providers/anthropic', deps);
+  const endpoint = { id: 'test', type: 'claude', baseUrl: 'https://api.anthropic.com', models: [] };
+  const body = (model, effort, modelOptions) => buildAnthropicBody({ endpoint: { ...endpoint, modelOptions }, model, messages: [], effort });
+  for (const [model, limit] of [
+    ['claude-opus-5-6', 128_000],
+    ['claude-fable-5-2', 128_000],
+    ['claude-haiku-5-5', 128_000],
+    ['claude-sonnet-4-6', 128_000],
+    ['claude-opus-4-5-20251101', 64_000],
+    ['claude-sonnet-4-20250514', 64_000],
+    ['claude-haiku-4-5-20251001', 64_000],
+    ['claude-opus-4-1-20250805', 32_000],
+    ['claude-3-haiku-20240307', 4096],
+  ]) {
+    assert.equal(body(model, 'high').max_tokens, limit, model);
+    assert.equal(body(model).max_tokens, limit, model);
+  }
+  // A thinking budget leaves room for the answer under the model's limit.
+  assert.equal(body('claude-opus-4-1', 'max').thinking.budget_tokens, 32_000 - 8192);
+  // A cap set by the user stands, and a model that isn't Claude keeps the careful defaults.
+  assert.equal(body('claude-opus-5-6', 'high', { 'claude-opus-5-6': { maxOutputTokens: 50_000 } }).max_tokens, 50_000);
+  assert.equal(body('glm-5', 'high').max_tokens, 32_000);
+  assert.equal(body('glm-5').max_tokens, 8192);
+  // Only a limit the app doesn't know already is saved from the listing.
+  assert.deepEqual(outputLimitOfAnthropicModel({ id: 'claude-opus-5-6', max_tokens: 128_000 }), {});
+  assert.deepEqual(outputLimitOfAnthropicModel({ id: 'claude-nova-6', max_tokens: 256_000 }), { maxOutputTokens: 256_000 });
+  assert.deepEqual(outputLimitOfAnthropicModel({ id: 'claude-nova-6', max_tokens: null }), {});
 });
 
 test('the top level of a model range gets the hardest thinking the provider takes', () => {

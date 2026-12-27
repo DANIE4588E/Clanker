@@ -1,5 +1,6 @@
 import { messageText, useChats, type CompressionBlock, type ContextNote, type Conversation, type Message } from '@/store/chats';
 import type { ProviderType, ToolPart, WireImage, WireMessage } from './providers';
+import { HANDOFF } from './orchestration';
 import { describeCall } from './tools/describe';
 
 /**
@@ -142,6 +143,46 @@ function asideText(c: ToolPart, at: string) {
     `[Output put aside to free context (${output.length} characters). Get it back with retrieve_output, ${at}.]\n` +
     `${output.slice(0, 400)}\n[…]\n${output.slice(-200)}`
   );
+}
+
+// What a planner is shown of the executor's calls (see WireOptions.brief), in characters: texts longer
+// than `max` keep their start and end. Cut the same way every time, so the prompt cache holds.
+const BRIEF_INPUT = { max: 500, head: 250, tail: 100 };
+const BRIEF_OUTPUT = { max: 1000, head: 300, tail: 500 };
+
+const isBrief = (c: ToolPart, asker: string | undefined) =>
+  !!asker && c.role === 'executor' && c.orchestratorSource !== asker && c.name !== HANDOFF;
+
+function clip(text: string, { max, head, tail }: typeof BRIEF_INPUT, more = '') {
+  if (text.length <= max) return text;
+  return `${text.slice(0, head)}\n[… ${text.length - head - tail} characters left out${more} …]\n${text.slice(-tail)}`;
+}
+
+function briefInput(value: unknown): unknown {
+  if (typeof value === 'string') return clip(value, BRIEF_INPUT);
+  if (Array.isArray(value)) return value.map(briefInput);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, briefInput(v)]));
+  return value;
+}
+
+const briefOutput = (c: ToolPart, at: string) => clip(c.output ?? '', BRIEF_OUTPUT, `; retrieve_output, ${at}, has it whole`);
+
+const briefTokenCache = new WeakMap<ToolPart, number>();
+
+/** Tokens a unit is smaller by for a planner that gets the executor's calls in brief. */
+function briefSaving(unit: Unit, asker: string | undefined) {
+  let saved = 0;
+  for (const c of unit.calls) {
+    if (!isBrief(c, asker)) continue;
+    let n = briefTokenCache.get(c);
+    if (n == null) {
+      n = tokensOf(JSON.stringify(c.input)) - tokensOf(JSON.stringify(briefInput(c.input)));
+      if (!c.aside) n += tokensOf(c.output ?? '') - tokensOf(briefOutput(c, 'ref m100, call 1'));
+      briefTokenCache.set(c, n);
+    }
+    saved += n;
+  }
+  return saved;
 }
 
 function callTokens(c: ToolPart) {
@@ -298,6 +339,11 @@ type WireOptions = {
    * untagged — a chat from before calls were tagged — goes over as it stands.
    */
   orchestratorSource?: string;
+  /**
+   * For an Orchestrator's planner, its own source: long inputs and outputs of the executor's calls
+   * go over shortened. It reviews the work rather than doing it, and can fetch any output whole.
+   */
+  brief?: string;
   readBase64: (file: string) => Promise<string | null>;
   attachmentPath?: (file: string) => string | undefined;
 };
@@ -378,7 +424,8 @@ ${part.context}`;
 }
 
 async function stepToWire(unit: Unit, opts: WireOptions, idOf: (id: string) => string): Promise<WireMessage[]> {
-  const { text, calls } = unit;
+  const { text } = unit;
+  const calls = unit.calls.map((c) => (isBrief(c, opts.brief) ? { ...c, input: briefInput(c.input) as ToolPart['input'] } : c));
   if (!opts.withTools) {
     const summary = calls.map((c) => `[${c.name} ${JSON.stringify(c.input).slice(0, 300)} → ${(c.output ?? '').slice(0, 1500)}]`);
     return [{ role: 'assistant', text: [text, ...summary].filter(Boolean).join('\n\n'), images: [] }];
@@ -410,7 +457,8 @@ async function stepToWire(unit: Unit, opts: WireOptions, idOf: (id: string) => s
         const base64 = await opts.readBase64(img.file);
         if (base64) images.push({ base64, mimeType: img.mimeType });
       }
-      const text = c.aside ? asideText(c, `ref ${refName(unit.ref!)}${calls.length > 1 ? `, call ${index + 1}` : ''}`) : (c.output ?? '');
+      const at = `ref ${refName(unit.ref!)}${calls.length > 1 ? `, call ${index + 1}` : ''}`;
+      const text = c.aside ? asideText(c, at) : isBrief(c, opts.brief) ? briefOutput(c, at) : (c.output ?? '');
       const output = [text, ...skipped].filter(Boolean).join('\n\n');
       return { callId: idOf(c.id), name: c.name, output, isError: c.status === 'error', images };
     })
@@ -492,17 +540,17 @@ export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts:
  * What a unit costs as sent: itself, and the context note that follows it. Notes aren't part of
  * the unit, which is shared and cached, so they're counted here.
  */
-const costOf = (unit: Unit, notes: Record<string, ContextNote> | undefined) => {
+const costOf = (unit: Unit, notes: Record<string, ContextNote> | undefined, brief?: string) => {
   const note = notes?.[unit.key];
-  return unit.tokens + (note ? tokensOf(note.text) : 0);
+  return unit.tokens - briefSaving(unit, brief) + (note ? tokensOf(note.text) : 0);
 };
 
-/** Estimated tokens of the history as sent, after compression, with the notes that go with it. */
-export function visibleTokens(units: Unit[], blocks: CompressionBlock[], notes?: Record<string, ContextNote>) {
+/** Estimated tokens of the history as sent, after compression, with the notes that go with it. `brief`: see WireOptions. */
+export function visibleTokens(units: Unit[], blocks: CompressionBlock[], notes?: Record<string, ContextNote>, brief?: string) {
   const ranges = applied(units, blocks);
-  let total = units.reduce((n, u) => n + costOf(u, notes), 0);
+  let total = units.reduce((n, u) => n + costOf(u, notes, brief), 0);
   for (const { block, start, end } of ranges) {
-    for (let i = start; i <= end; i++) total -= costOf(units[i], notes);
+    for (let i = start; i <= end; i++) total -= costOf(units[i], notes, brief);
     total += tokensOf(block.summary) + 15;
   }
   return total;
@@ -965,10 +1013,10 @@ export function mechanicalSummary(units: Unit[], blocks: CompressionBlock[], sta
 }
 
 /** Estimated tokens of a chat's history as it would be sent now. */
-export function historyTokens(conversationId: string, replyId: string) {
+export function historyTokens(conversationId: string, replyId: string, brief?: string) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) return 0;
-  return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes);
+  return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes, brief);
 }
 
 /** Puts aside the long outputs in units [lo, hi], the oldest first, until the history is down to `target`. */

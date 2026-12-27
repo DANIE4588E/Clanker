@@ -22,6 +22,12 @@ export function grantsOf(conversationId: string): ReadGrant[] {
   return out;
 }
 
+/** The chats its messages named that a project with its own memory would keep from it. */
+export function chatsNamedIn(conversationId: string): string[] {
+  const messages = useChats.getState().conversations[conversationId]?.messages ?? [];
+  return messages.flatMap((m) => (m.role === 'user' ? m.content.flatMap((p) => (p.type === 'text' ? (p.chats ?? []) : [])) : []));
+}
+
 /** An absolute path cut into its names ("..", "." worked out), or null for a relative one. */
 function partsOf(input: string): { parts: string[]; windows: boolean } | null {
   let p = input.trim().replace(/\\/g, '/');

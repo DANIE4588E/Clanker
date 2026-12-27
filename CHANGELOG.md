@@ -1,3 +1,18 @@
+# Clanker 1.3.0-beta.53
+
+## Orchestrators
+- **The planner uses far less.** Reviewing every 8 rounds of the executor, over the whole history, could cost several times what the planner model would have used doing the job alone. It now checks in every 30 rounds. Finished work, blockers and repeated test failures still come back to it straight away.
+- **It reads the executor's work in brief.** Long files the executor wrote and long outputs it got are shortened for the planner, which can still open any of them whole. The executor sees everything, as before.
+- **Claude planners read their earlier history from the cache again.** After a long stretch by the executor, Claude no longer found what it had cached and took in the whole chat as new. The cache now also lasts an hour for planners rather than 5 minutes.
+- **Check-ins are short.** When work is on track the planner says so in a sentence or two, and the plan stays as it was instead of being written out again.
+
+## Mentions
+- **"@" finds chats in every project.** Chats in a project with project-only memory were missing from the list, and typing their name did nothing. They now show with their project's name, and mentioning one lets that chat read it. Models still can't find or open such chats by themselves.
+
+## Models
+- **Claude can write as much as each model allows.** Clanker capped every Claude response at 32,000 tokens, or 8,192 without an effort level, and thinking counts toward that. It now uses the model's own limit: 128,000 for Opus 5.6 and other current models, less for older ones. A “Max output tokens” you set yourself still applies, and when it's empty the field shows the limit in use.
+- **A response cut off while thinking carries on by itself.** A model that spent its whole output limit on thinking used to end the reply with nothing written. It's now asked again with its thoughts so far and told to start on the work. After two more tries in a row the reply stops as before, the second of them at the model's lowest effort. This works with every provider, and in side chats, subagents and Megaswarm too.
+
 # Clanker 1.3.0-beta.52
 
 ## Always-on agent

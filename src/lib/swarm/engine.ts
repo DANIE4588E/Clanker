@@ -3,8 +3,10 @@ import { useSettings } from '@/store/settings';
 import { useSwarms } from '@/store/swarms';
 import { untilAborted } from '../abort';
 import { readAttachmentBase64 } from '../attachments';
+import { withRequest } from '../chat';
 import { buildWire, CHARS_PER_TOKEN, tokensOf, unitsOf } from '../context';
 import { compressionLimits, cutOff, OUTPUT_CUT_OFF } from '../contextSize';
+import { CLOSE_THINKING, continueThinking, THINKING_RETRIES, ThinkingWatch } from '../cutThinking';
 import { getAdapter, ProviderError, type ContentPart, type Endpoint, type StreamResult, type ToolSpec, type ToolPart } from '../providers';
 import { modelMediaInputs, optionsForModel } from '../providers/modelOptions';
 import { workspaceFor } from '../projects';
@@ -204,6 +206,9 @@ async function runLoop(opts: LoopOptions): Promise<LoopResult> {
   let blockedReason: string | undefined;
   let interrupted: string | undefined;
   let reportFrom = 0;
+  // After a response cut off mid-thinking (see lib/cutThinking).
+  let carried: string | undefined;
+  let cutThoughts = 0;
 
   for (let step = 1; step <= opts.maxSteps; step++) {
     if (signal.aborted) throw new Error('Stopped');
@@ -213,7 +218,9 @@ async function runLoop(opts: LoopOptions): Promise<LoopResult> {
     let chars = 0;
     let result: StreamResult | undefined;
     let windowFull = false;
-    const messages = await buildWire(unitsOf(history()), [], wire);
+    const asked = await buildWire(unitsOf(history()), [], wire);
+    const messages = carried ? withRequest(asked, carried) : asked;
+    const watch = new ThinkingWatch();
     const estimatedInput = promptChars(system, tools, messages);
 
     for (let attempt = 0; ; attempt++) {
@@ -223,7 +230,7 @@ async function runLoop(opts: LoopOptions): Promise<LoopResult> {
             endpoint,
             apiKey,
             model,
-            effort,
+            effort: cutThoughts > 1 && effort ? (endpoint.efforts?.[model]?.[0] ?? effort) : effort,
             system,
             tools: tools.length ? tools : undefined,
             cacheKey: opts.cacheKey,
@@ -231,11 +238,13 @@ async function runLoop(opts: LoopOptions): Promise<LoopResult> {
             signal,
             onToken: (token) => {
               if (signal.aborted) return;
+              watch.onToken(token);
               chars += token.length;
               content = withText(content, token);
             },
             onReasoning: (token) => {
               if (signal.aborted) return;
+              watch.onReasoning(token);
               chars += token.length;
               content = withReasoning(content, token);
             },
@@ -262,6 +271,15 @@ async function runLoop(opts: LoopOptions): Promise<LoopResult> {
       }
       windowFull = true;
     }
+    const thoughts = cut === 'output' && !result.toolCalls.length ? watch.unfinished() : undefined;
+    if (thoughts != null && cutThoughts < THINKING_RETRIES && step < opts.maxSteps) {
+      if (watch.inline) content = withText(content, CLOSE_THINKING);
+      carried = continueThinking(thoughts);
+      cutThoughts++;
+      continue;
+    }
+    carried = undefined;
+    cutThoughts = 0;
     if (windowFull || (cut === 'output' && !result.toolCalls.length)) {
       interrupted = windowFull ? 'Context window full' : OUTPUT_CUT_OFF;
       reportFrom = before;

@@ -8,7 +8,7 @@ import { useSettings } from '@/store/settings';
 import { ClankerShell } from '../../../modules/clanker-shell';
 import { untilAborted } from '../abort';
 import { importAsset } from '../attachments';
-import { grantedAt, type GrantedPlace } from '../grants';
+import { chatsNamedIn, grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, retrieveOutput, searchContext } from '../context';
 import { describeJob, getJob, type Job, jobsOf, killJob, look, markTold, runOrMove, startJob, waitForJob } from '../jobs';
 import { SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
@@ -111,9 +111,9 @@ export type ToolContext = {
   budget: number;
   /**
    * A side chat's call: only SIDE_TOOLS run, nothing is written, and what it reads doesn't count as
-   * seen by the chat's own model, which never gets the result. `grants` are what its own messages let it read.
+   * seen by the chat's own model, which never gets the result. `grants` and `chats` are what its own messages let it read.
    */
-  side?: { grants: ReadGrant[] };
+  side?: { grants: ReadGrant[]; chats: string[] };
   /** A subagent's call (see lib/subagents): `depth` 1 is one the chat's model started. */
   /** `asks`: a workflow step's agent that may ask the user, for the run and workflow named. */
   agent?: { id: string; depth: number; asks?: { runId: string; workflow: string } };
@@ -1169,8 +1169,9 @@ const readChatTool: Tool = {
     },
     required: ['chat_id'],
   },
-  async run(input, { conversationId }) {
-    return { output: clip(readChat(conversationId, str(input.chat_id, 'chat_id'), Math.max(0, Number(input.offset) || 0))) };
+  async run(input, { conversationId, side }) {
+    const named = [...chatsNamedIn(conversationId), ...(side?.chats ?? [])];
+    return { output: clip(readChat(conversationId, str(input.chat_id, 'chat_id'), Math.max(0, Number(input.offset) || 0), named)) };
   },
 };
 

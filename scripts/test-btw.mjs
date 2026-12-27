@@ -168,6 +168,7 @@ const sideChat = load('src/lib/sideChat.ts', {
   './commands': { SIDE_TOOLS: ['read_file'] },
   './context': { buildWire: async () => [], historyUnits: () => [], unitsOf: () => [] },
   './contextSize': { CALL_CUT_OFF: 'cut', cutOff: () => null, OUTPUT_CUT_OFF: 'cut', WINDOW_FULL: 'full' },
+  './cutThinking': load('src/lib/cutThinking.ts', {}),
   './mentions': { resolveMentions: () => ({ mentions: [], grants: [] }) },
   './providers': {
     getAdapter: () => ({

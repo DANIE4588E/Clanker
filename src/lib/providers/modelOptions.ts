@@ -5,6 +5,28 @@ export function optionsForModel(endpoint: Pick<Endpoint, 'modelOptions'>, model:
   return options && Object.hasOwn(options, model) ? options[model] : undefined;
 }
 
+/** Reads "claude-opus-4-6", "claude-3-5-sonnet" etc. as [4, 6] / [3, 5]; date suffixes → minor 0. */
+export function claudeVersion(model: string): [number, number] | null {
+  const m = model.toLowerCase().match(/claude-(?:[a-z]+-)?(\d+)(?:[.-](\d+))?/);
+  if (!m) return null;
+  const minor = m[2] ? parseInt(m[2]) : 0;
+  return [parseInt(m[1]), minor > 20 ? 0 : minor];
+}
+
+/**
+ * The most a Claude model can write in one response, thinking included, as Anthropic documents it.
+ * The API needs a cap with every request. Undefined for models that aren't Claude.
+ */
+export function claudeOutputLimit(model: string): number | undefined {
+  const v = claudeVersion(model);
+  if (!v) return undefined;
+  const [major, minor] = v;
+  if (major > 4 || (major === 4 && minor >= 6)) return 128_000;
+  if (major === 4) return /opus/i.test(model) && minor < 5 ? 32_000 : 64_000;
+  if (major === 3 && minor >= 7) return 64_000;
+  return major === 3 && minor >= 5 ? 8192 : 4096;
+}
+
 export function isOpenAINative(baseUrl: string) {
   return /^https?:\/\/api\.openai\.com(?:[/:]|$)/i.test(baseUrl.trim());
 }

@@ -13,8 +13,11 @@ import {
 } from '../subscriptions';
 import {
   buildAnthropicBody,
+  cacheEndOf,
   consumeAnthropicStream,
   effortsOfAnthropicModel,
+  keepCacheEnd,
+  outputLimitOfAnthropicModel,
   type AnthropicModel,
 } from './anthropic';
 import { getJson, joinUrl, ProviderError, request } from './http';
@@ -60,6 +63,7 @@ export const claudeSub: ProviderAdapter = {
             id: m.id,
             efforts: effortsOfAnthropicModel(m),
             contextLength: m.max_input_tokens,
+            ...outputLimitOfAnthropicModel(m),
           }));
           return { models: models.length ? models : FALLBACK_MODELS };
         } catch (e) {
@@ -74,7 +78,7 @@ export const claudeSub: ProviderAdapter = {
     });
   },
 
-  async stream({ endpoint, model, messages, system, effort, tools, cacheKey, signal, onToken, onReasoning, onToolDraft }) {
+  async stream({ endpoint, model, messages, system, effort, tools, cacheKey, longCache, signal, onToken, onReasoning, onToolDraft }) {
     let clientVersion = getCachedClaudeCodeVersion();
     let started = false;
     const emitToken = (t: string) => {
@@ -105,6 +109,8 @@ export const claudeSub: ProviderAdapter = {
           systemPrefix: CLAUDE_CODE_SYSTEM_PREFIX,
           effort,
           tools,
+          cacheEnd: cacheEndOf(cacheKey),
+          longCache,
         });
 
         let res;
@@ -128,6 +134,7 @@ export const claudeSub: ProviderAdapter = {
           throw e;
         }
 
+        keepCacheEnd(cacheKey, messages);
         const usageStore = useSubscriptionUsage.getState();
         const key = accountUsageKey(endpoint.id, account.id);
         const updated = parseClaudeUsageHeaders(res.headers, usageStore.byAccount[key]);

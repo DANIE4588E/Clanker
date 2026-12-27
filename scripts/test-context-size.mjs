@@ -147,6 +147,7 @@ test('a response that stopped at the end of the window is told apart from one at
 
 test('context reuses settled units but renumbers after edits and preserves compression costs', () => {
   const ctx = load('context.ts', {
+    './orchestration': { HANDOFF: 'orchestrator_handoff' },
     '@/store/chats': { messageText: (m) => m.content.map((p) => p.type === 'text' ? p.text : '').join('') },
     './tools/describe': {},
   });
@@ -173,6 +174,7 @@ test('context reuses settled units but renumbers after edits and preserves compr
 test('a handover sums up everything before the message being answered, and marks the reply', () => {
   let conversation;
   const ctx = load('context.ts', {
+    './orchestration': { HANDOFF: 'orchestrator_handoff' },
     '@/store/chats': {
       messageText: (m) => m.content.map((p) => p.text ?? '').join(''),
       useChats: { getState: () => ({ conversations: { c: conversation }, setCompressions: (_, blocks) => (conversation = { ...conversation, compressions: blocks }) }) },

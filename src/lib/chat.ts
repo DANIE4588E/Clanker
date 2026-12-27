@@ -19,6 +19,7 @@ import { askEverywhere } from '@/store/asks';
 import { getJob, hasRunningJobs, killChatJobs, killJob, onJobNews, takeJobNews } from './jobs';
 import { autoCompress, buildWire, compactEnd, compactHistory, historyTokens, historyUnits, tokensOf, unitsOf } from './context';
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, lastWriters, OUTPUT_CUT_OFF, realTokens, recordMeasure, seedMeasure, WINDOW_FULL } from './contextSize';
+import { CLOSE_THINKING, continueThinking, THINKING_RETRIES, ThinkingWatch } from './cutThinking';
 import { compactRequest, dismissCompactionError, setCompaction, useCompaction } from './compact';
 import { ensureMemoryBase, extractMemories, memoryOn, prepareRecall } from './memory';
 import { btwCommand, compactCommand, computerUseCommand, goalCommand, goalControl, megaSwarmCommand, planCommand, studyCommand, studyControl, type GoalCommand } from './commands';
@@ -230,7 +231,7 @@ function completeUserMessage(id: string, messageId: string, text: string, attach
   } catch {
     // The message goes as typed.
   }
-  const { mentions, grants } = resolved;
+  const { mentions, grants, chats } = resolved;
   const context = [note, resolved.context].filter(Boolean).join('\n\n') || undefined;
 
   // Most messages are complete as typed.
@@ -246,6 +247,7 @@ function completeUserMessage(id: string, messageId: string, text: string, attach
               ...(context ? { context } : {}),
               ...(mentions.length ? { mentions } : {}),
               ...(grants.length ? { grants } : {}),
+              ...(chats?.length ? { chats } : {}),
             },
           ]
         : []),
@@ -1375,7 +1377,9 @@ async function runCompletion(
     const measureKey = role === 'executor' ? id + ':executor' : id;
     // Outputs are only put aside for a model that can get them back.
     const aside = !!tools?.some((t) => t.name === 'retrieve_output');
-    return { ...config, tools, system, limits, overhead, source, measureKey, aside };
+    // The planner reviews the executor's work: it gets the long parts shortened, where it can fetch them.
+    const brief = role === 'planner' && aside ? source : undefined;
+    return { ...config, tools, system, limits, overhead, source, measureKey, aside, brief };
   });
   const reply = () => useChats.getState().conversations[id]?.messages.find((m) => m.id === replyId);
   // Ids of the reply's finished tool calls. Some servers reuse ids like "call_0" across responses;
@@ -1448,11 +1452,12 @@ async function runCompletion(
   const handle = enabled && workspaceOf(conversation).external ? selfHandle() : null;
   const attachmentPath = handle ? (file: string) => attachmentDevicePath(handle, file) : undefined;
   // Rebuilt every step: tool results grow the history and compression reshapes it.
-  const buildMessages = ({ endpoint, model, tools, source }: typeof configs[number]) => {
+  const buildMessages = ({ endpoint, model, tools, source, brief }: typeof configs[number]) => {
     const current = useChats.getState().conversations[id];
     if (!current) return Promise.resolve([]);
     return buildWire(historyUnits(current, replyId), current.compressions ?? [], {
       orchestratorSource: source,
+      brief,
       endpointType: endpoint.type,
       mediaInputs: modelMediaInputs(endpoint, optionsForModel(endpoint, model)),
       withTools: !!tools,
@@ -1474,12 +1479,15 @@ async function runCompletion(
   let interrupted: string | undefined;
   // Where the response being asked for begins in the reply, until it has arrived (see Message.failedAt).
   let failedAt: number | undefined;
+  // After a response cut off mid-thinking: what the next request says of it, and how many in a row.
+  let carried: string | undefined;
+  let cutThoughts = 0;
   try {
     // Switched to a model the chat is too big for: the one that wrote it sums it up first.
     const writers = lastWriters(conversation.messages);
     const newcomer = writers.length ? configs.find((c) =>
       !writers.some((w) => w.model === c.model && (!w.endpointId || w.endpointId === c.endpoint.id)) &&
-      realTokens(c.measureKey, c.model, c.overhead + historyTokens(id, replyId)) > c.limits.trigger) : undefined;
+      realTokens(c.measureKey, c.model, c.overhead + historyTokens(id, replyId, c.brief)) > c.limits.trigger) : undefined;
     if (newcomer) {
       // Answer now cuts it short too.
       const asked = await handOver(id, replyId, writers.at(-1)!, newcomer.model, stepController.signal);
@@ -1490,7 +1498,7 @@ async function runCompletion(
       if (wrapUp && orchestration?.role === 'executor') orchestration.review('Answer now');
       const role = orchestration?.role;
       const config = configs[role === 'executor' ? 1 : 0];
-      const { endpoint, model, budget, source, limits, level, tools, system, overhead, measureKey, aside } = config;
+      const { endpoint, model, budget, source, limits, level, tools, system, overhead, measureKey, aside, brief } = config;
       const reason = orchestration?.reason;
       if (pair && role && reason) {
         const last = reply()?.orchestration;
@@ -1511,16 +1519,18 @@ async function runCompletion(
       if (wrapUp && role === 'executor') continue;
       const apiKey = keys.get(endpoint.id);
       usedEndpoints.add(endpoint);
-      const request = orchestration?.request();
+      const request = [orchestration?.request(), carried].filter(Boolean).join('\n\n') || undefined;
       const extra = overhead + (request ? tokensOf(request) : 0);
-      const requestEstimate = () => extra + historyTokens(id, replyId);
+      const requestEstimate = () => extra + historyTokens(id, replyId, brief);
       const historyAt = (real: number) => Math.max(0, estimateFor(measureKey, model, real) - extra);
       const nudge = !wrapUp && !!tools?.some((t) => t.name === 'compress');
       const writeNote = () => writeContextNote({ conversationId: id, replyId, budget, used: realTokens(measureKey, model, requestEstimate()), nudge });
       // Past the trigger share of the budget, long old outputs are put aside and, if need be, old
       // history is compressed mechanically, down to the target. The model is asked to compress well
       // before that, with summaries that keep more.
-      autoCompress(id, replyId, historyAt(limits.trigger), historyAt(limits.target), aside);
+      // It measures the history whole, so what this model is spared of it is added to both.
+      const spared = brief ? historyTokens(id, replyId) - historyTokens(id, replyId, brief) : 0;
+      autoCompress(id, replyId, historyAt(limits.trigger) + spared, historyAt(limits.target) + spared, aside);
       // What changes between steps (time, workspace, jobs) goes after the newest history item and
       // stays there, so the system prompt and earlier history are a stable, cacheable prefix.
       if (tools) await untilAborted(writeNote(), controller.signal);
@@ -1536,6 +1546,7 @@ async function runCompletion(
       // For timing the response's decode where the server doesn't: from its first chunk to its end.
       let firstChunkAt = 0;
       let streamedChars = 0;
+      let watch = new ThinkingWatch();
       const chunk = (chars: number) => {
         streamed = true;
         firstChunkAt ||= Date.now();
@@ -1567,16 +1578,19 @@ async function runCompletion(
             model,
             // Answering now shouldn't mean a long think first, and nor should a step on the computer
             // (unless Settings → Computer → Think before each step).
-            effort: (final || computerStep(id)) && level ? endpoint.efforts?.[model]?.[0] ?? level : level,
+            // A second think in a row that ran out of room is asked for a short one too.
+            effort: (final || computerStep(id) || cutThoughts > 1) && level ? endpoint.efforts?.[model]?.[0] ?? level : level,
             system,
             // Still offered when answering now: some APIs refuse tool calls in the history without them.
             tools,
             cacheKey: role ? `${id}:${role}` : id,
+            longCache: role === 'planner',
             messages: wrapUp ? withAnswerNow(messages) : messages,
             signal: stepSignal,
             onToken: (token) => {
               if (stepSignal.aborted) return;
               chunk(token.length);
+              watch.onToken(token);
               answered ||= !!token.trim();
               markThoughtDone();
               buffer += token;
@@ -1585,6 +1599,7 @@ async function runCompletion(
             onReasoning: (token) => {
               if (stepSignal.aborted) return;
               chunk(token.length);
+              watch.onReasoning(token);
               thinkingStartedAt ||= Date.now();
               reasoningBuffer += token;
               timer ??= setTimeout(flush, FLUSH_MS);
@@ -1616,6 +1631,7 @@ async function runCompletion(
           result = undefined;
           streamed = answered = false;
           firstChunkAt = streamedChars = 0;
+          watch = new ThinkingWatch();
           if (tools) await untilAborted(writeNote(), controller.signal);
         } catch (e) {
           // Cut short to answer now; the answer follows as the next response.
@@ -1663,9 +1679,21 @@ async function runCompletion(
       if (!tools || !result.toolCalls.length) {
         settleDrafts([]);
         if (cut === 'output') {
+          const thoughts = watch.unfinished();
+          if (thoughts != null && cutThoughts < THINKING_RETRIES) {
+            if (watch.inline) {
+              buffer += CLOSE_THINKING;
+              flush(true);
+            }
+            carried = continueThinking(thoughts);
+            cutThoughts++;
+            continue;
+          }
           interrupted = OUTPUT_CUT_OFF;
           break;
         }
+        carried = undefined;
+        cutThoughts = 0;
         // Rounds count per reply, and a steered one starts over. An answer asked for as it finished stands.
         if (!wrapUp && steer()) {
           step = 0;
@@ -1693,6 +1721,8 @@ async function runCompletion(
         }
         break;
       }
+      carried = undefined;
+      cutThoughts = 0;
       // Read every step, so setting a limit mid-reply can rein in a model that's spinning.
       const maxSteps = Math.min(useSettings.getState().maxSteps || Infinity, opts?.maxSteps || Infinity);
       if (step >= maxSteps) {

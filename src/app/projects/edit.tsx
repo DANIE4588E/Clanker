@@ -21,7 +21,7 @@ const MEMORY: { value: ProjectMemory; title: string; detail: string }[] = [
   {
     value: 'project',
     title: 'Project-only memory',
-    detail: 'This project can only access its own memory. Its memory and chats are hidden from outside chats.',
+    detail: 'This project can only access its own memory. Its memory and chats are hidden from outside chats, except a chat you mention there with @.',
   },
 ];
 

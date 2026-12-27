@@ -10,6 +10,7 @@ import { ANSWER_NOW, draftInput, isOverflow, withRequest } from './chat';
 import { interruptContent, isDraft } from './chatIndex';
 import { buildWire, CHARS_PER_TOKEN, tokensOf, unitsOf } from './context';
 import { CALL_CUT_OFF, compressionLimits, cutOff, estimateFor, forgetMeasure, OUTPUT_CUT_OFF, recordMeasure } from './contextSize';
+import { CLOSE_THINKING, continueThinking, THINKING_RETRIES, ThinkingWatch } from './cutThinking';
 import {
   getAdapter,
   isSubscriptionType,
@@ -579,6 +580,9 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
 
   let reportFrom = 0;
   let interrupted: string | undefined;
+  // After a response cut off mid-thinking (see lib/cutThinking).
+  let carried: string | undefined;
+  let cutThoughts = 0;
   for (let step = 1; ; step++) {
     if (rt.controller.signal.aborted) throw new Error('Stopped');
     trim(rt, workAt(limits.trigger), workAt(limits.target));
@@ -592,6 +596,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     let firstChunkAt = 0;
     let chars = 0;
     let streamed = false;
+    let watch = new ThinkingWatch();
     const chunk = (n: number) => {
       streamed = true;
       firstChunkAt ||= Date.now();
@@ -603,15 +608,16 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     let windowFull = false;
     for (let attempt = 0; ; attempt++) {
       try {
-        const messages = await buildWire(unitsOf(history()), [], wire);
-        const estimate = overhead + sizeOf(rt.content);
+        const asked = await buildWire(unitsOf(history()), [], wire);
+        const messages = carried ? withRequest(asked, carried) : asked;
+        const estimate = overhead + sizeOf(rt.content) + (carried ? tokensOf(carried) : 0);
         sentAt = Date.now();
         // Raced against its signal, so Stop and Report now don't wait on a provider slow to notice.
         result = await untilAborted(getAdapter(endpoint.type).stream({
           endpoint,
           apiKey,
           model,
-          effort: final && effort ? (endpoint.efforts?.[model]?.[0] ?? effort.level) : effort?.level,
+          effort: (final || cutThoughts > 1) && effort ? (endpoint.efforts?.[model]?.[0] ?? effort.level) : effort?.level,
           system,
           tools: tools.length ? tools : undefined,
           cacheKey: `${rt.conversationId}:agent:${depth}`,
@@ -619,6 +625,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
           signal,
           onToken: (token) => {
             if (signal.aborted) return;
+            watch.onToken(token);
             thoughtDone();
             // Do not merge text across an intervening message boundary.
             rt.content = received && rt.content.length === before
@@ -628,6 +635,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
           },
           onReasoning: (token) => {
             if (signal.aborted) return;
+            watch.onReasoning(token);
             thinkingSince ||= Date.now();
             rt.content = withReasoning(rt.content, token);
             chunk(token.length);
@@ -653,6 +661,7 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
         result = undefined;
         streamed = false;
         firstChunkAt = chars = 0;
+        watch = new ThinkingWatch();
         publish(rt);
       } catch (e) {
         // Cut short to report now; the report follows as the next response.
@@ -684,10 +693,20 @@ async function work(rt: Runtime, picked: Picked, prompt: string, depth: number, 
     }
     const cut = cutOff(result, endpoint, model);
     if (cut === 'output' && !result.toolCalls.length) {
+      const thoughts = watch.unfinished();
+      if (thoughts != null && !final && cutThoughts < THINKING_RETRIES) {
+        if (watch.inline) rt.content = withText(rt.content, CLOSE_THINKING);
+        carried = continueThinking(thoughts);
+        cutThoughts++;
+        publish(rt);
+        continue;
+      }
       reportFrom = before;
       interrupted = OUTPUT_CUT_OFF;
       break;
     }
+    carried = undefined;
+    cutThoughts = 0;
     if (!final && !result.toolCalls.length && rt.active.size && !rt.inbox.length) {
       remindParent(rt.active.values());
       if (!rt.inbox.length) await waitForMail(rt, hold, signal);

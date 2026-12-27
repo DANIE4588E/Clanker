@@ -181,6 +181,8 @@ export type TextPart = {
    * chat's tools may read from then on (and never change).
    */
   grants?: ReadGrant[];
+  /** On a user's message: ids of chats it mentioned that a project's own memory would hide, which read_chat may open from then on. */
+  chats?: string[];
 };
 
 /** A file or folder in a workspace (by its key, see Workspace) that a chat may read. */
@@ -345,6 +347,8 @@ export interface StreamOptions {
    * them where the chat's prompt is already cached. Left out for one-off requests.
    */
   cacheKey?: string;
+  /** The next request may be minutes away (a planner waiting on its executor): cache for longer, where that can be asked for. */
+  longCache?: boolean;
   signal: AbortSignal;
   onToken: (text: string) => void;
   /** Streams the model's reasoning/thinking output, when the provider exposes it. */
