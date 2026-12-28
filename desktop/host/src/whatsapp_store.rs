@@ -51,6 +51,7 @@ pub struct NewMessage {
     pub text: String,
     /// It names the user, or answers something they wrote.
     pub mentions_me: bool,
+    pub mentions: Vec<String>,
     /// It just came in, rather than being part of the history.
     pub live: bool,
     pub picture: Option<Picture>,
@@ -66,6 +67,7 @@ pub struct Message {
     pub chat: String,
     pub chat_name: String,
     pub group: bool,
+    pub participant: String,
     pub sender: String,
     pub sender_name: String,
     pub from_me: bool,
@@ -73,6 +75,7 @@ pub struct Message {
     pub at: i64,
     pub text: String,
     pub mentions_me: bool,
+    pub mentions: Vec<String>,
     /// What there is to look at: "photo", "sticker", "video" (a still) or "link" (its preview).
     pub picture: Option<String>,
 }
@@ -143,7 +146,7 @@ const SEEN: &str = "EXISTS (SELECT 1 FROM sends s JOIN messages a ON a.chat = s.
 
 const SELECT: &str = "SELECT m.seq, m.id, m.chat, COALESCE((SELECT name FROM people WHERE id = m.chat ORDER BY rank DESC LIMIT 1), ''), \
      m.sender, COALESCE((SELECT name FROM people WHERE id = m.sender ORDER BY rank DESC LIMIT 1), m.sender_name, ''), \
-     m.from_me, m.at, m.text, m.mentions_me, m.picture \
+     m.from_me, m.at, m.text, m.mentions_me, m.picture, m.tags \
      FROM messages m";
 
 fn message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
@@ -152,7 +155,12 @@ fn message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
     let from_me: bool = r.get(6)?;
     let text: String = r.get(8)?;
     let named = |name: String, id: &str| if name.is_empty() { number(id) } else { name };
+    // Keep the wire address for mentions even when contacts are indexed by phone number.
+    let tags: Option<String> = r.get(11)?;
+    let (participant, mentions) = tags.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_else(|| (sender.clone(), Vec::new()));
     Ok(Message {
+        participant,
+        mentions,
         seq: r.get(0)?,
         id: r.get(1)?,
         chat_name: named(r.get(3)?, &chat),
@@ -213,6 +221,9 @@ impl Store {
         store.keep_old_names()?;
         store.make_room_for_pictures()?;
         store.make_room_for_talk()?;
+        if !store.has_column("tags")? {
+            store.db.execute("ALTER TABLE messages ADD COLUMN tags TEXT", [])?;
+        }
         Ok(store)
     }
 
@@ -307,13 +318,15 @@ impl Store {
         let tx = self.db.transaction()?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO messages (id, chat, sender, sender_name, from_me, at, text, mentions_me, live, picture, media, to_clanker)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT OR IGNORE INTO messages (id, chat, sender, sender_name, from_me, at, text, mentions_me, live, picture, media, to_clanker, tags)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             )?;
             for (chat, sender, m) in rows {
                 let to_clanker = m.to_clanker || names_clanker(&m.text);
                 let (kind, media) = (m.picture.as_ref().map(|p| p.kind), m.picture.as_ref().map(|p| &p.data));
-                insert.execute(params![m.id, chat, sender, m.sender_name, m.from_me, m.at, m.text, m.mentions_me, m.live, kind, media, to_clanker])?;
+                let tags = (is_group(&chat) && (sender != m.sender || !m.mentions.is_empty()))
+                    .then(|| serde_json::json!([m.sender, m.mentions]).to_string());
+                insert.execute(params![m.id, chat, sender, m.sender_name, m.from_me, m.at, m.text, m.mentions_me, m.live, kind, media, to_clanker, tags])?;
             }
         }
         tx.commit()

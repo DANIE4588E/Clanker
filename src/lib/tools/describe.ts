@@ -137,6 +137,7 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
     case 'workflow_status': return p('runId') ? 'Check workflow progress' : 'List workflow runs';
     case 'workflow_read': return `Read workflow step ${p('step')}`.trim();
     case 'workflow_stop': return 'Stop workflow';
+    case 'agent_request': return 'Request private approval for a WhatsApp action';
     case 'agent_message':
       return p('text') ? `Message you: ${short(p('text'))}` : 'Message you';
     case 'agent_follow_up':
@@ -324,6 +325,7 @@ const DID: Record<string, [string, string]> = {
   enter_study_mode: ['switched study mode', 'switched study mode'],
   exit_study_mode: ['switched study mode', 'switched study mode'],
   todo_write: ['updated the todo list', 'updated the todo list'],
+  agent_request: ['requested approval', 'requested approvals'],
   agent_message: ['messaged you', 'messaged you'],
   agent_follow_up: ['set a follow-up', 'set follow-ups'],
   agent_follow_up_cancel: ['cancelled a follow-up', 'cancelled follow-ups'],

@@ -28,6 +28,10 @@ export type WhatsAppMessage = {
   chatName: string;
   group: boolean;
   sender: string;
+  /** Original participant address, before phone/LID alias resolution. */
+  participant?: string;
+  mentions?: string[];
+  ownerName?: string;
   senderName: string;
   fromMe: boolean;
   /** Clanker wrote it for the user. */
@@ -109,4 +113,4 @@ export const whatsappSpoken = (after: number | undefined) => ask<{ seq: number; 
  * Sends a message; the host puts "Clanker:" in front. `auto`: the user didn't see it first, so it has
  * to answer a message (`answers`) that the host agrees may be answered. `talk`: it was spoken to itself.
  */
-export const whatsappSend = (m: { key: string; chat: string; text: string; answers?: string; auto?: boolean; talk?: boolean }) => ask<{ id: string; text: string }>('send', m);
+export const whatsappSend = (m: { key: string; chat: string; text: string; mentions?: string[]; answers?: string; auto?: boolean; talk?: boolean }) => ask<{ id: string; text: string }>('send', m);

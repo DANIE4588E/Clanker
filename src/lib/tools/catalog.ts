@@ -66,6 +66,7 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
     title: 'Always-on agent',
     footer: 'Only the agent has these, in its own chat and its background runs. You find it in the sidebar.',
     tools: [
+      { names: ['agent_request'], title: 'Request approval from WhatsApp', detail: 'Propose an outside action for your private approval' },
       { names: ['agent_message'], title: 'Message you', detail: 'Tell you something from a background run' },
       { names: ['agent_follow_up', 'agent_follow_up_cancel'], title: 'Follow up', detail: 'Wake itself at a set time to look at something again' },
       { names: ['agent_status'], title: 'Check its own state', detail: 'What waits for you, its follow-ups and recent runs' },

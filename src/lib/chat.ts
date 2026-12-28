@@ -1377,9 +1377,8 @@ async function runCompletion(
     const measureKey = role === 'executor' ? id + ':executor' : id;
     // Outputs are only put aside for a model that can get them back.
     const aside = !!tools?.some((t) => t.name === 'retrieve_output');
-    // The planner reviews the executor's work: it gets the long parts shortened, where it can fetch them.
-    const brief = role === 'planner' && aside ? source : undefined;
-    return { ...config, tools, system, limits, overhead, source, measureKey, aside, brief };
+    const brief: typeof role | undefined = orchestration && aside ? role : undefined;
+    return { ...config, tools, system, limits, overhead, source, measureKey, aside, brief } as const;
   });
   const reply = () => useChats.getState().conversations[id]?.messages.find((m) => m.id === replyId);
   // Ids of the reply's finished tool calls. Some servers reuse ids like "call_0" across responses;
@@ -1528,9 +1527,7 @@ async function runCompletion(
       // Past the trigger share of the budget, long old outputs are put aside and, if need be, old
       // history is compressed mechanically, down to the target. The model is asked to compress well
       // before that, with summaries that keep more.
-      // It measures the history whole, so what this model is spared of it is added to both.
-      const spared = brief ? historyTokens(id, replyId) - historyTokens(id, replyId, brief) : 0;
-      autoCompress(id, replyId, historyAt(limits.trigger) + spared, historyAt(limits.target) + spared, aside);
+      autoCompress(id, replyId, historyAt(limits.trigger), historyAt(limits.target), aside, brief);
       // What changes between steps (time, workspace, jobs) goes after the newest history item and
       // stays there, so the system prompt and earlier history are a stable, cacheable prefix.
       if (tools) await untilAborted(writeNote(), controller.signal);
@@ -1582,7 +1579,7 @@ async function runCompletion(
             effort: (final || computerStep(id) || cutThoughts > 1) && level ? endpoint.efforts?.[model]?.[0] ?? level : level,
             system,
             // Still offered when answering now: some APIs refuse tool calls in the history without them.
-            tools,
+            tools: role === 'planner' && chatMode(id) === 'plan' ? roleTools(offered, role, true) : tools,
             cacheKey: role ? `${id}:${role}` : id,
             longCache: role === 'planner',
             messages: wrapUp ? withAnswerNow(messages) : messages,
@@ -1622,7 +1619,7 @@ async function runCompletion(
           markThoughtDone();
           const cost = measured(stepStats(result.usage, streamedChars, firstChunkAt ? Date.now() - firstChunkAt : 0));
           if (cost) recordStep(id, replyId, cost);
-          if (attempt >= 3 || controller.signal.aborted || !autoCompress(id, replyId, 0, historyTokens(id, replyId) / 2, aside)) {
+          if (attempt >= 3 || controller.signal.aborted || !autoCompress(id, replyId, 0, historyTokens(id, replyId, brief) / 2, aside, brief)) {
             windowFull = true;
             break;
           }
@@ -1642,7 +1639,7 @@ async function runCompletion(
             !streamed &&
             !controller.signal.aborted &&
             isOverflow(e) &&
-            autoCompress(id, replyId, 0, historyTokens(id, replyId) / 2, aside);
+            autoCompress(id, replyId, 0, historyTokens(id, replyId, brief) / 2, aside, brief);
           if (!retry) throw e;
         }
       }
@@ -1751,6 +1748,7 @@ async function runCompletion(
       settleDrafts(calls);
       // One at a time, as calls in a batch often depend on each other's files; spawn_agent calls
       // next to each other run together (see lib/subagents).
+      const planning = role === 'planner' && chatMode(id) === 'plan';
       const outcomes: { name: string; failed: boolean }[] = [];
       await runToolCalls(calls, async (call) => {
         if (stepSignal.aborted) return;
@@ -1765,10 +1763,10 @@ async function runCompletion(
         const request = useChats.getState().conversations[id]?.messages.findLast((m) => m.role === 'user');
         const outcome: ToolOutcome = orchestration && call.name === HANDOFF
           ? orchestration.handoff(call.input.summary, chatMode(id) === 'plan', calls.length === 1)
-          : role === 'planner' && !tools.some(t => t.name === call.name)
-            ? { isError: true, output: 'Planner is read-only. Send the plan to the executor with orchestrator_handoff.' }
+          : role === 'planner' && !roleTools(offered, role, planning).some(t => t.name === call.name)
+            ? { isError: true, output: 'Tool not available to the planner in the current permission mode.' }
             : await executeTool(call, {
-                planner: role === 'planner',
+                planner: planning,
                 computerTask: request?.content.some((p) => p.type === 'text' && !!computerUseCommand(p.text)),
                 signal: stepSignal,
                 conversationId: id,
@@ -1796,7 +1794,7 @@ async function runCompletion(
         }
         continue;
       }
-      if (role === 'executor') orchestration?.afterBatch(outcomes);
+      orchestration?.afterBatch(outcomes);
       if (steer() || deliverReports()) step = 0;
     }
     const chats = useChats.getState();

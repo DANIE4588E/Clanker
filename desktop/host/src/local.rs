@@ -594,7 +594,12 @@ struct WhatsAppMessages {
 async fn whatsapp_messages(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> ApiResult<Json<Value>> {
     check(&s, &headers, &uri)?;
     let req: WhatsAppMessages = parse(&body)?;
-    Ok(Json(json!(s.whatsapp.read(move |db| db.messages(&req.chat, req.before, req.limit.clamp(1, 500))).await?)))
+    let rows = s.whatsapp.read(move |db| db.messages(&req.chat, req.before, req.limit.clamp(1, 500))).await?;
+    let mut result = json!(rows);
+    if let (Some(first), Some(name)) = (result.get_mut(0), s.whatsapp.profile_name().await) {
+        first["ownerName"] = json!(name);
+    }
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]

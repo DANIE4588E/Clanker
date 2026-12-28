@@ -51,6 +51,8 @@ export type AgentAsk = {
   runId: string;
   chatId: string;
   messageId?: string;
+  /** An outside action requested over WhatsApp. Never resume the public run with its output. */
+  requestedOn?: string;
   /** The saved call. Allowing it runs exactly this, once. */
   tool: string;
   input: Record<string, unknown>;
@@ -546,6 +548,10 @@ export function settleAsk(s: AgentState, askId: string, to: { status: AskStatus;
   const old = s.asks.find((q) => q.id === askId);
   if (!old) return s;
   const q: AgentAsk = { ...old, status: to.status, answeredAt: now, ...(to.result != null ? { result: clipResult(to.result) } : {}) };
+  if (q.requestedOn) {
+    // Private completion only: neither command output nor the owner's refusal goes back to the group.
+    return { ...s, asks: s.asks.map((x) => (x.id === askId ? q : x)) };
+  }
   const text = ANSWER[to.status]?.(q);
   return {
     ...s,

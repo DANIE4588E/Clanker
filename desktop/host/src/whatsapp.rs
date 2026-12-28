@@ -79,6 +79,8 @@ pub struct Send {
     /// With `auto`: Clanker was spoken to, rather than answering for the user.
     #[serde(default)]
     pub talk: bool,
+    #[serde(default)]
+    pub mentions: Vec<String>,
 }
 
 fn failed(e: impl std::fmt::Display) -> ApiError {
@@ -111,6 +113,10 @@ impl WhatsApp {
                 eprintln!("clanker-host: WhatsApp didn't start: {}", e.message);
             }
         });
+    }
+
+    pub async fn profile_name(&self) -> Option<String> {
+        self.bot.lock().await.as_ref().map(|b| b.client().push_name()).filter(|n| !n.trim().is_empty())
     }
 
     pub fn status(&self) -> Value {
@@ -271,6 +277,8 @@ impl WhatsApp {
             (true, false) => SentAs::ForUser,
             (true, true) => SentAs::Talk,
         };
+        let mentions = m.mentions.clone();
+        let body = text.clone();
         let allowed = self
             .read(move |db| {
                 if sent_as != SentAs::Asked {
@@ -278,6 +286,12 @@ impl WhatsApp {
                     let may = if sent_as == SentAs::Talk { db.may_talk(&to_chat, id, now)? } else { db.may_answer(&to_chat, id, now)? };
                     if let Err(why) = may {
                         return Ok(Err(why));
+                    }
+                }
+                if !mentions.is_empty() {
+                    let recent = db.messages(&to_chat, None, 200)?;
+                    if !valid_tags(&body, &mentions, &recent) {
+                        return Ok(Err("Unknown group mention. Read the chat again before tagging someone.".into()));
                     }
                 }
                 Ok(if db.begin_send(&key, &to_chat, answers.as_deref(), sent_as, now)? {
@@ -290,7 +304,7 @@ impl WhatsApp {
         allowed.map_err(ApiError::forbidden)?;
 
         // A failure here may come after it left, so the key stays used.
-        let sent = tokio::time::timeout(SEND_TIMEOUT, client.send_text(to, text.clone()))
+        let sent = tokio::time::timeout(SEND_TIMEOUT, client.send_message(to, outgoing_message(&text, &m.mentions)))
             .await
             .map_err(|_| failed("No answer in time, so the message may or may not have gone out. Read the chat before trying again."))?
             .map_err(|e| failed(format!("{e}. The message may not have gone out.")))?;
@@ -299,7 +313,7 @@ impl WhatsApp {
         let mut guard = self.store.lock().unwrap();
         if let Some(db) = guard.as_mut() {
             let _ = db.end_send(&m.key, &id);
-            let _ = db.add(&[NewMessage { id: id.clone(), chat, sender: me, from_me: true, at: now, text: text.clone(), live: true, ..Default::default() }]);
+            let _ = db.add(&[NewMessage { id: id.clone(), chat, sender: me, mentions: m.mentions, from_me: true, at: now, text: text.clone(), live: true, ..Default::default() }]);
         }
         Ok(json!({ "id": id, "text": text }))
     }
@@ -494,6 +508,7 @@ impl Sink {
             sender_name: (!push.is_empty()).then(|| push.clone()),
             from_me: src.is_from_me,
             at: m.info.timestamp.as_millis(),
+            mentions: tags(&m.message),
             mentions_me: self.means_me(&m.message),
             to_clanker: self.answers_clanker(&m.message),
             picture: picture(&m.message),
@@ -571,6 +586,33 @@ impl Sink {
     }
 }
 
+fn tags(m: &wa::Message) -> Vec<String> {
+    context(m).map(|c| c.mentioned_jid.iter().take(50).cloned().collect()).unwrap_or_default()
+}
+
+fn valid_tags(text: &str, ids: &[String], recent: &[crate::whatsapp_store::Message]) -> bool {
+    ids.len() <= 5 && ids.iter().all(|id| {
+        let Some((n, server)) = id.split_once('@') else { return false };
+        matches!(server, "lid" | "s.whatsapp.net") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            && text.split('@').skip(1).any(|part| part.strip_prefix(n).is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_digit())))
+            && recent.iter().any(|m| m.group && (m.participant == *id || m.mentions.contains(id)))
+    })
+}
+
+fn outgoing_message(text: &str, ids: &[String]) -> wa::Message {
+    use crate::whatsapp_media::with;
+    use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt;
+    if ids.is_empty() {
+        return wa::Message::text(text);
+    }
+    with(|m: &mut wa::Message| {
+        m.extended_text_message = with(|t: &mut wa::message::ExtendedTextMessage| {
+            t.text = Some(text.into());
+            t.context_info = with(|c: &mut wa::ContextInfo| c.mentioned_jid = ids.to_vec()).into();
+        }).into();
+    })
+}
+
 /// Whom a message mentions, and what it answers.
 fn context(m: &wa::Message) -> Option<&wa::ContextInfo> {
     let base = m.get_base_message();
@@ -599,6 +641,7 @@ fn past(chat: &str, w: &wa::WebMessageInfo) -> Option<NewMessage> {
         at: i64::try_from(w.message_timestamp?).ok()?.checked_mul(1000)?,
         text: describe(w.message.as_option()?)?,
         picture: picture(w.message.as_option()?),
+        mentions: tags(w.message.as_option()?),
         mentions_me: false,
         to_clanker: false,
         live: false,
@@ -695,6 +738,27 @@ mod tests {
         // Someone else's Clanker.
         assert!(!sink.answers_clanker(&quoting("6592@s.whatsapp.net", "Clanker: hi")));
         assert!(!sink.answers_clanker(&wa::Message::text("Clanker: hi")));
+    }
+
+    #[test]
+    fn mentions_round_trip_and_stay_in_the_group() {
+        let mut db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        db.link_ids("11111@lid", "22222@s.whatsapp.net").unwrap();
+        let ids = vec!["33333@lid".to_string()];
+        let wire = outgoing_message("Clanker: hi @33333", &ids);
+        assert_eq!(tags(&wire), ids);
+        assert_eq!(describe(&wire).as_deref(), Some("Clanker: hi @33333"));
+        assert!(context(&outgoing_message("hello", &[])).is_none());
+        db.add(&[NewMessage {
+            id: "a".into(), chat: "group@g.us".into(), sender: "11111@lid".into(), mentions: tags(&wire), ..Default::default()
+        }]).unwrap();
+        let rows = db.messages("group@g.us", None, 10).unwrap();
+        assert_eq!(rows[0].sender, "22222@s.whatsapp.net");
+        assert!(valid_tags("hi @11111", &["11111@lid".into()], &rows));
+        assert!(valid_tags("hi @33333", &ids, &rows));
+        assert!(!valid_tags("hi @333333", &ids, &rows));
+        assert!(!valid_tags("hi @33333", &ids, &[]));
+        assert!(!valid_tags("hi @44444", &["44444@lid".into()], &rows));
     }
 
     #[test]

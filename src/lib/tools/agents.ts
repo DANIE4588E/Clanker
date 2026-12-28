@@ -50,6 +50,7 @@ export const SUBAGENT_EXCLUDED = [
   'present_files',
   'job_output',
   'job_kill',
+  'agent_request',
   'agent_message',
   'agent_follow_up',
   'agent_follow_up_cancel',

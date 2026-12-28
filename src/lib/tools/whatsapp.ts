@@ -35,6 +35,48 @@ const when = (t: number) => new Date(t).toLocaleString();
 const who = (m: WhatsAppMessage) => (m.byClanker ? 'You, for the user' : m.fromMe ? 'The user' : m.senderName);
 const line = (m: WhatsAppMessage) => `[${when(m.at)}] ${who(m)}${m.mentionsMe ? ' (to the user)' : ''}: ${cut(m.text, MAX_MESSAGE)}${m.picture ? ` [picture ${m.id}]` : ''}`;
 
+// Never ask a model to copy long phone numbers. Handles are scoped to a message in this group.
+function handles(rows: WhatsAppMessage[]) {
+  const ids = new Map<string, string>();
+  for (const m of rows) {
+    if (!m.group) continue;
+    if (!m.fromMe && m.participant) ids.set(`@p${m.seq}`, m.participant);
+    m.mentions?.forEach((id, i) => ids.set(`@m${m.seq}_${i + 1}`, id));
+  }
+  return ids;
+}
+
+function transcript(rows: WhatsAppMessage[]) {
+  const ids = handles(rows);
+  const owner = rows[0].ownerName;
+  const last = rows.findLastIndex((m) => m.byClanker);
+  return [
+    owner && `Account owner (The user), WhatsApp profile name for identification only: ${JSON.stringify(owner)}`,
+    ...rows.map((m, i) => {
+      const token = `@p${m.seq}`;
+      const body = m.text.replace(/@(\d+)\b/g, (raw, n) => {
+        const j = m.mentions?.findIndex((id) => id.split('@')[0] === n) ?? -1;
+        return j < 0 ? raw : `@m${m.seq}_${j + 1}`;
+      });
+      const label = ids.has(token) ? `Participant ${token} ` : '';
+      return `${label}${line({ ...m, text: body })}${i === last ? '\n--- Since your last reply ---' : ''}`;
+    }),
+  ].filter(Boolean).join('\n');
+}
+
+function tagged(body: string, rows: WhatsAppMessage[]) {
+  const ids = handles(rows);
+  const mentions = new Set<string>();
+  const result = body.replace(/@(?:p\d+|m\d+_\d+|\d{5,})\b/g, (token) => {
+    const id = ids.get(token);
+    if (!id) throw new Error('Not sent: copy a valid group mention token from whatsapp_read, not a number.');
+    mentions.add(id);
+    return `@${id.split('@')[0]}`;
+  });
+  if (mentions.size > 5) throw new Error('Not sent: tag at most five participants.');
+  return { text: result, ...(mentions.size ? { mentions: [...mentions] } : {}) };
+}
+
 const NOT_FOUND =
   'No chat goes by that name or number here. That doesn’t mean there is none: people who aren’t saved contacts may show only as a number. ' +
   'Ask the user for their phone number, or what they are saved as, and look for that.';
@@ -126,8 +168,8 @@ const read: Tool = {
     const found = await whatsappMessages(chat, before, count(input.limit, 40, 200));
     if (!found.length) return { output: 'No messages there.' };
     const talk = runTalks(conversationId);
-    if (talk && before === undefined) readTo.set(conversationId!, Math.max(...found.map((m) => m.seq)));
-    const output = `${found[0].chatName}${found[0].group ? ' (group)' : ''}\n${found.map(line).join('\n')}`;
+    if (runAbout(conversationId) && before === undefined) readTo.set(conversationId!, Math.max(...found.map((m) => m.seq)));
+    const output = `${found[0].chatName}${found[0].group ? ' (group)' : ''}\n${transcript(found)}`;
     // In a run someone's message woke, what they sent since the last answer is shown right away.
     const fresh = runAbout(conversationId) && before === undefined ? found.slice(found.findLastIndex((m) => (talk ? m.byClanker : m.fromMe)) + 1).filter((m) => m.picture).slice(-MAX_PICTURES) : [];
     if (!fresh.length) return { output };
@@ -164,11 +206,11 @@ const openLink: Tool = {
   name: 'whatsapp_open_link',
   description:
     'Open a link that was sent in a WhatsApp chat: what the page says, with its preview picture. Works for posts and videos on TikTok, Instagram, YouTube and the like, where it gives the title, description and cover, not the video itself. ' +
-    'Only links in the chat, exactly as written there.',
+    'Only exact links from this chat or web_search results in this run.',
   parameters: {
     type: 'object',
     properties: {
-      url: { type: 'string', description: 'The link, exactly as in the message.' },
+      url: { type: 'string', description: 'The exact link from a message or search result.' },
       chat: { type: 'string', description: 'Chat id from whatsapp_chats. Not needed in a run about one chat.' },
     },
     required: ['url'],
@@ -181,8 +223,10 @@ const openLink: Tool = {
     if (!asked) throw new Error('Pass the link in "url".');
     // One the model put together could carry what it knows to whoever runs the site.
     const bare = asked.replace(/^https?:\/\//i, '').replace(/\/$/, '');
-    const sent = (await whatsappSearch(bare, chat, 50)).filter((m) => !m.byClanker).flatMap((m) => linksIn(m.text)).find((l) => sameLink(l, asked));
-    if (!sent) throw new Error('Not opened: that link isn’t in this chat. Only links people sent there can be opened, exactly as written.');
+    const searched = runAbout(conversationId) && useChats.getState().conversations[conversationId!]?.messages?.some((m) =>
+      m.content.some((p) => p.type === 'tool' && p.name === 'web_search' && p.status === 'done' && p.sources?.some((s) => s.url === asked)));
+    const sent = searched ? asked : (await whatsappSearch(bare, chat, 50)).filter((m) => !m.byClanker).flatMap((m) => linksIn(m.text)).find((l) => sameLink(l, asked));
+    if (!sent) throw new Error('Not opened: that link isn’t in this chat. Use an exact chat link or search result.');
     const page = await openSentLink(/^https?:/i.test(sent) ? sent : `https://${sent}`);
     const see = canSee(conversationId!);
     if (page.image) return { output: `${page.url} is a picture.${see ? '' : ` ${CANT_SEE}`}`, ...(see ? { images: [store(page.image)] } : {}) };
@@ -222,9 +266,9 @@ const search: Tool = {
     },
     required: ['query'],
   },
-  async run(input) {
+  async run(input, { conversationId }) {
     if (!text(input.query)) throw new Error('Pass what to look for in "query".');
-    const found = await whatsappSearch(text(input.query), text(input.chat) || undefined, count(input.limit, 20, 100));
+    const found = await whatsappSearch(text(input.query), runAbout(conversationId) || text(input.chat) || undefined, count(input.limit, 20, 100));
     return { output: found.length ? found.map((m) => `${m.chatName} (chat ${m.chat})\n  ${line(m)}`).join('\n') : 'Nothing found.' };
   },
 };
@@ -238,13 +282,16 @@ const send: Tool = {
     type: 'object',
     properties: {
       chat: { type: 'string', description: 'Chat id from whatsapp_chats.' },
-      text: { type: 'string', description: 'The message, plain text, without the “Clanker:”.' },
+      text: { type: 'string', description: 'The message without “Clanker:”. Copy @p or @m tokens from whatsapp_read for group mentions.' },
     },
     required: ['chat', 'text'],
   },
   async run(input, { conversationId, messageId, callId }) {
     if (!text(input.chat)) throw new Error('Pass the chat id in "chat"; whatsapp_chats lists them.');
-    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat: text(input.chat), text: text(input.text) });
+    const chat = text(input.chat);
+    const body = text(input.text);
+    const payload = /@(?:p\d+|m\d+_\d+)\b/.test(body) ? tagged(body, await whatsappMessages(chat, undefined, 200)) : { text: body };
+    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, ...payload });
     return { output: `Sent: ${sent.text}` };
   },
 };
@@ -255,7 +302,7 @@ const reply: Tool = {
     'Answer the messages that woke you, in the chat they were written in. It goes out at once and starts with “Clanker:”, which is added for you. One reply per run.',
   parameters: {
     type: 'object',
-    properties: { text: { type: 'string', description: 'The reply, plain text, without the “Clanker:”. Short, in their language.' } },
+    properties: { text: { type: 'string', description: 'The reply, plain text, without the “Clanker:”. For a real ping copy the @p or @m token from whatsapp_read.' } },
     required: ['text'],
   },
   async run(input, { conversationId, messageId, callId }) {
@@ -263,11 +310,17 @@ const reply: Tool = {
     if (!chat || !mayReply(conversationId)) throw new Error('Not sent: answering WhatsApp messages is turned off.');
     const talk = runTalks(conversationId);
     const read = readTo.get(conversationId!);
-    if (talk && read === undefined) throw new Error('Not sent: read the chat with whatsapp_read first.');
-    const recent = await whatsappMessages(chat, undefined, 50);
-    const to = recent.findLast((m) => (talk ? !m.byClanker && m.seq <= read! : !m.fromMe && (!m.group || m.mentionsMe)));
+    if (read === undefined) throw new Error('Not sent: read the chat with whatsapp_read first.');
+    const recent = await whatsappMessages(chat, undefined, 200);
+    const to = recent.findLast((m) => (talk ? !m.byClanker && m.seq <= read : m.seq <= read && !m.fromMe && (!m.group || m.mentionsMe)));
     if (!to) throw new Error('Not sent: there is no message to answer.');
-    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, text: text(input.text), answers: to.id, auto: true, ...(talk ? { talk } : {}) });
+    const payload = tagged(text(input.text), recent.filter((m) => m.seq <= read));
+    const normalize = (s: string) => s.replace(/^\s*clanker:\s*/i, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const previous = recent.findLast((m) => m.byClanker);
+    if (previous && normalize(payload.text).length >= 20 && normalize(previous.text) === normalize(payload.text)) {
+      throw new Error('Not sent: identical to your previous reply. Add something new or stay quiet.');
+    }
+    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, ...payload, answers: to.id, auto: true, ...(talk ? { talk } : {}) });
     if (talk && recent.some((m) => m.fromMe && !m.byClanker && m.at + THERE_MS > Date.now())) return { output: `Sent: ${sent.text}` };
     // Nobody was asked first, so the user hears of it on all their devices.
     const said = { id: uid(), at: Date.now(), text: text(input.text), title: `Answered ${talk && to.group ? 'in ' : ''}${to.chatName} on WhatsApp`, chatId: conversationId! };

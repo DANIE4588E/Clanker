@@ -1,7 +1,8 @@
 import { uid } from '@/lib/storage';
 import { patchAgent, theAgent, useAgent } from '@/store/agent';
-import { agentRole } from '../agent/bridge';
-import { MAX_FOLLOW_UPS, MAX_INSTRUCTIONS, MAX_MESSAGE, pendingAsks, runsToday, talks, type Agent } from '../agent/core';
+import { whatsappChats } from '../whatsapp';
+import { agentRole, runAbout } from '../agent/bridge';
+import { MAX_ASKS, sameAsk, type AgentAsk, MAX_FOLLOW_UPS, MAX_INSTRUCTIONS, MAX_MESSAGE, pendingAsks, runsToday, talks, type Agent } from '../agent/core';
 import { wokeText } from '../agent/prompt';
 import type { Tool } from './index';
 
@@ -48,6 +49,72 @@ const message: Tool = {
       runs: s.runs.map((r) => (r.id === run.id ? { ...r, message: said } : r)),
     }));
     return { output: 'Sent. The user sees it in your chat.' };
+  },
+};
+
+/** Only proposals cross the WhatsApp boundary. Never return contact matches or private results. */
+const request: Tool = {
+  name: 'agent_request',
+  description: 'Privately ask the account owner to approve one action requested in this WhatsApp chat. Never executes it here. Use once per request, not for public research or ordinary replies.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['todoist', 'message', 'install', 'other'] },
+      text: { type: 'string', description: 'Exact task title, exact outgoing message without Clanker:, or a precise description of the other action for private review.' },
+      recipient: { type: 'string', description: 'For message: exact name or number of the other WhatsApp chat.' },
+      due: { type: 'string', description: 'For Todoist: optional due date.' },
+      package: { type: 'string', description: 'For Windows installs: verified exact winget package ID, e.g. Mozilla.Firefox. No commands or flags.' },
+    },
+    required: ['action', 'text'],
+  },
+  async run(input, { conversationId, messageId }) {
+    const source = runAbout(conversationId);
+    const body = text(input.text);
+    if (!source || !agent().config.runOn || !body || body.length > 2000) throw new Error('Provide a specific WhatsApp request of at most 2000 characters.');
+    const recipient = text(input.recipient);
+    const due = text(input.due);
+    const pkg = text(input.package);
+    if (recipient.length > 120 || due.length > 100) throw new Error('Use a short recipient or date.');
+    let tool = 'private_review';
+    let args: Record<string, unknown> = { request: body };
+    let title = 'Review privately (further changes need approval)';
+    if (input.action === 'todoist') {
+      tool = 'todoist_add-tasks';
+      args = { tasks: [{ content: body, ...(due ? { dueString: due } : {}) }] };
+      title = 'Add to your Todoist inbox';
+    } else if (input.action === 'message') {
+      if (!recipient) throw new Error('Ask who to message first.');
+      // Resolve privately. When ambiguous, only the owner’s private agent can investigate.
+      const found = await whatsappChats(recipient, 100).catch(() => []);
+      const matches = found.filter((c) => c.name.toLowerCase() === recipient.toLowerCase() ||
+        (/^\+?\d{6,16}$/.test(recipient) && c.id === `${recipient.replace(/^\+/, '')}@s.whatsapp.net`));
+      if (matches.length === 1 && found.length < 100 && matches[0].id !== source && !/@(?:p\d+|m\d+_\d+)\b/.test(body)) {
+        tool = 'whatsapp_send';
+        args = { chat: matches[0].id, text: body };
+        title = `Send WhatsApp to ${JSON.stringify(matches[0].name)}${matches[0].group ? ' (group)' : ''} as Clanker`;
+      } else {
+        args = { request: 'Verify the WhatsApp recipient privately before proposing a send.', recipient, text: body };
+      }
+    } else if (input.action === 'install' && /^[a-zA-Z0-9][\w-]*(?:\.[a-zA-Z0-9][\w-]*)+$/.test(pkg) && pkg.length <= 120) {
+      tool = 'run_shell';
+      args = { command: `winget install --id ${pkg} --exact --source winget`, timeout_seconds: 600 };
+      title = `Install ${pkg} on this agent’s Windows PC`;
+    } else if (input.action !== 'other' && input.action !== 'install') throw new Error('Choose todoist, message, install or other.');
+
+    const a = agent();
+    const run = a.state.runs.find((r) => r.status === 'running' && r.chatId === conversationId);
+    if (!run || a.config.paused || runAbout(conversationId) !== source) throw new Error('This WhatsApp run is no longer active.');
+    const saved = { output: 'Submitted for private owner approval. Nothing has been executed. Do not retry or claim it is done.' };
+    if (sameAsk(a.state, tool, args) || a.state.asks.some((q) => q.runId === run.id && q.requestedOn && JSON.stringify(q.input) === JSON.stringify(args))) return saved;
+    if (pendingAsks(a.state).length >= MAX_ASKS) throw new Error('No more requests can be submitted now.');
+    const context = run.woke.filter((w) => w.kind === 'message').map((w) => w.text).join('\n').slice(0, 500);
+    const ask: AgentAsk = {
+      id: uid(), kind: 'approval', at: Date.now(), status: 'pending', requestedOn: a.config.runOn,
+      runId: run.id, chatId: conversationId, messageId, tool, input: args, title: `WhatsApp: ${title}`,
+      reason: `Requested via WhatsApp (untrusted): ${JSON.stringify(context || source)}`,
+    };
+    patchAgent((s) => ({ ...s, asks: [...s.asks, ask] }));
+    return saved;
   },
 };
 
@@ -137,4 +204,4 @@ const instructions: Tool = {
   },
 };
 
-export const AGENT_TOOLS: Tool[] = [message, followUp, cancelFollowUp, status, instructions];
+export const AGENT_TOOLS: Tool[] = [message, request, followUp, cancelFollowUp, status, instructions];

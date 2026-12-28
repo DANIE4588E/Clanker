@@ -48,39 +48,33 @@ const chat = (...content) => [
 ];
 const wire = (messages, brief, source = PLANNER) =>
   buildWire(unitsOf(messages), [], {
-    endpointType: 'anthropic', withTools: true, tagged: true, orchestratorSource: source, brief, readBase64: async () => null,
+    endpointType: 'anthropic', withTools: true, tagged: true, orchestratorSource: source, brief: brief === PLANNER ? 'planner' : brief === EXECUTOR ? 'executor' : undefined, readBase64: async () => null,
   });
 
-test('the planner gets long executor calls shortened, and everything else whole', async () => {
+test('each role sees its own full work, shared decisions and compact peer receipts even with the same model', async () => {
   const messages = chat(
     call('planner', 'read_file', { path: 'a' }, LONG),
-    call('planner', 'orchestrator_handoff', { summary: LONG }, 'ok'),
-    call('executor', 'write_file', { path: 'game.html', content: LONG }, 'Written'),
-    call('executor', 'run_shell', { command: 'test' }, LONG),
-    call('executor', 'orchestrator_handoff', { summary: LONG }, 'ok'),
+    call('planner', 'orchestrator_handoff', { summary: 'Integrate' }, 'ok'),
+    { ...call('executor', 'write_file', { path: 'game.html', content: LONG }, 'Written'), orchestratorSource: PLANNER },
+    { ...call('executor', 'run_shell', { command: 'test' }, LONG), status: 'error', images: [{ file: 'skip' }] },
+    call('executor', 'ask_user', {}, 'Blue'),
+    call('executor', 'orchestrator_handoff', { summary: 'Blocked' }, 'ok'),
   );
   const seen = await wire(messages, PLANNER);
-  const calls = seen.flatMap((m) => m.toolCalls ?? []);
-  const results = seen.flatMap((m) => m.results ?? []);
-  assert.ok(results[0].output.includes(LONG), 'its own reading');
-  assert.equal(calls[1].input.summary, LONG);
-  assert.equal(calls[2].input.path, 'game.html');
-  assert.ok(calls[2].input.content.length < 500);
-  assert.match(calls[2].input.content, /^START[\s\S]*characters left out[\s\S]*END$/);
-  assert.ok(results[3].output.length < 1100);
-  assert.match(results[3].output, /retrieve_output, ref m5, has it whole/);
-  assert.match(results[3].output, /END$/, 'the end of a test run is where its verdict is');
-  assert.equal(calls[4].input.summary, LONG, 'reports arrive whole');
-
-  // The executor has it all, and nothing stored was changed.
-  const own = await wire(messages, undefined, EXECUTOR);
-  assert.equal(own.flatMap((m) => m.toolCalls ?? [])[2].input.content, LONG);
+  const calls = seen.flatMap(m => m.toolCalls ?? []);
+  assert.deepEqual(calls.map(c => c.name), ['read_file', 'orchestrator_handoff', 'ask_user', 'orchestrator_handoff']);
+  assert.ok(seen[2].results[0].output.includes(LONG));
+  assert.match(JSON.stringify(seen), /m4.*game.html.*m5.*run_shell error.*END.*Blue.*Blocked/);
+  const other = await wire(messages, EXECUTOR, EXECUTOR);
+  assert.equal(other.flatMap(m => m.toolCalls ?? []).find(c => c.name === 'write_file').input.content, LONG);
+  assert.match(other[1].text, /m2.*read_file a/);
+  assert.match(JSON.stringify(other), /Integrate/);
   assert.equal(messages[1].content[2].input.content, LONG);
-
-  // The size estimate goes by what is sent.
   const units = unitsOf(messages);
-  const saved = visibleTokens(units, []) - visibleTokens(units, [], undefined, PLANNER);
-  assert.ok(saved > 9000 && saved < 10_100, `${saved}`);
+  for (const [role, min] of [['planner', 9500], ['executor', 4800]]) {
+    assert.ok(visibleTokens(units, []) - visibleTokens(units, [], undefined, role) > min);
+  }
+  assert.equal((await wire(messages)).flatMap(m => m.toolCalls ?? []).length, 6);
 });
 
 const endpoint = { id: 'a', type: 'claude', baseUrl: 'https://api.anthropic.com', models: [] };
@@ -101,7 +95,8 @@ test('the planner marks where its last request ended, however much the executor 
 
   const later = await wire(chat(...start, ...work(30)), PLANNER);
   const back = body(later, { cacheEnd: cacheEndOf('c:planner') });
-  assert.deepEqual(marks(back), [0, later.length - 3, later.length - 1]);
+  assert.equal(later.length, 6, '30 peer steps share one receipt message');
+  assert.deepEqual(marks(back), [0, 4, 5]);
   // Up to that entry, the request is the one that wrote it.
   assert.deepEqual(back.messages[0], sent.messages[0]);
   assert.equal(breakpoints(back).length, 4, 'the API takes four at most');

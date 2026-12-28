@@ -1,6 +1,6 @@
 import { messageText, useChats, type CompressionBlock, type ContextNote, type Conversation, type Message } from '@/store/chats';
 import type { ProviderType, ToolPart, WireImage, WireMessage } from './providers';
-import { HANDOFF } from './orchestration';
+import { HANDOFF, type Role } from './orchestration';
 import { describeCall } from './tools/describe';
 
 /**
@@ -145,44 +145,17 @@ function asideText(c: ToolPart, at: string) {
   );
 }
 
-// What a planner is shown of the executor's calls (see WireOptions.brief), in characters: texts longer
-// than `max` keep their start and end. Cut the same way every time, so the prompt cache holds.
-const BRIEF_INPUT = { max: 500, head: 250, tail: 100 };
-const BRIEF_OUTPUT = { max: 1000, head: 300, tail: 500 };
-
-const isBrief = (c: ToolPart, asker: string | undefined) =>
-  !!asker && c.role === 'executor' && c.orchestratorSource !== asker && c.name !== HANDOFF;
-
-function clip(text: string, { max, head, tail }: typeof BRIEF_INPUT, more = '') {
-  if (text.length <= max) return text;
-  return `${text.slice(0, head)}\n[… ${text.length - head - tail} characters left out${more} …]\n${text.slice(-tail)}`;
-}
-
-function briefInput(value: unknown): unknown {
-  if (typeof value === 'string') return clip(value, BRIEF_INPUT);
-  if (Array.isArray(value)) return value.map(briefInput);
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, briefInput(v)]));
-  return value;
-}
-
-const briefOutput = (c: ToolPart, at: string) => clip(c.output ?? '', BRIEF_OUTPUT, `; retrieve_output, ${at}, has it whole`);
-
-const briefTokenCache = new WeakMap<ToolPart, number>();
-
-/** Tokens a unit is smaller by for a planner that gets the executor's calls in brief. */
-function briefSaving(unit: Unit, asker: string | undefined) {
-  let saved = 0;
-  for (const c of unit.calls) {
-    if (!isBrief(c, asker)) continue;
-    let n = briefTokenCache.get(c);
-    if (n == null) {
-      n = tokensOf(JSON.stringify(c.input)) - tokensOf(JSON.stringify(briefInput(c.input)));
-      if (!c.aside) n += tokensOf(c.output ?? '') - tokensOf(briefOutput(c, 'ref m100, call 1'));
-      briefTokenCache.set(c, n);
-    }
-    saved += n;
-  }
-  return saved;
+// Both roles read the same durable log through different views. Keep user decisions and
+// handoffs intact. A compact receipt replaces a peer batch atomically (no orphan tool IDs).
+const sharedCalls = new Set([HANDOFF, 'ask_user', 'exit_plan_mode']);
+function receipt(unit: Unit, role?: Role) {
+  if (!role || !unit.calls.length || !unit.calls.every(c => c.role && c.role !== role && !sharedCalls.has(c.name))) return;
+  const calls = unit.calls.map(c => {
+    const path = typeof c.input.path === 'string' ? ` ${c.input.path.slice(0, 160)}` : '';
+    const error = c.status === 'error' ? `: ${(c.output ?? '').slice(-400)}` : '';
+    return `${c.name}${path} ${c.status}${error}`;
+  });
+  return `[${refName(unit.ref!)} · ${unit.calls[0].role}] ${calls.join('; ')}`;
 }
 
 function callTokens(c: ToolPart) {
@@ -339,11 +312,8 @@ type WireOptions = {
    * untagged — a chat from before calls were tagged — goes over as it stands.
    */
   orchestratorSource?: string;
-  /**
-   * For an Orchestrator's planner, its own source: long inputs and outputs of the executor's calls
-   * go over shortened. It reviews the work rather than doing it, and can fetch any output whole.
-   */
-  brief?: string;
+  /** Active role when peer outputs can be retrieved by ref. */
+  brief?: Role;
   readBase64: (file: string) => Promise<string | null>;
   attachmentPath?: (file: string) => string | undefined;
 };
@@ -425,7 +395,7 @@ ${part.context}`;
 
 async function stepToWire(unit: Unit, opts: WireOptions, idOf: (id: string) => string): Promise<WireMessage[]> {
   const { text } = unit;
-  const calls = unit.calls.map((c) => (isBrief(c, opts.brief) ? { ...c, input: briefInput(c.input) as ToolPart['input'] } : c));
+  const calls = unit.calls;
   if (!opts.withTools) {
     const summary = calls.map((c) => `[${c.name} ${JSON.stringify(c.input).slice(0, 300)} → ${(c.output ?? '').slice(0, 1500)}]`);
     return [{ role: 'assistant', text: [text, ...summary].filter(Boolean).join('\n\n'), images: [] }];
@@ -458,7 +428,7 @@ async function stepToWire(unit: Unit, opts: WireOptions, idOf: (id: string) => s
         if (base64) images.push({ base64, mimeType: img.mimeType });
       }
       const at = `ref ${refName(unit.ref!)}${calls.length > 1 ? `, call ${index + 1}` : ''}`;
-      const text = c.aside ? asideText(c, at) : isBrief(c, opts.brief) ? briefOutput(c, at) : (c.output ?? '');
+      const text = c.aside ? asideText(c, at) : (c.output ?? '');
       const output = [text, ...skipped].filter(Boolean).join('\n\n');
       return { callId: idOf(c.id), name: c.name, output, isError: c.status === 'error', images };
     })
@@ -529,7 +499,14 @@ export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts:
       continue;
     }
     const unit = units[i];
-    if (unit.kind === 'user') out.push(await userToWire(unit, opts));
+    const peer = receipt(unit, opts.brief);
+    if (peer) {
+      const note = i === units.length - 1 ? opts.notes?.[unit.key]?.text : undefined;
+      const text = note ? `${peer}\n\n${note}` : peer;
+      const previous = out.at(-1);
+      if (previous?.role === 'user' && i > 0 && receipt(units[i - 1], opts.brief)) previous.text += `\n${text}`;
+      else out.push({ role: 'user', text, images: [] });
+    } else if (unit.kind === 'user') out.push(await userToWire(unit, opts));
     else if (unit.kind === 'step') out.push(...(await stepToWire(unit, { ...opts, latest: i === lastStep }, idOf)));
     else out.push({ role: 'assistant', text: unit.text, images: [] });
   }
@@ -540,17 +517,18 @@ export async function buildWire(units: Unit[], blocks: CompressionBlock[], opts:
  * What a unit costs as sent: itself, and the context note that follows it. Notes aren't part of
  * the unit, which is shared and cached, so they're counted here.
  */
-const costOf = (unit: Unit, notes: Record<string, ContextNote> | undefined, brief?: string) => {
-  const note = notes?.[unit.key];
-  return unit.tokens - briefSaving(unit, brief) + (note ? tokensOf(note.text) : 0);
+const costOf = (unit: Unit, notes: Record<string, ContextNote> | undefined, brief?: Role, latest = false) => {
+  const peer = receipt(unit, brief);
+  const note = peer && !latest ? undefined : notes?.[unit.key];
+  return (peer ? tokensOf(peer) : unit.tokens) + (note ? tokensOf(note.text) : 0);
 };
 
 /** Estimated tokens of the history as sent, after compression, with the notes that go with it. `brief`: see WireOptions. */
-export function visibleTokens(units: Unit[], blocks: CompressionBlock[], notes?: Record<string, ContextNote>, brief?: string) {
+export function visibleTokens(units: Unit[], blocks: CompressionBlock[], notes?: Record<string, ContextNote>, brief?: Role) {
   const ranges = applied(units, blocks);
-  let total = units.reduce((n, u) => n + costOf(u, notes, brief), 0);
+  let total = units.reduce((n, u, i) => n + costOf(u, notes, brief, i === units.length - 1), 0);
   for (const { block, start, end } of ranges) {
-    for (let i = start; i <= end; i++) total -= costOf(units[i], notes, brief);
+    for (let i = start; i <= end; i++) total -= costOf(units[i], notes, brief, i === units.length - 1);
     total += tokensOf(block.summary) + 15;
   }
   return total;
@@ -1013,19 +991,19 @@ export function mechanicalSummary(units: Unit[], blocks: CompressionBlock[], sta
 }
 
 /** Estimated tokens of a chat's history as it would be sent now. */
-export function historyTokens(conversationId: string, replyId: string, brief?: string) {
+export function historyTokens(conversationId: string, replyId: string, brief?: Role) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) return 0;
   return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes, brief);
 }
 
 /** Puts aside the long outputs in units [lo, hi], the oldest first, until the history is down to `target`. */
-function putAside(conversationId: string, units: Unit[], blocks: CompressionBlock[], notes: Conversation['notes'], lo: number, hi: number, target: number) {
-  let total = visibleTokens(units, blocks, notes);
+function putAside(conversationId: string, units: Unit[], blocks: CompressionBlock[], notes: Conversation['notes'], lo: number, hi: number, target: number, brief?: Role) {
+  let total = visibleTokens(units, blocks, notes, brief);
   const hidden = compressedKeys(units, blocks);
   const swaps = new Map<Message, Set<ToolPart>>();
   for (let i = lo; i <= hi && total > target; i++) {
-    if (hidden.has(units[i].key)) continue;
+    if (hidden.has(units[i].key) || receipt(units[i], brief)) continue;
     for (const c of units[i].calls) {
       if (total <= target) break;
       if (c.aside || KEPT_OUTPUTS.has(c.name) || (c.output?.length ?? 0) < ASIDE_MIN_CHARS) continue;
@@ -1050,13 +1028,13 @@ function putAside(conversationId: string, units: Unit[], blocks: CompressionBloc
  * into mechanical summaries. The latest user message and the latest step stay as they are. Returns
  * whether anything changed.
  */
-export function autoCompress(conversationId: string, replyId: string, trigger: number, target: number, aside = false) {
+export function autoCompress(conversationId: string, replyId: string, trigger: number, target: number, aside = false, brief?: Role) {
   const conversation = useChats.getState().conversations[conversationId];
   if (!conversation) return false;
   let units = historyUnits(conversation, replyId);
   const notes = conversation.notes;
   let blocks = conversation.compressions ?? [];
-  if (visibleTokens(units, blocks, notes) <= trigger) return false;
+  if (visibleTokens(units, blocks, notes, brief) <= trigger) return false;
 
   const lastUser = units.map((u) => u.kind).lastIndexOf('user');
   const lastStep = units.map((u) => u.kind).lastIndexOf('step');
@@ -1067,12 +1045,12 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
   let summarised = false;
   const flags = { auto: true, createdAt: Date.now(), ...(replyId ? { reply: replyId } : {}) };
   for (const [lo, hi] of spans) {
-    if (aside && putAside(conversationId, units, blocks, notes, lo, hi, target)) {
+    if (aside && putAside(conversationId, units, blocks, notes, lo, hi, target, brief)) {
       changed = true;
       // The same units, with the placeholders' sizes.
       units = historyUnits(useChats.getState().conversations[conversationId]!, replyId);
     }
-    let total = visibleTokens(units, blocks, notes);
+    let total = visibleTokens(units, blocks, notes, brief);
     if (total <= target) break;
     const ranges = applied(units, blocks);
     // Start on a tagged unit; a block that reaches into the span from before it can't be split.
@@ -1089,7 +1067,7 @@ export function autoCompress(conversationId: string, replyId: string, trigger: n
         total -= tokensOf(r.block.summary) + 15;
         i = r.end;
       } else {
-        total -= costOf(units[i], notes);
+        total -= costOf(units[i], notes, brief);
         if (units[i].ref) lastNew = i;
       }
       end = i;

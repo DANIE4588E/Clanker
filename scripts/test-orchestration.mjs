@@ -108,7 +108,7 @@ function simulate(script, options = {}) {
     resolveBudget: () => 10000,
     askToNotify: noop,
     painted: options.painted ?? (async () => {}),
-    availableTools: () => ['read_file', 'run_shell', 'exit_plan_mode', 'tool_call'].map((name) => ({ name })),
+    availableTools: () => ['read_file', 'run_shell', 'exit_plan_mode', 'tool_call', 'edit_file', 'retrieve_output'].map((name) => ({ name })),
     toolOn: () => true,
     ensureMemoryBase: noop,
     prepareRecall: async () => {},
@@ -158,7 +158,7 @@ function simulate(script, options = {}) {
     executeTool: async (call) => {
       ran.push(call.name);
       if (call.name === 'exit_plan_mode') c.plan = undefined;
-      return { output: 'ok', isError: options.fail };
+      return { output: 'ok', isError: options.fail && call.name === 'run_shell' && ran.length <= 3 };
     },
     getAdapter: () => ({
       stream: async (request) => {
@@ -219,9 +219,10 @@ test('planner answers directly; normal and identical model paths do not orchestr
   }
 });
 test('planner cannot execute hidden tools; execution and final review share one reply', async () => {
-  const out = await simulate([shell, { name: 'tool_call', input: {} }, transfer, shell, transfer, 'Verified']);
+  const out = await simulate([shell, { name: 'disabled_tool', input: {} }, transfer, shell, transfer, 'Verified']);
   assert.equal(out.last.status, 'done', out.last.error);
-  assert.deepEqual(out.ran, ['run_shell']);
+  assert.deepEqual(out.ran, ['run_shell', 'run_shell']);
+  assert.equal(out.last.content[1].status, 'error');
   assert.equal(out.c.messages.length, 2);
   assert.deepEqual(out.models, ['strong', 'strong', 'strong', 'cheap', 'cheap', 'strong']);
   assert.deepEqual(
@@ -335,9 +336,9 @@ test('steering, Stop and Answer now interrupt the executor without another actio
   assert.deepEqual(now.models, ['strong', 'cheap', 'strong']);
   assert.deepEqual(now.ran, []);
 });
-test('long tasks checkpoint, transfer loops and step limits are bounded', async () => {
-  const long = await simulate([transfer, ...Array(core.CHECKPOINT).fill(shell), 'Reviewed']);
-  assert.match(long.steps.at(-1).reason, /checkpoint/);
+test('long tasks run until handoff, transfer loops and step limits are bounded', async () => {
+  const long = await simulate([transfer, ...Array(65).fill(shell), transfer, 'Reviewed']);
+  assert.deepEqual(long.models, ['strong', ...Array(66).fill('cheap'), 'strong']);
   const looped = await simulate([...Array(16).fill(transfer), 'Enough']);
   assert.equal(looped.last.status, 'done', looped.last.error);
   assert.equal(looped.models.length, 17);
@@ -346,12 +347,12 @@ test('long tasks checkpoint, transfer loops and step limits are bounded', async 
   assert.deepEqual(limit.ran, []);
 });
 
-test('long work outlives any number of checkpoints; only handoffs without work are a loop', async () => {
-  // Ten stretches up to a checkpoint: twenty transfers, past the limit, with work done in each.
-  const stretches = Array(10).fill([transfer, ...Array(core.CHECKPOINT).fill(shell)]).flat();
+test('long work outlives many milestones; only handoffs without work are a loop', async () => {
+  // Ten stretches up to a milestone: twenty transfers, past the limit, with work done in each.
+  const stretches = Array(10).fill([transfer, shell, transfer]).flat();
   const long = await simulate([...stretches, 'Finished']);
   assert.equal(long.last.status, 'done', long.last.error);
-  assert.equal(long.ran.length, 10 * core.CHECKPOINT);
+  assert.equal(long.ran.length, 10);
   assert.equal(long.last.content.at(-1).text, 'Finished');
   assert.doesNotMatch(long.requests.at(-1).messages.at(-1).text, /limit/);
 
@@ -373,22 +374,30 @@ test('long work outlives any number of checkpoints; only handoffs without work a
   }
 });
 
-test('what the planner says at a checkpoint adds to the plan, and a replan replaces it', () => {
+test('planner takes over a failed check and delegates integration after its own fix', async () => {
+  const fix = { name: 'edit_file', input: { path: 'main' } };
+  const out = await simulate([transfer, shell, shell, fix, transfer, shell, transfer, 'Verified'], { fail: true });
+  assert.deepEqual(out.models, ['strong', 'cheap', 'cheap', 'strong', 'strong', 'cheap', 'cheap', 'strong']);
+  assert.deepEqual(out.ran, ['run_shell', 'run_shell', 'edit_file', 'run_shell']);
+  assert.match(out.requests[3].messages.at(-1).text, /Take over/);
+  assert.equal(out.last.content[3].status, 'done');
   const o = new core.Orchestration();
-  o.handoff('The whole plan', false, true);
-  assert.equal(o.reason, 'Executing plan');
-  for (let i = 0; i < core.CHECKPOINT; i++) o.afterBatch([{ name: 'edit_file', failed: false }]);
+  o.handoff('plan', false, true);
+  const failure = { name: 'run_shell', failed: true };
+  o.afterBatch([failure, failure]);
+  assert.equal(o.role, 'executor');
+  o.afterBatch([failure]);
   assert.equal(o.role, 'planner');
-  o.handoff('On track, carry on', false, true);
-  assert.equal(o.reason, 'Revised plan');
-  assert.match(o.request(), /The whole plan[\s\S]*On track, carry on/);
-  o.handoff('Stuck', false, true);
-  o.handoff('Another plan', false, true);
-  assert.match(o.request(), /Another plan/);
-  assert.doesNotMatch(o.request(), /The whole plan|On track/);
 });
 
-test('only the planner asks for a brief history and a long cache', async () => {
+test('plan approval unlocks planner tools only after approval in the same reply', async () => {
+  const out = await simulate([shell, { name: 'exit_plan_mode', input: {} }, shell, 'Done'], { chat: { plan: {} } });
+  assert.deepEqual(out.ran, ['exit_plan_mode', 'run_shell']);
+  assert.equal(out.requests[0].tools.some(t => t.name === 'run_shell'), false);
+  assert.equal(out.requests[2].tools.some(t => t.name === 'run_shell'), true);
+});
+
+test('only the planner asks for a long cache', async () => {
   const out = await simulate([transfer, shell, transfer, 'Done']);
   assert.deepEqual(out.requests.map((r) => !!r.longCache), [true, false, false, true]);
 });

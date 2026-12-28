@@ -180,6 +180,7 @@ const CHANGING_TOOLS = new Set([
   'schedule_create',
   'schedule_update',
   'schedule_delete',
+  'agent_request',
   'agent_instructions',
   'agent_follow_up',
   'agent_follow_up_cancel',

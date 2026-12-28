@@ -144,6 +144,7 @@ function useCountedUsage(conversationId: string | null, enabled: boolean): Conte
     const tools = role ? roleTools(offered, role) : offered;
     const allowed = role === 'planner' ? new Set(tools.map((t) => t.name)) : undefined;
     return {
+      retrieval: tools.some(t => t.name === 'retrieve_output'),
       system: tokensOf(systemPrompt(conversationId, tools.length > 0, instructions, allowed) ?? '') + (role ? tokensOf(rolePrompt[role]) : 0),
       tools: tools.length ? tokensOf(JSON.stringify(tools)) : 0,
     };
@@ -152,10 +153,9 @@ function useCountedUsage(conversationId: string | null, enabled: boolean): Conte
 
   const messages = useMemo(() => {
     if (!enabled || remote || !conversation) return 0;
-    // A planner is sent the executor's work in brief (see lib/chat).
-    const brief = role === 'planner' && endpoint && model ? JSON.stringify([endpoint.id, model]) : undefined;
+    const brief = overhead.retrieval ? role : undefined;
     return visibleTokens(historyUnits(conversation, replyId), conversation.compressions ?? [], conversation.notes, brief);
-  }, [enabled, remote, conversation, replyId, role, endpoint, model]);
+  }, [enabled, remote, conversation, replyId, role, overhead.retrieval]);
 
   // Read against what the server counted for this chat's last request, as the agent loop does; the
   // difference shows as history.
