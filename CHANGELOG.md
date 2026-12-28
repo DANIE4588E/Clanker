@@ -1,4 +1,4 @@
-# Clanker 1.3.0-beta.53
+# Clanker 1.3.0-beta.54
 
 ## WhatsApp replies
 - **You approve outside actions privately.** Requests for Todoist tasks, messages to another chat and Windows package installs show a one-time approval card in Clanker. Other requests and uncertain recipients go to private review first. WhatsApp participants never receive the private tool output or your reason for declining.
@@ -9,6 +9,12 @@
 ## Orchestrators
 - **The planner can do the hard parts.** It can implement critical pieces directly, delegate routine work and take over after repeated failed checks. Normal tool permissions and Plan approval still apply. Reviews happen at requested milestones, blockers and completion rather than every 30 rounds.
 - **Each model gets its own working history.** With output retrieval enabled, each sees its own calls in full and compact references to the other's work. Decisions and handoffs stay visible to both. The full activity log remains in the chat.
+
+# Clanker 1.3.0-beta.53
+
+## Orchestrators
+- **The planner uses far less.** Reviewing every 8 rounds of the executor, over the whole history, could cost several times what the planner model would have used doing the job alone. It now checks in every 30 rounds. Finished work, blockers and repeated test failures still come back to it straight away.
+- **It reads the executor's work in brief.** Long files the executor wrote and long outputs it got are shortened for the planner, which can still open any of them whole. The executor sees everything, as before.
 - **Claude planners read their earlier history from the cache again.** After a long stretch by the executor, Claude no longer found what it had cached and took in the whole chat as new. The cache now also lasts an hour for planners rather than 5 minutes.
 - **Check-ins are short.** When work is on track the planner says so in a sentence or two, and the plan stays as it was instead of being written out again.
 
