@@ -40,6 +40,7 @@ pub mod web;
 pub mod whatsapp;
 pub mod whatsapp_media;
 pub mod whatsapp_store;
+mod whatsapp_upload;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

@@ -113,7 +113,11 @@ test('a remote workflow needs host trust and keeps running after the phone disco
   const pending = history(pc).runs[review.id];
   assert.equal(pending.workspace, '/code');
   assert.equal(pending.endpointId, 'host');
-  pc.use('@/lib/workflows/launch').reviewRun(review.id, pending.revision, false);
+  const { remoteDetails, remoteReview, remoteStop, remoteAnswer } = phone.use('@/lib/devices/workflowRuns');
+  const detail = await remoteDetails(idOf(pc), review.id);
+  await assert.rejects(remoteReview(idOf(pc), review.id, 'old', true), /no longer current/);
+  await assert.rejects(remoteAnswer(idOf(pc), review.id, 'bad', []), /not waiting/);
+  assert.equal((await remoteReview(idOf(pc), review.id, detail.run.revision, false)).run.trustOnly, true);
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   const steps = [];
@@ -133,17 +137,67 @@ test('a remote workflow needs host trust and keeps running after the phone disco
   phone.online = true;
   const status = await remoteStatus(idOf(pc), ack.id);
   assert.equal(status.status, 'done');
+  const { remoteHistory } = phone.use('@/lib/devices/workflowHistory');
+  const recent = await remoteHistory(idOf(pc), 'folder');
+  assert.equal(recent.find((r) => r.id === ack.id).status, 'done');
+  assert.deepEqual(await remoteHistory(idOf(pc)), []);
+  assert.ok(!JSON.stringify(recent).includes('host only'));
   assert.ok(!('inputs' in status) && !('logs' in status));
+  assert.match(JSON.stringify((await remoteDetails(idOf(pc), ack.id)).run.logs), /host only/);
+  assert.equal((await remoteStop(idOf(pc), ack.id)).run.status, 'done');
   store(phone, 'workflows').put({ ...w, name: 'Changed' });
   await assert.rejects(remoteRun(idOf(pc), opts), /versions differ/);
   assert.equal(Object.keys(history(pc).runs).length, 2);
+});
+
+test('paired snapshot retry runs only failed steps on the host', async () => {
+  const [phone, pc] = await two();
+  store(pc, 'settings').setActive({ endpointId: 'host', model: 'm' });
+  const w = pc.use('@/lib/workflows/library').saveWorkflow({
+    id: 'resume', name: 'Resume', slug: 'resume', inputs: [], updatedAt: 1,
+    steps: [{ id: 'one', kind: 'agent', title: 'First', text: 'first' }, { id: 'two', kind: 'agent', title: 'Next', text: 'next' }],
+    edges: [{ from: 'one', to: 'two' }],
+  });
+  store(phone, 'workflows').put(w);
+  const { remoteRun, remoteRetry, remoteReview } = phone.use('@/lib/devices/workflowRuns');
+  const host = idOf(pc);
+  const run = (id) => pc.use('@/store/workflows').useFlowHistory.getState().runs[id];
+  const steps = [];
+  pc.use('@/lib/workflows/execute').executeStep = async (_, __, step) => {
+    steps.push(step.text);
+    if (steps.length === 2) throw Error('interrupted');
+    return { output: 'ok' };
+  };
+  const { id } = await remoteRun(host, { workflowId: w.id, inputs: {} });
+  await assert.rejects(remoteRetry(host, id), /Cannot retry/);
+  await remoteReview(host, id, run(id).revision, true);
+  await until(() => run(id).status === 'error', 'first failure');
+  const next = await remoteRetry(host, id);
+  phone.online = false;
+  await until(() => run(next.id).status === 'done', 'host retry');
+  assert.equal(next.chatId, run(id).chatId);
+  assert.deepEqual(steps, ['first', 'next', 'next']);
+});
+
+test('paired board starts only the current card on the project owner', async () => {
+  const [phone, pc] = await two();
+  const project = { id: 'folder', name: 'Code', folders: { [idOf(pc)]: '/code' }, createdAt: 1, updatedAt: 1 };
+  pc.use('@/store/projects').useProjects.setState({ projects: { folder: project } });
+  const key = 'project:folder';
+  const id = store(pc, 'boards').addTask(key, { title: 'Build', by: 'user' });
+  const calls = [];
+  pc.use('@/lib/chat').startTask = (...args) => { calls.push(args); return 'created'; };
+  const { startHostTask } = phone.use('@/lib/devices/hosted');
+  await assert.rejects(startHostTask(idOf(pc), key, id, -1), /Task changed/);
+  await startHostTask(idOf(pc), key, id, store(pc, 'boards').boards[key].tasks[id].updatedAt);
+  assert.deepEqual(calls, [[key, id]]);
 });
 
 test('sync-only devices cannot start or inspect hosted workflows', async () => {
   const [a, b] = await two('sync');
   const { RemoteDevice } = a.use('@/lib/devices/client');
   const client = new RemoteDevice(store(a, 'devices').devices.find((d) => d.id === idOf(b)));
-  for (const method of ['workflow.start', 'workflow.status']) await assert.rejects(client.app(method, {}), /only syncs/);
+  for (const method of ['workspace.change', 'workflow.retry', 'board.start', 'workflow.details', 'workflow.stop', 'workflow.answer', 'workflow.review', 'workflow.start', 'workflow.status', 'workflow.history', 'workspace.list', 'workspace.read', 'workspace.write', 'turn.branch']) await assert.rejects(client.app(method, {}), /only syncs/);
 });
 
 test('workflow definitions sync without run logs or approval', async () => {
@@ -1189,6 +1243,75 @@ test('a chat started for another device’s folder runs there, in the mode picke
   assert.deepEqual(said(chats(b)[id]), ['go', 'done']);
   assert.equal(chats(b)[id].mode, 'auto');
   assert.equal(chats(b)[id].projectId, p);
+});
+
+test('a hosted branch copies the host workspace, not the requesting device workspace', async () => {
+  const [a, b] = await two();
+  const id = chat(b);
+  store(b, 'chats').setRunsOn(id, idOf(b));
+  await sync(a, b);
+  write(b, `chat:${id}`, 'note.txt', 'host');
+  const branch = await a.use('@/lib/devices/hosted').branchChat(id, chats(a)[id].messages[0].id);
+  assert.deepEqual(said(chats(a)[branch]), ['hi']);
+  assert.equal(chats(b)[branch].branchedFrom, id);
+  assert.equal(read(b, `chat:${branch}`, 'note.txt'), 'host');
+  assert.equal(a.use('@/lib/devices/runs').runOf(chats(a)[branch]).id, idOf(b));
+});
+
+test('paired file actions rename folders and files, reject stale deletes and guard paths', async () => {
+  const [a, b] = await two();
+  const device = idOf(b);
+  const id = chat(b, 'test', 'ok');
+  const { hostChange, hostFiles, hostWrite, hostRead } = a.use('@/lib/devices/workspaceFiles');
+  const change = (path, op) => hostChange(device, id, path, op);
+  const list = (path) => hostFiles(device, id, path);
+  await change('src', { op: 'mkdir' });
+  await change('src/sub', { op: 'mkdir' });
+  await hostWrite(device, id, 'src/sub/a', 'YQ==');
+  await change('src', { op: 'rename', directory: true, name: 'lib' });
+  const [entry] = await list('lib/sub');
+  const file = { directory: false, size: entry.size, modified: entry.modified };
+  await change('lib/sub/a', { ...file, op: 'rename', name: 'b' });
+  assert.equal(await hostRead(device, id, 'lib/sub/b'), 'YQ==');
+  await assert.rejects(change('lib/sub', { op: 'rename', directory: true, name: '../x' }), /relative/);
+  await assert.rejects(change('lib/sub/b', { op: 'mkdir' }), /exists/);
+  await assert.rejects(change('', { op: 'delete', directory: true }), /relative/);
+  await assert.rejects(change('lib/sub/b', { ...file, op: 'delete', size: 999 }), /changed/);
+  const [latest] = await list('lib/sub');
+  await change('lib/sub/b', { op: 'delete', directory: false, modified: latest.modified, size: latest.size });
+  assert.deepEqual(await list('lib/sub'), []);
+  await change('lib', { op: 'delete', directory: true });
+  assert.deepEqual(await list(''), []);
+});
+
+test('paired workbench browses projects and edits only the host copy with conflict protection', async () => {
+  const [a, b] = await two();
+  const p = store(b, 'projects').create('Code', 'default', { device: idOf(b), path: 'C:/code' });
+  const id = chat(b, 'look', 'ok', { projectId: p });
+  const key = `project:${p}`;
+  const ws = workspace(b, key);
+  ws.dir.create({ intermediates: true });
+  ws.ensureParent('src/note.txt');
+  ws.fileAt('src/note.txt').writeSync('initial');
+  const { hostFiles, hostRead, hostWrite } = a.use('@/lib/devices/workspaceFiles');
+  const device = idOf(b);
+  assert.deepEqual(await hostFiles(device, key, ''), [{ name: 'src', isDirectory: true }]);
+  assert.equal((await hostFiles(device, id, 'src'))[0].name, 'note.txt');
+  const path = 'src/note.txt';
+  const original = await hostRead(device, id, path);
+  const encode = (text) => Buffer.from(text).toString('base64');
+  assert.equal(original, encode('initial'));
+  await hostWrite(device, key, path, encode('✓'), original);
+  assert.equal(read(b, key, path), '✓');
+  assert.ok(!workspace(a, key).fileAt(path).exists);
+  await assert.rejects(hostWrite(device, id, path, '', original), /changed/);
+  await assert.rejects(hostWrite(device, id, path, ''), /changed/);
+  await hostWrite(device, id, 'empty.txt', '');
+  assert.equal(await hostRead(device, key, 'empty.txt'), '');
+  for (const bad of ['../escape', 'C:/other', '/absolute', 'a/../../x', 'a\\..\\b', '%2e%2e/x']) {
+    await assert.rejects(hostWrite(device, id, bad, ''), /relative/);
+  }
+  await assert.rejects(hostFiles(device, 'project:missing', ''), /not hosted/);
 });
 
 test('files a reply names come from the computer the chat runs on', async () => {

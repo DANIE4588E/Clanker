@@ -7,13 +7,14 @@ import type { AttachmentPart, Endpoint } from '@/lib/providers';
 import { isSubscriptionType } from '@/lib/providers/types';
 import { stillUploading, trackQueue, uploaded, uploadFailed, uploadOf } from '@/lib/uploads';
 import { sha256Hex } from '@/lib/remote/signing';
-import { loadStub } from '@/lib/storage';
+import { loadStub, uid } from '@/lib/storage';
 import { primaryDisplayAccount } from '@/lib/subscriptions/router';
 import type { SubscriptionUsage } from '@/lib/subscriptions/usage';
 import { currentView, underView } from '@/lib/view';
 import { isDesktop } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
 import { askEverywhere } from '@/store/asks';
+import { useBoards } from '@/store/boards';
 import { isWorking, messageCount, messageText, useChats, type Conversation, type QueuedMessage } from '@/store/chats';
 import { selfDeviceId, useDevices, type PairedDevice } from '@/store/devices';
 import { useProjects, type Project } from '@/store/projects';
@@ -30,7 +31,9 @@ import { chatActions, runOf, setPassing, useHostModels, type Run } from './runs'
 import { doneSending, outgoingOf, setSending, startsTurn } from './sending';
 import { exportChat, putChat, resolveEndpoint } from './sources';
 import { missingFiles, pullAttachments, pushAttachments, syncWith } from './sync';
+import { listWorkflowRuns } from './workflowHistory';
 import { workflowHandlers } from './workflowRuns';
+import { workspaceHandlers } from './workspaceFiles';
 import { noHold } from './timers';
 
 /**
@@ -267,6 +270,28 @@ export async function showWorkflowChat(id: string, device: PairedDevice) {
   if (!chatOf(id)) await refreshProjects(device);
   if (chatOf(id)) void follow(id, device, false);
 }
+
+export const startHostTask = engineAsync('host.task', async (deviceId: string, key: string, taskId: string, updatedAt: number) => {
+  const device = deviceOf(deviceId);
+  if (!device || device.permission !== 'full') throw Error('Starting tasks requires full device access.');
+  const id = await callTo(device)<string>('board.start', { key, taskId, updatedAt });
+  void showWorkflowChat(id, device).catch(() => {});
+});
+
+// Branch where the source files live. Repeated deliveries must not create extra branches.
+const branches = new Map<string, string>();
+export const branchChat = engineAsync('branchChat', async (id: string, messageId: string) => {
+  const chat = chatOf(id);
+  const run = runOf(chat);
+  if (!run) return (await import('@/lib/chat')).branchToNewChat(id, messageId);
+  if (!run.device || run.device.permission !== 'full') throw Error('Branching needs full device access.');
+  const call = callTo(run.device);
+  await bring(id, run.device, call);
+  const state = await call<Shown>('turn.branch', { id, messageId, requestId: uid() });
+  show(state.chat.id, state, !!chatHost(chat));
+  void pullAttachments(call, chatOf(state.chat.id)!).catch(() => {});
+  return state.chat.id;
+});
 
 const filesIn = (args: unknown[]) => args.flatMap((a) => (Array.isArray(a) ? (a as AttachmentPart[]).flatMap((p) => (p?.file ? [p.file] : [])) : []));
 
@@ -548,7 +573,16 @@ const mine = (p: Project | undefined) => !!p && projectHost(p) === selfDeviceId(
 
 export const hostedHandlers = {
   ...replyFileHandlers,
+  ...workspaceHandlers,
   ...workflowHandlers,
+  'board.start': async ({ key, taskId, updatedAt }: { key: string; taskId: string; updatedAt: number }) => {
+    const { startTask } = await import('@/lib/chat');
+    if (!key.startsWith('project:') || !mine(useProjects.getState().projects[key.slice(8)])) throw Error('Project not hosted here.');
+    const task = useBoards.getState().boards[key]?.tasks[taskId];
+    if (!task || task.updatedAt !== updatedAt || task.column === 'progress') throw Error('Task changed or unavailable. Sync the board before starting.');
+    return underView({ ...currentView(), active: useSettings.getState().active, backend: 'local', device: null }, () => startTask(key, taskId));
+  },
+  'workflow.history': listWorkflowRuns,
 
   'models.list': () => {
     const { endpoints, active } = useSettings.getState();
@@ -595,6 +629,20 @@ export const hostedHandlers = {
       );
     const now = printOf({ projects, chats });
     return now === print ? { print: now } : { print: now, projects, chats };
+  },
+
+  'turn.branch': async ({ id, messageId, requestId }: { id: string; messageId: string; requestId: string }, from: From) => {
+    const { branchToNewChat } = await import('@/lib/chat');
+    const source = chatOf(id);
+    if (!source || runOf(source) || isWorking(source)) throw Error('Chat not available to branch here.');
+    loadStub(source);
+    const key = JSON.stringify([from.id, id, messageId, requestId]);
+    const branch = branches.get(key) ?? branchToNewChat(id, messageId);
+    branches.set(key, branch);
+    if (branches.size > 256) branches.delete(branches.keys().next().value!);
+    const state = shown(branch);
+    if (!state) throw Error('Branch no longer available.');
+    return state;
   },
 
   /** Says whether a chat is the same here, or with `chat`, takes in what the other device has of it. */

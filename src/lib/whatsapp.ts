@@ -113,4 +113,4 @@ export const whatsappSpoken = (after: number | undefined) => ask<{ seq: number; 
  * Sends a message; the host puts "Clanker:" in front. `auto`: the user didn't see it first, so it has
  * to answer a message (`answers`) that the host agrees may be answered. `talk`: it was spoken to itself.
  */
-export const whatsappSend = (m: { key: string; chat: string; text: string; mentions?: string[]; answers?: string; auto?: boolean; talk?: boolean }) => ask<{ id: string; text: string }>('send', m);
+export const whatsappSend = (m: { key: string; chat: string; text: string; attachment?: { name: string; data: string; document: boolean }; mentions?: string[]; answers?: string; auto?: boolean; talk?: boolean }) => ask<{ id: string; text: string }>(m.attachment ? 'attachment' : 'send', m);

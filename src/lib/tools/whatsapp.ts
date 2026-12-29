@@ -4,13 +4,14 @@ import { useSettings } from '@/store/settings';
 import { mayReply, runAbout, runTalks } from '../agent/bridge';
 import { noteSaid } from '../agent/core';
 import { writeAttachmentBase64 } from '../attachments';
+import { grantedAt } from '../grants';
 import { notifyAgent } from '../notifications';
 import type { ImagePart } from '../providers';
 import { modelMediaInputs, optionsForModel } from '../providers/modelOptions';
 import { uid } from '../storage';
 import { openSentLink, whatsappChats, whatsappMessages, whatsappPicture, whatsappSearch, whatsappSend, type WhatsAppMessage } from '../whatsapp';
 import type { Tool } from './index';
-import { field, short, type ToolLabels } from './pluginUtil';
+import { field, readUpload, short, toBase64, type ToolLabels } from './pluginUtil';
 import { htmlToMarkdown, pagePreview } from './web';
 
 /** Tools of the WhatsApp plugin. The rules on sending are the host's (desktop/host/src/whatsapp_store.rs). */
@@ -276,23 +277,36 @@ const search: Tool = {
 const send: Tool = {
   name: 'whatsapp_send',
   description:
-    'Send a WhatsApp message from the user’s own number to one of their chats. It always starts with “Clanker:”, which is added for you, so people know who wrote it. ' +
+    'Send a WhatsApp message, photo, video or file from the user’s own number to one of their chats. It always starts with “Clanker:”, which is added for you, so people know who wrote it. ' +
     'Only when the user asked for it to be sent. Write as Clanker, about the user in the third person.',
   parameters: {
     type: 'object',
     properties: {
       chat: { type: 'string', description: 'Chat id from whatsapp_chats.' },
-      text: { type: 'string', description: 'The message without “Clanker:”. Copy @p or @m tokens from whatsapp_read for group mentions.' },
+      text: { type: 'string', description: 'Message or optional file caption (up to 1015 characters) without “Clanker:”. Copy @p or @m tokens from whatsapp_read for group mentions.' },
+      file: { type: 'string', description: 'One workspace or chat attachment path, up to 50 MiB. JPEG, PNG, WebP and BMP become photos; MP4 sends as video. Other files send as documents. Use separate calls for multiple files.' },
+      as_document: { type: 'boolean', description: 'Send the original file unchanged as a document instead of inline media.' },
     },
-    required: ['chat', 'text'],
+    required: ['chat'],
   },
-  async run(input, { conversationId, messageId, callId }) {
+  async run(input, { conversationId, messageId, callId, workspace, signal }) {
     if (!text(input.chat)) throw new Error('Pass the chat id in "chat"; whatsapp_chats lists them.');
     const chat = text(input.chat);
+    const path = text(input.file);
+    if (input.file != null && !path) throw new Error('Pass one file path in "file".');
     const body = text(input.text);
+    if (!path && !body) throw new Error('Pass text or a file.');
+    let attachment;
+    if (path) {
+      const grant = grantedAt(conversationId, path);
+      const file = await readUpload(grant?.ws ?? workspace, grant?.path ?? path);
+      if (!file.bytes.length) throw new Error('Cannot send an empty file.');
+      attachment = { name: file.name, data: toBase64(file.bytes), document: input.as_document === true };
+    }
     const payload = /@(?:p\d+|m\d+_\d+)\b/.test(body) ? tagged(body, await whatsappMessages(chat, undefined, 200)) : { text: body };
-    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, ...payload });
-    return { output: `Sent: ${sent.text}` };
+    if (signal?.aborted) throw new Error('Send cancelled.');
+    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, ...payload, ...(attachment ? { attachment, text: payload.text || attachment.name } : {}) });
+    return { output: attachment ? `Sent ${attachment.name}: ${sent.text}` : `Sent: ${sent.text}` };
   },
 };
 
@@ -338,6 +352,6 @@ export const WHATSAPP_LABELS: ToolLabels = {
   whatsapp_picture: () => 'Look at a WhatsApp picture',
   whatsapp_open_link: (i) => `Open ${short(field(i, 'url'))}`,
   whatsapp_search: (i) => `Search WhatsApp “${short(field(i, 'query'))}”`,
-  whatsapp_send: (i) => `Send on WhatsApp “${short(field(i, 'text'))}”`,
+  whatsapp_send: (i) => field(i, 'file') ? `Send ${field(i, 'file')} on WhatsApp to ${field(i, 'chat')}` : `Send on WhatsApp “${short(field(i, 'text'))}”`,
   whatsapp_reply: (i) => `Reply on WhatsApp “${short(field(i, 'text'))}”`,
 };

@@ -1,3 +1,5 @@
+import { useRun } from '@/lib/devices/runs';
+import { hostFiles } from '@/lib/devices/workspaceFiles';
 import { useWorkflows } from '@/store/workflows';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
@@ -652,13 +654,33 @@ export function Composer({
   const atCount = text.match(/(?:^|\s)@/g)?.length ?? 0;
   // On the desktop, files are listed in the background; this changes when that finds something new.
   const [listed, setListed] = useState(0);
+  const hostId = useRun(conversationId).run?.id;
+  const target = conversationId ?? (chosenProjectId ? `project:${chosenProjectId}` : null);
+  const { scope, leaf } = splitQuery(trigger?.query ?? '');
+  const [hostListing, setHostListing] = useState<{ key: string; data: MentionOption[] }>();
+  const listingKey = JSON.stringify([hostId, target, scope]);
+  useEffect(() => {
+    if (!hostId || !target || triggerChar !== '@') return;
+    let gone = false;
+    void hostFiles(hostId, target, scope.slice(0, -1)).then((entries) => {
+      if (gone) return;
+      const data = entries.map(({ name, isDirectory }): MentionOption => {
+        const label = scope + name + (isDirectory ? '/' : '');
+        return { key: `host:${label}`, kind: isDirectory ? 'folder' : 'file', label, title: name,
+          match: [name.toLowerCase()], ...(isDirectory ? { enter: label } : {}) };
+      });
+      setHostListing({ key: listingKey, data });
+    }).catch(() => { if (!gone) setHostListing(undefined); });
+    return () => { gone = true; };
+  }, [hostId, target, triggerChar, triggerStart, scope, listingKey]);
   const atPool = useMemo(() => {
     if (!atCount) return [];
-    const all = atSections(conversationId, remote);
+    const all = atSections(conversationId, remote, !!hostId);
+    if (hostId && hostListing?.key === listingKey) all.unshift({ title: 'Workspace', data: hostListing.data });
     return side ? all.filter((s) => !s.data.some((o) => o.kind === 'plugin' || o.kind === 'skill')) : all;
     // A new draft can switch project without changing conversationId.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atCount, conversationId, chosenProjectId, remote, side, listed]);
+  }, [atCount, conversationId, chosenProjectId, remote, side, listed, hostId, hostListing, listingKey]);
   const slashOpen = triggerChar === '/';
   const workflows = useWorkflows(s => s.workflows);
   const workflowProject = useChats(s => conversationId ? s.conversations[conversationId]?.projectId : chosenProjectId);
@@ -681,12 +703,11 @@ export function Composer({
   const query = trigger?.query;
   // Typed up to a slash, an "@" looks inside the folder, chat or Library named so far (gathered
   // once for each), and what follows filters what's there.
-  const { scope, leaf } = splitQuery(query ?? '');
   const scoped = useMemo(
-    () => (triggerChar === '@' && scope ? atScope(conversationId, remote, scope) : null),
+    () => (triggerChar === '@' && scope ? hostId ? atPool.filter((s) => s.title === 'Workspace') : atScope(conversationId, remote, scope) : null),
     // Keyed by the trigger's position too, as the pool is.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [triggerChar, triggerStart, scope, conversationId, remote, chosenProjectId, listed]
+    [triggerChar, triggerStart, scope, conversationId, remote, chosenProjectId, listed, hostId, atPool]
   );
   // Listed as the box is focused, so it's there by the time "@" is typed, and again for each "@"
   // and each folder gone into.
@@ -694,11 +715,11 @@ export function Composer({
   useEffect(() => {
     if (!listing) return;
     let gone = false;
-    void loadMentions(conversationId, remote, scope).then((version) => !gone && setListed(version));
+    void loadMentions(conversationId, remote || !!hostId, scope).then((version) => !gone && setListed(version));
     return () => {
       gone = true;
     };
-  }, [listing, conversationId, chosenProjectId, remote, scope, triggerStart]);
+  }, [listing, conversationId, chosenProjectId, remote, scope, triggerStart, hostId]);
   const sections = useMemo(
     () =>
       browsing
@@ -732,7 +753,7 @@ export function Composer({
   const labels = useMemo(
     () => {
       if (!hasMarks) return null;
-      const base = mentionLabels(conversationId, remote, atPool, atCount > 0);
+      const base = mentionLabels(conversationId, remote, atPool, !hostId && atCount > 0);
       return attachedNames ? { ...base, at: [...base.at, ...attachedNames.split('\n')] } : base;
     },
     // `picks` only asks for a fresh gathering.

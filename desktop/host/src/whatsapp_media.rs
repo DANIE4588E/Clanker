@@ -142,7 +142,7 @@ pub async fn jpeg(bytes: Vec<u8>) -> Result<Jpeg, String> {
         .map_err(|e| e.to_string())?
 }
 
-fn convert(bytes: &[u8]) -> image::ImageResult<Jpeg> {
+pub(crate) fn convert(bytes: &[u8]) -> image::ImageResult<Jpeg> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);

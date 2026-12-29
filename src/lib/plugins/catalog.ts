@@ -641,14 +641,14 @@ export const PLUGINS: PluginDef[] = [
     scopes: [],
     examples: ['@WhatsApp What did I miss today?', '@WhatsApp Find the address Mum sent me', '@WhatsApp Tell the football group I’ll be 10 minutes late'],
     guide:
-      'WhatsApp: find a chat’s id with whatsapp_chats, then whatsapp_read it before answering in it. whatsapp_picture shows a photo or sticker by the id whatsapp_read gives, and whatsapp_open_link opens a link from a chat. whatsapp_send goes out from the user’s own number, so send only what they asked for, to the chat they meant; when several chats match, ask which.',
+      'WhatsApp: find a chat’s id with whatsapp_chats, then whatsapp_read it before answering in it. whatsapp_picture shows a photo or sticker by the id whatsapp_read gives, and whatsapp_open_link opens a link from a chat. Use whatsapp_send with file for photos, videos and documents. It goes out from the user’s own number, so send only what they asked for, to the chat they meant; when several chats match, ask which.',
     tools: [
       { name: 'whatsapp_chats', title: 'Find chats', detail: 'List your chats, or find one by name', icon: 'users' },
       { name: 'whatsapp_read', title: 'Read chats', detail: 'The latest messages of a chat', icon: 'message-circle' },
       { name: 'whatsapp_picture', title: 'Look at pictures', detail: 'Photos, stickers and previews in your chats', icon: 'image' },
       { name: 'whatsapp_open_link', title: 'Open links', detail: 'Only links that were sent in the chat', icon: 'link' },
       { name: 'whatsapp_search', title: 'Search messages', detail: 'Find messages by their text', icon: 'search' },
-      { name: 'whatsapp_send', title: 'Send messages', detail: 'When you ask for it, starting with “Clanker:”', write: true, icon: 'send' },
+      { name: 'whatsapp_send', title: 'Send messages and files', detail: 'Text, photos, videos and documents on request, starting with “Clanker:”', write: true, icon: 'send' },
       { name: 'whatsapp_reply', title: 'Answer in chats', detail: 'Only the always-on agent, for you or when someone talks to it', write: true, icon: 'corner-up-left' },
     ],
   },

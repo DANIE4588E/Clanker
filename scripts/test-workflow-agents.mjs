@@ -81,6 +81,25 @@ test('an agent asks, the run waits, and the answer reaches it', async () => {
   assert.equal(h.asks(runId).length, 0);
 });
 
+test('host workflow controls answer the live question once and cancel a waiting run', async () => {
+  const h = setup('Paired', ({ history }) => history.includes('Answer: dev') ? 'Selected dev' : ask('Branch?'), { questions: true });
+  const api = h.d.use('@/lib/devices/workflowRuns').workflowHandlers;
+  const { runId, done } = h.launch();
+  await until('host question', () => h.asks(runId).length);
+  const snapshot = api['workflow.details']({ runId });
+  const [{ part }] = h.d.use('@/lib/workflows/asks').asksOf(snapshot.agents[runId]);
+  const request = { runId, partId: part.id, answers: ['dev'], requestId: 'once' };
+  api['workflow.answer'](request, { id: 'phone' });
+  await done;
+  api['workflow.answer'](request, { id: 'phone' });
+  assert.equal(h.run(runId).logs[0].output, 'Selected dev');
+  const next = h.launch();
+  await until('second question', () => h.asks(next.runId).length);
+  api['workflow.stop']({ runId: next.runId });
+  await next.done;
+  assert.equal(h.run(next.runId).status, 'stopped');
+});
+
 test('steps asking side by side with the same call id each get their own answer', async () => {
   const h = setup('Parallel', ({ history }) => {
     const step = history.includes('Do one') ? 'one' : 'two';

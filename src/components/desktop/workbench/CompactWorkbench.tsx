@@ -24,7 +24,7 @@ import { SwarmBoardTab } from './SwarmBoardTab';
 import { SubagentsTab } from './SubagentsTab';
 import { WorkflowsTab } from './WorkflowsTab';
 import { isWorkbenchPath, useBoardForScreen } from './screen';
-import { closeTab, nameOf, useScreenWorkspace } from './shared';
+import { closeTab, tabFileName, useScreenWorkspace } from './shared';
 
 const tools = [
   ['files', 'folder', 'Files', 'Browse workspace files'],
@@ -39,7 +39,7 @@ const tools = [
 ] as const;
 
 function title(tab: WorkbenchTab) {
-  return tab.title || (tab.uri && nameOf(tab.uri)) || tools.find(([kind]) => kind === tab.kind)?.[2] || 'New tab';
+  return tab.title || (tab.kind === 'file' ? tabFileName(tab) : undefined) || tools.find(([kind]) => kind === tab.kind)?.[2] || 'New tab';
 }
 
 function Button({ icon, label, onPress }: { icon: keyof typeof Feather.glyphMap; label: string; onPress: () => void }) {

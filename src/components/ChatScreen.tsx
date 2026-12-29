@@ -23,7 +23,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { ItemSync } from '@/components/ItemSync';
 import { MessageList } from '@/components/MessageList';
 import { ModelPicker, useChatOrchestrator } from '@/components/ModelPicker';
-import { attachmentsForEdit, branchToNewChat, continueReply, editMessage, regenerate, stopStreaming, submitMessage } from '@/lib/chat';
+import { attachmentsForEdit, continueReply, editMessage, regenerate, stopStreaming, submitMessage } from '@/lib/chat';
 import { deleteAttachment } from '@/lib/attachments';
 import { brandOfBackendKind, brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import type { AttachmentPart } from '@/lib/providers';
@@ -43,7 +43,7 @@ import { useBottomInset, useSettledFocus } from './tabFrameContext';
 import { useBackends } from '@/store/backends';
 import { refreshRemoteBackend, resumeRemoteChat } from '@/lib/remote/chat';
 import { onAsk } from '@/lib/ask';
-import { LOOK_AGAIN_MS, lookAtChat } from '@/lib/devices/hosted';
+import { branchChat, LOOK_AGAIN_MS, lookAtChat } from '@/lib/devices/hosted';
 import { runOf, useRun } from '@/lib/devices/runs';
 import { useOutgoing } from '@/lib/devices/sending';
 
@@ -373,13 +373,13 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
   );
 
   const onBranch = useCallback(
-    (messageId: string) => {
+    async (messageId: string) => {
       if (!currentId || streaming) return;
       const messages = useChats.getState().conversations[currentId]?.messages ?? [];
       const next = messages[messages.findIndex((m) => m.id === messageId) + 1];
       let branch: string;
       try {
-        branch = branchToNewChat(currentId, messageId);
+        branch = await branchChat(currentId, messageId);
         open(branch);
       } catch (e) {
         Alert.alert('Could not branch the chat', e instanceof Error ? e.message : String(e));

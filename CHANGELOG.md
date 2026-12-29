@@ -1,3 +1,14 @@
+# Unreleased
+
+## Paired devices
+- Create folders, rename or delete remote files and folders, and retry a stopped or failed workflow from its snapshot on the host.
+- Browse a paired workspace in Files, use its file and folder names in `@` mentions, and save text edits back to the host. If the file changed there, reopen it rather than overwriting the newer version.
+- Review workflows, answer questions, inspect recent runs and stop them from a full-access paired device. The host keeps running them if you disconnect.
+- Start a project board task on the computer that owns the folder, or branch a paired chat there so the branch uses the right files.
+
+## WhatsApp
+- **Send photos, MP4 videos and documents.** Ask Clanker to send a workspace file or chat upload with an optional caption, up to 50 MiB per file. Ask for a document to keep the original bytes.
+
 # Clanker 1.3.0-beta.55
 
 ## Workflows

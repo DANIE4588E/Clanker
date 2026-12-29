@@ -370,6 +370,7 @@ function whatsappTools({ messages, results = [], pages = {}, sees = true, web = 
     '@/store/settings': { useSettings: { getState: () => ({ web, endpoints: [endpoint] }) } },
     '../agent/bridge': { runAbout: () => 'ann', runTalks: () => talk, mayReply: () => true },
     '../attachments': { writeAttachmentBase64() {} },
+    '../grants': { grantedAt: (_, path) => path === '/chat/a.png' ? { ws: {}, path: 'a.png' } : null },
     '../providers/modelOptions': load('lib/providers/modelOptions.ts'),
     '../storage': { uid },
     '../whatsapp': {
@@ -379,12 +380,33 @@ function whatsappTools({ messages, results = [], pages = {}, sees = true, web = 
       whatsappPicture: async (_chat, id) => { if (id === 'gone') throw new Error('Gone.'); return { kind: 'photo', jpeg: id, width: 1, height: 1, small: false }; },
       openSentLink: async (url) => { opened.push(url); if (!pages[url]) throw new Error('No such page.'); return { url, status: 200, type: 'text/html', text: null, image: null, ...pages[url] }; },
     },
-    './pluginUtil': { field: (i, k) => i[k] ?? '', short: (s) => s },
+    './pluginUtil': {
+      field: (i, k) => i[k] ?? '', short: (s) => s,
+      readUpload: async (_, name) => ({ name, bytes: Buffer.from('abc') }),
+      toBase64: (bytes) => bytes.toString('base64'),
+    },
     './web': web_,
   });
   const run = (name, input = {}) => WHATSAPP_TOOLS.find((t) => t.name === name).run(input, { conversationId: 'c' });
   return { run, opened, linksIn, sent, told };
 }
+test('WhatsApp attaches chat uploads and original documents without returning bytes', async () => {
+  const t = whatsappTools({ messages: [] });
+  const send = (args) => t.run('whatsapp_send', { chat: 'ann', ...args });
+  await assert.rejects(send({}), /text or a file/);
+  await assert.rejects(send({ file: [], text: 'caption' }), /one file/);
+  const { output } = await send({ file: '/chat/a.png' });
+  assert.equal(t.sent[0].text, 'a.png');
+  assert.equal(t.sent[0].attachment.data, 'YWJj');
+  assert.equal(t.sent[0].attachment.document, false);
+  assert.doesNotMatch(output, /YWJj/);
+  await send({ file: 'clip.mp4', as_document: true, text: 'original' });
+  assert.equal(t.sent[1].attachment.document, true);
+  assert.equal(t.sent[1].text, 'original');
+  await send({ text: 'hi' });
+  assert.equal(t.sent[2].attachment, undefined);
+});
+
 const said = (id, text, over = {}) => ({ seq: 1, id, chat: 'ann', chatName: 'Ann', senderName: 'Ann', at: 0, text, fromMe: false, byClanker: false, ...over });
 
 test('a run about messages is shown the photos nobody answered yet', async () => {

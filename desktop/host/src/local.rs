@@ -97,6 +97,7 @@ pub fn router(shared: AppState) -> Router {
         .route("/local/whatsapp/picture", post(whatsapp_picture))
         .route("/local/whatsapp/open", post(whatsapp_open))
         .route("/local/whatsapp/send", post(whatsapp_send))
+        .route("/local/whatsapp/attachment", post(whatsapp_send))
         .route("/local/host", get(host))
         .route("/local/host/settings", post(settings))
         .route("/local/host/peers", get(peers).post(set_peers))

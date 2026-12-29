@@ -70,6 +70,7 @@ pub struct Send {
     pub key: String,
     pub chat: String,
     pub text: String,
+    pub attachment: Option<crate::whatsapp_upload::Attachment>,
     /// The message it answers. Without the user's say, that's the only kind there is.
     #[serde(default)]
     pub answers: Option<String>,
@@ -257,6 +258,9 @@ impl WhatsApp {
         if m.key.trim().is_empty() {
             return Err(ApiError::bad("A message needs a key."));
         }
+        if m.attachment.is_some() && (m.auto || text.chars().count() > 1024) {
+            return Err(ApiError::bad("Attachments need an explicit send and a caption up to 1024 characters including Clanker:."));
+        }
         let _one = self.sending.lock().await;
         let asked = m.chat.clone();
         let chat = self
@@ -303,8 +307,14 @@ impl WhatsApp {
             .await?;
         allowed.map_err(ApiError::forbidden)?;
 
+        let wire = match m.attachment {
+            Some(file) => file.upload(&client, &text, &m.mentions).await.map_err(ApiError::bad)?,
+            None => outgoing_message(&text, &m.mentions),
+        };
+        let stored = describe(&wire).unwrap_or_else(|| text.clone());
+        let photo = picture(&wire);
         // A failure here may come after it left, so the key stays used.
-        let sent = tokio::time::timeout(SEND_TIMEOUT, client.send_message(to, outgoing_message(&text, &m.mentions)))
+        let sent = tokio::time::timeout(SEND_TIMEOUT, client.send_message(to, wire))
             .await
             .map_err(|_| failed("No answer in time, so the message may or may not have gone out. Read the chat before trying again."))?
             .map_err(|e| failed(format!("{e}. The message may not have gone out.")))?;
@@ -313,7 +323,7 @@ impl WhatsApp {
         let mut guard = self.store.lock().unwrap();
         if let Some(db) = guard.as_mut() {
             let _ = db.end_send(&m.key, &id);
-            let _ = db.add(&[NewMessage { id: id.clone(), chat, sender: me, mentions: m.mentions, from_me: true, at: now, text: text.clone(), live: true, ..Default::default() }]);
+            let _ = db.add(&[NewMessage { id: id.clone(), chat, sender: me, mentions: m.mentions, from_me: true, at: now, text: stored, picture: photo, live: true, ..Default::default() }]);
         }
         Ok(json!({ "id": id, "text": text }))
     }
@@ -655,7 +665,7 @@ fn describe(m: &wa::Message) -> Option<String> {
     }
     let base = m.get_base_message();
     let caption = base.get_caption().filter(|c| !c.trim().is_empty());
-    let with = |kind: String| Some(caption.map_or_else(|| format!("[{kind}]"), |c| format!("[{kind}] {c}")));
+    let with = |kind: String| Some(caption.map_or_else(|| format!("[{kind}]"), |c| if by_clanker(c) { format!("{c} [{kind}]") } else { format!("[{kind}] {c}") }));
     if base.image_message.is_set() {
         return with("Photo".into());
     }

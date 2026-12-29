@@ -1,3 +1,4 @@
+import { HostHistory } from './workflows/HostHistory';
 import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -9,9 +10,19 @@ import { useProjects } from '@/store/projects';
 import { useFlowAgents, useFlowHistory, useWorkflows } from '@/store/workflows';
 import { useBackends } from '@/store/backends';
 import { newChatRun, runOf } from '@/lib/devices/runs';
-import { remoteRun, remoteStatus, type RunReceipt } from '@/lib/devices/workflowRuns';
+import {
+  remoteAnswer,
+  remoteDetails,
+  remoteRetry,
+  remoteReview,
+  remoteRun,
+  remoteStatus,
+  remoteStop,
+  type RemoteRunDetails,
+  type RunReceipt,
+} from '@/lib/devices/workflowRuns';
 import { projectHost } from '@/lib/devices/owner';
-import { stepAt, stepTurn, useRunAsks, useRunWaiting, viewRun } from '@/lib/workflows/asks';
+import { runAsks, stepAt, stepTurn, useRunAsks, useRunWaiting, viewRun } from '@/lib/workflows/asks';
 import { manualRun, retryRun, reviewRun, seenRun, stopRun } from '@/lib/workflows/launch';
 import { saveWorkflow } from '@/lib/workflows/library';
 import type { FlowRun, StepAgent, StepLog, Values, Workflow } from '@/lib/workflows/types';
@@ -42,13 +53,19 @@ import {
 } from './workflows/ui';
 
 type Props = { chatId?: string; projectId?: string; runId?: string; workflowId?: string };
-type Page = { kind: 'library' } | { kind: 'edit'; value: Workflow } | { kind: 'launch' | 'run'; id: string } | { kind: 'step'; id: string; key: string };
+type Page =
+  | { kind: 'library' }
+  | { kind: 'edit'; value: Workflow }
+  | { kind: 'launch' | 'run'; id: string }
+  | { kind: 'step'; id: string; key: string }
+  | { kind: 'remoteStep'; id: string; key: string; deviceId: string; name: string };
 type Hover = { pressed: boolean; hovered?: boolean };
 
 const initial = (p: Props): Page =>
   p.runId ? { kind: 'run', id: p.runId } : p.workflowId ? { kind: 'launch', id: p.workflowId } : { kind: 'library' };
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * Workflows: the saved library, a workflow's launch form, its editor, and each run's progress,
@@ -106,12 +123,12 @@ function Panel(props: Props) {
   const launch = (id: string) => go({ kind: 'launch', id });
   const view = (id: string) => go({ kind: 'run', id });
   /** Runs an action, showing what it threw in the banner rather than failing silently. */
-  const act = (action: () => void) => () => {
+  const act = (action: () => unknown) => () => {
     setError('');
     try {
-      action();
+      void Promise.resolve(action()).catch((e) => setError(errorText(e)));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e));
     }
   };
   const projectName = (id?: string) => (id ? (projects[id]?.name ?? 'Project') : 'Global');
@@ -185,6 +202,7 @@ function Panel(props: Props) {
           )}
         </View>
 
+        {host && <HostHistory key={JSON.stringify([host.id, project])} host={host} project={project} open={view} />}
         {!!history.length && (
           <View style={s.group}>
             <SectionHead title="Recent runs" count={history.length} />
@@ -273,7 +291,7 @@ function Panel(props: Props) {
           <View style={s.inlineNote}>
             <Feather name="shield" size={13} color={c.textTertiary} />
             <Text style={[s.meta, { color: c.textTertiary, flex: 1 }]}>
-              {host ? `Once accepted, it continues on ${host.name} even if you close this app. Review new or changed workflows there.`
+              {host ? `Once accepted, it continues on ${host.name} even if you close this app. You can review new or changed workflows here.`
                 : 'A new or changed workflow asks for your review before it first runs on this device.'}
             </Text>
           </View>
@@ -316,8 +334,24 @@ function Panel(props: Props) {
     else go({ kind: 'step', id: runId, key });
   }
   function runPage(id: string) {
-    if (remote?.receipt.id === id) return <RemoteProgress key={id} id={id} {...remote} />;
-    if (!runs[id] && host && chatId) return <RemoteProgress key={id} id={id} deviceId={host.id} name={host.name} />;
+    const remotePage =
+      remote?.receipt.id === id
+        ? remote
+        : !runs[id] && host
+          ? { deviceId: host.id, name: host.name, receipt: undefined }
+          : undefined;
+    if (remotePage)
+      return (
+        <RemoteRunPage
+          key={`${remotePage.deviceId}:${id}`}
+          id={id}
+          deviceId={remotePage.deviceId}
+          name={remotePage.name}
+          receipt={remotePage.receipt}
+          onStep={(runId, key) => go({ kind: 'remoteStep', id: runId, key, deviceId: remotePage.deviceId, name: remotePage.name })}
+          onOpenRun={(child) => view(child)}
+        />
+      );
     const r = runs[id];
     if (!r)
       return (
@@ -328,6 +362,19 @@ function Panel(props: Props) {
         />
       );
     return <RunView run={r} canOpen={!!all[r.workflow.id]} onOpen={() => launch(r.workflow.id)} onRetry={act(() => view(retryRun(r.id)))} onStep={openStep} act={act} />;
+  }
+
+  if (page.kind === 'remoteStep') {
+    return (
+      <RemoteRunPage
+        key={`${page.deviceId}:${page.id}:${page.key}`}
+        id={page.id}
+        deviceId={page.deviceId}
+        name={page.name}
+        stepKey={page.key}
+        onBack={() => go({ kind: 'run', id: page.id })}
+      />
+    );
   }
 
   const body =
@@ -391,39 +438,169 @@ function Panel(props: Props) {
 
 // ── Library rows ────────────────────────────────────────────────────────────
 
-function RemoteProgress({ id, deviceId, name, receipt }: { id: string; deviceId: string; name: string; receipt?: RunReceipt }) {
+function RemoteRunPage({
+  id,
+  deviceId,
+  name,
+  receipt,
+  stepKey,
+  onBack,
+  onStep = () => {},
+  onOpenRun = () => {},
+}: {
+  id: string;
+  deviceId: string;
+  name: string;
+  receipt?: RunReceipt;
+  stepKey?: string;
+  onBack?: () => void;
+  onStep?: (runId: string, key: string) => void;
+  onOpenRun?: (id: string) => void;
+}) {
   const { colors: c } = useTheme();
-  const [run, setRun] = useState(receipt);
+  const [summary, setSummary] = useState(receipt);
+  const [details, setDetails] = useState<RemoteRunDetails>();
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const acting = useRef(false);
+
   useEffect(() => {
     let closed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let status = receipt?.status;
     async function read() {
-      setError('');
       try {
-        const next = await remoteStatus(deviceId, id);
-        if (!closed) setRun(next);
+        const next = await remoteDetails(deviceId, id);
+        if (closed) return;
+        status = next.run.status;
+        setDetails(next);
+        setError('');
       } catch (e) {
-        if (!closed) setError(e instanceof Error ? e.message : String(e));
+        if (closed) return;
+        let fallbackError: unknown;
+        try {
+          const next = await remoteStatus(deviceId, id);
+          if (!closed) {
+            status = next.status;
+            setSummary(next);
+          }
+        } catch (statusError) {
+          fallbackError = statusError;
+        }
+        if (!closed) setError(errorText(fallbackError ?? e));
       }
+      // A snapshot is enough for the full view; keep asking while the host has work to do.
+      if (!closed && (!status || status === 'running' || status === 'review')) timer = setTimeout(read, 2500);
     }
-    if (!receipt || refresh) void read();
-    return () => { closed = true; };
+    void read();
+    return () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [deviceId, id, receipt, refresh]);
-  return (
+
+  const fail = (e: unknown) => setError(errorText(e));
+  const act = (action: () => unknown) => () => {
+    if (acting.current) return;
+    acting.current = true;
+    setError('');
+    try {
+      void Promise.resolve(action())
+        .then((value) => {
+          if (value && typeof value === 'object' && 'run' in value) {
+            setDetails(value as RemoteRunDetails);
+            setRefresh((n) => n + 1);
+          }
+        })
+        .catch(fail)
+        .finally(() => {
+          acting.current = false;
+        });
+    } catch (e) {
+      acting.current = false;
+      fail(e);
+    }
+  };
+  const answer = async (partId: string, answers: string[] | null) => {
+    setError('');
+    try {
+      const next = await remoteAnswer(deviceId, id, partId, answers);
+      setDetails(next);
+      setRefresh((n) => n + 1);
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  };
+  const refreshButton = <Btn label="Refresh status" icon="refresh-cw" small onPress={() => setRefresh((n) => n + 1)} />;
+  const notice = !!error && (
+    <Notice tone="warn" title="Couldn’t update remote run" onDismiss={() => setError('')}>
+      {error}
+    </Notice>
+  );
+  const summaryCard = (
     <Card>
-      <Text style={[s.h2, { color: c.text }]}>{run?.name ?? 'Workflow'} · {name}</Text>
+      {!!onBack && <Btn label="Back to run" icon="chevron-left" tone="ghost" small onPress={onBack} />}
+      <Text style={[s.h2, { color: c.text }]}>{summary?.name ?? 'Workflow'} · {name}</Text>
       {!!error && <Notice tone="warn" title="Couldn’t refresh status">{error}</Notice>}
-      {!run && !error && <ActivityIndicator />}
-      {run && <Text style={[s.lead, { color: c.textSecondary }]}>
-        {run.status === 'review' ? `Waiting for review on ${name}. It hasn’t started yet.`
-          : run.waiting ? `Waiting for your answer on ${name}.`
-          : run.status === 'running' ? `Running on ${name}. You can close this app. Keep Clanker running there.`
-          : `Status: ${run.status}. Open Workflows on ${name} for the full log.`}
+      {!summary && !error && <ActivityIndicator />}
+      {summary && <Text style={[s.lead, { color: c.textSecondary }]}>
+        {summary.status === 'review' ? `Waiting for review on ${name}. It hasn’t started yet.`
+          : summary.waiting ? `Waiting for your answer on ${name}.`
+          : summary.status === 'running' ? `Running on ${name}. You can close this app. Keep Clanker running there.`
+          : `Status: ${summary.status}. Open Workflows on ${name} for the full log.`}
       </Text>}
-      {!!run?.steps.length && <Text style={[s.meta, { color: c.textSecondary }]}>{run.steps.join(' · ')}</Text>}
-      <Btn label="Refresh status" icon="refresh-cw" onPress={() => setRefresh((n) => n + 1)} />
+      {!!summary?.steps.length && <Text style={[s.meta, { color: c.textSecondary }]}>{summary.steps.join(' · ')}</Text>}
+      {refreshButton}
     </Card>
+  );
+
+  if (stepKey) {
+    if (!details) return summaryCard;
+    return (
+      <View style={{ flex: 1, backgroundColor: c.background }}>
+        {!!error && <View style={s.banner}>{notice}</View>}
+        <StepPage
+          run={details.run}
+          stepKey={stepKey}
+          onBack={onBack ?? (() => {})}
+          remote
+          remoteAgent={details.agents[id]?.[stepKey]}
+        />
+      </View>
+    );
+  }
+  if (!details) return summaryCard;
+  return (
+    <>
+      <View style={s.row}>
+        {refreshButton}
+        <Text style={[s.meta, { color: c.textTertiary, flex: 1 }]}>Remote host: {name}</Text>
+      </View>
+      {notice}
+      <RunView
+        run={details.run}
+        canOpen={false}
+        onRetry={act(async () => {
+          const ack = await remoteRetry(deviceId, id);
+          onOpenRun(ack.id);
+        })}
+        onOpen={() => {}}
+        onStep={(runId, key) => {
+          const child = details.runs[runId]?.logs.find((l) => l.key === key)?.child;
+          if (child && details.runs[child]) onOpenRun(child);
+          else onStep(runId, key);
+        }}
+        act={act}
+        remote={{
+          details,
+          stop: () => remoteStop(deviceId, id),
+          review: (execute, revision) => remoteReview(deviceId, id, revision, execute),
+          answer,
+        }}
+      />
+    </>
   );
 }
 
@@ -510,23 +687,34 @@ function RunView({
   onRetry,
   onStep,
   act,
+  remote,
 }: {
   run: FlowRun;
   canOpen: boolean;
   onOpen: () => void;
-  onRetry: () => void;
+  onRetry?: () => void;
   onStep: (runId: string, key: string) => void;
-  act: (fn: () => void) => () => void;
+  act: (fn: () => unknown) => () => void;
+  remote?: {
+    details: RemoteRunDetails;
+    stop: () => Promise<RemoteRunDetails>;
+    review: (execute: boolean, revision: string) => Promise<RemoteRunDetails>;
+    answer: (partId: string, answers: string[] | null) => Promise<boolean>;
+  };
 }) {
   const { colors: c } = useTheme();
   const elapsed = useElapsed(r);
   const busy = r.status === 'running';
   const review = r.status === 'review';
-  const agents = useFlowAgents((st) => st.runs[r.id]);
-  const asks = useRunAsks(r);
-  const runs = useFlowHistory((st) => st.runs);
-  useViewing(r);
+  const localAgents = useFlowAgents((st) => st.runs[r.id]);
+  const localAsks = useRunAsks(r);
+  const localRuns = useFlowHistory((st) => st.runs);
+  const agents = remote ? remote.details.agents[r.id] : localAgents;
+  const asks = remote ? runAsks(r, remote.details.runs, remote.details.agents) : localAsks;
+  const runs = remote ? remote.details.runs : localRuns;
+  useViewing(r, !!remote);
   const started = new Date(r.startedAt);
+  const retry = ['error', 'interrupted', 'stopped'].includes(r.status) ? onRetry : undefined;
 
   const header = (
     <View style={{ gap: 10 }}>
@@ -604,7 +792,7 @@ function RunView({
                 </Text>
               )}
             </View>
-            <Btn label="Stop" icon="square" tone="danger" small onPress={act(() => stopRun(r.id))} />
+            <Btn label="Stop" icon="square" tone="danger" small onPress={act(() => (remote ? remote.stop() : stopRun(r.id)))} />
           </View>
         </Card>
       )}
@@ -615,7 +803,7 @@ function RunView({
             title={`${stepAt(runs[a.runId] ?? r, a.key)?.title || 'A step'} is asking`}
             right={<Btn label="See its work" icon="maximize-2" tone="ghost" small onPress={() => onStep(a.runId, a.key)} />}
           />
-          <QuestionCard part={a.part} chat={r.chatId} />
+          <QuestionCard part={a.part} chat={r.chatId} onAnswer={remote ? (answers) => remote.answer(a.part.id, answers) : undefined} />
         </View>
       ))}
 
@@ -666,10 +854,10 @@ function RunView({
             </View>
           ))}
           <View style={[s.footer, { borderTopColor: c.border }]}>
-            <Btn label="Trust and run" icon="play" tone="primary" onPress={act(() => reviewRun(r.id, r.revision, true))} />
-            <Btn label="Trust only" icon="shield" onPress={act(() => reviewRun(r.id, r.revision, false))} />
+            <Btn label="Trust and run" icon="play" tone="primary" onPress={act(() => (remote ? remote.review(true, r.revision) : reviewRun(r.id, r.revision, true)))} />
+            <Btn label="Trust only" icon="shield" onPress={act(() => (remote ? remote.review(false, r.revision) : reviewRun(r.id, r.revision, false)))} />
             <View style={{ flex: 1 }} />
-            <Btn label="Cancel run" tone="ghost" onPress={act(() => stopRun(r.id))} />
+            <Btn label="Cancel run" tone="ghost" onPress={act(() => (remote ? remote.stop() : stopRun(r.id)))} />
           </View>
         </>
       ) : (
@@ -690,13 +878,13 @@ function RunView({
             </View>
           )}
 
-          {!busy && (r.status !== 'done' || canOpen) && (
+          {!busy && (canOpen || (!!retry && r.status !== 'done' && !r.parent)) && (
             <View style={[s.footer, { borderTopColor: c.border }]}>
-              {r.status !== 'done' && !r.parent && <Btn label="Retry from snapshot" icon="rotate-ccw" tone="primary" onPress={onRetry} />}
+              {retry && r.status !== 'done' && !r.parent && <Btn label="Retry from snapshot" icon="rotate-ccw" tone="primary" onPress={retry} />}
               {canOpen && <Btn label="Open workflow" icon="arrow-right" onPress={onOpen} />}
             </View>
           )}
-          {!busy && r.status !== 'done' && !r.parent && (
+          {!busy && retry && r.status !== 'done' && !r.parent && (
             <Text style={[s.meta, { color: c.textTertiary, marginTop: -6 }]}>
               Retrying reuses the steps that succeeded. Check for half-finished file or network changes first.
             </Text>
@@ -775,19 +963,32 @@ function LogCard({ log: l, agent, onOpen }: { log: StepLog; agent?: StepAgent; o
 }
 
 /** While a run is on screen it needs no notice, and a failure on show has been seen. */
-function useViewing(run: FlowRun) {
+function useViewing(run: FlowRun, remote = false) {
   const { id, alert } = run;
-  useEffect(() => viewRun(id), [id]);
+  useEffect(() => (remote ? undefined : viewRun(id)), [id, remote]);
   useEffect(() => {
-    if (alert) seenRun(id);
-  }, [id, alert]);
+    if (!remote && alert) seenRun(id);
+  }, [id, alert, remote]);
 }
 
 /** One step of a run in full: its agent's whole transcript, or what a script ran and printed. */
-function StepPage({ run: r, stepKey, onBack }: { run: FlowRun; stepKey: string; onBack: () => void }) {
+function StepPage({
+  run: r,
+  stepKey,
+  onBack,
+  remote = false,
+  remoteAgent,
+}: {
+  run: FlowRun;
+  stepKey: string;
+  onBack: () => void;
+  remote?: boolean;
+  remoteAgent?: StepAgent;
+}) {
   const { colors: c } = useTheme();
-  const agent = useFlowAgents((st) => st.runs[r.id]?.[stepKey]);
-  useViewing(r);
+  const localAgent = useFlowAgents((st) => st.runs[r.id]?.[stepKey]);
+  const agent = remote ? remoteAgent : localAgent;
+  useViewing(r, remote);
   if (agent) return <StepAgentView conversationId={r.chatId} agent={agent} onBack={onBack} />;
   const log = r.logs.find((l) => l.key === stepKey);
   const step = stepAt(r, stepKey);

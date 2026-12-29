@@ -36,12 +36,13 @@ import { BrowserTab } from './BrowserTab';
 import { DetailsTab } from './DetailsTab';
 import { FilesTab, IconButton } from './FilesTab';
 import { FileTab } from './FileTab';
+import { HostedFileTab } from './HostedFileTab';
 import { SideChatTab } from './SideChatTab';
 import { SwarmBoardTab } from './SwarmBoardTab';
 import { SubagentsTab } from './SubagentsTab';
 import { BoardTab } from './BoardTab';
 import { WorkflowsTab } from './WorkflowsTab';
-import { browserLabel, closePane, closeTab, displayPath, nameOf, useCover, useCovered, useScreenWorkspace } from './shared';
+import { browserLabel, closePane, closeTab, displayPath, nameOf, tabFileName, tabFilePath, useCover, useCovered, useScreenWorkspace } from './shared';
 import { TerminalTab } from './TerminalTab';
 
 const SLIDE_MS = 240;
@@ -243,7 +244,8 @@ function Header() {
 
   // Where the files of what's on screen live: its own folder on this computer, or the app's storage.
   let where = 'Tools for this chat';
-  if (screen) {
+  if (screen?.host) where = `Files on ${screen.host.name}`;
+  else if (screen) {
     try {
       where = screen.workspace.external ? displayPath(screen.workspace.dir.uri) : screen.projectId ? 'Project files, stored in the app' : 'Chat files, stored in the app';
     } catch {
@@ -254,7 +256,7 @@ function Header() {
   return (
     <View style={[styles.header, { borderBottomColor: colors.border, backgroundColor: colors.sidebar }]}>
       <View style={[styles.badge, { backgroundColor: colors.surface }]}>
-        <Feather name={!screen ? 'tool' : screen.workspace.external || screen.projectId ? 'folder' : 'message-square'} size={14} color={colors.textSecondary} />
+        <Feather name={!screen ? 'tool' : screen.host ? 'monitor' : screen.workspace.external || screen.projectId ? 'folder' : 'message-square'} size={14} color={colors.textSecondary} />
       </View>
       <View style={styles.headerTexts} {...({ title: where } as object)}>
         <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.text }]}>
@@ -397,7 +399,7 @@ function tabTitle(tab: WorkbenchTab) {
     case 'files':
       return tab.workspace ? `Files · ${workspaceName(tab.workspace)}` : 'Files';
     case 'file':
-      return nameOf(tab.uri ?? '');
+      return tabFileName(tab);
     case 'browser': {
       if (tab.title) return tab.title;
       try {
@@ -429,7 +431,7 @@ function tabTitle(tab: WorkbenchTab) {
 
 function TabIcon({ tab, color }: { tab: WorkbenchTab; color: string }) {
   if (tab.kind === 'file') {
-    const kind = fileKind(nameOf(tab.uri ?? ''));
+    const kind = fileKind(tabFileName(tab));
     return <MaterialCommunityIcons name={kind.icon} size={15} color={kind.color} />;
   }
   if (tab.kind === 'terminal') {
@@ -730,7 +732,7 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
                 {...({
-                  title: tab.kind === 'file' ? tab.uri && decodeURIComponent(tab.uri.replace(/^file:\/\/\/?/, '')) : tabTitle(tab),
+                  title: tab.kind === 'file' ? tabFilePath(tab) : tabTitle(tab),
                   // A middle click closes, as in browsers.
                   onAuxClick: (e: MouseEvent) => {
                     if (e.button === 1) closeTab(tab);
@@ -828,7 +830,11 @@ function Pane({ pane, shown, float, layer }: { pane: PaneNode; shown: boolean; f
               {tab.kind === 'files' ? (
                 <FilesTab paneId={pane.id} visible={visible} workspace={tab.workspace} />
               ) : tab.kind === 'file' ? (
-                <FileTab tabId={tab.id} uri={tab.uri ?? ''} visible={visible} />
+                tab.deviceId ? (
+                  <HostedFileTab tab={tab} visible={visible} />
+                ) : (
+                  <FileTab tabId={tab.id} uri={tab.uri ?? ''} visible={visible} />
+                )
               ) : tab.kind === 'browser' ? (
                 <BrowserTab tab={tab} visible={visible && !covered} layer={layer} />
               ) : tab.kind === 'side' ? (

@@ -7,6 +7,7 @@ import { useUI } from '@/store/ui';
 import { shell, shellAvailable } from '@/lib/tools';
 import { useWorkbench, type WorkbenchTab } from '@/store/workbench';
 import { toAddress } from './BrowserTab';
+import { HostedFileTab } from './HostedFileTab';
 import { NativeFileTab } from './NativeFileTab';
 import { useScreenWorkspace } from './shared';
 
@@ -16,7 +17,7 @@ export const terminalDetail = 'Run individual commands on Android';
 const release = () => useUI.getState().setWebTouch(false);
 
 export function PlatformTab({ tab, visible }: { tab: WorkbenchTab; visible: boolean }) {
-  if (tab.kind === 'file') return <NativeFileTab tabId={tab.id} uri={tab.uri ?? ''} visible={visible} />;
+  if (tab.kind === 'file') return tab.deviceId ? <HostedFileTab tab={tab} visible={visible} /> : <NativeFileTab tabId={tab.id} uri={tab.uri ?? ''} visible={visible} />;
   return tab.kind === 'browser' ? <Browser tab={tab} /> : <CommandLine />;
 }
 

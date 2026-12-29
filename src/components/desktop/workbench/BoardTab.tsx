@@ -8,6 +8,7 @@ import { useOpenChat } from '@/components/openChat';
 import { useWebImagePaste } from '@/components/useWebImagePaste';
 import { attachmentUri, deleteAttachment, importBlobs, pickImages } from '@/lib/attachments';
 import { boardKeyFor, boardProject } from '@/lib/board';
+import { startHostTask } from '@/lib/devices/hosted';
 import { startTask } from '@/lib/chat';
 import { projectHost } from '@/lib/devices/owner';
 import type { ImagePart } from '@/lib/providers';
@@ -97,11 +98,14 @@ export function BoardTab() {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
-  const start = (task: Task) => run(() => void startTask(key, task.id));
+  const start = (task: Task) => run(() => {
+    if (!remote) return void startTask(key, task.id);
+    void startHostTask(runner, key, task.id, task.updatedAt).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  });
 
   const menuItems = (task: Task): MenuItem[] => [
     { label: 'Edit', icon: { feather: 'edit-2' }, onPress: () => setEditing(task.id) },
-    ...(task.column !== 'progress' && !remote ? [{ label: 'Start in a new chat', icon: { feather: 'play' as const }, onPress: () => start(task) }] : []),
+    ...(task.column !== 'progress' ? [{ label: 'Start in a new chat', icon: { feather: 'play' as const }, onPress: () => start(task) }] : []),
     ...(task.chatId ? [{ label: 'Open its chat', icon: { feather: 'message-square' as const }, onPress: () => openChat(task.chatId!) }] : []),
     ...COLUMNS.filter((c) => c.id !== task.column).map(
       (c, i): MenuItem => ({ label: `Move to ${c.title}`, icon: { feather: 'corner-down-right' }, onPress: () => run(() => boards().moveTask(key, task.id, c.id)), separated: i === 0 })
@@ -236,7 +240,6 @@ export function BoardTab() {
             hint={hint?.column === id ? hint.index : null}
             adding={adding === id}
             editing={editing}
-            remote={remote}
             onAdd={() => setAdding(id)}
             onAdded={(draft) => {
               if (draft) run(() => boards().addTask(key, { ...draft, column: id, by: 'user' }));
@@ -307,7 +310,6 @@ type ColumnProps = {
   hint: number | null;
   adding: boolean;
   editing: string | null;
-  remote: boolean;
   onAdd: () => void;
   /** Null when it was cancelled. */
   onAdded: (draft: Draft | null) => void;
@@ -368,7 +370,7 @@ const EMPTY_TEXT: Record<Column, string> = {
   done: 'Checked and done.',
 };
 
-function Card({ task, remote, onStart, onView, onMenu, onDragStart, onEdit, wasDragged }: ColumnProps & { task: Task }) {
+function Card({ task, onStart, onView, onMenu, onDragStart, onEdit, wasDragged }: ColumnProps & { task: Task }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
   // The card needs only presence and status, not every token of the linked chat.
@@ -378,7 +380,7 @@ function Card({ task, remote, onStart, onView, onMenu, onDragStart, onEdit, wasD
   });
   const openChat = useOpenChat();
   const working = chat === 'working';
-  const startable = (task.column === 'ready' || task.column === 'backlog') && !remote;
+  const startable = task.column === 'ready' || task.column === 'backlog';
   return (
     <View
       {...({ dataSet: { kbCard: task.id } } as object)}

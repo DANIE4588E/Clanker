@@ -74,6 +74,7 @@ function disk(now) {
     delete() {
       if (!files.delete(this.uri)) throw new Error(`No such file: ${this.uri}`);
     }
+    rename(name) { this.moveSync(new File(this.parentDirectory, name)); }
     copySync(to) { to.writeSync(this.read()); }
     moveSync(to) {
       this.copySync(to);
@@ -102,6 +103,15 @@ function disk(now) {
     }
     delete() {
       for (const all of [files, dirs]) for (const uri of [...all.keys()]) if (uri === this.uri || uri.startsWith(`${this.uri}/`)) all.delete(uri);
+    }
+    rename(name) {
+      const target = join([parentOf(this.uri), name]);
+      for (const all of [files, dirs]) for (const uri of [...all.keys()]) if (uri === this.uri || uri.startsWith(`${this.uri}/`)) {
+        const next = target + uri.slice(this.uri.length);
+        if (all === dirs) dirs.add(next); else files.set(next, files.get(uri));
+        all.delete(uri);
+      }
+      this.uri = target;
     }
     list() {
       const direct = (uri) => uri.startsWith(`${this.uri}/`) && !uri.slice(this.uri.length + 1).includes('/');

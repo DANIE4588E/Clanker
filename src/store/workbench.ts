@@ -21,8 +21,14 @@ export type TabKind = 'files' | 'file' | 'browser' | 'terminal' | 'side' | 'agen
 export type WorkbenchTab = {
   id: string;
   kind: TabKind;
-  /** file: the file's URI. */
+  /** file: the local file's URI, or a hosted file's workspace-relative path. */
   uri?: string;
+  /** file: the paired device hosting the workspace. Without it, `uri` is a local file URI. */
+  deviceId?: string;
+  /** file: the chat id, or `project:<id>` for a project workspace without a specific chat. */
+  chatId?: string;
+  /** file: the hosted file's path relative to its workspace root; never a local absolute path. */
+  path?: string;
   /**
    * files: the workspace it shows ("chat:<id>", "project:<id>", see Workspace), fixed when it was
    * pinned; without one it follows the screen.
@@ -274,7 +280,7 @@ function docked(root: LayoutNode, pinned: WorkbenchTab[]) {
  */
 function replacesLocalTab(pinned: WorkbenchTab[], tab: WorkbenchTab) {
   if (tab.kind === 'files' && !tab.workspace) return pinned.some((p) => p.kind === 'files' && !p.workspace);
-  return tab.kind === 'file' && pinned.some((p) => p.kind === 'file' && p.uri === tab.uri);
+  return tab.kind === 'file' && pinned.some((p) => p.kind === 'file' && p.uri === tab.uri && p.deviceId === tab.deviceId && p.chatId === tab.chatId && p.path === tab.path);
 }
 
 function withPinned(root: LayoutNode, pinned: WorkbenchTab[], afloat: Set<string>): LayoutNode {
@@ -601,7 +607,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => {
             (tab.kind === 'swarm' && t.kind === 'swarm') ||
             (tab.kind === 'workflows' && t.kind === 'workflows') ||
             (tab.kind === 'details' && t.kind === 'details') ||
-            (tab.kind === 'file' && t.kind === 'file' && t.uri === tab.uri)
+            (tab.kind === 'file' && t.kind === 'file' && t.uri === tab.uri && t.deviceId === tab.deviceId && t.chatId === tab.chatId && t.path === tab.path)
         );
       // The sidebar opens for what's in it; a floating window shows anyway.
       const opens = (paneId: string) => get().open || !floatOf(floats, paneId);

@@ -9,15 +9,18 @@ import { ContextMenu, type MenuAnchor, type MenuItem } from '@/components/Contex
 import { confirm, notify, prompt } from '@/components/Dialogs';
 import { fileKind } from '@/components/FileIcon';
 import { mentionInComposer } from '@/lib/composerMention';
-import { usePlaces } from '@/lib/devices/listing';
+import { draftKey, drafts } from './hostedDrafts';
+import { hostChange, hostFiles, hostWrite } from '@/lib/devices/workspaceFiles';
 import { useTheme } from '@/lib/theme';
 import { workspaceFilesChanged, workspaceFilesVersion, type Workspace } from '@/lib/workspace';
 import { localJson, openExternal } from '@/platform/desktop';
-import { useWorkbench } from '@/store/workbench';
-import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace, useWorkspace } from './shared';
+import { everyPane, useWorkbench } from '@/store/workbench';
+import { displayPath, nameOf, TOOLBAR, useCover, useScreenWorkspace, useWorkspace, type HostedWorkspace, type ShownWorkspace } from './shared';
 import { kindOf } from './textFile';
 
 type Entry = { name: string; uri: string; dir: boolean };
+type HostedEntry = Entry & { path: string; size?: number; modified?: number | null };
+type HostedListings = Record<string, HostedEntry[] | null>;
 
 const ROW = Platform.OS === 'web' ? 26 : 44;
 const INDENT = 14;
@@ -48,8 +51,18 @@ function sameListings(prev: Listings, next: Listings) {
   });
 }
 
+function sameHostedListings(prev: HostedListings, next: HostedListings) {
+  const keys = Object.keys(next);
+  return keys.length === Object.keys(prev).length && keys.every((path) => {
+    const a = prev[path], b = next[path];
+    return a === b || (!!a && !!b && a.length === b.length && a.every((e, i) => e.path === b[i].path && e.dir === b[i].dir && e.size === b[i].size && e.modified === b[i].modified));
+  });
+}
+
 const childUri = (dirUri: string, name: string) => `${dirUri.replace(/\/+$/, '')}/${encodeURIComponent(name)}`;
 const parentUri = (uri: string) => uri.replace(/\/+$/, '').replace(/\/[^/]*$/, '');
+const childPath = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+const parentPath = (path: string) => path.split('/').slice(0, -1).join('/');
 
 const report = (title: string) => (e: unknown) => notify(title, e instanceof Error ? e.message : String(e));
 
@@ -68,6 +81,13 @@ function openFile(uri: string, fromPane: string, edit = false) {
   wb.openTab({ kind: 'file', uri }, other ?? fromPane);
 }
 
+/** Opens a file on the paired host without bringing a local copy into the chat. */
+function openHostedFile(host: HostedWorkspace, path: string, fromPane: string) {
+  const wb = useWorkbench.getState();
+  const other = wb.recent.find((p) => p !== fromPane);
+  wb.openTab({ kind: 'file', uri: path, path, deviceId: host.deviceId, chatId: host.chatId }, other ?? fromPane);
+}
+
 /**
  * The files of the chat or project on screen, as a tree: click a file to open it in the workbench,
  * right-click for more. It follows the screen, or with `workspace` (a pinned one) shows that chat's
@@ -78,7 +98,6 @@ export function FilesTab({ paneId, visible, workspace }: { paneId: string; visib
   const onScreen = useScreenWorkspace();
   const fixed = useWorkspace(workspace ?? null);
   const screen = workspace ? fixed : onScreen;
-  const host = usePlaces().hostOf(screen?.projectId);
 
   if (!screen) {
     return (
@@ -90,15 +109,8 @@ export function FilesTab({ paneId, visible, workspace }: { paneId: string; visib
       </View>
     );
   }
-  if (host) {
-    return (
-      <View style={styles.empty}>
-        <Feather name="monitor" size={26} color={colors.textTertiary} />
-        <Text style={[styles.emptyText, { color: colors.textTertiary }]}>
-          The files of “{screen.label}” are in a folder on {host.name}. Its chats work on them there.
-        </Text>
-      </View>
-    );
+  if (screen.host) {
+    return <HostedTree key={JSON.stringify([screen.host.deviceId, screen.host.chatId])} screen={screen} paneId={paneId} visible={visible} owner={workspace ? screen.label : undefined} />;
   }
   return (
     <Tree
@@ -363,6 +375,207 @@ function Tree({ workspace, paneId, visible, owner }: { workspace: Workspace; pan
   );
 }
 
+/** The same tree for a workspace on a paired device. All paths sent to the host are relative. */
+function HostedTree({ screen, paneId, visible, owner }: { screen: ShownWorkspace; paneId: string; visible: boolean; owner?: string }) {
+  const { colors } = useTheme();
+  const host = screen.host!;
+  const [expanded, expand] = useState<Set<string>>(() => new Set());
+  const [listings, setListings] = useState<HostedListings>({});
+  const [selected, setSelected] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [menu, setMenu] = useState<{ anchor: MenuAnchor; entry: HostedEntry | null } | null>(null);
+  useCover(!!menu);
+
+  const refresh = () => setRevision((n) => n + 1);
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    async function load() {
+      const next: HostedListings = {};
+      // Explicit loads only: a paired host may be slow or offline, and no poll is needed to browse.
+      for (const path of ['', ...expanded]) {
+        try {
+          const entries = await hostFiles(host.deviceId, host.chatId, path);
+          next[path] = entries
+            .map(({ name, isDirectory, size, modified }) => {
+              const at = childPath(path, name);
+              return { name, uri: at, path: at, dir: isDirectory, size, modified };
+            })
+            .sort((a, b) => (a.dir === b.dir ? byName.compare(a.name, b.name) : a.dir ? -1 : 1));
+        } catch {
+          next[path] = null;
+        }
+        if (cancelled) return;
+      }
+      if (!cancelled) setListings((prev) => (sameHostedListings(prev, next) ? prev : next));
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, host.deviceId, host.chatId, expanded, revision]);
+
+  const toggle = (path: string) => {
+    const next = new Set(expanded);
+    if (next.has(path)) {
+      for (const at of next) if (at === path || at.startsWith(`${path}/`)) next.delete(at);
+    } else next.add(path);
+    expand(next);
+  };
+
+  const rows = useMemo(() => {
+    const out: { entry: HostedEntry; depth: number }[] = [];
+    const walk = (path: string, depth: number) => {
+      for (const entry of listings[path] ?? []) {
+        out.push({ entry, depth });
+        if (entry.dir && expanded.has(entry.path)) walk(entry.path, depth + 1);
+      }
+    };
+    walk('', 0);
+    return out;
+  }, [listings, expanded]);
+
+  const change = async (entry: HostedEntry, name?: string) => {
+    const { deviceId, chatId } = host;
+    const affected = (path: string) => path === entry.path || (entry.dir && path.startsWith(`${entry.path}/`));
+    const prefix = draftKey(deviceId, chatId, '');
+    if ([...drafts.keys()].some((key) => key.startsWith(prefix) && affected(key.slice(prefix.length)))) {
+      throw Error('Save or discard your edits in this item first.');
+    }
+    await hostChange(deviceId, chatId, entry.path, {
+      op: name === undefined ? 'delete' : 'rename', name, directory: entry.dir, size: entry.size, modified: entry.modified,
+    });
+    const replacement = name === undefined ? null : childPath(parentPath(entry.path), name);
+    const moved = (path: string) => replacement + path.slice(entry.path.length);
+    const wb = useWorkbench.getState();
+    for (const pane of everyPane(wb)) for (const tab of pane.tabs) {
+      if (tab.kind !== 'file' || tab.deviceId !== deviceId || tab.chatId !== chatId || !tab.path || !affected(tab.path)) continue;
+      const key = draftKey(deviceId, chatId, tab.path);
+      if (drafts.has(key)) continue;
+      if (replacement) wb.updateTab(tab.id, { path: moved(tab.path), uri: moved(tab.path) });
+      else wb.removeTab(tab.id);
+    }
+    expand((old) => new Set([...old].flatMap((path) => !affected(path) ? [path] : replacement ? [moved(path)] : [])));
+    setSelected(replacement);
+    workspaceFilesChanged();
+    refresh();
+  };
+
+  const create = (at: HostedEntry | null, folder = false) => {
+    const dir = at ? (at.dir ? at.path : parentPath(at.path)) : '';
+    prompt({
+      title: `New ${folder ? 'folder' : 'file'} on ${host.name}`,
+      placeholder: folder ? 'Folder name' : 'notes.md',
+      confirmLabel: 'Create',
+      onSubmit: (name) => {
+        try {
+          if (!name || /[\\/:*?"<>|]/.test(name) || name === '.' || name === '..' || /[. ]$/.test(name)) {
+            throw new Error('A name can\'t have \\ / : * ? " < > or |, or end in a dot or space.');
+          }
+          const path = childPath(dir, name);
+          void (async () => {
+            try {
+              // No original base64: the host accepts this write only when the file is new.
+              if (folder) await hostChange(host.deviceId, host.chatId, path, { op: 'mkdir' });
+              else await hostWrite(host.deviceId, host.chatId, path, '');
+              if (dir) expand((old) => new Set([...old, dir]));
+              workspaceFilesChanged();
+              refresh();
+              if (!folder) openHostedFile(host, path, paneId);
+            } catch (e) {
+              report(`Couldn't create "${name}"`)(e);
+            }
+          })();
+        } catch (e) {
+          report(`Couldn't create "${name}"`)(e);
+        }
+      },
+    });
+  };
+
+  const menuItems = (entry: HostedEntry | null): MenuItem[] => {
+    const items: MenuItem[] = [];
+    if (entry && !entry.dir) items.push({ label: 'Open', icon: { feather: 'file-text' }, onPress: () => openHostedFile(host, entry.path, paneId) });
+    items.push({ label: 'New file', icon: { feather: 'file-plus' }, onPress: () => create(entry), separated: !!entry && !entry.dir });
+    items.push({ label: 'New folder', icon: { feather: 'folder-plus' }, onPress: () => create(entry, true) });
+    if (entry) items.push(
+      { label: 'Rename…', icon: { feather: 'edit-2' }, onPress: () => prompt({
+        title: `Rename on ${host.name}`, initial: entry.name, confirmLabel: 'Rename',
+        onSubmit: (name) => {
+          if (name !== entry.name) void change(entry, name).catch(report(`Couldn't rename ${entry.name}`));
+        },
+      }) },
+      { label: 'Delete', icon: { feather: 'trash-2' }, destructive: true, onPress: () => confirm({
+        title: `Delete from ${host.name}?`, destructive: true, confirmLabel: 'Delete',
+        message: `This permanently deletes “${entry.path}”${entry.dir ? ' and everything inside it' : ''} on ${host.name}.`,
+        onConfirm: () => void change(entry).catch(report(`Couldn't delete ${entry.name}`)),
+      }) },
+    );
+    items.push({
+      label: 'Copy path',
+      icon: { feather: 'copy' },
+      onPress: () => void Clipboard.setStringAsync(entry?.path ?? '').catch(() => {}),
+    });
+    return items;
+  };
+
+  const showMenu = (e: { nativeEvent: unknown; stopPropagation?: () => void }, entry: Entry | null) => {
+    const ev = e.nativeEvent as MouseEvent;
+    ev.preventDefault?.();
+    e.stopPropagation?.();
+    ev.stopPropagation?.();
+    if (entry) setSelected(entry.uri);
+    setMenu({ anchor: { x: ev.clientX ?? ev.pageX, y: ev.clientY ?? ev.pageY }, entry: entry as HostedEntry | null });
+  };
+
+  return (
+    <View style={styles.flex}>
+      <View style={[styles.head, { borderBottomColor: colors.border }]}>
+        <View style={styles.headTexts} {...({ title: `${host.name} · ${screen.workspace.key}` } as object)}>
+          <Feather name="monitor" size={13} color={colors.textTertiary} />
+          <Text numberOfLines={1} style={[styles.headTitle, { color: colors.textSecondary }]}>
+            {owner ? `${owner} · ${host.name}` : host.name}
+          </Text>
+        </View>
+        <IconButton icon="file-plus" label="New file on host" onPress={() => create(null)} />
+        <IconButton icon="folder-plus" label="New folder on host" onPress={() => create(null, true)} />
+        <IconButton icon="refresh-cw" label="Refresh from host" onPress={refresh} />
+        <IconButton icon="minus-square" label="Collapse folders" onPress={() => expand(new Set())} />
+      </View>
+      <FlatList
+        style={styles.flex}
+        contentContainerStyle={styles.list}
+        {...({ onContextMenu: (e: { nativeEvent: unknown }) => showMenu(e, null) } as object)}
+        data={rows}
+        keyExtractor={({ entry }) => entry.path}
+        initialNumToRender={36}
+        windowSize={5}
+        getItemLayout={(_, index) => ({ index, length: ROW, offset: 6 + index * ROW })}
+        ListEmptyComponent={
+          <Text style={[styles.none, { color: colors.textTertiary }]}>
+            {listings[''] === undefined ? 'Loading...' : listings[''] === null ? 'This workspace is missing or unavailable on the host.' : 'No files yet. Files the agent makes and files you add appear here.'}
+          </Text>
+        }
+        renderItem={({ item: { entry, depth } }) => (
+          <FileRow
+            entry={entry}
+            depth={depth}
+            open={entry.dir && expanded.has(entry.path)}
+            isSelected={selected === entry.path}
+            onOpen={() => {
+              setSelected(entry.path);
+              if (entry.dir) toggle(entry.path);
+              else openHostedFile(host, entry.path, paneId);
+            }}
+            showMenu={showMenu}
+          />
+        )}
+      />
+      <ContextMenu anchor={menu?.anchor ?? null} items={menu ? menuItems(menu.entry) : []} onClose={() => setMenu(null)} />
+    </View>
+  );
+}
+
 // Keep pointer movement local to the affected rows, including the Mention overlay.
 function FileRow({ entry, depth, open, isSelected, onOpen, onMention, showMenu }: {
   entry: Entry;
@@ -370,7 +583,7 @@ function FileRow({ entry, depth, open, isSelected, onOpen, onMention, showMenu }
   open: boolean;
   isSelected: boolean;
   onOpen: () => void;
-  onMention: () => void;
+  onMention?: () => void;
   showMenu: (e: { nativeEvent: unknown }, entry: Entry) => void;
 }) {
   const { colors } = useTheme();
@@ -405,7 +618,7 @@ function FileRow({ entry, depth, open, isSelected, onOpen, onMention, showMenu }
         </Text>
       </Pressable>
       {/* Over the end of the row under the pointer and the selected one, so rows keep their width. */}
-      {(isHovered || isSelected) && (
+      {(isHovered || isSelected) && onMention && (
         <Pressable
           onPress={onMention}
           accessibilityRole="button"

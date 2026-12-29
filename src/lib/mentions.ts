@@ -472,7 +472,7 @@ function attachedLibraryOption(i: LibraryItem): MentionOption {
  * atScope); what is further in is offered once something is typed. A remote chat works on another
  * machine, so it gets only Library files, which go along as attachments.
  */
-export function atSections(conversationId: string | null, remote: boolean): MentionSection[] {
+export function atSections(conversationId: string | null, remote: boolean, paired = false): MentionSection[] {
   if (remote) {
     const data = listedLibrary().map(attachedLibraryOption);
     return data.length ? [{ title: 'Library', data }] : [];
@@ -480,11 +480,15 @@ export function atSections(conversationId: string | null, remote: boolean): Ment
   const sections: MentionSection[] = [];
   for (const section of [pluginSection(), skillSection(conversationId)]) if (section) sections.push(section);
 
-  const ws = workspaceOfChat(conversationId);
+  const ws = paired ? null : workspaceOfChat(conversationId);
   const data = ws ? treeOptions(workspaceTree(ws), '') : [];
   if (data.length) sections.push({ title: 'Workspace', data });
 
-  const library = libraryTrees();
+  if (paired) {
+    const attachments = listedLibrary().map(attachedLibraryOption);
+    if (attachments.length) sections.push({ title: 'Library', data: attachments });
+  }
+  const library = paired ? [] : libraryTrees();
   if (library.length) sections.push({ title: 'Library', data: [libraryRoot(), ...libraryFiles(library)] });
 
   const home = projectOf(conversationId)?.id;
