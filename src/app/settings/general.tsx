@@ -66,7 +66,7 @@ export default function GeneralScreen() {
         <ToggleRow
           icon="message-circle"
           title="Suggested prompts"
-          detail={modelName(suggestionModel, 'Ideas from recent chats, by the selected model')}
+          detail={modelName(suggestionModel, 'Starters and follow-ups using the selected model')}
           value={suggestions}
           onValueChange={setSuggestions}
           onPress={() => router.push({ pathname: '/settings/task-model', params: { task: 'suggestions' } })}

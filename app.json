@@ -38,8 +38,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Clanker uses your photos so you can attach them to chats.",
-          "cameraPermission": "Clanker uses your camera so you can attach photos to chats.",
-          "microphonePermission": false
+          "cameraPermission": "Clanker uses your camera so you can attach photos to chats."
         }
       ],
       [
@@ -83,7 +82,8 @@
         }
       ],
       "llama.rn",
-      "./plugins/withAndroidRelease"
+      "./plugins/withAndroidRelease",
+      "./plugins/withDictationPermission"
     ],
     "experiments": {
       "typedRoutes": true

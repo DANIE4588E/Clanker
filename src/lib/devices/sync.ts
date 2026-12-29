@@ -21,6 +21,7 @@ import { ATTACHMENTS, fileHandlers, listing, pullFile, pushFile, signature, sync
 import { sha256HexText } from './hashing';
 import { keepUsageLedger, publishUsage } from './ledger';
 import { canonical } from './merge';
+import type { Agent } from '../agent/core';
 import { newerHere, planSync, type Key, type Manifest, type Match } from './plan';
 import { checkAll, isOnline, onReached } from './reach';
 import { fingerprint, idOf, inOrder, isQuiet, joinSameEndpoints, kindOf, searchKeyIds, sourceOf, SOURCES, type Source } from './sources';
@@ -85,7 +86,7 @@ let chatVersion = 0;
 
 function setRevs(changes: Record<Key, number | null>) {
   if (!Object.keys(changes).length) return;
-  if (Object.keys(changes).some((key) => kindOf(key) === 'c')) chatVersion++;
+  if (Object.keys(changes).some((key) => kindOf(key) === 'c' || kindOf(key) === 'a')) chatVersion++;
   useSync.setState((s) => {
     const revs = { ...s.revs };
     for (const [key, rev] of Object.entries(changes)) {
@@ -99,6 +100,7 @@ function setRevs(changes: Record<Key, number | null>) {
 function track(kind: string) {
   const { items, held, busy } = SOURCES[kind];
   const changes: Record<Key, number | null> = {};
+  const urgent: Key[] = [];
   const now = items();
   for (const [id, value] of Object.entries(now)) {
     const key = `${kind}:${id}`;
@@ -109,6 +111,10 @@ function track(kind: string) {
     }
     // While a reply streams the chat changes with every word: it gets its revision once it's done.
     if (busy?.(id) || held?.(id)) continue;
+    if (kind === 'a' && started) {
+      const before = (seen.get(key) as Agent | undefined)?.state.asks ?? [];
+      if ((value as Agent).state.asks.some((q) => q.status === 'pending' && !before.some((old) => old.id === q.id))) urgent.push(key);
+    }
     seen.set(key, value);
     changes[key] = nextRev();
     if (kind === 'c') dirty.add(workspaceKeyOf(value as Conversation));
@@ -121,6 +127,7 @@ function track(kind: string) {
     if (kind === 'p') changes[`w:project:${idOf(key)}`] = null;
   }
   setRevs(changes);
+  if (urgent.length) syncApprovals(urgent);
 }
 
 type Persisted = { persist: { hasHydrated: () => boolean; onFinishHydration: (fn: () => void) => () => void } };
@@ -542,7 +549,7 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
     const plan = planSync(here, there, matches);
     const wanted = only && new Set(only);
     const pick = (keys: Key[], isFile = false) => keys.filter((k) => (!wanted || wanted.has(k)) && (kindOf(k) === 'w') === isFile);
-    for (const key of plan.forget) if (!itemsOnly || kindOf(key) !== 'w') updates[key] = null;
+    for (const key of plan.forget) if ((!wanted || wanted.has(key)) && (!itemsOnly || kindOf(key) !== 'w')) updates[key] = null;
 
     const both = new Set(pick(plan.both));
     const incoming = inOrder([...pick(plan.pull), ...both]);
@@ -627,8 +634,9 @@ async function doSync(device: PairedDevice, run: Run, fresh: boolean, only?: Key
     await startTracking();
     await joinSameEndpoints();
     if (fresh) scanWorkspaces();
-    await lookAround(device.id);
-    const places = await exchangeItems();
+    const agentOnly = !!only?.length && only.every((key) => kindOf(key) === 'a');
+    if (!agentOnly) await lookAround(device.id);
+    const places = await exchangeItems(agentOnly);
     // Keep a single writer per peer, but let new messages through between file chunks.
     let checked = Date.now();
     const transfer: Call = async <T,>(method: string, body: unknown) => {
@@ -728,6 +736,11 @@ function endAnswering(id: string, patch: Partial<SyncStatus> = {}) {
   clearTimeout(quietTimers.get(id));
   quietTimers.delete(id);
   answering.delete(id);
+  const keys = pendingApprovals.get(id);
+  if (keys) {
+    pendingApprovals.delete(id);
+    noHold(setTimeout(() => syncApprovals(keys, id), 50));
+  }
   meters.delete(id);
   if (!running.has(id)) setStatus(id, { running: false, moving: false, ...patch });
 }
@@ -847,6 +860,18 @@ function retryLater(id: string) {
     }, delay)
   );
   retries.set(id, { delay, timer });
+}
+
+// Bypass the settling timer and workspace scans. Keep the normal sync as fallback.
+const pendingApprovals = new Map<string, Key[]>();
+function syncApprovals(keys: Key[], peer?: string) {
+  const { autoSync, devices } = useDevices.getState();
+  if (!autoSync || !awake()) return;
+  for (const d of devices) {
+    if ((peer && d.id !== peer) || !isOnline(d.id) || d.platform === 'server') continue;
+    if (isAnswering(d.id)) pendingApprovals.set(d.id, keys);
+    else void syncWith(d.id, keys).catch(() => {});
+  }
 }
 
 function syncReachable() {

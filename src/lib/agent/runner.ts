@@ -459,7 +459,7 @@ export function announce() {
     if (fresh.length > MAX_NEWS) void notifyAgent(threadId, name, { id: last.id, text: `${fresh.length} updates. The latest: ${last.text}` });
     else for (const x of fresh) void notifyAgent(x.chatId ?? threadId, x.title ?? name, x);
     const ask = asks.find((q) => !before.has(q.id));
-    if (ask && !fresh.length) void notifyAgent(threadId, name, { id: ask.id, text: `Needs you: ${ask.title}` });
+    if (ask) void notifyAgent(threadId, name, { id: ask.id, text: `Needs you: ${ask.title}` });
   };
 }
 

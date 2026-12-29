@@ -51,7 +51,11 @@ test('desktop paste uploads the blob asynchronously, scales once, and cleans up 
   assert.deepEqual(removed, ['file:///cache/out.jpg', 'file:///cache/paste-test.png']);
 });
 
-const { buildWire } = load('context');
+const { buildWire } = load('context', {
+  './orchestration': { HANDOFF: 'orchestrator_handoff' },
+  '@/store/chats': { messageText: (m) => m.content.map((p) => p.type === 'text' ? p.text : '').join('') },
+  './tools/describe': {},
+});
 const image = { type: 'image', file: 'id.jpg', mimeType: 'image/jpeg' };
 const pdf = { type: 'file', name: 'ü 1.pdf', file: 'id-ü 1.pdf', mimeType: 'application/pdf' };
 const text = { type: 'file', name: 'notes.txt', text: 'inline notes', mimeType: 'text/plain' };

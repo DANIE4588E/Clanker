@@ -69,6 +69,8 @@ export interface Message {
   thoughtMs?: number;
   /** Memories the after-reply pass saved or changed from this reply. */
   memorySaved?: string[];
+  /** Composer hint only; never included in message content or model history. */
+  suggestedPrompt?: string;
   /** The after-reply pass had something to save, but memory is full. */
   memoryFull?: true;
   /** Skills the after-reply review saved or improved from this reply, by name. */
@@ -965,7 +967,8 @@ function chatListSelector(projectId?: string) {
       field(c.unread);
       field(c.sync?.off);
       field(messageCount(c));
-      field(isWorking(c));
+      // Waiting can change without a new message or timestamp.
+      field(isWorking(c) ? chatWaiting(c) ?? 'working' : undefined);
     }
     if (next) result = next;
     else if (i !== result.length) result = result.slice(0, i);

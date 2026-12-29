@@ -1,7 +1,10 @@
 # Clanker 1.3.0-beta.54
 
+## Workflows
+- **Start a workflow from a paired device.** The computer that owns the project runs it, even after you close the app on your phone. Refresh the status from your phone; reviews and questions stay on the host.
+
 ## WhatsApp replies
-- **You approve outside actions privately.** Requests for Todoist tasks, messages to another chat and Windows package installs show a one-time approval card in Clanker. Other requests and uncertain recipients go to private review first. WhatsApp participants never receive the private tool output or your reason for declining.
+- **Your own WhatsApp requests skip approval.** Clanker handles your original words privately. Other people’s requests and mixed batches still need your approval. Approval cards get priority when syncing to a connected phone, even when a reply arrives alongside them.
 - **Clanker can look things up.** With web access on, it can search public information and open the results. It can also search earlier messages in the same chat, without access to other conversations, private files or mail.
 - **Group pings use real WhatsApp mentions.** Clanker can tag recent speakers or carry through a mention from a message instead of typing a long number.
 - **Better follow-ups.** The agent sees where its last reply ended, checks for repeated answers and is encouraged to stand up for the account owner rather than join a pile-on.

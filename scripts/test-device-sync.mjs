@@ -94,6 +94,58 @@ test('deferred workspace scans keep ordering, limits and share one file mention 
   assert.equal(new FileMentions(ws).resolve('report.pdf'), 'notes/report.pdf');
 });
 
+test('a remote workflow needs host trust and keeps running after the phone disconnects', async () => {
+  const [phone, pc] = await two();
+  const project = { id: 'folder', name: 'Code', folders: { [idOf(pc)]: '/code' }, createdAt: 1, updatedAt: 1 };
+  for (const d of [phone, pc]) d.use('@/store/projects').useProjects.setState({ projects: { folder: project } });
+  store(pc, 'settings').setActive({ endpointId: 'host', model: 'm' });
+  const w = pc.use('@/lib/workflows/library').saveWorkflow({
+    id: 'remote', name: 'Check', slug: 'check', projectId: 'folder', inputs: [{ name: 'value' }], updatedAt: 1,
+    steps: [{ id: 'one', kind: 'agent', title: 'First', text: '{{inputs.value}}' }, { id: 'two', kind: 'agent', title: 'Next', text: 'Finish' }],
+    edges: [{ from: 'one', to: 'two' }],
+  });
+  store(phone, 'workflows').put(w);
+  const { remoteRun, remoteStatus } = phone.use('@/lib/devices/workflowRuns');
+  const history = (d) => d.use('@/store/workflows').useFlowHistory.getState();
+  const opts = { projectId: 'folder', workflowId: w.id, inputs: { value: 'test input' } };
+  const review = await remoteRun(idOf(pc), opts);
+  assert.equal(review.status, 'review');
+  const pending = history(pc).runs[review.id];
+  assert.equal(pending.workspace, '/code');
+  assert.equal(pending.endpointId, 'host');
+  pc.use('@/lib/workflows/launch').reviewRun(review.id, pending.revision, false);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const steps = [];
+  pc.use('@/lib/workflows/execute').executeStep = async (_, __, step) => {
+    steps.push(step.text);
+    await gate;
+    return { output: 'host only' };
+  };
+  const ack = await remoteRun(idOf(pc), opts);
+  assert.equal(ack.status, 'running');
+  await until(() => steps.length === 1);
+  phone.online = false;
+  release();
+  await until(() => history(pc).runs[ack.id].status === 'done', 'host to finish offline');
+  assert.deepEqual(steps, ['test input', 'Finish']);
+  assert.deepEqual(history(phone).runs, {});
+  phone.online = true;
+  const status = await remoteStatus(idOf(pc), ack.id);
+  assert.equal(status.status, 'done');
+  assert.ok(!('inputs' in status) && !('logs' in status));
+  store(phone, 'workflows').put({ ...w, name: 'Changed' });
+  await assert.rejects(remoteRun(idOf(pc), opts), /versions differ/);
+  assert.equal(Object.keys(history(pc).runs).length, 2);
+});
+
+test('sync-only devices cannot start or inspect hosted workflows', async () => {
+  const [a, b] = await two('sync');
+  const { RemoteDevice } = a.use('@/lib/devices/client');
+  const client = new RemoteDevice(store(a, 'devices').devices.find((d) => d.id === idOf(b)));
+  for (const method of ['workflow.start', 'workflow.status']) await assert.rejects(client.app(method, {}), /only syncs/);
+});
+
 test('workflow definitions sync without run logs or approval', async () => {
   const [a,b] = await two();
   const w = a.use('@/lib/workflows/template').releaseTemplate('release');
@@ -1256,6 +1308,23 @@ test('a chat sent to the other device is its store copy without what stays local
 });
 
 // ---- The always-on agent ----------------------------------------------------------------------
+
+test('new approvals sync before normal chat settling on a reachable phone', async () => {
+  const [phone, pc] = await two();
+  const agent = pc.use('@/store/agent');
+  agent.useAgent.getState().configure({ ...pc.use('@/lib/agent/core').AGENT_DEFAULTS, endpointId: 'ep', model: 'm', runOn: idOf(pc), timezone: 'Asia/Singapore' });
+  await pc.use('@/lib/devices/reach').checkAll();
+  const engine = pc.use('@/lib/devices/sync');
+  engine.startSync();
+  await until(() => engine.useSyncStatus.getState().devices[idOf(phone)]?.at, 'initial sync');
+  const unrelated = chat(pc);
+  const start = Date.now();
+  agent.patchAgent((s) => ({ ...s, asks: [{ id: 'q', kind: 'approval', status: 'pending', title: 'Task' }] }));
+  await until(() => phone.use('@/store/agent').theAgent()?.state.asks[0]?.id === 'q', 'priority approval', 900);
+  console.log('Approval delivery in simulated pair (ms):', Date.now() - start);
+  assert.equal(chats(phone)[unrelated], undefined);
+  await until(() => chats(phone)[unrelated], 'normal sync still runs');
+});
 
 test('the agent syncs: settings from either device, what it does from the one it lives on', async () => {
   const [phone, pc] = await two();

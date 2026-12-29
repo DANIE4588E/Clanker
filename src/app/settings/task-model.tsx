@@ -36,11 +36,11 @@ const TASKS = {
     screen: 'Suggested prompts',
     icon: 'message-circle',
     toggle: 'Suggested prompts',
-    detail: 'Show ideas from recent chats on new chats',
+    detail: 'Show starters and follow-up prompts',
     intro:
-      'New chats show conversation starters drawn from your recent chats. Each fresh set takes one short extra request.',
+      'The model below suggests starters for new chats and a follow-up after each completed reply. Each set of starters or follow-up takes one extra request. Press Send on a grey prompt to edit it before sending.',
     fallback: 'The selected model',
-    fallbackDetail: 'Whichever model is picked for new chats',
+    fallbackDetail: 'The selected model for starters and the chat’s own model for follow-ups',
   },
   memory: {
     screen: 'Save memories automatically',
@@ -126,7 +126,7 @@ export default function TaskModelScreen() {
       </Section>
 
       {task === 'suggestions' && on && (
-        <Section title="Refresh" footer={REFRESH_FOOTERS[refresh]}>
+        <Section title="Refresh starters" footer={REFRESH_FOOTERS[refresh]}>
           <View style={styles.segment}>
             <SegmentedControl options={REFRESHES} value={refresh} onChange={setRefresh} />
           </View>

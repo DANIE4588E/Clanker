@@ -49,6 +49,7 @@ const selector = store.slice(store.indexOf('function chatListSelector('), store.
 const { chatListSelector } = load(`export ${selector}`, {
   messageCount: (c) => c.messages.length,
   isWorking: (c) => c.messages.at(-1)?.status === 'streaming',
+  chatWaiting: (c) => c.waiting,
 });
 
 test('sidebar ignores tokens and unrelated projects, not metadata, ordering or removal', () => {
@@ -61,6 +62,15 @@ test('sidebar ignores tokens and unrelated projects, not metadata, ordering or r
   const project = chatListSelector('p');
   const scoped = project({ conversations: { a, b } });
   assert.equal(project({ conversations: { a } }), scoped);
+  for (const list of [select, project]) {
+    let previous = list({ conversations: { a, b } });
+    for (const waiting of ['ask', 'plan', 'confirm', undefined]) {
+      const next = list({ conversations: { a: { ...a, waiting }, b } });
+      assert.notEqual(next, previous);
+      assert.equal(list({ conversations: { a: { ...changed, waiting }, b } }), next);
+      previous = next;
+    }
+  }
   assert.deepEqual(project({ conversations: { b } }), []);
   for (const patch of [
     { title: 'new' }, { pinnedAt: 1 }, { archivedAt: 1 }, { unread: true }, { updatedAt: 1 },

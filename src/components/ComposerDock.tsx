@@ -168,6 +168,14 @@ export function ComposerDock({
   const selectedBackend = useBackends((s) => s.selected);
   const backendId = useChats((s) => conversationId ? s.conversations[conversationId]?.backendId ?? 'local' : selectedBackend);
   const remote = !run && backendId !== 'local';
+  const suggestionsOn = useSettings((s) => s.suggestions);
+  const suggestedPrompt = useChats((s) => {
+    if (!suggestionsOn || !conversationId || loading || editing || streaming || asking || reviewing || blocked || outgoing || queue?.length) return;
+    const chat = s.conversations[conversationId];
+    const last = chat?.messages[chat.messages.length - 1];
+    return chat?.memory !== false && last?.role === 'assistant' && last.status === 'done' && !last.interrupted
+      ? last.suggestedPrompt : undefined;
+  });
   const followUpSetting = useSettings((s) => s.followUp);
   const followUp = remote ? 'queue' : followUpSetting;
   const insets = useSafeAreaInsets();
@@ -469,6 +477,7 @@ export function ComposerDock({
           ) : (
           <Composer
             text={draft}
+            suggestedPrompt={suggestedPrompt}
             onChangeText={onChangeDraft}
             quotes={quotes}
             onRemoveQuote={(index) => onChangeQuotes?.(quotes.filter((_, i) => i !== index))}

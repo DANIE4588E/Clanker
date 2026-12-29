@@ -56,6 +56,16 @@ export function threadAsk(call: AgentCall, elsewhere: boolean): { reason: string
   return reason ? { reason, key: elsewhere ? `${call.name} on devices` : grantKey(call.name) } : null;
 }
 
+/** Only a fresh, isolated private run can use the owner's WhatsApp authorization. */
+export function ownerRun(chat: string | null | undefined) {
+  const a = theAgent();
+  if (!a || !chat || a.config.paused || runAbout(chat) || agentRole(chat) !== 'run') return false;
+  const run = a.state.runs.find((r) => r.chatId === chat && r.status === 'running' && r.deviceId === a.config.runOn);
+  if (!run) return false;
+  const events = a.state.inbox.filter((e) => e.run === run.id);
+  return events.length === 1 && events[0].kind === 'answer' && !!events[0].ownerRequest && !events[0].askId;
+}
+
 const SAVED =
   'Not run yet: saved for the user, who may answer much later. You can’t wait for it here. Don’t try it again or another way. ' +
   'Finish what doesn’t depend on it, then end the run; you are woken with the answer.';
@@ -79,6 +89,7 @@ export function deferCall(
   const a = theAgent();
   const run = a?.state.runs.find((r) => r.status === 'running' && r.chatId === ctx.conversationId);
   if (!a || !run) return { output: 'Not run: this needs the user, and the run it belongs to is over.', isError: true };
+  if (!questions && ownerRun(ctx.conversationId) && agentToolOffered(call.name, ctx.conversationId)) return undefined;
   if (sameAsk(a.state, call.name, call.input)) return { output: 'Already waiting for the user from before. Don’t ask again; you are woken with the answer.' };
   if (pendingAsks(a.state).length >= MAX_ASKS) {
     return { output: `Not saved: ${MAX_ASKS} things already wait for the user. Leave this for a later run.`, isError: true };

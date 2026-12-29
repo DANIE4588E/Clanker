@@ -30,6 +30,7 @@ import { chatActions, runOf, setPassing, useHostModels, type Run } from './runs'
 import { doneSending, outgoingOf, setSending, startsTurn } from './sending';
 import { exportChat, putChat, resolveEndpoint } from './sources';
 import { missingFiles, pullAttachments, pushAttachments, syncWith } from './sync';
+import { workflowHandlers } from './workflowRuns';
 import { noHold } from './timers';
 
 /**
@@ -255,6 +256,16 @@ async function bring(id: string, device: PairedDevice, call: Call) {
   if (same) return;
   const { missing } = await call<{ missing: string[] }>('turn.open', { id, chat });
   await pushAttachments(call, missing);
+}
+
+export async function prepareWorkflowChat(id: string, device: PairedDevice) {
+  if (runOf(chatOf(id))?.id !== device.id) throw Error('The chat’s device changed. Reopen Workflows.');
+  await bring(id, device, callTo(device));
+}
+
+export async function showWorkflowChat(id: string, device: PairedDevice) {
+  if (!chatOf(id)) await refreshProjects(device);
+  if (chatOf(id)) void follow(id, device, false);
 }
 
 const filesIn = (args: unknown[]) => args.flatMap((a) => (Array.isArray(a) ? (a as AttachmentPart[]).flatMap((p) => (p?.file ? [p.file] : [])) : []));
@@ -537,6 +548,7 @@ const mine = (p: Project | undefined) => !!p && projectHost(p) === selfDeviceId(
 
 export const hostedHandlers = {
   ...replyFileHandlers,
+  ...workflowHandlers,
 
   'models.list': () => {
     const { endpoints, active } = useSettings.getState();

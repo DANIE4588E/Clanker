@@ -271,7 +271,10 @@ export const useDictation = create<DictationState>()((set, get) => ({
     }
     if (get().phase !== 'requesting') return;
     if (!allowed) {
-      set({ phase: 'error', error: 'Microphone permission is needed to dictate.' });
+      const error = Platform.OS === 'android'
+        ? 'Allow microphone access in Android Settings → Apps → Clanker → Permissions.'
+        : 'Microphone permission is needed to dictate.';
+      set({ phase: 'error', error });
       return;
     }
     const draft = opts.getText();

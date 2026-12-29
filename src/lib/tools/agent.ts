@@ -52,10 +52,10 @@ const message: Tool = {
   },
 };
 
-/** Only proposals cross the WhatsApp boundary. Never return contact matches or private results. */
+/** Only the original owner text can authorize a private run. Never return contact matches or private results. */
 const request: Tool = {
   name: 'agent_request',
-  description: 'Privately ask the account owner to approve one action requested in this WhatsApp chat. Never executes it here. Use once per request, not for public research or ordinary replies.',
+  description: 'Submit an external request privately. Owner requests are handled automatically; others need approval. Use once per request, not for public research or ordinary replies.',
   parameters: {
     type: 'object',
     properties: {
@@ -104,6 +104,18 @@ const request: Tool = {
     const a = agent();
     const run = a.state.runs.find((r) => r.status === 'running' && r.chatId === conversationId);
     if (!run || a.config.paused || runAbout(conversationId) !== source) throw new Error('This WhatsApp run is no longer active.');
+    const events = a.state.inbox.filter((e) => e.run === run.id);
+    if (events.length && events.every((e) => e.kind === 'message' && e.talk && e.chat === source && e.ownerWords?.length)) {
+      // The public model sees untrusted chat history. Never execute its proposed arguments.
+      if (!events.some((e) => e.handedOff)) {
+        const words = events.flatMap((e) => e.ownerWords!);
+        patchAgent((s) => ({ ...s, inbox: [
+          ...s.inbox.map((e) => e.run === run.id ? { ...e, handedOff: true as const } : e),
+          { id: uid(), at: Date.now(), kind: 'answer', ownerRequest: true, text: JSON.stringify(words) },
+        ] }));
+      }
+      return { output: 'Queued privately without approval. Do not retry, reveal results or claim completion.' };
+    }
     const saved = { output: 'Submitted for private owner approval. Nothing has been executed. Do not retry or claim it is done.' };
     if (sameAsk(a.state, tool, args) || a.state.asks.some((q) => q.runId === run.id && q.requestedOn && JSON.stringify(q.input) === JSON.stringify(args))) return saved;
     if (pendingAsks(a.state).length >= MAX_ASKS) throw new Error('No more requests can be submitted now.');

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -9,6 +10,17 @@ import vm from 'node:vm';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const nodeRequire = createRequire(path.join(root, 'package.json'));
 const ts = nodeRequire('typescript');
+
+test('Android dictation retains microphone permission after Expo plugins run', () => {
+  // An image-picker opt-out can remove RECORD_AUDIO even when app.json explicitly lists it.
+  const config = JSON.parse(execFileSync(process.execPath, [nodeRequire.resolve('expo/bin/cli'), 'config', '--type', 'introspect', '--json'], {
+    cwd: root, encoding: 'utf8',
+  }));
+  const manifest = config._internal.modResults.android.manifest.manifest;
+  const mic = manifest['uses-permission'].filter(({ $ }) => $['android:name'] === 'android.permission.RECORD_AUDIO');
+  assert.equal(mic.length, 1);
+  assert.notEqual(mic[0].$['tools:node'], 'remove');
+});
 
 /** Loads a TypeScript module from src/lib with its imports answered from `stubs`. */
 function load(file, stubs = {}) {

@@ -31,6 +31,11 @@ export type AgentEvent = {
   talk?: true;
   /** The user asked for it, so active hours and the daily limit don't hold it back. */
   byUser?: true;
+  /** Original owner messages, never the chat name, other participants or model arguments. */
+  ownerWords?: string[];
+  /** Private, single-use handoff from an owner-only WhatsApp turn. */
+  ownerRequest?: true;
+  handedOff?: true;
   /** The run handling it now. */
   run?: string;
   /** Runs that failed with it. */
@@ -318,7 +323,7 @@ export function noteHappenings(s: AgentState, found: Happening[] | null, now: nu
   };
 }
 
-export type HeardMessage = { seq: number; chat: string; chatName: string; group: boolean; senderName: string; fromMe?: boolean; at: number; text: string };
+export type HeardMessage = { seq: number; chat: string; chatName: string; group: boolean; senderName: string; fromMe?: boolean; byClanker?: boolean; at: number; text: string };
 /** `userAt`: when the user last wrote in each chat. */
 export type Heard = { seq: number; messages: HeardMessage[]; userAt?: Record<string, number> };
 
@@ -351,7 +356,12 @@ export function noteSpoken(s: AgentState, heard: Heard, now: number, id: () => s
     spoken: heard.seq,
     inbox: [
       ...s.inbox,
-      ...[...fresh].map(([chat, list]): AgentEvent => ({ ...messageEvent(chat, list, now, id), talk: true, ...(list.some((m) => m.fromMe) ? { byUser: true } : {}) })),
+      ...[...fresh].map(([chat, list]): AgentEvent => ({
+        ...messageEvent(chat, list, now, id), talk: true,
+        ...(list.some((m) => m.fromMe) ? { byUser: true } : {}),
+        ...(list.every((m) => m.fromMe === true && m.byClanker === false && m.text.trim() && m.text.length <= 4000)
+          ? { ownerWords: list.map((m) => m.text.split('\n[Link preview:')[0]) } : {}),
+      })),
     ],
   };
 }
@@ -403,6 +413,8 @@ export function nextBatch(a: Agent, now: number): Batch | null {
   const free = s.inbox.filter((e) => !e.after || e.after <= now);
 
   // The user is likely waiting on these, so they go first, in the chat that asked.
+  const owner = free.find((e) => e.kind === 'answer' && e.ownerRequest);
+  if (owner) return { events: [owner], counted: false };
   const answer = free.find((e) => e.kind === 'answer');
   if (answer) {
     const chatOf = (e: AgentEvent) => s.asks.find((q) => q.id === e.askId)?.chatId;
@@ -463,7 +475,8 @@ export function finishRun(s: AgentState, runId: string, end: RunEnd, now: number
   const again = !!end.error || end.stopped === 'paused';
   const inbox = s.inbox.flatMap((e): AgentEvent[] => {
     if (e.run !== runId) return [e];
-    if (!again) return [];
+    // Never replay a handoff or an action whose side effects may have started.
+    if (!again || e.handedOff || e.ownerRequest) return [];
     const { run: _r, ...rest } = e;
     if (!end.error) return [rest];
     const attempts = (e.attempts ?? 0) + 1;

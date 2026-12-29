@@ -1,5 +1,5 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { fonts, useTheme } from '@/lib/theme';
 import { uid } from '@/lib/storage';
@@ -7,6 +7,9 @@ import { useChats } from '@/store/chats';
 import { selfDeviceId, useDevices } from '@/store/devices';
 import { useProjects } from '@/store/projects';
 import { useFlowAgents, useFlowHistory, useWorkflows } from '@/store/workflows';
+import { useBackends } from '@/store/backends';
+import { newChatRun, runOf } from '@/lib/devices/runs';
+import { remoteRun, remoteStatus, type RunReceipt } from '@/lib/devices/workflowRuns';
 import { projectHost } from '@/lib/devices/owner';
 import { stepAt, stepTurn, useRunAsks, useRunWaiting, viewRun } from '@/lib/workflows/asks';
 import { manualRun, retryRun, reviewRun, seenRun, stopRun } from '@/lib/workflows/launch';
@@ -74,6 +77,29 @@ function Panel(props: Props) {
     setInputs({});
   }
   const { chatId } = props;
+  const picked = useBackends((s) => s.device);
+  useDevices((s) => s.devices);
+  const chat = useChats((s) => chatId ? s.conversations[chatId] : undefined);
+  const host = chat ? runOf(chat) : newChatRun(project, picked);
+  const [remote, setRemote] = useState<{ deviceId: string; name: string; receipt: RunReceipt }>();
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  async function startThere(w: Workflow) {
+    if (!host || sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const receipt = await remoteRun(host.id, { workflowId: w.id, chatId, projectId: project, inputs });
+      setRemote({ deviceId: host.id, name: host.name, receipt });
+      view(receipt.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
   const back = () => go({ kind: 'library' });
   // Workflows drawn with the old small cards are spread out to fit the studio's blocks.
   const edit = (value: Workflow) => go({ kind: 'edit', value: withLayout(value) });
@@ -238,15 +264,17 @@ function Panel(props: Props) {
             />
           ))}
           <Btn
-            label="Run workflow"
+            label={busy ? 'Sending…' : host ? `Run on ${host.name}` : 'Run workflow'}
+            disabled={busy}
             icon="play"
             tone="primary"
-            onPress={act(() => view(manualRun({ workflowId: w.id, chatId, projectId: project, inputs })))}
+            onPress={host ? () => void startThere(w) : act(() => view(manualRun({ workflowId: w.id, chatId, projectId: project, inputs })))}
           />
           <View style={s.inlineNote}>
             <Feather name="shield" size={13} color={c.textTertiary} />
             <Text style={[s.meta, { color: c.textTertiary, flex: 1 }]}>
-              A new or changed workflow asks for your review before it first runs on this device.
+              {host ? `Once accepted, it continues on ${host.name} even if you close this app. Review new or changed workflows there.`
+                : 'A new or changed workflow asks for your review before it first runs on this device.'}
             </Text>
           </View>
         </Card>
@@ -288,6 +316,8 @@ function Panel(props: Props) {
     else go({ kind: 'step', id: runId, key });
   }
   function runPage(id: string) {
+    if (remote?.receipt.id === id) return <RemoteProgress key={id} id={id} {...remote} />;
+    if (!runs[id] && host && chatId) return <RemoteProgress key={id} id={id} deviceId={host.id} name={host.name} />;
     const r = runs[id];
     if (!r)
       return (
@@ -360,6 +390,42 @@ function Panel(props: Props) {
 }
 
 // ── Library rows ────────────────────────────────────────────────────────────
+
+function RemoteProgress({ id, deviceId, name, receipt }: { id: string; deviceId: string; name: string; receipt?: RunReceipt }) {
+  const { colors: c } = useTheme();
+  const [run, setRun] = useState(receipt);
+  const [error, setError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let closed = false;
+    async function read() {
+      setError('');
+      try {
+        const next = await remoteStatus(deviceId, id);
+        if (!closed) setRun(next);
+      } catch (e) {
+        if (!closed) setError(e instanceof Error ? e.message : String(e));
+      }
+    }
+    if (!receipt || refresh) void read();
+    return () => { closed = true; };
+  }, [deviceId, id, receipt, refresh]);
+  return (
+    <Card>
+      <Text style={[s.h2, { color: c.text }]}>{run?.name ?? 'Workflow'} · {name}</Text>
+      {!!error && <Notice tone="warn" title="Couldn’t refresh status">{error}</Notice>}
+      {!run && !error && <ActivityIndicator />}
+      {run && <Text style={[s.lead, { color: c.textSecondary }]}>
+        {run.status === 'review' ? `Waiting for review on ${name}. It hasn’t started yet.`
+          : run.waiting ? `Waiting for your answer on ${name}.`
+          : run.status === 'running' ? `Running on ${name}. You can close this app. Keep Clanker running there.`
+          : `Status: ${run.status}. Open Workflows on ${name} for the full log.`}
+      </Text>}
+      {!!run?.steps.length && <Text style={[s.meta, { color: c.textSecondary }]}>{run.steps.join(' · ')}</Text>}
+      <Btn label="Refresh status" icon="refresh-cw" onPress={() => setRefresh((n) => n + 1)} />
+    </Card>
+  );
+}
 
 function WorkflowRow({ workflow: w, scope, onOpen, onEdit }: { workflow: Workflow; scope: string; onOpen: () => void; onEdit: () => void }) {
   const { colors: c } = useTheme();

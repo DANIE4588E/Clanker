@@ -26,9 +26,7 @@ import { FEATURE_IDS, isFeature, type FeatureId, type TabId } from '@/lib/navLay
 import { SECTIONS, useActiveSection, useOpenTab } from '@/lib/sections';
 import { useTheme } from '@/lib/theme';
 import {
-  chatWaiting,
   hydrateChats,
-  isWorking,
   messageText,
   unloadedSummary,
   useChats,
@@ -44,6 +42,7 @@ import { useSettings } from '@/store/settings';
 import { mainView, useUI } from '@/store/ui';
 import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag';
 import { deviceIcon, useChatMenu } from './ChatMenu';
+import { ChatRowStatus, chatRowLabel, chatRowStatus } from '@/components/ChatRowStatus';
 import type { MenuAnchor } from './ContextMenu';
 import { ItemSync } from '@/components/ItemSync';
 import { onRightClick, usePinMenu } from './PinMenu';
@@ -777,12 +776,7 @@ const ChatRow = memo(function ChatRow({
 }: ChatRowProps) {
   const { colors } = useTheme();
   const [hovered, hover] = useRowHover();
-  const working = isWorking(c) && !away;
-  // A reply paused on questions or a plan shows that instead of a spinner: it's waiting on you.
-  const waiting = working ? chatWaiting(c) : undefined;
-  const waitingLabel =
-    waiting === 'ask' ? 'Has a question for you' : waiting === 'plan' ? 'Plan waiting for approval' : waiting === 'confirm' ? 'Command waiting for approval' : undefined;
-  const showUnread = !working && c.unread;
+  const status = chatRowStatus(c, away);
   const pinned = !!c.pinnedAt;
   return (
     <View
@@ -794,9 +788,7 @@ const ChatRow = memo(function ChatRow({
       <Pressable
         onPress={() => onPress(c.id)}
         onLongPress={(e) => !isDragging() && onMenu(c, anchorOf(e))}
-        accessibilityLabel={
-          showUnread || waitingLabel ? [c.title, projectName, waitingLabel ?? 'Unread reply'].filter(Boolean).join(', ') : undefined
-        }
+        accessibilityLabel={chatRowLabel(status, c.title, projectName)}
         style={({ pressed }) => [
           styles.item,
           desktop && styles.itemDesktop,
@@ -806,22 +798,7 @@ const ChatRow = memo(function ChatRow({
           (current || pressed || (desktop && hovered)) && { backgroundColor: colors.surfaceHover },
         ]}
       >
-        {(working || showUnread) && (
-          <View style={styles.chatStatus}>
-            {waiting ? (
-              <Feather
-                name={waiting === 'ask' ? 'help-circle' : 'map'}
-                size={16}
-                color={colors.accentText}
-                accessibilityLabel={waitingLabel}
-              />
-            ) : working ? (
-              <ActivityIndicator size="small" color={colors.textSecondary} accessibilityLabel="Working" />
-            ) : (
-              <View style={[styles.unreadDot, { backgroundColor: colors.accentText }]} />
-            )}
-          </View>
-        )}
+        <ChatRowStatus status={status} />
         <View style={styles.grow}>
           {desktop ? (
             <ScrollingTitle
@@ -1148,8 +1125,6 @@ const styles = StyleSheet.create({
   searchInputDesktop: { fontSize: 14, paddingVertical: 7 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   chatRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  chatStatus: { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
-  unreadDot: { width: 8, height: 8, borderRadius: 4 },
   section: { fontSize: 13, fontWeight: '600', paddingHorizontal: 20, paddingTop: 18, paddingBottom: 6 },
   sectionText: { fontSize: 13, fontWeight: '600' },
   foldHeader: { flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 16, paddingTop: 14, paddingBottom: 2, minHeight: 44 },

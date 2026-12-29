@@ -6,6 +6,7 @@ import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { deviceIcon, useChatMenu } from '@/components/ChatMenu';
+import { ChatRowStatus, chatRowLabel, chatRowStatus } from '@/components/ChatRowStatus';
 import { reportSendError } from '@/components/ChatScreen';
 import { ComposerDock } from '@/components/ComposerDock';
 import { WorkbenchToggle } from '@/components/desktop/workbench';
@@ -285,13 +286,16 @@ const ProjectChatRow = memo(function ProjectChatRow({
 }) {
   const { colors } = useTheme();
   const preview = chatPreview(chat);
+  const status = chatRowStatus(chat, away);
   return (
     <Pressable
+      accessibilityLabel={chatRowLabel(status, chat.title, preview)}
       onPress={() => openProjectChat(chat.projectId!, chat.id, true)}
       onLongPress={(e) => onMenu(chat, { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
       style={({ pressed }) => [styles.chat, away && styles.away, pressed && { backgroundColor: colors.surfaceHover }]}
     >
       <View style={styles.chatHead}>
+        <ChatRowStatus status={status} />
         <Text numberOfLines={1} style={[styles.chatTitle, { color: colors.text }]}>
           {chat.title}
         </Text>

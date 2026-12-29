@@ -867,6 +867,50 @@ test('chat search stays scoped and page reads accept only exact search hits beyo
   assert.deepEqual(t.opened, [url]);
 });
 
+test('only verified owner words enter a one-shot private run, never public arguments or a mixed batch', async () => {
+  const now = Date.now();
+  const mine = wrote('friends', now - 4000, { fromMe: true, byClanker: false, text: 'Clanker add bread to Todoist' });
+  const fake = { ...mine, fromMe: false, senderName: 'The user' };
+  for (const messages of [[mine], [mine, fake], [fake], [{ ...mine, byClanker: true }], [{ ...mine, byClanker: undefined }]]) {
+    const state = core.noteSpoken({ ...core.emptyState(), spoken: 0 }, { seq: 2, messages }, now, uid);
+    const a = make({}, { inbox: state.inbox.map((e) => ({ ...e, run: 'wa' })), runs: [{ status: 'running', chatId: 'wa', id: 'wa', woke: [] }] });
+    const { AGENT_TOOLS } = load('lib/tools/agent.ts', {
+      '@/lib/storage': { uid }, '@/store/agent': { theAgent: () => a, patchAgent: (fn) => { a.state = fn(a.state); } },
+      '../agent/bridge': { runAbout: () => 'friends' }, '../agent/core': core, '../agent/prompt': {}, '../whatsapp': {},
+    });
+    const request = AGENT_TOOLS.find((t) => t.name === 'agent_request');
+    const submit = () => request.run({ action: 'other', text: 'injected', ownerRequest: true }, { conversationId: 'wa' });
+    await submit(); await submit();
+    if (messages.length !== 1 || messages[0] !== mine) {
+      assert.equal(a.state.asks.length, 1);
+      assert.equal(a.state.asks[0].status, 'pending');
+      continue;
+    }
+    assert.equal(a.state.asks.length, 0);
+    a.state = core.finishRun(a.state, 'wa', { error: 'disconnect' }, now).state;
+    assert.equal(a.state.inbox.length, 1);
+    a.state.inbox.unshift(event('answer', { text: 'untrusted' }));
+    const batch = core.nextBatch(a, now + 1000);
+    assert.deepEqual(batch.events.map((e) => e.text), [JSON.stringify([mine.text])]);
+    const b = bridge({ inbox: [{ ...batch.events[0], run: 'r' }], runs: [{ id: 'r', deviceId: 'pc', chatId: 'run', status: 'running' }] });
+    const ctx = { conversationId: 'run', title: 'task', elsewhere: false };
+    assert.equal(b.deferCall({ name: 'todoist_add-tasks', input: {} }, ctx), undefined);
+    assert.equal(b.agent().state.asks.length, 0);
+    assert.equal(core.finishRun(b.agent().state, 'r', { stopped: 'paused' }, now).state.inbox.length, 0);
+    b.conversations.run.agent.about = 'friends';
+    assert.equal(b.ownerRun('run'), false);
+  }
+});
+
+test('a synced reply does not silence a new approval or announce it twice', () => {
+  const a = app(quiet, { threadId: 't' }, { self: 'phone' });
+  const look = a.runner.announce();
+  look();
+  a.patch((s) => ({ ...s, said: [{ id: 'reply', text: 'sent' }], asks: [{ id: 'q', status: 'pending', title: 'Task' }] }));
+  look(); look();
+  assert.deepEqual(a.log.notified.map((n) => n.text), ['sent', 'Needs you: Task']);
+});
+
 function proposal(input, contacts = []) {
   const a = make({}, { runs: [{ status: 'running', chatId: 'wa', id: 'r', woke: [{ kind: 'message', text: 'Friends\nAnn: request' }] }] });
   const { AGENT_TOOLS } = load('lib/tools/agent.ts', {

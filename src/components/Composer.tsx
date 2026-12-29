@@ -195,6 +195,7 @@ type Props = {
   attachments: AttachmentPart[];
   onChangeAttachments: Dispatch<SetStateAction<AttachmentPart[]>>;
   placeholder: string;
+  suggestedPrompt?: string;
   inputRef: RefObject<TextInputInstance | null>;
   /** While a reply streams, Stop shows beside Send, or alone when there's nothing to send. */
   streaming: boolean;
@@ -280,6 +281,7 @@ export function Composer({
   attachments,
   onChangeAttachments: setAttachments,
   placeholder,
+  suggestedPrompt,
   inputRef: input,
   streaming,
   onSend,
@@ -358,6 +360,8 @@ export function Composer({
   const uploading = attachments.filter((a): a is FilePart => a.type === 'file' && !!a.uploading);
   const canSend = !(side && streaming) && (text.trim().length > 0 || attachments.length > 0 || quotes.length > 0);
   const showContinue = !streaming && !canSend && !!onContinue;
+  const hint = !text && !canSend && !showContinue && !streaming && !dictating && !sendAfterDictation ? suggestedPrompt : undefined;
+  const sendEnabled = canSend || !!hint;
   // While a reply streams, sending queues or steers, and Stop stays beside Send.
   const bothButtons = streaming && canSend;
   // A zero-impact overlay inside the box that we can measure (Animated.View refs are awkwardly
@@ -910,6 +914,11 @@ export function Composer({
   };
 
   const send = () => {
+    if (hint) {
+      onChangeText(hint);
+      input.current?.focus();
+      return;
+    }
     if (!canSend) return;
     // /model opens the models, and "/plan" and "/plan off" switch plan mode. None of them sends
     // anything; what else is in the box stays there.
@@ -1184,18 +1193,19 @@ export function Composer({
             grows the collapsed pill to fit. */}
         {!text && (
           <Text
-            numberOfLines={1}
-            style={[styles.inputText, styles.placeholder, { color: colors.textTertiary }]}
+            numberOfLines={hint && keyboardVisible ? 4 : 1}
+            style={[styles.inputText, styles.placeholder, hint && keyboardVisible ? styles.wrappedHint : null,
+              { color: hint ? colors.textSecondary : colors.textTertiary }]}
             accessible={false}
             importantForAccessibility="no"
             aria-hidden
           >
-            {placeholder}
+            {hint ?? placeholder}
           </Text>
         )}
         <TextInput
           ref={input}
-          accessibilityLabel={placeholder}
+          accessibilityLabel={hint ? 'Suggested prompt: ' + hint : placeholder}
           // With mentions in it, the text goes in as styled runs so they show in color; otherwise as is.
           // The web's textarea can't show runs (it ignores children), so there the text always goes in
           // as is; left without a value, it would keep showing the "@" after a mention is picked.
@@ -1239,12 +1249,14 @@ export function Composer({
             if (key.key !== 'Enter' || key.shiftKey || key.ctrlKey || key.altKey || key.metaKey || key.isComposing) return;
             if (mentionOpen) return;
             e.preventDefault();
+            if (key.repeat) return;
             if (dictating) finishAndSend();
             else send();
           } : undefined}
           // The browser's focus ring would box the text in; the composer itself shows it's active.
           style={[
             styles.input,
+            hint && keyboardVisible ? StyleSheet.absoluteFill : null,
             { color: colors.text },
             Platform.OS === 'web' && styles.noOutline,
             // The copy behind shows the text; the textarea keeps only its caret and selection.
@@ -1435,10 +1447,10 @@ export function Composer({
             (!streaming || bothButtons) && (
               <Pressable
                 onPress={send}
-                disabled={!canSend}
+                disabled={!sendEnabled}
                 hitSlop={6}
-                style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent, marginLeft: sendMargin }, pressed && { opacity: 0.75 }, !canSend && { opacity: 0.45 }]}
-                accessibilityLabel="Send"
+                style={({ pressed }) => [styles.circle, { backgroundColor: colors.accent, marginLeft: sendMargin }, pressed && { opacity: 0.75 }, !sendEnabled && { opacity: 0.45 }]}
+                accessibilityLabel={hint ? 'Insert suggested prompt' : 'Send'}
               >
                 <Feather name="arrow-up" size={20} color={colors.accentFg} />
               </Pressable>
@@ -1577,6 +1589,7 @@ const styles = StyleSheet.create({
   },
   // What lays the text out, shared with the copy that colors mentions on the web.
   inputText: INPUT_TEXT,
+  wrappedHint: { position: 'relative' },
   placeholder: { position: 'absolute', left: 0, right: 0, top: 0, pointerEvents: 'none' },
   toolbar: {
     position: 'absolute',

@@ -28,6 +28,7 @@ function harness(src, exists = () => true) {
     'react-native': { StyleSheet: { create: s => s } },
     '@/lib/library': library, '@/lib/theme': { useTheme: () => ({ colors: {} }) },
     '@/lib/useWorkspace': { useWorkspace: () => ws }, '@/lib/workspace': { formatSize: String },
+    '@/lib/useReplyHost': { useReplyHost: () => null, useHostFiles: () => () => undefined },
     './WebPreview': { WebPreview: 'preview' }, './FileIcon': {},
   });
   return (props) => {
