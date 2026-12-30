@@ -1,6 +1,9 @@
 /** Base64 and WAV helpers for 16 kHz mono PCM16 audio. Pure; no Node or native APIs. */
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+/** Character code to 6-bit value: this runs on every microphone poll, so no string searches. */
+const B64_VALUE = new Uint8Array(128);
+for (let i = 0; i < B64.length; i++) B64_VALUE[B64.charCodeAt(i)] = i;
 
 export function base64FromBytes(bytes: Uint8Array): string {
   let out = '';
@@ -25,10 +28,11 @@ export function bytesFromBase64(text: string): Uint8Array {
   let o = 0;
   for (let i = 0; i < len; i += 4) {
     const n =
-      (B64.indexOf(clean[i]) << 18) |
-      (B64.indexOf(clean[i + 1]) << 12) |
-      ((clean[i + 2] === '=' ? 0 : B64.indexOf(clean[i + 2])) << 6) |
-      (clean[i + 3] === '=' ? 0 : B64.indexOf(clean[i + 3]));
+      // '=' maps to 0 in the table.
+      (B64_VALUE[clean.charCodeAt(i)] << 18) |
+      (B64_VALUE[clean.charCodeAt(i + 1)] << 12) |
+      (B64_VALUE[clean.charCodeAt(i + 2)] << 6) |
+      B64_VALUE[clean.charCodeAt(i + 3)];
     if (o < out.length) out[o++] = (n >> 16) & 255;
     if (o < out.length) out[o++] = (n >> 8) & 255;
     if (o < out.length) out[o++] = n & 255;

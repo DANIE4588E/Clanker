@@ -4,5 +4,7 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Clanker uses the microphone to turn your speech into text for dictation.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Clanker uses your location when you ask for something that depends on where you are, such as places nearby or the weather.</string>
 </dict>
 </plist>

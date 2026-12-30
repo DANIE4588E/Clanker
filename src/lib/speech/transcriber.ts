@@ -1,6 +1,7 @@
 import { hostDeleteSpeechModel, hostInstallSpeechModel, hostSpeechAvailable, hostSpeechStatus, hostTranscribe } from './host';
 import type { SpeechModelId } from './models';
 import type { Transcriber, TranscribeOptions, TranscribeResult } from './types';
+import { wavBase64 } from './wav';
 
 /** Desktop (web build): transcription runs in the Rust host with local ONNX models. */
 
@@ -41,7 +42,7 @@ export function getTranscriber(): Transcriber | null {
     },
     async transcribe(audio, opts: TranscribeOptions): Promise<TranscribeResult> {
       const language = opts.language && opts.language !== 'auto' ? opts.language : undefined;
-      return hostTranscribe(audio, opts.model, language, opts.prompt);
+      return hostTranscribe(wavBase64(audio), opts.model, language, opts.prompt);
     },
   };
 }

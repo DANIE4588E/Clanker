@@ -7,7 +7,7 @@ import { polishTerms, polishTranscript } from '@/lib/speech/polish';
 import { anchorFor, applyDictation, cleanTranscript, joinTranscript } from '@/lib/speech/text';
 import { SPEECH_SAMPLE_RATE, type Recorder, type SpeechSlice, type Transcriber } from '@/lib/speech/types';
 import { Slicer } from '@/lib/speech/vad';
-import { pcmFromBase64, wavBase64 } from '@/lib/speech/wav';
+import { pcmFromBase64 } from '@/lib/speech/wav';
 import { useSettings } from './settings';
 
 /** How often the recorder is polled for new PCM. */
@@ -106,7 +106,7 @@ async function transcribeSlice(s: Session, slice: SpeechSlice) {
     // Under 100 ms is too short to hold a word.
     if (s.aborted || slice.pcm.length < 1600) return;
     const prompt = s.promptOn ? buildSpeechPrompt({ conversationId: s.opts.conversationId, draft: s.opts.getText() }) : '';
-    const res = await s.transcriber.transcribe(wavBase64(slice.pcm), { model: s.model, language: s.language, prompt });
+    const res = await s.transcriber.transcribe(slice.pcm, { model: s.model, language: s.language, prompt });
     if (s.aborted) return;
     if (res.ms > 0 && res.audioMs > 0) useDictation.setState({ rtf: res.audioMs / res.ms });
     const text = cleanTranscript(res.text);
@@ -312,6 +312,8 @@ export const useDictation = create<DictationState>()((set, get) => ({
       return;
     }
     if (session !== s) return;
+    // Load the model while the first words are spoken. If this fails, the first slice reports it.
+    void runtime.transcriber.prepare?.(model).catch(() => {});
     // A selected range was removed: show the draft without it while dictation takes its place.
     if (stripped !== draft) emit(s, stripped);
     set({ phase: 'recording' });

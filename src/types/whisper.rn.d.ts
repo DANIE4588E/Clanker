@@ -9,6 +9,8 @@ declare module 'whisper.rn' {
   };
   export type SpeechContext = {
     transcribe: (filePathOrBase64: string | number, options?: Record<string, unknown>) => TranscribeHandle;
+    /** Signed 16-bit 16 kHz mono PCM, without a WAV header. */
+    transcribeData: (data: string | ArrayBuffer, options?: Record<string, unknown>) => TranscribeHandle;
     release: () => Promise<void>;
   };
   export function initWhisper(opts: { filePath: string | number; isBundleAsset?: boolean; useGpu?: boolean }): Promise<SpeechContext>;

@@ -22,6 +22,7 @@ import { resolveEffort, useSettings, type ModelRef } from '@/store/settings';
 import { useSubscriptionUsage } from '@/store/subscriptionUsage';
 import { DeviceError, RemoteDevice } from './client';
 import type { Call } from './files';
+import { noteWriter } from './location';
 import { canonical, mergeChats } from './merge';
 import { chatHost, projectHost, staysHere } from './owner';
 import { CHAT_ACTIONS, PROJECT_ACTIONS, setTelling } from './passing';
@@ -655,12 +656,13 @@ export const hostedHandlers = {
     return { same: true, missing: missingFiles(chat) };
   },
 
-  'turn.do': ({ id, name, args, active, effort }: { id: string; name: string; args: unknown[]; active: ModelRef; effort?: string }) => {
+  'turn.do': ({ id, name, args, active, effort }: { id: string; name: string; args: unknown[]; active: ModelRef; effort?: string }, from: From) => {
     const action = chatActions.get(name) as ((...args: unknown[]) => unknown) | undefined;
     if (!action) throw new Error('Clanker doesn’t know how to do that there. Update it on both devices.');
     if (!chatOf(id)) throw new Error('That chat isn’t on this device anymore.');
     const settings = useSettings.getState();
     if (effort && resolveEffort(settings, active)?.level !== effort) settings.setEffort(active, effort);
+    if (name === 'submitMessage') noteWriter(id, from.id);
     const result = underView({ ...currentView(), active, activeOrchestratorId: undefined, backend: 'local', device: null }, () => action(id, ...given(args)));
     // It shows what came of it through the chat.
     if (result instanceof Promise) result.catch(() => {});

@@ -84,6 +84,8 @@ export function describeCall(name: string, input: Record<string, unknown>): stri
       return `Search web “${p('query')}”`;
     case 'web_fetch':
       return `${p('save_as') ? 'Download' : 'Fetch'} ${p('url').replace(/^https?:\/\/(www\.)?/, '')}`;
+    case 'get_location':
+      return 'Get your location';
     case 'compress': {
       const ranges = Array.isArray(input.ranges) ? (input.ranges as { from?: unknown; to?: unknown }[]) : [];
       const labels = ranges.map((r) => (r.to && r.to !== r.from ? `${r.from}–${r.to}` : String(r.from)));
@@ -298,6 +300,7 @@ const DID: Record<string, [string, string]> = {
   job_kill: ['stopped a job', 'stopped jobs'],
   web_search: ['searched the web', 'searched the web'],
   web_fetch: ['fetched a page', 'fetched pages'],
+  get_location: ['got your location', 'got your location'],
   browser_navigate: ['browsed a page', 'browsed pages'],
   browser_snapshot: ['read a page', 'read pages'],
   browser_click: ['used the browser', 'used the browser'],

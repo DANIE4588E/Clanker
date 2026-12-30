@@ -3,6 +3,7 @@ import { scheduleHandlers } from '@/lib/schedules/claims';
 import { devicesReady, useDevices, type PairedDevice } from '@/store/devices';
 import { hostedHandlers } from './hosted';
 import { contact, onRequests, type AppAnswer, type AppRequest, type Contact } from './host';
+import { locationHandlers } from './location';
 import { answerPairing, forget } from './pairing';
 import { heardFrom, meet } from './reach';
 import { isSealed, openRequest, sealReply } from './seal';
@@ -38,6 +39,7 @@ const handlers: Record<string, Handler> = {
   ...hostedHandlers,
   ...scheduleHandlers,
   ...agentHandlers,
+  ...locationHandlers,
 };
 
 /** Running chats here (a schedule's Run now among them, and what the always-on agent asks to do) uses this device's files, shell and keys. */

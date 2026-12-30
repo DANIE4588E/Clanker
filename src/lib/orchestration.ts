@@ -41,6 +41,7 @@ const inspection = new Set([
   'workflow_status',
   'workflow_read',
   'weather_forecast',
+  'get_location',
   'job_output',
 ]);
 export function roleTools(tools: ToolSpec[], role: Role, planning = false) {

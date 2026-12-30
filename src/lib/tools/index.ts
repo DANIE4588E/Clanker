@@ -79,6 +79,7 @@ import { forgetObserved, isObserved, markObserved, observeWrites, observerFor, r
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
 import { COMPUTER_TOOLS } from './computer';
 import { BROWSER_TOOLS } from './browser';
+import { getLocation, locationAvailable } from './location';
 import { hasNativeBrowser } from '@/platform/tauri';
 import { useComputerSession } from '@/store/computer';
 import { computerToolRefusal } from '@/lib/computer/policy';
@@ -1398,6 +1399,7 @@ const TOOLS: Tool[] = [
   jobKill,
   webSearch,
   webFetch,
+  getLocation,
   compressTool,
   decompressTool,
   searchContextTool,
@@ -1435,6 +1437,8 @@ export const entryAvailable = (entry: ToolEntry) =>
         ? hasNativeBrowser()
         : entry.names.includes(checkPageTool.name)
         ? pageCheckSupported()
+        : entry.names.includes(getLocation.name)
+        ? locationAvailable()
         : entry.names.some((n) => STUDY_TOOLS.some((t) => t.name === n))
           ? studyAvailable()
           : true;
@@ -1447,6 +1451,7 @@ function enabled(tool: Tool, conversationId?: string | null) {
   if (tool === runShell) return shellAvailable() || hasDevices();
   if (tool === transferFile) return hasDevices();
   if (tool === checkPageTool) return pageCheckSupported();
+  if (tool === getLocation) return locationAvailable();
   if (PHONE_TOOLS.includes(tool)) return phoneAvailable();
   // Computer use: the desktop app's host, and on (not switched off in Settings → Computer).
   if (COMPUTER_TOOLS.includes(tool)) return computerHostAvailable() && useSettings.getState().computer.mode !== 'off';

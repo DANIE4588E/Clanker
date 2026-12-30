@@ -10,6 +10,7 @@ import { useUI } from '@/store/ui';
 import { isWebClient } from '@/platform/desktop';
 import { engineAsync, engineSync } from '@/platform/link';
 import { needReachable, pickUpThere, sendThere } from './devices/hosted';
+import { noteWriter } from './devices/location';
 import { chatActions, newChatModel, newChatRun, runOf, setRunsHere, whereItRuns, type Run } from './devices/runs';
 import { untilAborted } from './abort';
 import { attachmentDevicePath, deleteAttachment, duplicateAttachment, duplicateImages, prepareAttachment, readAttachmentBase64 } from './attachments';
@@ -696,6 +697,7 @@ export const submitMessage = engineSync('submitMessage', (conversationId: string
     sendThere(id, run, text, attachments);
     return id;
   }
+  if (conversationId) noteWriter(conversationId, null);
   return submitHere(conversationId, text, attachments);
 });
 chatActions.set('submitMessage', submitHere);

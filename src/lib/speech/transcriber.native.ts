@@ -2,7 +2,7 @@ import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { ClankerSpeech } from '../../../modules/clanker-speech';
 import { SPEECH_MODELS, modelOfferedOn, type SpeechModelId } from './models';
-import { bytesFromBase64, wavDurationMs } from './wav';
+import { bytesFromPcm, samplesMs } from './wav';
 import type { Transcriber, TranscribeOptions, TranscribeResult } from './types';
 
 /**
@@ -30,33 +30,45 @@ async function whisper() {
   return lib;
 }
 
-type AnyContext = { transcribe: (file: string, opts?: Record<string, unknown>) => unknown; release?: () => Promise<void> };
-let loaded: { model: SpeechModelId; ctx: AnyContext } | null = null;
+type AnyContext = { transcribeData: (pcm: ArrayBuffer, opts?: Record<string, unknown>) => unknown; release?: () => Promise<void> };
+/** The model in memory, or on its way there: a slice that arrives mid-load waits for the same load. */
+let loaded: { model: SpeechModelId; ctx: Promise<AnyContext> } | null = null;
 
-async function contextFor(model: SpeechModelId): Promise<AnyContext> {
+function contextFor(model: SpeechModelId): Promise<AnyContext> {
   if (loaded?.model === model) return loaded.ctx;
-  if (loaded) {
-    try {
-      await loaded.ctx.release?.();
-    } catch {
-      // A failed release shouldn't stop loading the next model.
-    }
-    loaded = null;
+  const previous = loaded;
+  const entry = { model, ctx: loadContext(model, previous?.ctx) };
+  loaded = entry;
+  // A failed load is forgotten, so the next slice tries again.
+  entry.ctx.catch(() => {
+    if (loaded === entry) loaded = null;
+  });
+  return entry.ctx;
+}
+
+async function releaseContext(ctx: Promise<AnyContext>) {
+  try {
+    await (await ctx).release?.();
+  } catch {
+    // It never loaded, or a failed release: neither should stop what comes next.
   }
+}
+
+async function loadContext(model: SpeechModelId, previous?: Promise<AnyContext>): Promise<AnyContext> {
+  // One model in memory at a time.
+  if (previous) await releaseContext(previous);
   const file = modelFile(model);
   if (!file.exists) throw new Error("The speech model isn't downloaded yet. Download it in Settings → Voice.");
   const w = await whisper();
   const def = SPEECH_MODELS[model];
-  const ctx = (def.engine === 'parakeet'
+  return (def.engine === 'parakeet'
     ? await w.initParakeet({ filePath: file.uri, useGpu: true })
     : await w.initWhisper({ filePath: file.uri })) as unknown as AnyContext;
-  loaded = { model, ctx };
-  return ctx;
 }
 
 /** whisper.rn returns either a promise or `{ stop, promise }`; both resolve to `{ result }`. */
-async function runTranscribe(ctx: AnyContext, file: string, opts: Record<string, unknown>): Promise<string> {
-  const out = ctx.transcribe(file, opts);
+async function runTranscribe(ctx: AnyContext, pcm: ArrayBuffer, opts: Record<string, unknown>): Promise<string> {
+  const out = ctx.transcribeData(pcm, opts);
   const resolved = out && typeof out === 'object' && 'promise' in (out as Record<string, unknown>) ? await (out as { promise: Promise<unknown> }).promise : await out;
   const result = (resolved as { result?: string } | null)?.result ?? '';
   return String(result).trim();
@@ -104,37 +116,31 @@ export function getTranscriber(): Transcriber | null {
     },
     async remove(model) {
       if (loaded?.model === model) {
-        try {
-          await loaded.ctx.release?.();
-        } catch {}
+        const { ctx } = loaded;
         loaded = null;
+        await releaseContext(ctx);
       }
       if (!modelOfferedOn(model, 'phone')) return;
       const file = modelFile(model);
       if (file.exists) file.delete();
     },
+    async prepare(model) {
+      await contextFor(model);
+    },
     async transcribe(audio, opts: TranscribeOptions): Promise<TranscribeResult> {
       const def = SPEECH_MODELS[opts.model];
-      const started = Date.now();
       const ctx = await contextFor(opts.model);
-      if (!Paths.cache.exists) Paths.cache.create({ intermediates: true });
-      const file = new File(Paths.cache, `speech-${Date.now()}.wav`);
-      file.write(bytesFromBase64(audio));
-      try {
-        const params: Record<string, unknown> =
-          def.engine === 'parakeet'
-            ? { maxThreads: 4 }
-            : {
-                language: opts.language && opts.language !== 'auto' ? opts.language : undefined,
-                prompt: opts.prompt || undefined,
-              };
-        const text = await runTranscribe(ctx, file.uri, params);
-        return { text, ms: Date.now() - started, audioMs: wavDurationMs(audio) };
-      } finally {
-        try {
-          file.delete();
-        } catch {}
-      }
+      const started = Date.now();
+      const params: Record<string, unknown> =
+        def.engine === 'parakeet'
+          ? { maxThreads: 4 }
+          : {
+              language: opts.language && opts.language !== 'auto' ? opts.language : undefined,
+              prompt: opts.prompt || undefined,
+            };
+      // Straight from memory: no WAV file or base64 on the JS thread.
+      const text = await runTranscribe(ctx, bytesFromPcm(audio).buffer as ArrayBuffer, params);
+      return { text, ms: Date.now() - started, audioMs: samplesMs(audio.length) };
     },
   };
 }

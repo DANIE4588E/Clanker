@@ -20,8 +20,8 @@ export type TranscribeOptions = {
   signal?: AbortSignal;
 };
 
-/** Base64 WAV (16 kHz mono PCM16). */
-export type AudioInput = string;
+/** 16 kHz mono PCM16 samples. Each platform packs them the way its engine takes them. */
+export type AudioInput = Int16Array;
 
 /**
  * Recording side. Both platforms expose the same poll-by-sample-offset API, so the slicing and
@@ -52,6 +52,8 @@ export type Transcriber = {
   /** Downloads and prepares a model. Resolves when it is ready to transcribe. */
   install(model: SpeechModelId, onProgress: (received: number, total: number) => void): Promise<void>;
   remove(model: SpeechModelId): Promise<void>;
+  /** Loads the model ahead of the first slice, so the first words don't wait for it. */
+  prepare?(model: SpeechModelId): Promise<void>;
   transcribe(audio: AudioInput, opts: TranscribeOptions): Promise<TranscribeResult>;
 };
 

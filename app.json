@@ -58,6 +58,16 @@
           "recordAudioAndroid": false
         }
       ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Clanker uses your location when you ask for something that depends on where you are, such as places nearby or the weather.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false,
+          "locationFullAccuracyPermission": false,
+          "motionUsagePermission": false
+        }
+      ],
       "expo-font",
       "expo-sharing",
       "expo-web-browser",
@@ -83,7 +93,8 @@
       ],
       "llama.rn",
       "./plugins/withAndroidRelease",
-      "./plugins/withDictationPermission"
+      "./plugins/withDictationPermission",
+      "./plugins/withFastSpeech"
     ],
     "experiments": {
       "typedRoutes": true

@@ -7,7 +7,7 @@ import { SPEECH_MODELS, modelForLanguage, modelOfferedOn } from '@/lib/speech/mo
 import { cleanTranscript } from '@/lib/speech/text';
 import { SPEECH_SAMPLE_RATE, type SpeechSlice } from '@/lib/speech/types';
 import { rmsLevel, Slicer } from '@/lib/speech/vad';
-import { pcmFromBase64, wavBase64 } from '@/lib/speech/wav';
+import { pcmFromBase64 } from '@/lib/speech/wav';
 import { useAsks } from '@/store/asks';
 import { isWorking, messageText, useChats } from '@/store/chats';
 import { useComputerSession } from '@/store/computer';
@@ -134,7 +134,7 @@ export async function startVoiceSession(opts: { conversationId: string | null; s
       try {
         if (finished) return;
         const prompt = voice.bias ? buildSpeechPrompt({ conversationId: chatId, draft: '' }) : '';
-        const res = await runtime.transcriber.transcribe(wavBase64(trimLeading(slice.pcm)), { model, language: voice.language, prompt });
+        const res = await runtime.transcriber.transcribe(trimLeading(slice.pcm), { model, language: voice.language, prompt });
         if (finished) return;
         const text = cleanTranscript(res.text).trim();
         if (!text || NOISE.test(text)) return;

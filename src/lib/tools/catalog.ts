@@ -114,6 +114,12 @@ export const LOCAL_TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
+    title: 'Location',
+    footer:
+      'Used when a request depends on where you are. Your device asks for permission the first time, and only gives the location while Clanker is open. It is sent to the model and stays in the chat. Paired devices with full access can ask this one too.',
+    tools: [{ names: ['get_location'], title: 'Your location', detail: 'Find places near you, local weather and directions' }],
+  },
+  {
     title: 'Phone',
     footer:
       "Needs Clanker phone control turned on in Android's accessibility settings. What is on screen is sent to the model; a Stop button stays up while it works.",

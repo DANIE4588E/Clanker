@@ -107,6 +107,7 @@ export function needsUser(name: string, input: Record<string, unknown>, about: A
   if (READS.has(name)) return null;
   if (role === 'thread' && THREAD.has(name)) return null;
   if (name === 'agent_instructions') return 'It changes the agent’s standing instructions.';
+  if (name === 'get_location') return 'It reads where you are.';
   if (/^run_/.test(name)) return 'It runs a command or script on this device.';
   if (ACTS_ON_SCREEN.test(name)) return 'It acts on your screen, or in a browser with your sign-ins.';
   return 'It does more than read.';

@@ -2,6 +2,7 @@ import * as Device from 'expo-device';
 import { AppRegistry, AppState, Platform } from 'react-native';
 import { desktopConfig, isDesktop, isWebClient, localFetch, localJson } from '@/platform/desktop';
 import { selfDeviceId, useDevices, type DeviceFolder, type DevicePermission } from '@/store/devices';
+import { positionSupported } from '@/lib/location/position';
 import { ClankerHost } from '../../../modules/clanker-host';
 
 /**
@@ -70,7 +71,7 @@ export async function contact(): Promise<Contact> {
     urls: host?.addresses ?? ClankerHost?.urls() ?? [],
     port: host?.lanPort ?? phonePort,
     node: node ?? undefined,
-    features: FEATURES,
+    features: positionSupported() ? [...FEATURES, 'location'] : FEATURES,
   };
 }
 

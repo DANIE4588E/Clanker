@@ -22,6 +22,20 @@ test('Android dictation retains microphone permission after Expo plugins run', (
   assert.notEqual(mic[0].$['tools:node'], 'remove');
 });
 
+test('whisper.rn gets dotprod and i8mm engines, picked best first, and patching twice changes nothing', () => {
+  const plugin = nodeRequire('./plugins/withFastSpeech.js');
+  const main = path.join(root, 'node_modules/whisper.rn/android/src/main');
+  const cmake = plugin.patchCMake(readFileSync(path.join(main, 'CMakeLists.txt'), 'utf8'));
+  const loader = plugin.patchLoader(readFileSync(path.join(main, 'java/com/rnwhisper/RNWhisper.java'), 'utf8'));
+  assert.match(cmake, /"rnwhisper_v8_dotprod_i8mm" "arm" "-march=armv8\.2-a\+fp16\+dotprod\+i8mm"/);
+  assert.match(cmake, /"rnwhisper_v8_dotprod" "arm" "-march=armv8\.2-a\+fp16\+dotprod"/);
+  const order = ['rnwhisper_v8_dotprod_i8mm', 'rnwhisper_v8_dotprod', 'rnwhisper_v8fp16_va_2', 'rnwhisper_v8'].map((lib) => loader.indexOf(`tryLoadLibrary("${lib}")`));
+  assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), `load order ${order}`);
+  assert.equal(plugin.patchCMake(cmake), cmake);
+  assert.equal(plugin.patchLoader(loader), loader);
+  assert.throws(() => plugin.patchCMake('project(other)'), /withFastSpeech/);
+});
+
 /** Loads a TypeScript module from src/lib with its imports answered from `stubs`. */
 function load(file, stubs = {}) {
   const source = readFileSync(path.join(root, 'src/lib', file), 'utf8');
@@ -67,6 +81,60 @@ test('speech models: Nemotron is desktop-only and covers European languages', ()
   assert.equal(models.modelHandlesLanguage(id, 'auto'), true);
   assert.equal(models.modelHandlesLanguage(id, 'ja'), false);
   assert.equal(models.modelForLanguage(id, 'fr'), id);
+});
+
+// ---- phone transcriber -------------------------------------------------------------------------
+
+function phoneTranscriber({ failLoads = 0 } = {}) {
+  const log = { loads: [], released: 0, pcm: [] };
+  class File {
+    exists = true;
+    uri = 'file:///model.bin';
+    delete() {}
+  }
+  const init = (kind) => async () => {
+    log.loads.push(kind);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (log.loads.length <= failLoads) throw new Error('no memory');
+    return {
+      transcribeData: (data) => {
+        assert.ok(data instanceof ArrayBuffer);
+        log.pcm.push(Array.from(new Int16Array(data)));
+        return { stop: async () => {}, promise: Promise.resolve({ result: ' hello ' }) };
+      },
+      release: async () => void log.released++,
+    };
+  };
+  const { getTranscriber } = load('speech/transcriber.native.ts', {
+    'expo-file-system': { File, Directory: class {}, DownloadTask: class {}, Paths: {} },
+    'react-native': { Platform: { OS: 'android' } },
+    '../../../modules/clanker-speech': { ClankerSpeech: {} },
+    './models': models,
+    './wav': wav,
+    'whisper.rn': { initParakeet: init('parakeet'), initWhisper: init('whisper') },
+  });
+  return { log, transcriber: getTranscriber() };
+}
+
+const PARAKEET = 'parakeet-tdt-0.6b-v3';
+
+test('phone: a slice that arrives while the model preloads shares that load, and gets its exact samples', async () => {
+  const { log, transcriber } = phoneTranscriber();
+  const preload = transcriber.prepare(PARAKEET);
+  const res = await transcriber.transcribe(new Int16Array([1, -2, 32767, -32768]), { model: PARAKEET });
+  await preload;
+  assert.deepEqual(log.loads, ['parakeet']);
+  assert.deepEqual(log.pcm, [[1, -2, 32767, -32768]]);
+  assert.equal(res.text, 'hello');
+});
+
+test('phone: a failed preload is retried by the next slice, and changing model releases the old one', async () => {
+  const { log, transcriber } = phoneTranscriber({ failLoads: 1 });
+  await assert.rejects(transcriber.prepare(PARAKEET), /no memory/);
+  await transcriber.transcribe(new Int16Array(160), { model: PARAKEET });
+  await transcriber.transcribe(new Int16Array(160), { model: 'whisper-large-v3-turbo' });
+  assert.deepEqual(log.loads, ['parakeet', 'parakeet', 'whisper']);
+  assert.equal(log.released, 1);
 });
 
 // ---- wav / base64 ------------------------------------------------------------------------------

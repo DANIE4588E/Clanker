@@ -1,3 +1,9 @@
+# Unreleased
+
+## Location
+- **Clanker can use your location.** Ask for places nearby, local weather or directions without typing where you are. Your phone asks for permission the first time, and the location is only read while Clanker is open. Turn it off in Settings → Tools.
+- **It follows the device you write from.** In a chat that runs on your computer, a message from your paired phone uses the phone's location. This needs full access between the two and the new version on both.
+
 # Clanker 1.3.0-beta.56
 
 ## Paired devices
