@@ -1,8 +1,11 @@
-# Unreleased
+# Clanker 1.3.0-beta.57
 
 ## Location
 - **Clanker can use your location.** Ask for places nearby, local weather or directions without typing where you are. Your phone asks for permission the first time, and the location is only read while Clanker is open. Turn it off in Settings → Tools.
 - **It follows the device you write from.** In a chat that runs on your computer, a message from your paired phone uses the phone's location. This needs full access between the two and the new version on both.
+
+## Dictation
+- **Android dictation is quicker.** Clanker preloads the speech model as you begin speaking and uses the phone's fastest available on-device speech engine, reducing the wait before your words are transcribed.
 
 # Clanker 1.3.0-beta.56
 
