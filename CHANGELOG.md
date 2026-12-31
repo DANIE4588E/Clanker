@@ -1,14 +1,29 @@
-# Unreleased
+# Clanker 1.3.0-beta.58
 
 ## Navigation
 - **The tab bar stays on every page on mobile.** Projects, their chats, Settings and every other page keep it at the bottom. The open section stays highlighted, and tapping its tab goes back to that section's start.
+- **Phone forms and composers keep clear of the tab bar.** Keyboards, footers and file viewers now account for the bar, so fields and buttons are not hidden underneath it.
 
 ## WhatsApp
 - **The agent sounds like an assistant.** It still answers people in their language, but no longer copies their slang, swearing or pet names. Ask for another tone in the agent's standing instructions.
+- **WhatsApp can be linked on an Android phone.** Clanker can link the phone itself with a phone number and pairing code, keep its messages and sending rules on that device, and send files up to 20 MiB there. Each phone or computer keeps its own link.
+- **Removing WhatsApp only affects that device.** Unlinking deletes the messages stored on the phone or computer where you remove it, and adding or removing the plugin no longer unlinks your other devices.
+- **The agent uses your chosen name in WhatsApp.** The name in Agent settings is used to recognise messages addressed to it and in the WhatsApp settings, rather than always assuming “Clanker”.
 
 ## Memory
 - **The agent can use your memories on WhatsApp.** When it answers people there, it now knows the memories that aren't sensitive. Sensitive ones never reach those replies, and nothing people write there is saved as a memory.
 - **Sensitive memories are told apart for you.** A model decides when a memory is saved, and sorts the ones you already have after your next reply or from Settings → Memory. Until then they count as sensitive. Switch any of them with its lock, and filter the list by Sensitive or Shared.
+- **Sensitive memories stay private across devices.** When two devices hold different choices for the same memory, the sensitive choice wins when they sync.
+
+## Always-on agent
+- **Check-ins act without asking for approval.** Routine check-ins and other self-started runs can use their permitted tools immediately. Messages other people send over WhatsApp still wait for you, and follow-ups from a run that needed approval keep that requirement.
+- **A failed run doesn't repeat finished work.** If a run fails or is paused after taking an action, Clanker reports the stopped run instead of starting it over and potentially doing the same action twice.
+
+## Chat
+- **Follow-up prompts have their own controls.** Starter prompts and the next-message suggestion after a reply now have separate switches and model choices, and those choices sync to paired devices.
+
+## Builds and releases
+- **Linux gets a native desktop package.** `npm run build:all` and release CI now build and upload a `.deb` for Linux, alongside the Android, Windows and macOS packages.
 
 # Clanker 1.3.0-beta.57
 
