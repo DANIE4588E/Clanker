@@ -1,4 +1,4 @@
-import { patchAgent } from '@/store/agent';
+import { patchAgent, theAgent } from '@/store/agent';
 import { useChats } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { mayReply, runAbout, runTalks } from '../agent/bridge';
@@ -14,7 +14,7 @@ import type { Tool } from './index';
 import { field, readUpload, short, toBase64, type ToolLabels } from './pluginUtil';
 import { htmlToMarkdown, pagePreview } from './web';
 
-/** Tools of the WhatsApp plugin. The rules on sending are the host's (desktop/host/src/whatsapp_store.rs). */
+/** Tools of the WhatsApp plugin. The rules on sending are the host's (desktop/whatsapp/src/store.rs). */
 
 const MAX_MESSAGE = 2_000;
 /** Pictures shown along with a chat, the latest ones. */
@@ -151,7 +151,7 @@ const chats: Tool = {
 
 const read: Tool = {
   name: 'whatsapp_read',
-  description: 'Read the latest messages of a WhatsApp chat, oldest first. Only what reached this computer: messages since it was linked and the recent history from the phone. A message with a photo, sticker or preview gives a picture id for whatsapp_picture. Voice messages and files show as a placeholder.',
+  description: 'Read the latest messages of a WhatsApp chat, oldest first. Only what reached this device: messages since it was linked and the recent history from the phone. A message with a photo, sticker or preview gives a picture id for whatsapp_picture. Voice messages and files show as a placeholder.',
   parameters: {
     type: 'object',
     properties: {
@@ -334,7 +334,7 @@ const reply: Tool = {
     if (previous && normalize(payload.text).length >= 20 && normalize(previous.text) === normalize(payload.text)) {
       throw new Error('Not sent: identical to your previous reply. Add something new or stay quiet.');
     }
-    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, ...payload, answers: to.id, auto: true, ...(talk ? { talk } : {}) });
+    const sent = await whatsappSend({ key: `${conversationId}/${messageId}/${callId}`, chat, ...payload, answers: to.id, auto: true, ...(talk ? { talk, name: theAgent()?.config.name } : {}) });
     if (talk && recent.some((m) => m.fromMe && !m.byClanker && m.at + THERE_MS > Date.now())) return { output: `Sent: ${sent.text}` };
     // Nobody was asked first, so the user hears of it on all their devices.
     const said = { id: uid(), at: Date.now(), text: text(input.text), title: `Answered ${talk && to.group ? 'in ' : ''}${to.chatName} on WhatsApp`, chatId: conversationId! };

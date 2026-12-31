@@ -1,6 +1,6 @@
 import { useLocalSearchParams } from 'expo-router';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { usePluginMenu } from '@/components/PluginActions';
 import { PluginHeader, PluginRow } from '@/components/PluginRow';
 import { CATEGORY_TITLES, newPlugins, PLUGINS, popularPlugins, type PluginCategory } from '@/lib/plugins/catalog';
@@ -10,7 +10,7 @@ import { usePlugins } from '@/store/plugins';
 /** Every plugin in one section of the store: installed, popular, new, or a category. */
 export default function PluginListScreen() {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const { section = 'installed' } = useLocalSearchParams<{ section: string }>();
   const installed = usePlugins((s) => s.installed);
   const { show, menu } = usePluginMenu();
@@ -27,7 +27,7 @@ export default function PluginListScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PluginHeader title={title} />
-      <ScrollView contentContainerStyle={{ paddingTop: 8, paddingBottom: insets.bottom + 24 }}>
+      <ScrollView contentContainerStyle={{ paddingTop: 8, paddingBottom: bottomInset + 24 }}>
         {list.map((p) => (
           <PluginRow key={p.id} plugin={p} onMenu={show} />
         ))}

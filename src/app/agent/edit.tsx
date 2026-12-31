@@ -1,7 +1,6 @@
 import { router, Stack } from 'expo-router';
 import { useState } from 'react';
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheAgent } from '@/components/AgentCards';
 import { choose, confirm } from '@/components/Dialogs';
 import { Disclosure, Input, Label, Section, ToggleRow } from '@/components/Form';
@@ -14,6 +13,7 @@ import { friendlyModelName } from '@/lib/modelNames';
 import { deviceTimeZone, validTimeZone } from '@/lib/schedules/cron';
 import { parseTime, timeText } from '@/lib/schedules/form';
 import { deviceChoices, deviceLabel } from '@/lib/schedules/where';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { useTheme } from '@/lib/theme';
 import { useAgent } from '@/store/agent';
 import { selfDeviceId, useDevices } from '@/store/devices';
@@ -32,7 +32,7 @@ const digits = (t: string) => t.replace(/\D/g, '');
 
 function AgentForm({ agent }: { agent?: Agent }) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const openSection = useOpenSection();
   const endpoints = useSettings((s) => s.endpoints);
   const active = useSettings((s) => s.active);
@@ -148,6 +148,7 @@ function AgentForm({ agent }: { agent?: Agent }) {
       <ScrollView style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Label>Name</Label>
         <Input value={form.name} onChangeText={(name) => change({ name })} placeholder={AGENT_DEFAULTS.name} autoCapitalize="words" maxLength={40} accessibilityLabel="Name" />
+        <Text style={note}>Also what people call it by in WhatsApp chats.</Text>
 
         <Label>What to look out for</Label>
         <Input
@@ -171,7 +172,7 @@ function AgentForm({ agent }: { agent?: Agent }) {
           <Text style={[styles.word, { color: colors.textTertiary }]}>and</Text>
           {time(form.to, (to) => change({ to }), 'Active until')}
         </View>
-        <Text style={note}>Outside these hours it runs only for your answers and for reminders you asked for.</Text>
+        <Text style={note}>Check-ins act without asking for approval. Outside these hours it runs only for your answers and for reminders you asked for.</Text>
 
         <Section title="Looks at" style={styles.section}>
           <ToggleRow
@@ -228,7 +229,7 @@ function AgentForm({ agent }: { agent?: Agent }) {
         {!!problem && <Text style={[styles.note, { color: colors.danger }]}>{problem}</Text>}
       </ScrollView>
 
-      <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 12) }]}>
+      <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(bottomInset, 12) }]}>
         {agent && <Button label="Delete" color={colors.danger} onPress={remove} />}
         <View style={styles.flex} />
         <Button label="Cancel" color={colors.textSecondary} onPress={() => router.back()} />

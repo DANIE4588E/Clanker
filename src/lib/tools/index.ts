@@ -12,7 +12,7 @@ import { chatsNamedIn, grantedAt, type GrantedPlace } from '../grants';
 import { compress, contextStatus, decompress, retrieveOutput, searchContext } from '../context';
 import { describeJob, getJob, type Job, jobsOf, killJob, look, markTold, runOrMove, startJob, waitForJob } from '../jobs';
 import { SIDE_REFUSAL, SIDE_TOOLS } from '../commands';
-import { listMemories, memoryInPool, memoryOn, readChat, searchChats, searchMemories, similarMemories } from '../memory';
+import { judged, listMemories, memoryInPool, memoryOn, memoryReads, readChat, searchChats, searchMemories, SENSITIVE, similarMemories } from '../memory';
 import { gateToolCall } from '../permissions';
 import { pluginToolOn } from '../plugins/catalog';
 import { studyAvailable } from '../study';
@@ -73,7 +73,7 @@ import { PLUGIN_TOOLS } from './plugins';
 import { SCHEDULE_TOOLS } from './schedules';
 import { BOARD_TOOLS } from './board';
 import { AGENT_TOOLS } from './agent';
-import { agentRole, agentToolOffered } from '../agent/bridge';
+import { agentRole, agentToolOffered, chatFor } from '../agent/bridge';
 import { SWARM_TOOLS, SWARM_TOOL_NAMES } from './swarm';
 import { forgetObserved, isObserved, markObserved, observeWrites, observerFor, requireObserved, signature } from './observe';
 import { PHONE_TOOLS, phoneAvailable, phoneSupported } from './phone';
@@ -1076,17 +1076,28 @@ const ALWAYS_PARAM = {
     'true for a standing preference or rule every chat should follow (how to answer, what never to do); false for a fact that only matters when it comes up. Left out, the wording decides.',
 };
 
+const SENSITIVE_PARAM = {
+  type: 'boolean',
+  description: `Whether to keep it from the always-on agent while it answers other people on WhatsApp: ${SENSITIVE}`,
+};
+
+/** How a memory stands after a save, for the model. */
+const standing = (conversationId: string, id: string) => {
+  const sensitive = memoryInPool(conversationId, id)?.sensitive;
+  return sensitive === undefined ? '' : sensitive ? ' It is sensitive: kept out of WhatsApp replies.' : ' It isn’t sensitive: WhatsApp replies may use it.';
+};
+
 const memorySave: Tool = {
   name: 'memory_save',
   description:
     'Save a fact about the user to memory, so future chats know it. One short, self-contained fact per call, in the third person (e.g. "Works as a nurse on night shifts"). Never a password, one-time code, API key or other secret. Returns its id, and any saved memories that look alike, to merge.',
-  parameters: { type: 'object', properties: { text: { type: 'string' }, always: ALWAYS_PARAM }, required: ['text'] },
+  parameters: { type: 'object', properties: { text: { type: 'string' }, sensitive: SENSITIVE_PARAM, always: ALWAYS_PARAM }, required: ['text', 'sensitive'] },
   async run(input, { conversationId }) {
     const text = str(input.text, 'text');
-    const id = useMemory.getState().add(text, 'model', conversationId, memoryPool(conversationId), typeof input.always === 'boolean' ? input.always : undefined);
+    const id = useMemory.getState().add(text, 'model', conversationId, memoryPool(conversationId), typeof input.always === 'boolean' ? input.always : undefined, judged(input.sensitive));
     const alike = await similarMemories(conversationId, id);
     return {
-      output: `Saved as memory ${id}.${
+      output: `Saved as memory ${id}.${standing(conversationId, id)}${
         alike.length
           ? `\nSimilar memories were already saved. If one says the same or is now out of date, merge them: memory_update one, memory_forget the other.\n${listMemories(alike)}`
           : ''
@@ -1100,13 +1111,13 @@ const memoryUpdate: Tool = {
   description: 'Replace the text of a saved memory, e.g. when the user corrects it or to merge related memories.',
   parameters: {
     type: 'object',
-    properties: { id: { type: 'string' }, text: { type: 'string', description: 'The new text.' }, always: ALWAYS_PARAM },
-    required: ['id', 'text'],
+    properties: { id: { type: 'string' }, text: { type: 'string', description: 'The new text.' }, sensitive: SENSITIVE_PARAM, always: ALWAYS_PARAM },
+    required: ['id', 'text', 'sensitive'],
   },
   async run(input, { conversationId }) {
     const memory = memoryById(conversationId, input.id);
-    useMemory.getState().update(memory.id, str(input.text, 'text'), typeof input.always === 'boolean' ? input.always : undefined);
-    return { output: `Updated memory ${memory.id}.` };
+    useMemory.getState().update(memory.id, str(input.text, 'text'), typeof input.always === 'boolean' ? input.always : undefined, judged(input.sensitive, memory));
+    return { output: `Updated memory ${memory.id}.${standing(conversationId, memory.id)}` };
   },
 };
 
@@ -1462,6 +1473,7 @@ function enabled(tool: Tool, conversationId?: string | null) {
   // Connected, granted and turned on under Plugins.
   if (PLUGIN_TOOLS.includes(tool) || isMcpTool(tool.name)) return pluginToolOn(tool.name);
   if (tool === webSearch || tool === webFetch) return webEnabled();
+  if (tool === memorySearch) return conversationId !== undefined && memoryReads(conversationId);
   if (MEMORY_TOOLS.includes(tool)) return conversationId !== undefined && memoryOn(conversationId);
   // Loading needs skills to load, unless the model may make them; making them needs the setting.
   if (tool === skillView) return skillsLearn() || usableSkills(conversationId).length > 0;
@@ -1607,7 +1619,7 @@ export async function executeTool(call: ToolCall, ctx: CallContext): Promise<Too
     const read = call.name === 'read_file' && !ctx.side && typeof input.path === 'string' && !grantedAt(ctx.conversationId, input.path)
       ? input.path : undefined;
     const before = read && signature(workspace, read);
-    const outcome = await untilAborted(tool.run(input, { ...ctx, jobs, callId: call.id, workspace, observer }), ctx.signal);
+    const outcome = await untilAborted(tool.run(input, { ...ctx, conversationId: chatFor(call.name, ctx.conversationId), jobs, callId: call.id, workspace, observer }), ctx.signal);
     if (!outcome.isError && !ctx.side && call.name !== presentFiles.name) {
       // Don't grant edit permission for a newer version than the one returned by an async read.
       if (read && before === signature(workspace, read)) markObserved(observer, [read]);

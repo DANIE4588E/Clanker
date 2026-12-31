@@ -254,7 +254,8 @@ jobs:
     runs-on: ubuntu-latest
     # The long leg: a cold Gradle cache means compiling all four ABIs from scratch, which took
     # 38 minutes for 1.3.0-beta.34. 45 left no room for the last task to finish.
-    timeout-minutes: 60
+    # The WhatsApp library came later, and optimising it for size takes minutes for each of the four.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -278,9 +279,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # libclanker_p2p.so is gitignored, so each machine builds its own; without it the APKs have no
-      # "Connect from any network", and build-apk.mjs refuses to build rather than ship that quietly.
-      - name: Build the P2P library the APKs pack
+      # The Rust libraries are gitignored, so each machine builds its own; without them the APKs have no
+      # "Connect from any network" and can't link WhatsApp on the phone, and build-apk.mjs refuses to
+      # build rather than ship that quietly.
+      - name: Build the Rust libraries the APKs pack
         run: npm run build:p2p
 
       - name: Check the version against the tag

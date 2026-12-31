@@ -5,12 +5,14 @@ import { canInstallSilently, disconnectProvider, needsClientSetup, signInKind, s
 import { pluginGranted, PLUGINS, type PluginDef } from '@/lib/plugins/catalog';
 import { connectMcp } from '@/lib/plugins/mcp';
 import { PROVIDERS } from '@/lib/plugins/providers';
-import { unlinkWhatsApp } from '@/lib/whatsapp';
+import { canLinkWhatsApp, unlinkWhatsApp } from '@/lib/whatsapp';
 import { isDesktop } from '@/platform/desktop';
 import { usePlugins } from '@/store/plugins';
 import { useUI } from '@/store/ui';
 import { ContextMenu, type MenuAnchor, type MenuItem } from './ContextMenu';
 import { confirm, notify } from './Dialogs';
+
+const here = () => (isDesktop() ? 'this computer' : 'this phone');
 
 /** How long a row keeps spinning after a plugin is added, so the change reads as a step. */
 const SETTLE_MS = 450;
@@ -32,7 +34,7 @@ export function reconnectPlugin(plugin: PluginDef) {
 function connectPlugin(plugin: PluginDef, force: boolean) {
   const { install, setConnecting, connecting } = usePlugins.getState();
   if (connecting) return;
-  if (plugin.provider !== 'none' && PROVIDERS[plugin.provider].auth.kind === 'qr' && !isDesktop()) {
+  if (plugin.provider !== 'none' && PROVIDERS[plugin.provider].auth.kind === 'qr' && !canLinkWhatsApp()) {
     notify(`Add ${plugin.title} on your computer`, `Clanker links to ${plugin.title} from the desktop app, under Plugins there. Chats that run on that computer can then use it.`);
     return;
   }
@@ -105,7 +107,7 @@ export function removePlugin(plugin: PluginDef, onRemoved?: () => void) {
     title: `Remove ${plugin.title}?`,
     message:
       plugin.id === 'whatsapp'
-        ? 'Clanker unlinks from your WhatsApp and deletes the messages it keeps on this computer.'
+        ? `Clanker unlinks from your WhatsApp on ${here()} and deletes the messages it keeps here. Your other devices keep their own link.`
         : 'Agents will no longer be able to use it. You can add it again any time.',
     confirmLabel: 'Remove',
     destructive: true,
@@ -130,7 +132,7 @@ export function signOutProvider(plugin: PluginDef, onDone?: () => void) {
     title: `Disconnect ${provider.title}?`,
     message: `${affected.length > 1 ? `${affected.join(', ')} will be removed. ` : ''}Clanker forgets the sign-in${
       provider.auth.kind === 'oauth' ? ' and revokes its access where it can' : ''
-    }.${plugin.id === 'whatsapp' ? ' The messages it keeps on this computer are deleted; those on your phone stay.' : ' Your files and data stay as they are.'}`,
+    }.${plugin.id === 'whatsapp' ? ` The messages Clanker keeps on ${here()} are deleted; those in WhatsApp stay.` : ' Your files and data stay as they are.'}`,
     confirmLabel: 'Disconnect',
     destructive: true,
     onConfirm: async () => {

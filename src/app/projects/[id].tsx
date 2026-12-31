@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useContext, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -23,6 +23,7 @@ import { useWideLayout } from '@/lib/layout';
 import { brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { addSources, SOURCES_DIR } from '@/lib/projects';
 import type { AttachmentPart } from '@/lib/providers';
+import { BarContext, useBelowScreen } from '@/components/tabFrameContext';
 import { useTheme } from '@/lib/theme';
 import { useContextUsage } from '@/lib/usage';
 import { useChatLayer } from '@/lib/useChatLayer';
@@ -78,7 +79,11 @@ function ProjectContent({ id }: { id: string }) {
   const composerProgress = useSharedValue(0);
   // The keyboard's height, negative while it's up.
   const { height: keyboardHeight } = useReanimatedKeyboardAnimation();
-  const keyboardPad = useAnimatedStyle(() => ({ paddingBottom: -keyboardHeight.value }));
+  // It covers the tab bar too, whose height isn't the box's to clear.
+  const below = useBelowScreen();
+  const bar = useContext(BarContext);
+  const under = bar ? below : 0;
+  const keyboardPad = useAnimatedStyle(() => ({ paddingBottom: Math.max(0, -keyboardHeight.value - under) }), [under]);
   // On a desktop the model is picked in the composer, as on the chat screen.
   const wide = useWideLayout();
   const { run, online, hosted, active } = useRun(null);
@@ -163,7 +168,7 @@ function ProjectContent({ id }: { id: string }) {
 
       {/* With KeyboardProvider mounted the window doesn't resize for the keyboard; this box pads
           for it, and the composer floats at its bottom as on the chat screen. The box runs to the
-          bottom of the screen, so the keyboard's height is the padding it needs. The avoiding view
+          tab bar (or the bottom of the screen), so what the keyboard covers above that is the padding. The avoiding view
           measured its place on screen instead to allow for the header, and in release builds it
           came up short, leaving the composer partly under the keyboard. */}
       <Animated.View style={[styles.container, keyboardPad]}>

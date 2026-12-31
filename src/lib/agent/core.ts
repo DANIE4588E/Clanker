@@ -36,6 +36,8 @@ export type AgentEvent = {
   /** Private, single-use handoff from an owner-only WhatsApp turn. */
   ownerRequest?: true;
   handedOff?: true;
+  /** A follow-up set by a run that had to ask: the run it wakes has to as well. */
+  asks?: true;
   /** The run handling it now. */
   run?: string;
   /** Runs that failed with it. */
@@ -44,7 +46,7 @@ export type AgentEvent = {
   after?: number;
 };
 
-export type FollowUp = { id: string; at: number; text: string; createdAt: number; byUser?: true };
+export type FollowUp = { id: string; at: number; text: string; createdAt: number; byUser?: true; asks?: true };
 
 export type AskStatus = 'pending' | 'running' | 'done' | 'failed' | 'denied' | 'expired' | 'unsure';
 
@@ -80,6 +82,10 @@ export type AgentRun = {
   deviceId: string;
   /** Counts toward the daily limit. */
   counted: boolean;
+  /** It may act without the user's approval (see actsAlone). */
+  free?: true;
+  /** It did something that starting over could do twice. */
+  acted?: true;
   error?: string;
   /** What it told the user, if anything. */
   message?: string;
@@ -194,7 +200,7 @@ export const TALKING_BURST_MS = 3 * MIN;
 /** Someone talking to the agent itself is waiting for it, so it only makes sure they finished. */
 export const TALK_QUIET_MS = 2_000;
 export const TALK_BURST_MS = 10_000;
-/** Older messages aren't answered any more (AUTO_MAX_AGE_MS in desktop/host/src/whatsapp_store.rs). */
+/** Older messages aren't answered any more (AUTO_MAX_AGE_MS in desktop/whatsapp/src/store.rs). */
 const STALE_MS = 12 * HOUR;
 export const KEEP_RUNS = 40;
 export const KEEP_ASKS = 40;
@@ -286,7 +292,7 @@ export function collectDue(a: Agent, now: number, id: () => string): AgentState 
     s = {
       ...s,
       followUps: s.followUps.filter((f) => f.at > now),
-      inbox: [...s.inbox, ...due.map((f): AgentEvent => ({ id: id(), kind: 'followup', at: f.at, text: f.text, ...(f.byUser ? { byUser: true } : {}) }))],
+      inbox: [...s.inbox, ...due.map((f): AgentEvent => ({ id: id(), kind: 'followup', at: f.at, text: f.text, ...(f.byUser ? { byUser: true } : {}), ...(f.asks ? { asks: true } : {}) }))],
     };
   }
 
@@ -449,6 +455,21 @@ export const atLimit = (a: Agent, now: number) => a.config.maxRuns > 0 && runsTo
 
 // ---- Runs ----------------------------------------------------------------------------------------
 
+/** What wakes it by its own schedule, rather than by what someone else wrote. */
+const OWN_WAKES = new Set<AgentEventKind>(['check', 'manual', 'brief', 'followup', 'clanker']);
+
+/**
+ * Whether a run on these acts without asking: its check-ins and the like, and the user's answers to
+ * what such a run asked. What others asked for over WhatsApp never does, nor what follows from it.
+ */
+export const actsAlone = (s: AgentState, events: AgentEvent[]) =>
+  events.length > 0 &&
+  events.every((e) => {
+    if (OWN_WAKES.has(e.kind)) return !e.asks;
+    const ask = e.kind === 'answer' && e.askId ? s.asks.find((q) => q.id === e.askId) : undefined;
+    return !!ask && !ask.requestedOn && !!s.runs.find((r) => r.id === ask.runId)?.free;
+  });
+
 export function beginRun(s: AgentState, batch: Batch, run: Pick<AgentRun, 'id' | 'at' | 'deviceId'>): AgentState {
   const ids = new Set(batch.events.map((e) => e.id));
   return {
@@ -457,7 +478,7 @@ export function beginRun(s: AgentState, batch: Batch, run: Pick<AgentRun, 'id' |
     ...(batch.events.some((e) => e.kind === 'check' || e.kind === 'manual') ? { lastCheck: run.at } : {}),
     inbox: s.inbox.map((e) => (ids.has(e.id) ? { ...e, run: run.id } : e)),
     runs: [
-      { ...run, status: 'running', counted: batch.counted, woke: batch.events.map((e) => ({ kind: e.kind, text: e.text.slice(0, 300) })) },
+      { ...run, status: 'running', counted: batch.counted, ...(actsAlone(s, batch.events) ? { free: true as const } : {}), woke: batch.events.map((e) => ({ kind: e.kind, text: e.text.slice(0, 300) })) },
       ...s.runs,
     ],
   };
@@ -466,23 +487,28 @@ export function beginRun(s: AgentState, batch: Batch, run: Pick<AgentRun, 'id' |
 export type RunEnd = { error?: string; stopped?: 'user' | 'paused'; note?: string; tokens?: number };
 
 /**
- * Ends a run. What it was handling is done with, unless it failed or was paused: a background run
- * can't have changed anything outside its own folder, so it's safe to start over. After failing
- * twice it's given up on; `lost` is what the user should hear about.
+ * Ends a run. What it was handling is done with, unless it failed or was paused: then it starts
+ * over, but not once it changed something outside its own folder, which could happen twice. After
+ * failing twice it's given up on too; `lost` is what the user should hear about.
  */
 export function finishRun(s: AgentState, runId: string, end: RunEnd, now: number): { state: AgentState; lost: AgentEvent[] } {
   const lost: AgentEvent[] = [];
   const again = !!end.error || end.stopped === 'paused';
+  const acted = !!s.runs.find((r) => r.id === runId)?.acted;
   const inbox = s.inbox.flatMap((e): AgentEvent[] => {
     if (e.run !== runId) return [e];
     // Never replay a handoff or an action whose side effects may have started.
     if (!again || e.handedOff || e.ownerRequest) return [];
     const { run: _r, ...rest } = e;
+    if (acted) {
+      if (e.kind !== 'check' && e.kind !== 'clanker') lost.push(rest);
+      return [];
+    }
     if (!end.error) return [rest];
     const attempts = (e.attempts ?? 0) + 1;
     if (attempts < MAX_ATTEMPTS) return [{ ...rest, attempts, after: now + RETRY_MS }];
     // Another check-in comes by itself.
-    if (e.kind !== 'check' && e.kind !== 'clanker') lost.push(rest);
+    if (e.kind !== 'check' && e.kind !== 'clanker') lost.push({ ...rest, attempts });
     return [];
   });
   const status = end.error ? 'error' : end.stopped ? 'stopped' : 'done';

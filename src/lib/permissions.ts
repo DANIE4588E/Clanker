@@ -142,8 +142,8 @@ const addWait = (conversationId: string, messageId: string | undefined, callId: 
  * that changes something, Accept edits waits for the user on a risky shell command, and everything
  * else runs. Returns the refusal outcome, or undefined to let the call go on.
  *
- * The always-on agent's chats go by a stricter rule on top (see lib/agent/policy): in a background
- * run what needs the user is saved for them and the run goes on; in its chat they're asked.
+ * The always-on agent's chats go by rules of their own (see lib/agent): its check-ins act without
+ * asking, in other background runs what needs the user is saved for them, and in its chat they're asked.
  */
 export async function gateToolCall(
   call: { id: string; name: string; input: Record<string, unknown> },

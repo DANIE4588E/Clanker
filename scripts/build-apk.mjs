@@ -37,8 +37,11 @@ const IS_WIN = process.platform === 'win32';
 const DEBUG_KEY_SHA256 = 'fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c';
 /** The ABIs split APKs are built for (plugins/withAndroidRelease.js, from reactNativeArchitectures). */
 const ABIS = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'];
-/** Where scripts/build-p2p.mjs puts libclanker_p2p.so, one folder per ABI. */
-const P2P_DIR = path.join(ROOT, 'modules', 'clanker-host', 'android', 'src', 'main', 'jniLibs');
+/** What scripts/build-p2p.mjs builds, one folder per ABI, and what the app lacks without it. */
+const RUST_LIBS = [
+  { name: 'p2p', module: 'clanker-host', file: 'libclanker_p2p.so', gives: '"Connect from any network"' },
+  { name: 'whatsapp', module: 'clanker-whatsapp', file: 'libclanker_whatsapp_android.so', gives: 'linking WhatsApp on the phone' },
+];
 
 function printHelp() {
   console.log(`Build local Clanker release APKs: clanker-<version>-<abi>.apk for each CPU ABI,
@@ -63,6 +66,8 @@ Options:
                      transitional release before switching to a release key; see README)
   --no-p2p           Build even though libclanker_p2p.so (npm run build:p2p) is missing, leaving
                      "Connect from any network" out of the app
+  --no-whatsapp      Build even though libclanker_whatsapp_android.so (npm run build:p2p) is
+                     missing, leaving linking WhatsApp on the phone out of the app
   --gradle-arg <arg> Pass an extra argument to gradlew assembleRelease, repeatable
                      (e.g. --gradle-arg=--stacktrace to see what a failed task really hit)
   --dry-run          Print planned commands and output paths without building
@@ -85,6 +90,7 @@ function parseArgs(argv) {
     preview: false,
     allowDebugKey: false,
     p2p: true,
+    whatsapp: true,
     gradleArgs: [],
     dryRun: false,
     help: false,
@@ -101,6 +107,7 @@ function parseArgs(argv) {
     else if (arg === '--preview') opts.preview = true;
     else if (arg === '--allow-debug-key') opts.allowDebugKey = true;
     else if (arg === '--no-p2p') opts.p2p = false;
+    else if (arg === '--no-whatsapp') opts.whatsapp = false;
     else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--out' || arg.startsWith('--out=')) {
       const value = arg.includes('=') ? arg.slice('--out='.length) : argv[++i];
@@ -285,23 +292,24 @@ function nameOutputs(outputs, arch) {
 }
 
 /**
- * The library behind "Connect from any network" (P2p.kt) is built by scripts/build-p2p.mjs into a
- * gitignored folder, so a fresh clone has none, and Gradle quietly builds an APK without it: the app
- * then hides the setting. Refuses when no ABI being built has it, and says which ones lack it.
+ * The Rust libraries are built by scripts/build-p2p.mjs into gitignored folders, so a fresh clone has
+ * none, and Gradle quietly builds an APK without them: the app then hides what they're for. Refuses
+ * when no ABI being built has one, and says which ones lack it.
  */
-function checkP2p(abis, required) {
-  const lib = (abi) => path.join(P2P_DIR, abi, 'libclanker_p2p.so');
+function checkRustLib({ name, module, file, gives }, abis, required) {
+  const dir = path.join(ROOT, 'modules', module, 'android', 'src', 'main', 'jniLibs');
+  const lib = (abi) => path.join(dir, abi, file);
   const missing = abis.filter((abi) => !fs.existsSync(lib(abi)));
   if (!missing.length) return;
-  const fix = `npm run build:p2p -- --abi ${missing.join(',')}`;
+  const fix = `npm run build:p2p -- --only ${name} --abi ${missing.join(',')}`;
   if (missing.length === abis.length && required) {
     throw new Error(
-      `libclanker_p2p.so isn't built for ${missing.join(', ')} (${P2P_DIR} is gitignored, so each machine builds its own). ` +
-        `Without it the app has no "Connect from any network". Run \`${fix}\` first (needs Rust and the Android NDK), ` +
-        'or pass --no-p2p to build without it.'
+      `${file} isn't built for ${missing.join(', ')} (${dir} is gitignored, so each machine builds its own). ` +
+        `Without it the app doesn't have ${gives}. Run \`${fix}\` first (needs Rust and the Android NDK), ` +
+        `or pass --no-${name} to build without it.`
     );
   }
-  console.warn(`\nWARNING: no libclanker_p2p.so for ${missing.join(', ')}: APKs for ${missing.length > 1 ? 'those ABIs' : 'that ABI'} won't offer "Connect from any network". \`${fix}\` adds it.`);
+  console.warn(`\nWARNING: no ${file} for ${missing.join(', ')}: APKs for ${missing.length > 1 ? 'those ABIs' : 'that ABI'} won't have ${gives}. \`${fix}\` adds it.`);
 }
 
 /** The APK to install on the connected device: its primary ABI's, else the universal one. */
@@ -332,7 +340,8 @@ async function main() {
   console.log(`Clanker version : ${version}${opts.preview ? ' (preview)' : ''}`);
   console.log(`Output APKs     : ${plannedPaths.join('\n                  ')}`);
   console.log(`Release key     : ${signedWith ? signedWith : 'not set up (CLANKER_RELEASE_STORE_FILE); Gradle signs with the debug key'}`);
-  checkP2p(opts.arch ? opts.arch.split(',').map((a) => a.trim()).filter(Boolean) : ABIS, opts.p2p);
+  const abis = opts.arch ? opts.arch.split(',').map((a) => a.trim()).filter(Boolean) : ABIS;
+  for (const lib of RUST_LIBS) checkRustLib(lib, abis, opts[lib.name]);
 
   // android/ generated for the other variant has the other package id baked in.
   const builtVariant = generatedVariant();

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type GestureResponderEvent } from 'react-native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBelowScreen, useBottomInset } from '@/components/tabFrameContext';
 import { WebView } from 'react-native-webview';
 import { CodeBlock } from '@/components/CodeBlock';
 import { ContextMenu, type MenuAnchor } from '@/components/ContextMenu';
@@ -128,6 +129,8 @@ export default function LibraryFileScreen() {
   const { key } = useLocalSearchParams<{ key: string }>();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
+  const below = useBelowScreen();
   const item = useMemo(() => {
     if (!key) return undefined;
     const { conversations } = useChats.getState();
@@ -143,7 +146,7 @@ export default function LibraryFileScreen() {
   const extracted = !!item && !webDocument && ZIP_DOCUMENT_EXT.test(item.name);
   const loaded = useText(item, !item ? null : extracted ? 'document' : isTextual(item) ? 'text' : null);
 
-  const bottom = insets.bottom + 96;
+  const bottom = bottomInset + 96;
 
   const body = () => {
     if (!item) {
@@ -225,7 +228,7 @@ export default function LibraryFileScreen() {
       <View style={{ flex: 1 }}>{body()}</View>
 
       {item && (
-        <KeyboardStickyView offset={{ opened: insets.bottom }} style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
+        <KeyboardStickyView offset={{ opened: below }} style={[styles.bottom, { paddingBottom: bottomInset + 12 }]}>
           <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />
           <View style={[styles.ask, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
             <TextInput

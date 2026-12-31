@@ -92,6 +92,7 @@ function app({ model = true, fail = false, base } = {}) {
   const memory = load(
     'lib/memory.ts',
     {
+      '@/platform/link': { engineAsync: (_, fn) => fn },
       '@/store/chats': { messageText, useChats, withAllChats: (f) => f() },
       '@/store/memory': memoryStore,
       '@/store/settings': { useSettings, resolveTaskModel: () => null, thinkingEffort: () => undefined },
@@ -365,6 +366,7 @@ test('the after-reply pass sees the closest memories, skips near-copies and repo
   a.chat.messages.push({ id: 'r1', role: 'assistant', content: [{ type: 'text', text: 'Noted.' }] });
   let asked = '';
   a.server.reply = (text) => {
+    if (text.includes('Judge each one')) return '{}';
     asked = text;
     return JSON.stringify({ add: ['Is interested in making homemade bath bombs!', 'Sold their graphics cards'], update: [], remove: [a.ids.gpu] });
   };
@@ -386,6 +388,75 @@ test('the after-reply pass sees the closest memories, skips near-copies and repo
   a.server.reply = () => JSON.stringify({ add: ['Moved to a flat near the river, with '.padEnd(480, 'w')] });
   await a.memory.extractMemories('c', 'r1', { type: 'openai', id: 'box' }, undefined, 'm');
   assert.equal(reply.memoryFull, true);
+});
+
+// ---- sensitive memories --------------------------------------------------------------------------
+
+test('a WhatsApp run is told, recalls and finds only shared memories', async () => {
+  const a = app({ model: false });
+  const add = (text, sensitive) => a.useMemory.getState().add(text, 'user', undefined, undefined, undefined, sensitive);
+  add('Plays Deadlock on weekends', false);
+  add('Plays Deadlock with an ex', true);
+  add('Plays Deadlock at the clinic');
+  assert.equal(a.memory.currentMemories('c').length, 3);
+  a.chat.memory = false;
+  assert.equal(a.memory.memoryReads('c'), false);
+  a.chat.agent = { role: 'run', about: 'ann' };
+  assert.equal(a.memory.memoryOn('c'), false);
+  assert.equal(a.memory.memoryReads('c'), true);
+  const section = a.memory.sharedMemorySection('c', true);
+  assert.match(section, /on weekends/);
+  assert.doesNotMatch(section, /an ex|clinic/);
+  assert.deepEqual((await a.memory.searchMemories('c', 'Deadlock', 50)).map((m) => m.text), ['Plays Deadlock on weekends']);
+  for (const text of FILLER) add(text, false);
+  a.say('w', 'Ann: does anyone here play Deadlock at the clinic', { auto: 'wake' });
+  assert.deepEqual((await a.memory.recallFor('c', 'w')).map((m) => m.text), ['Plays Deadlock on weekends']);
+  a.settings.memory = false;
+  assert.equal(a.memory.sharedMemorySection('c', true), '');
+  assert.deepEqual(await a.memory.recallFor('c', 'w'), []);
+});
+
+test('new text has a shared memory judged again, and a model never shares a sensitive one', () => {
+  const { useMemory, memory } = app();
+  const get = (id) => useMemory.getState().memories.find((m) => m.id === id);
+  const id = useMemory.getState().add('Has a cat', 'user', undefined, undefined, undefined, false);
+  useMemory.getState().update(id, 'Has a cat', true);
+  assert.equal(get(id).sensitive, false);
+  useMemory.getState().update(id, 'Has a cat and a debt');
+  assert.equal(get(id).sensitive, undefined);
+  const before = get(id).updatedAt;
+  useMemory.getState().setSensitive({ [id]: true });
+  assert.deepEqual([get(id).sensitive, get(id).updatedAt], [true, before + 1]);
+  assert.equal(memory.judged(false, get(id)), true);
+  assert.equal(memory.judged(false), false);
+  assert.equal(memory.judged('no'), undefined);
+});
+
+test('memories nobody judged are sorted after a reply, and what the model leaves out stays private', async () => {
+  const a = app({ model: false });
+  const [cat, debt, odd] = ['Has a cat', 'Is in debt', 'Likes odd things'].map((t) => a.add(t));
+  a.say('u1', 'I now play the piano');
+  a.chat.messages.push({ id: 'r1', role: 'assistant', content: [{ type: 'text', text: 'Nice.' }] });
+  let sorts = 0;
+  a.server.reply = (text) => {
+    if (!text.includes('Judge each one')) return JSON.stringify({ add: [{ text: 'Plays the piano', sensitive: false }] });
+    sorts++;
+    return JSON.stringify({ sensitive: [debt], shared: [cat, debt] });
+  };
+  const run = () => a.memory.extractMemories('c', 'r1', { type: 'openai', id: 'box' }, undefined, 'm');
+  await run();
+  const marks = Object.fromEntries(a.useMemory.getState().memories.map((m) => [m.text, m.sensitive]));
+  assert.deepEqual(marks, { 'Has a cat': false, 'Is in debt': true, 'Likes odd things': true, 'Plays the piano': false });
+  assert.ok(odd);
+  await run();
+  assert.equal(sorts, 1);
+  // One that fails isn't tried again after every reply.
+  a.add('Owns a boat');
+  a.server.reply = (text) => (text.includes('Judge each one') ? (sorts++, 'sorry') : '{}');
+  await run();
+  await run();
+  assert.equal(sorts, 2);
+  assert.equal(a.useMemory.getState().memories.at(-1).sensitive, undefined);
 });
 
 // ---- providers ---------------------------------------------------------------------------------

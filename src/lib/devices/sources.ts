@@ -7,6 +7,7 @@ import { checkNames } from '@/lib/workflows/inputs';
 import { Directory, File } from 'expo-file-system';
 import { deleteProject } from '@/lib/projects';
 import { slot as pluginSlot } from '@/lib/plugins/auth';
+import { pluginById } from '@/lib/plugins/catalog';
 import { PROVIDERS, type ProviderId } from '@/lib/plugins/providers';
 import { isSubscriptionType, type Endpoint } from '@/lib/providers';
 import type { RemoteBackend } from '@/lib/remote/types';
@@ -343,6 +344,7 @@ async function repoint(from: string, to: string) {
     active: move(s.active),
     titleModel: move(s.titleModel),
     suggestionModel: move(s.suggestionModel),
+    followUpSuggestionModel: move(s.followUpSuggestionModel),
     memoryModel: move(s.memoryModel),
     embeddingModel: move(s.embeddingModel),
     skillModel: move(s.skillModel),
@@ -415,7 +417,7 @@ export const searchKeyIds = Object.keys(SEARCH_PROVIDERS).filter((p) => SEARCH_P
 const SETTINGS = [
   'efforts', 'tools', 'disabledTools', 'maxSteps', 'goalMaxTurns', 'web', 'search', 'compression', 'customInstructions', 'memory',
   'memoryAuto', 'memoryAll', 'skillsAuto', 'titleGeneration', 'suggestions', 'titleModel', 'suggestionModel', 'memoryModel', 'embeddingModel', 'skillModel',
-  'suggestionRefresh', 'followUp', 'subagentMaxDepth', 'subagentParallelism', 'subagentModel', 'subagentModels',
+  'suggestionRefresh', 'followUpSuggestions', 'followUpSuggestionModel', 'followUp', 'subagentMaxDepth', 'subagentParallelism', 'subagentModel', 'subagentModels',
   'voice', 'favoriteModels',
 ] as const;
 type SettingKey = (typeof SETTINGS)[number];
@@ -490,8 +492,10 @@ const memories: Source = {
       const others = s.memories.filter((m) => m.id !== id);
       // The same fact noted on both devices is kept once, whichever came first.
       const twin = others.find((m) => m.projectId === memory.projectId && normalize(m.text) === normalize(memory.text));
-      if (twin && twin.id < id) return s;
+      if (twin && twin.id < id) return memory.sensitive && !twin.sensitive ? { memories: s.memories.map((m) => (m === twin ? { ...m, sensitive: true } : m)) } : s;
       const kept = others.filter((m) => m !== twin);
+      // Judged differently on the two, it stays between the user and their own chats.
+      if (twin?.sensitive && !memory.sensitive) memory = { ...memory, sensitive: true };
       return { memories: [...kept, memory].sort((a, b) => a.createdAt - b.createdAt) };
     }),
   remove: (id) => useMemory.setState((s) => ({ memories: s.memories.filter((m) => m.id !== id) })),
@@ -530,7 +534,14 @@ const skills: Source = {
  * "i:<plugin>" that it's added, "c:<provider>" one's own OAuth client, "t:<provider>" a pasted token,
  * "m:<provider>" an MCP server that needs no account. The ones with an account are connected on
  * each device.
+ *
+ * One linked by a code (WhatsApp) stays out of it: adding and removing it is linking and unlinking
+ * this device, so taking it off a phone mustn't take it off the computer the agent answers from.
  */
+const linkedHere = (id: string) => {
+  const plugin = id.startsWith('i:') ? pluginById(id.slice(2)) : undefined;
+  return !!plugin && plugin.provider !== 'none' && PROVIDERS[plugin.provider].auth.kind === 'qr';
+};
 const tokenProviders = () =>
   (Object.entries(usePlugins.getState().accounts) as [ProviderId, PluginAccount][]).filter(([p]) => PROVIDERS[p]?.auth.kind === 'token');
 const openServers = () =>
@@ -550,6 +561,7 @@ const plugins: Source = {
       ...openServers().map(([k, v]) => [`m:${k}`, v]),
     ]);
   },
+  held: linkedHere,
   changedAt: (id) => (id.startsWith('i:') ? usePlugins.getState().installed[id.slice(2) as keyof ReturnType<typeof usePlugins.getState>['installed']]?.installedAt : undefined),
   secret: async (id) => (id.startsWith('t:') ? (await subscriptionAuth.get(pluginSlot(id.slice(2) as ProviderId)))?.accessToken : undefined),
   read: async (id) => {

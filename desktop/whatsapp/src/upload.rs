@@ -1,5 +1,5 @@
 //! Outgoing WhatsApp attachments. The caller supplies bytes, never a host path or URL.
-use crate::whatsapp_media::with;
+use crate::media::with;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use std::time::Duration;
@@ -57,7 +57,7 @@ impl Attachment {
         if !self.document {
             match file.mime.as_str() {
                 "image/jpeg" | "image/png" | "image/webp" | "image/bmp" => {
-                    let img = crate::whatsapp_media::convert(&bytes)
+                    let img = crate::media::convert(&bytes)
                         .map_err(|_| "Cannot read this image. Send as a document instead.")?;
                     bytes = STANDARD.decode(img.jpeg).map_err(|_| "Invalid photo.")?;
                     file.dimensions = Some((img.width, img.height));

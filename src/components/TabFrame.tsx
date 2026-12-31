@@ -38,12 +38,12 @@ import {
   type Spot,
   type TabId,
 } from '@/lib/navLayout';
-import { pageOfTab, SECTIONS, TAB_ROUTES, useAgentOnMain, useOpenTab } from '@/lib/sections';
+import { hasTabBar, pageOfTab, SECTIONS, TAB_ROUTES, tabOfRoute, useAgentOnMain, useOpenTab } from '@/lib/sections';
 import { useTheme } from '@/lib/theme';
 import { useNav } from '@/store/nav';
 import { useUI } from '@/store/ui';
 import { onRightClick, sayBarFull, usePinMenu } from './PinMenu';
-import { BarContext, FrameContext, SettledFocusContext, useSettledFocus, useTabFrame, type Frame } from './tabFrameContext';
+import { BarContext, FrameContext, SettledFocusContext, TabRootContext, useSettledFocus, useTabFrame, type Frame } from './tabFrameContext';
 import { addPage, arrive, goingTo, highlight, setOff, side, startOf, stay } from './tabMotion';
 import { MenuBars, SectionBadge, SectionIcon, SectionTileIcon } from './SectionIcon';
 
@@ -64,30 +64,29 @@ const DIM = 0.66;
 /** The round button at a page's own header: the sidebar's on a tab, and back on any other page. */
 export function PageLeadButton() {
   const { colors } = useTheme();
-  const bar = useContext(BarContext);
+  const tab = useContext(TabRootContext);
   return (
     <Pressable
-      onPress={() => (bar ? useUI.getState().setDrawerOpen(true) : router.back())}
+      onPress={() => (tab ? useUI.getState().setDrawerOpen(true) : router.back())}
       accessibilityRole="button"
-      accessibilityLabel={bar ? 'Open sidebar' : 'Back'}
+      accessibilityLabel={tab ? 'Open sidebar' : 'Back'}
       style={[styles.lead, { backgroundColor: colors.chrome }]}
     >
-      {bar ? <MenuBars color={colors.text} /> : <Feather name="arrow-left" size={22} color={colors.text} />}
+      {tab ? <MenuBars color={colors.text} /> : <Feather name="arrow-left" size={22} color={colors.text} />}
     </Pressable>
   );
 }
 
 /**
- * Goes around each screen that can be a tab, with the tab bar under it while it is one. Each has a
- * bar of its own rather than sharing one, so a page opened from a tab slides over the bar as well.
+ * Goes around each screen, with a phone's tab bar under it: the tabs, and every page opened from them
+ * (a project, its chats, Settings). Each has a bar of its own rather than sharing one.
  */
 export function TabFrame({ name, root, children }: { name: string; root: boolean; children: ReactNode }) {
-  const id = TAB_ROUTES[name];
   const focused = useDeferredValue(useIsFocused());
   return (
     <SettledFocusContext.Provider value={focused}>
-      {id ? (
-        <Framed id={id} root={root}>
+      {hasTabBar(name) ? (
+        <Framed name={name} root={root}>
           {children}
         </Framed>
       ) : (
@@ -97,7 +96,7 @@ export function TabFrame({ name, root, children }: { name: string; root: boolean
   );
 }
 
-function Framed({ id, root, children }: { id: TabId; root: boolean; children: ReactNode }) {
+function Framed({ name, root, children }: { name: string; root: boolean; children: ReactNode }) {
   const wide = useWideLayout();
   const { width } = useWindowDimensions();
   const { colors } = useTheme();
@@ -105,9 +104,13 @@ function Framed({ id, root, children }: { id: TabId; root: boolean; children: Re
   const tabs = useNav((s) => s.tabs);
   const order = useNav((s) => s.order);
   const saved = useMemo(() => arrangementOf(tabs, order), [tabs, order]);
-  const bar = !wide && root && tabs.includes(id);
+  const bar = !wide;
+  // The tab this screen is, when it was opened as one; any other page is inside the tab `current`.
+  const own = TAB_ROUTES[name];
+  const id = root && own && tabs.includes(own) ? own : undefined;
+  const current = tabOfRoute(name, tabs);
   // Tiles can be dragged too, so there the whole page listens; elsewhere only the bar does.
-  const whole = id === 'more';
+  const whole = own === 'more';
   const barHeight = BAR_HEIGHT + insets.bottom;
 
   const [drag, setDrag] = useState<{ spot: Spot; at: Arrangement; zone: 'tabs' | 'more' } | null>(null);
@@ -132,9 +135,9 @@ function Framed({ id, root, children }: { id: TabId; root: boolean; children: Re
   useEffect(() => () => clearTimeout(landing.current), []);
   // How far the page has come in after a tap on its tab. Once it's in place it has no transform, which
   // on the web would hold what's fixed to the window.
-  const [start0] = useState(() => startOf(id));
+  const [start0] = useState(() => (id ? startOf(id) : 1));
   const enter = useSharedValue(start0);
-  useLayoutEffect(() => addPage(id, enter), [id, enter]);
+  useLayoutEffect(() => (id ? addPage(id, enter) : undefined), [id, enter]);
   const pageStyle = useAnimatedStyle(() => {
     const p = enter.get();
     return { opacity: p, transform: p < 1 ? [{ translateX: (1 - p) * ENTER_SHIFT * side.get() }] : [] };
@@ -267,7 +270,7 @@ function Framed({ id, root, children }: { id: TabId; root: boolean; children: Re
   const dragging = drag?.spot.id ?? null;
   const frame = useMemo<Frame>(() => ({ at, saved, dragging, setGrid, showMenu, held }), [at, saved, dragging, setGrid, showMenu, held]);
 
-  const tabBar = bar && <TabBar id={id} at={at} dragging={dragging} height={barHeight} target={!!drag && drag.spot.zone === 'more'} />;
+  const tabBar = bar && <TabBar current={current} page={id} at={at} dragging={dragging} height={barHeight} target={!!drag && drag.spot.zone === 'more'} />;
   const page = (
     <View
       style={styles.frame}
@@ -304,7 +307,9 @@ function Framed({ id, root, children }: { id: TabId; root: boolean; children: Re
   );
   return (
     <BarContext.Provider value={bar}>
-      <FrameContext.Provider value={frame}>{whole ? <GestureDetector gesture={pan}>{page}</GestureDetector> : page}</FrameContext.Provider>
+      <TabRootContext.Provider value={bar && !!id}>
+        <FrameContext.Provider value={frame}>{whole ? <GestureDetector gesture={pan}>{page}</GestureDetector> : page}</FrameContext.Provider>
+      </TabRootContext.Provider>
     </BarContext.Provider>
   );
 }
@@ -368,8 +373,19 @@ export function TileFace({ id }: { id: FeatureId }) {
   );
 }
 
-/** Memoized, with its icons: every tab page has one mounted, and they'd all be drawn again with each switch. */
-const TabBar = memo(function TabBar({ id: own, at, dragging, height, target }: { id: TabId; at: Arrangement; dragging: TabId | null; height: number; target: boolean }) {
+type TabBarProps = {
+  /** The tab the screen belongs to. */
+  current: TabId;
+  /** The tab the screen itself is; none for a page inside one, whose tab leads back to its start. */
+  page?: TabId;
+  at: Arrangement;
+  dragging: TabId | null;
+  height: number;
+  target: boolean;
+};
+
+/** Memoized, with its icons: every page has one mounted, and they'd all be drawn again with each switch. */
+const TabBar = memo(function TabBar({ current, page, at, dragging, height, target }: TabBarProps) {
   const { colors } = useTheme();
   const openTab = useOpenTab();
   const frame = useTabFrame()!;
@@ -380,12 +396,12 @@ const TabBar = memo(function TabBar({ id: own, at, dragging, height, target }: {
   const { width } = useWindowDimensions();
   const slot = (width - BAR_PADDING * 2) / at.tabs.length;
   // The agent's chat is on the chat's screen, and Home's when the Agent has no tab.
-  const active = own === 'home' && agents && at.tabs.includes('agent') ? 'agent' : own;
+  const active = current === 'home' && agents && at.tabs.includes('agent') ? 'agent' : current;
   const index = at.tabs.indexOf(active);
   // Before the first frame, or the page would show in place and then come in.
   useLayoutEffect(() => {
-    if (focused && index >= 0) arrive(active, index, own);
-  }, [focused, active, index, own]);
+    if (focused && index >= 0) arrive(active, index, page);
+  }, [focused, active, index, page]);
 
   // The highlight keeps up with the tabs as they make room for one, or close up after it.
   const slotWidth = useSharedValue(slot);
@@ -396,10 +412,10 @@ const TabBar = memo(function TabBar({ id: own, at, dragging, height, target }: {
   }));
 
   const press = (id: TabId) => {
-    if (frame.held() || id === (goingTo() ?? active)) return;
+    if (frame.held() || id === (goingTo() ?? (page && active))) return;
     // Changed their mind before the other had opened.
-    if (id === active) return stay(index, own);
-    setOff({ id, index: at.tabs.indexOf(id), page: pageOfTab(id) }, { index, page: own }, () => openTab(id));
+    if (page && id === active) return stay(index, page);
+    setOff({ id, index: at.tabs.indexOf(id), page: pageOfTab(id) }, { index, page }, () => openTab(id));
   };
   return (
     <View

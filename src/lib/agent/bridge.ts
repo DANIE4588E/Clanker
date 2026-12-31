@@ -1,7 +1,7 @@
 import { patchAgent, theAgent } from '@/store/agent';
 import { useChats } from '@/store/chats';
 import { pluginOfTool, pluginTools } from '../plugins/catalog';
-import { uid } from '../storage';
+import { flushJsonStorage, uid } from '../storage';
 import { questionsOf } from '../tools/questions';
 import { MAX_ASKS, pendingAsks, sameAsk, talks, type AgentAsk } from './core';
 import { grantKey, needsUser, offered, type AgentRole } from './policy';
@@ -48,6 +48,9 @@ const appWrites = (name: string) => {
   return tool ? !!tool.write : true;
 };
 
+/** Tools for schedules, workflows and the board, which go by the chat they're called in. */
+const OF_THE_CHAT = /^(schedule|workflow|board)_/;
+
 export type AgentCall = { id: string; name: string; input: Record<string, unknown> };
 
 /** Why the user has to allow the call in the agent's chat, and the word "always allow" goes by; null when they needn't. */
@@ -66,13 +69,26 @@ export function ownerRun(chat: string | null | undefined) {
   return events.length === 1 && events[0].kind === 'answer' && !!events[0].ownerRequest && !events[0].askId;
 }
 
+/** The run under way in this chat. One that is only starting has no chat noted yet; there is one at a time. */
+const runIn = (chat: string | null | undefined) =>
+  chat && agentRole(chat) === 'run' ? theAgent()?.state.runs.find((r) => r.status === 'running' && (r.chatId ?? chat) === chat) : undefined;
+
+/** Whether the run in this chat acts without the user's approval (see actsAlone in ./core). */
+export const freeRun = (chat: string | null | undefined): boolean => !runAbout(chat) && !!runIn(chat)?.free;
+
+/** What works on the chat it's called in. From a background run that is the agent's own chat, as the run's is soon gone. */
+export const chatFor = (name: string, conversationId: string): string => {
+  const thread = OF_THE_CHAT.test(name) ? useChats.getState().conversations[conversationId]?.agent?.thread : undefined;
+  return thread && useChats.getState().conversations[thread] ? thread : conversationId;
+};
+
 const SAVED =
   'Not run yet: saved for the user, who may answer much later. You can’t wait for it here. Don’t try it again or another way. ' +
   'Finish what doesn’t depend on it, then end the run; you are woken with the answer.';
 
 /**
- * A call in a background run. One that needs the user is saved with its exact arguments, and the run
- * goes on without it. Undefined lets the call run.
+ * A call in a background run. Check-ins and the like just act. In other runs, one that needs the user is
+ * saved with its exact arguments, and the run goes on without it. A question always is. Undefined lets the call run.
  */
 export function deferCall(
   call: AgentCall,
@@ -91,6 +107,14 @@ export function deferCall(
   if (!a || !run) return { output: 'Not run: this needs the user, and the run it belongs to is over.', isError: true };
   if (!questions && ownerRun(ctx.conversationId) && agentToolOffered(call.name, ctx.conversationId)) return undefined;
   if (sameAsk(a.state, call.name, call.input)) return { output: 'Already waiting for the user from before. Don’t ask again; you are woken with the answer.' };
+  if (!questions && freeRun(ctx.conversationId) && agentToolOffered(call.name, ctx.conversationId)) {
+    if (!run.acted) {
+      // On disk before it runs: cut short after this, the run isn't started over (see finishRun).
+      patchAgent((s) => ({ ...s, runs: s.runs.map((r) => (r.id === run.id ? { ...r, acted: true } : r)) }));
+      flushJsonStorage();
+    }
+    return undefined;
+  }
   if (pendingAsks(a.state).length >= MAX_ASKS) {
     return { output: `Not saved: ${MAX_ASKS} things already wait for the user. Leave this for a later run.`, isError: true };
   }

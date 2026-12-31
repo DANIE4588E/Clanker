@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Builds the library that lets a phone reach paired devices from any network (desktop/p2p-android)
- * into modules/clanker-host, for the next Android build to pack. Without it the app builds and works
- * as usual, and the setting for it isn't shown.
+ * Builds the Rust libraries of the phone app, for the next Android build to pack: reaching paired
+ * devices from any network (desktop/p2p-android, into modules/clanker-host) and linking WhatsApp on
+ * the phone (desktop/whatsapp-android, into modules/clanker-whatsapp). Without one of them the app
+ * builds and works as usual, and doesn't offer what it's for.
  *
- * Needs Rust (rustup) and the Android NDK. Usage: npm run build:p2p [-- --abi arm64-v8a,x86_64]
+ * Needs Rust (rustup) and the Android NDK.
+ * Usage: npm run build:p2p [-- --abi arm64-v8a,x86_64] [--only p2p|whatsapp]
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +15,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const out = path.join(root, 'modules', 'clanker-host', 'android', 'src', 'main', 'jniLibs');
+const jniLibs = (module) => path.join(root, 'modules', module, 'android', 'src', 'main', 'jniLibs');
+const LIBS = {
+  p2p: { crate: 'clanker-p2p-android', file: 'libclanker_p2p.so', profile: 'release', out: jniLibs('clanker-host') },
+  whatsapp: { crate: 'clanker-whatsapp-android', file: 'libclanker_whatsapp_android.so', profile: 'phone', out: jniLibs('clanker-whatsapp') },
+};
 /** The lowest Android version the app runs on (Expo's minSdkVersion). */
 const API = 24;
 const ABIS = {
@@ -42,6 +48,11 @@ function run(command, args, env = {}) {
 
 const at = process.argv.indexOf('--abi');
 const wanted = at > 0 ? process.argv[at + 1].split(',') : Object.keys(ABIS);
+const only = process.argv.indexOf('--only');
+const libs = only > 0 ? process.argv[only + 1].split(',').map((name) => {
+  if (!LIBS[name]) throw new Error(`Unknown library ${name}. One of: ${Object.keys(LIBS).join(', ')}.`);
+  return LIBS[name];
+}) : Object.values(LIBS);
 const host = { win32: 'windows-x86_64', darwin: 'darwin-x86_64' }[process.platform] ?? 'linux-x86_64';
 const bin = path.join(ndk(), 'toolchains', 'llvm', 'prebuilt', host, 'bin');
 const win = process.platform === 'win32';
@@ -54,16 +65,19 @@ for (const abi of wanted) {
   const compiler = path.join(bin, win ? 'clang.exe' : 'clang');
   const aim = `--target=${clang}${API}`;
   const name = target.replace(/-/g, '_');
-  run('cargo', ['build', '--release', '-p', 'clanker-p2p-android', '--target', target], {
+  const env = {
     [`CC_${name}`]: compiler,
     [`CFLAGS_${name}`]: aim,
     [`AR_${name}`]: path.join(bin, win ? 'llvm-ar.exe' : 'llvm-ar'),
     [`CARGO_TARGET_${name.toUpperCase()}_LINKER`]: compiler,
     // Android 15 and later may use 16 KB memory pages.
     [`CARGO_TARGET_${name.toUpperCase()}_RUSTFLAGS`]: `-Clink-arg=${aim} -Clink-arg=-Wl,-z,max-page-size=16384`,
-  });
-  const to = path.join(out, abi);
-  fs.mkdirSync(to, { recursive: true });
-  fs.copyFileSync(path.join(root, 'desktop', 'target', target, 'release', 'libclanker_p2p.so'), path.join(to, 'libclanker_p2p.so'));
-  console.log(`${abi}: ${(fs.statSync(path.join(to, 'libclanker_p2p.so')).size / 1e6).toFixed(1)} MB`);
+  };
+  for (const { crate, file, profile, out } of libs) {
+    run('cargo', ['build', '--profile', profile, '-p', crate, '--target', target], env);
+    const to = path.join(out, abi);
+    fs.mkdirSync(to, { recursive: true });
+    fs.copyFileSync(path.join(root, 'desktop', 'target', target, profile, file), path.join(to, file));
+    console.log(`${abi}: ${file}, ${(fs.statSync(path.join(to, file)).size / 1e6).toFixed(1)} MB`);
+  }
 }

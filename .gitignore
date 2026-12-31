@@ -48,6 +48,7 @@ modules/*/android/build/
 
 # Built by npm run build:p2p
 modules/clanker-host/android/src/main/jniLibs/
+modules/clanker-whatsapp/android/src/main/jniLibs/
 
 # Archived local APK builds
 /builds/

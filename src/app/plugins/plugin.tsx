@@ -2,7 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import Constants from 'expo-constants';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { EdgeFade } from '@/components/EdgeFade';
 import { addPlugin, reconnectPlugin, tryInChat } from '@/components/PluginActions';
@@ -95,7 +95,7 @@ function InfoRow({ label, value, url }: { label: string; value: string; url?: st
 /** A plugin's page: what it does, prompts to try, the account it uses, and its details. */
 export default function PluginScreen() {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const { id } = useLocalSearchParams<{ id: string }>();
   const plugin = pluginById(id);
   const status = usePluginStatus(plugin);
@@ -149,7 +149,7 @@ export default function PluginScreen() {
           )
         }
       />
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 110 }]}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 110 }]}>
         <PluginTile id={plugin.id} size={60} />
         <Text style={[styles.name, { color: colors.text }]}>{plugin.title}</Text>
         <Text style={[styles.by, { color: colors.textTertiary }]}>By Clanker · {CATEGORY_TITLES[plugin.category]}</Text>
@@ -191,7 +191,7 @@ export default function PluginScreen() {
               : provider.auth.kind === 'token'
                 ? `${provider.title} token`
                 : provider.auth.kind === 'qr'
-                  ? 'Code scanned with your phone'
+                  ? 'Code entered in WhatsApp'
                 : provider.auth.kind === 'mcp' && mcpOpen
                   ? 'None needed'
                   : `${provider.title} account`
@@ -204,7 +204,7 @@ export default function PluginScreen() {
         {plugin.terms && <InfoRow label="Terms of Service" value={host(plugin.terms)} url={plugin.terms} />}
       </ScrollView>
 
-      <View style={[styles.bottom, { paddingBottom: insets.bottom + 12 }]}>
+      <View style={[styles.bottom, { paddingBottom: bottomInset + 12 }]}>
         <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />
         <Pressable
           onPress={() =>

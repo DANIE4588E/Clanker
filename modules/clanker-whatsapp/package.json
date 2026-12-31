@@ -1,0 +1,7 @@
+{
+  "name": "clanker-whatsapp",
+  "version": "1.0.0",
+  "description": "Links the user's WhatsApp to the phone app itself, without a computer (Android only).",
+  "main": "index",
+  "private": true
+}

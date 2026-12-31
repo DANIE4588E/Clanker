@@ -18,7 +18,15 @@ export interface Memory {
   projectId?: string;
   /** Whether every chat is told it, when set by the user or a model; else its wording decides (see lib/memoryRank). */
   always?: boolean;
+  /**
+   * Whether it has to stay between the user and their own chats. Only one marked false reaches the
+   * always-on agent while it talks to people on WhatsApp: unset, nobody has judged it yet.
+   */
+  sensitive?: boolean;
 }
+
+/** Whether a memory may be used where other people read the answer. */
+export const isShared = (m: Pick<Memory, 'sensitive'>) => m.sensitive === false;
 
 export const MAX_MEMORY_CHARS = 500;
 // All of a pool's memories together. Only some go into a prompt (see lib/memoryRank), so this bounds
@@ -78,9 +86,14 @@ interface MemoryState {
    * id. Throws a MemoryError for duplicates and over-long text. `always`: whether every chat is told
    * it; left out, its wording decides.
    */
-  add: (text: string, source: Memory['source'], conversationId?: string, projectId?: string, always?: boolean) => string;
-  /** Changes a memory's text, and with `always` whether every chat is told it. */
-  update: (id: string, text: string, always?: boolean) => void;
+  add: (text: string, source: Memory['source'], conversationId?: string, projectId?: string, always?: boolean, sensitive?: boolean) => string;
+  /**
+   * Changes a memory's text, and with `always` whether every chat is told it. New text without
+   * `sensitive` has a shared memory judged again, as it may say more than the old one did.
+   */
+  update: (id: string, text: string, always?: boolean, sensitive?: boolean) => void;
+  /** Marks memories as sensitive or not, by id, leaving them in their place in the list. */
+  setSensitive: (marks: Record<string, boolean>) => void;
   remove: (id: string) => void;
   /** Deletes every memory in a pool (the shared one without `projectId`). */
   clear: (projectId?: string) => void;
@@ -90,7 +103,7 @@ export const useMemory = create<MemoryState>()(
   persist(
     (set, get) => ({
       memories: [],
-      add: (text, source, conversationId, projectId, always) => {
+      add: (text, source, conversationId, projectId, always, sensitive) => {
         const t = checked(text);
         const same = poolOf(get().memories, projectId).find((m) => normalize(m.text) === normalize(t));
         if (same) throw new MemoryError(`That is already saved as memory ${same.id}.`);
@@ -104,6 +117,7 @@ export const useMemory = create<MemoryState>()(
           ...(conversationId ? { conversationId } : {}),
           ...(projectId ? { projectId } : {}),
           ...(typeof always === 'boolean' ? { always } : {}),
+          ...(typeof sensitive === 'boolean' ? { sensitive } : {}),
         };
         const memories = [...get().memories, memory];
         checkTotal(memories, projectId);
@@ -111,17 +125,28 @@ export const useMemory = create<MemoryState>()(
         set({ memories });
         return memory.id;
       },
-      update: (id, text, always) => {
+      update: (id, text, always, sensitive) => {
         const t = checked(text);
         const old = get().memories.find((m) => m.id === id);
         if (!old) throw new MemoryError(`No memory "${id}".`);
         const changed: Memory = { ...old, text: t, updatedAt: Date.now(), ...(typeof always === 'boolean' ? { always } : {}) };
+        if (typeof sensitive === 'boolean') changed.sensitive = sensitive;
+        else if (isShared(old) && normalize(t) !== normalize(old.text)) delete changed.sensitive;
         const memories = get().memories.map((m) => (m.id === id ? changed : m));
         // Shortening or setting something aside is always allowed, also when a sync took it over the limit.
         if (t.length > old.text.length) checkTotal(memories, old.projectId);
         if (!old.always || t.length > old.text.length) checkAlways(memories, changed);
         set({ memories });
       },
+      setSensitive: (marks) =>
+        set({
+          memories: get().memories.map((m) =>
+            typeof marks[m.id] === 'boolean' && marks[m.id] !== m.sensitive
+              ? // Just enough newer for other devices to take it over, with its date and place kept.
+                { ...m, sensitive: marks[m.id], updatedAt: m.updatedAt + 1 }
+              : m
+          ),
+        }),
       remove: (id) => {
         if (!get().memories.some((m) => m.id === id)) throw new MemoryError(`No memory "${id}".`);
         set({ memories: get().memories.filter((m) => m.id !== id) });

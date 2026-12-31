@@ -208,7 +208,7 @@ export function AppRoot() {
                     {children}
                   </RouteDialog>
                 ) : (
-                  // A phone's tabs have the tab bar under them; other screens come back as they are.
+                  // A phone has the tab bar under every screen.
                   <TabFrame name={route.name} root={isTabRoot(navigation.getState().routes, route.key)}>
                     {children}
                   </TabFrame>

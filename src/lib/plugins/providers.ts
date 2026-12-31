@@ -86,7 +86,7 @@ export type McpConfig = { kind: 'mcp'; url: string; prefix: string; /** Needs no
 export type ProviderDef = {
   id: ProviderId;
   title: string;
-  auth: OAuthConfig | DeviceConfig | TokenConfig | McpConfig | { kind: 'none' } | /** A code scanned with the service's app; only on a computer. */ { kind: 'qr' };
+  auth: OAuthConfig | DeviceConfig | TokenConfig | McpConfig | { kind: 'none' } | /** A code scanned with, or typed into, the service's app; on a computer or an Android phone. */ { kind: 'qr' };
   /** How requests carry the token. Default "Authorization: Bearer <token>". */
   authHeader?: (token: string) => Record<string, string>;
   /** Sent with every API request. */

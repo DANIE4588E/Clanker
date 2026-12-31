@@ -168,9 +168,9 @@ export function ComposerDock({
   const selectedBackend = useBackends((s) => s.selected);
   const backendId = useChats((s) => conversationId ? s.conversations[conversationId]?.backendId ?? 'local' : selectedBackend);
   const remote = !run && backendId !== 'local';
-  const suggestionsOn = useSettings((s) => s.suggestions);
+  const followUpsOn = useSettings((s) => s.followUpSuggestions);
   const suggestedPrompt = useChats((s) => {
-    if (!suggestionsOn || !conversationId || loading || editing || streaming || asking || reviewing || blocked || outgoing || queue?.length) return;
+    if (!followUpsOn || !conversationId || loading || editing || streaming || asking || reviewing || blocked || outgoing || queue?.length) return;
     const chat = s.conversations[conversationId];
     const last = chat?.messages[chat.messages.length - 1];
     return chat?.memory !== false && last?.role === 'assistant' && last.status === 'done' && !last.interrupted

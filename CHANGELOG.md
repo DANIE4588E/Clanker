@@ -1,3 +1,15 @@
+# Unreleased
+
+## Navigation
+- **The tab bar stays on every page on mobile.** Projects, their chats, Settings and every other page keep it at the bottom. The open section stays highlighted, and tapping its tab goes back to that section's start.
+
+## WhatsApp
+- **The agent sounds like an assistant.** It still answers people in their language, but no longer copies their slang, swearing or pet names. Ask for another tone in the agent's standing instructions.
+
+## Memory
+- **The agent can use your memories on WhatsApp.** When it answers people there, it now knows the memories that aren't sensitive. Sensitive ones never reach those replies, and nothing people write there is saved as a memory.
+- **Sensitive memories are told apart for you.** A model decides when a memory is saved, and sorts the ones you already have after your next reply or from Settings → Memory. Until then they count as sensitive. Switch any of them with its lock, and filter the list by Sensitive or Shared.
+
 # Clanker 1.3.0-beta.57
 
 ## Location

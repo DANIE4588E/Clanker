@@ -1,7 +1,7 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { Calendar } from '@/components/Calendar';
 import type { MenuIcon } from '@/components/ContextMenu';
 import { choose } from '@/components/Dialogs';
@@ -94,7 +94,7 @@ export default function EditScheduleScreen() {
 
 function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const now = useMinute();
   const projects = useProjects((st) => st.projects);
   const conversations = useChatList();
@@ -486,7 +486,7 @@ function ScheduleForm({ schedule: s }: { schedule?: Schedule }) {
         </Disclosure>
       </ScrollView>
 
-      <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 12) }]}>
+      <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(bottomInset, 12) }]}>
         {s && <Button label="Delete" color={colors.danger} onPress={() => confirmDeleteSchedule(s, () => router.dismissTo('/schedules'))} />}
         <View style={styles.flex} />
         <Button label="Cancel" color={colors.textSecondary} onPress={() => router.back()} />

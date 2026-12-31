@@ -1,0 +1,18 @@
+[package]
+name = "clanker-whatsapp-android"
+description = "clanker-whatsapp for the phone app (modules/clanker-whatsapp). Built by scripts/build-p2p.mjs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "clanker_whatsapp_android"
+crate-type = ["cdylib"]
+
+# Empty on a computer, where the whole workspace may be built.
+[target.'cfg(target_os = "android")'.dependencies]
+anyhow = "1"
+clanker-whatsapp = { path = "../whatsapp" }
+jni = "0.21"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }

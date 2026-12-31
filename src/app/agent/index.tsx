@@ -41,7 +41,7 @@ export default function AgentScreen() {
 const POINTS = [
   ['radio', 'Looks in on its own', 'Every few hours it checks your connected apps, its follow-ups, and what failed or finished in Clanker.'],
   ['bell-off', 'Quiet by default', 'It writes to you only when something new needs you.'],
-  ['shield', 'Asks first', 'On its own it reads and drafts. Sending, changing or running anything waits for you to allow it.'],
+  ['shield', 'Acts on its own', 'On check-ins it does things without waiting for approval. What other people ask of it over WhatsApp still waits for you.'],
 ] as const;
 
 function Intro() {

@@ -1,8 +1,8 @@
 /**
- * What the always-on agent may do. In a background run nobody is watching, and what it reads (an
- * email, a web page) may try to steer it, so it goes by a list of what's allowed rather than of
- * what isn't: it reads, and writes in its own folder. Any other tool waits for the user, one this
- * list has never heard of included.
+ * What the always-on agent may do without asking, where it has to ask at all: its check-ins and the
+ * like don't (see actsAlone in ./core), but its chat and what others asked for over WhatsApp do. It
+ * goes by a list of what's allowed rather than of what isn't: it reads, and writes in its own
+ * folder. Any other tool waits for the user, one this list has never heard of included.
  *
  * Imports nothing, so the tests can run every tool through it.
  */
@@ -42,10 +42,11 @@ const AGENT_TOOLS: Record<string, 'run' | 'thread' | 'both'> = {
 const NOT_IN_RUNS = new Set([...THREAD].filter((t) => t !== 'ask_user').concat('skill_manage', 'swarm_board', 'transfer_file'));
 /**
  * All a run gets that someone's message woke. Whoever wrote it may try to talk the agent into telling
- * them things, and it can answer them without the user, so it has nothing to tell: only their own chat.
+ * them things, and it can answer them without the user, so it has little to tell: only their own chat,
+ * and the memories that aren't sensitive, which is all memory_search finds there (see lib/memory).
  * Public search is available; page reads are limited to links in this chat or its search results.
  */
-const ABOUT_MESSAGES = new Set(['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'whatsapp_search', 'web_search', 'agent_request', 'agent_message', 'ask_user']);
+const ABOUT_MESSAGES = new Set(['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'whatsapp_search', 'web_search', 'memory_search', 'agent_request', 'agent_message', 'ask_user']);
 
 const ACTS_ON_SCREEN = /^(browser|computer|phone)_/;
 

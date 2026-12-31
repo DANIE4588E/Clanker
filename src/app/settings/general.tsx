@@ -27,12 +27,15 @@ export default function GeneralScreen() {
   const setTitleGeneration = useSettings((s) => s.setTitleGeneration);
   const suggestions = useSettings((s) => s.suggestions);
   const setSuggestions = useSettings((s) => s.setSuggestions);
+  const followUpSuggestions = useSettings((s) => s.followUpSuggestions);
+  const setFollowUpSuggestions = useSettings((s) => s.setFollowUpSuggestions);
   const followUp = useSettings((s) => s.followUp);
   const setFollowUp = useSettings((s) => s.setFollowUp);
   const compression = useSettings((s) => s.compression);
   const friendly = useSettings((s) => s.friendlyModelNames);
   const titleModel = useSettings((s) => resolveTaskModel(s.endpoints, s.titleModel)?.model);
   const suggestionModel = useSettings((s) => resolveTaskModel(s.endpoints, s.suggestionModel)?.model);
+  const followUpSuggestionModel = useSettings((s) => resolveTaskModel(s.endpoints, s.followUpSuggestionModel)?.model);
   const modelName = (model: string | undefined, fallback: string) =>
     model ? `Uses ${friendly ? friendlyModelName(model) || model : model}` : fallback;
   const memoryCount = useMemory((s) => s.memories.filter((m) => !m.projectId).length);
@@ -65,11 +68,19 @@ export default function GeneralScreen() {
         />
         <ToggleRow
           icon="message-circle"
-          title="Suggested prompts"
-          detail={modelName(suggestionModel, 'Starters and follow-ups using the selected model')}
+          title="Starter prompts"
+          detail={modelName(suggestionModel, 'Ideas on new chats, from the selected model')}
           value={suggestions}
           onValueChange={setSuggestions}
           onPress={() => router.push({ pathname: '/settings/task-model', params: { task: 'suggestions' } })}
+        />
+        <ToggleRow
+          icon="corner-down-right"
+          title="Follow-up prompts"
+          detail={modelName(followUpSuggestionModel, "A next message after each reply, from the chat's model")}
+          value={followUpSuggestions}
+          onValueChange={setFollowUpSuggestions}
+          onPress={() => router.push({ pathname: '/settings/task-model', params: { task: 'followUps' } })}
         />
         <ToggleRow
           icon="bell"

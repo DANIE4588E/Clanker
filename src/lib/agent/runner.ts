@@ -18,12 +18,13 @@ import { usePlugins } from '@/store/plugins';
 import { useSchedules } from '@/store/schedules';
 import { useSettings } from '@/store/settings';
 import { useFlowHistory } from '@/store/workflows';
-import { AGENT_FEATURE, setActHere, type AgentAction } from './bridge';
+import { AGENT_FEATURE, chatFor, setActHere, type AgentAction } from './bridge';
 import {
   beginRun,
   collectDue,
   finishRun,
   inActiveHours,
+  MAX_ATTEMPTS,
   nextBatch,
   noteHappenings,
   noteMessages,
@@ -54,8 +55,6 @@ const TICK_MS = 15_000;
 const LISTEN_MS = 3_000;
 /** How long a chat that isn't here yet is given to sync, after the agent moved to this device. */
 const CHAT_WAIT_MS = 10 * 60_000;
-/** What works on the chat it's called in, so it runs in the agent's own rather than a background run's. */
-const OF_THE_CHAT = /^(schedule|workflow|board)_/;
 
 let timer: ReturnType<typeof setInterval> | undefined;
 /** The run under way here. `end`: why it's being stopped, when that's not the user's Stop. */
@@ -110,7 +109,7 @@ function ensureThread(a: Agent): string | null {
         at: Date.now(),
         model: c.model,
         woke: 'Set up',
-        text: `${looks}, and stay quiet unless something needs you. On my own I only read and draft: anything else waits here for you to allow it.\n\nTell me what to keep an eye on, or what you don’t want to hear about.`,
+        text: `${looks}, and stay quiet unless something needs you. On check-ins I act on my own, without asking you to allow each step. What other people ask of me over WhatsApp waits here for you.\n\nTell me what to keep an eye on, or what you don’t want to hear about.`,
       },
     ],
   }));
@@ -147,9 +146,13 @@ function sendOutbox() {
 /** Says what it gave up on; a check-in just comes again. */
 function tellLost(lost: AgentEvent[], error: string) {
   if (!lost.length) return;
+  const tried = lost.every((e) => (e.attempts ?? 0) >= MAX_ATTEMPTS);
+  const text = tried
+    ? `I couldn’t finish this after trying twice: ${error}`
+    : `I stopped partway through this and didn’t start over, as some of it may be done already.${error ? ` ${error}` : ''}`;
   patchAgent((s, a) => ({
     ...s,
-    outbox: [...s.outbox, { id: uid(), at: Date.now(), model: a.config.model, woke: wokeText(lost).slice(0, 600), text: `I couldn’t finish this after trying twice: ${error}` }],
+    outbox: [...s.outbox, { id: uid(), at: Date.now(), model: a.config.model, woke: wokeText(lost).slice(0, 600), text }],
   }));
 }
 
@@ -229,8 +232,8 @@ async function listen(a: Agent) {
   };
   try {
     await Promise.all([
-      talk && take(whatsappSpoken(a.state.spoken), (now) => listensToTalk(now.config), (heard) => patchAgent((s) => noteSpoken(s, heard, Date.now(), uid))),
-      answers && take(whatsappUnanswered(a.state.heard, talk), (now) => !!now.config.watch.whatsapp, (heard) => patchAgent((s) => noteMessages(s, heard, Date.now(), uid))),
+      talk && take(whatsappSpoken(a.state.spoken, c.name), (now) => listensToTalk(now.config), (heard) => patchAgent((s) => noteSpoken(s, heard, Date.now(), uid))),
+      answers && take(whatsappUnanswered(a.state.heard, talk, c.name), (now) => !!now.config.watch.whatsapp, (heard) => patchAgent((s) => noteMessages(s, heard, Date.now(), uid))),
     ]);
   } finally {
     listening = false;
@@ -319,7 +322,7 @@ async function carryOut(id: string) {
       outcome = { output: 'Queued for private review.' };
     } else outcome = await executeTool(
       { id: `ask_${id}`, name: ask.tool, input: ask.input },
-      { signal: controller.signal, conversationId: (ask.requestedOn && privateThread) || (OF_THE_CHAT.test(ask.tool) && theAgent()?.state.threadId) || ask.chatId, messageId: ask.messageId ?? '', budget: 0, unattended: true, approved: true }
+      { signal: controller.signal, conversationId: (ask.requestedOn && privateThread) || chatFor(ask.tool, ask.chatId), messageId: ask.messageId ?? '', budget: 0, unattended: true, approved: true }
     );
   } catch (e) {
     outcome = { output: e instanceof Error ? e.message : String(e), isError: true };

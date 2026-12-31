@@ -26,6 +26,9 @@ export const useTabFrame = () => useContext(FrameContext);
  */
 export const BarContext = createContext(false);
 
+/** Whether the screen was opened as a tab, with the sidebar's button in its header, rather than a page to go back from. */
+export const TabRootContext = createContext(false);
+
 /**
  * Whether the screen is the one in front, told once the screen that took over is up. Following it
  * straight away (useIsFocused) drew a whole chat again in the same breath as each tab switch, which

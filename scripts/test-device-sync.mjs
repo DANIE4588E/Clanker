@@ -512,6 +512,29 @@ test('providers go over with their keys, and a changed key follows', async () =>
   assert.equal(store(b, 'settings').endpoints.length, 0);
 });
 
+test('starter and follow-up prompts have their own switch and model', async () => {
+  const [a, b] = await two();
+  store(a, 'settings').upsertEndpoint(endpoint('e1', { models: ['m1', 'm2'] }));
+  store(a, 'settings').setSuggestions(false);
+  store(a, 'settings').setSuggestionModel({ endpointId: 'e1', model: 'm1' });
+  store(a, 'settings').setFollowUpSuggestionModel({ endpointId: 'e1', model: 'm2' });
+  await sync(a, b);
+  for (const d of [a, b]) {
+    const s = store(d, 'settings');
+    assert.deepEqual([s.suggestions, s.followUpSuggestions], [false, true]);
+    assert.deepEqual([s.suggestionModel.model, s.followUpSuggestionModel.model], ['m1', 'm2']);
+  }
+  store(a, 'settings').removeEndpoint('e1');
+  assert.equal(store(a, 'settings').followUpSuggestionModel, null);
+
+  // Settings from when the two were one: follow-ups start with what was chosen for both.
+  const { migrate } = a.use('@/store/settings').useSettings.persist.getOptions();
+  const ref = { endpointId: 'e1', model: 'm1' };
+  const old = migrate({ endpoints: [], suggestions: false, suggestionModel: ref }, 7);
+  assert.equal(old.followUpSuggestions, false);
+  assert.deepEqual(old.followUpSuggestionModel, ref);
+});
+
 test('the same provider set up on both becomes one, and chats follow it', async () => {
   const [a, b] = await two();
   for (const [d, id, models] of [[a, 'zz', ['m1', 'm2']], [b, 'aa', ['m1', 'm3']]]) {

@@ -8,6 +8,7 @@ The desktop app is the same app as the phone app. The Expo web build of `src/` r
 | --- | --- |
 | `host/` | The host library (axum). It serves two APIs (see below). |
 | `p2p/`, `p2p-android/` | Reaching devices from any network with iroh, and the same for the phone app (experimental; see "Devices"). |
+| `whatsapp/`, `whatsapp-android/` | The user's own WhatsApp as a linked device: the client, its messages and the rules for sending. The host serves it at `/local/whatsapp/<what>`, and `../modules/clanker-whatsapp/` has the same on an Android phone, which links by a typed code instead of a scanned one. Each device has its own link. The phone needs `npm run build:p2p` before the Android build; without that it says to link on a computer. |
 | `app/` | The Tauri shell. It starts the host, passes its address and token to the page in `window.__CLANKER_DESKTOP__`, and adds the tray icon. Closing the window exits the app or only hides it, as set in Settings → Desktop (see below). |
 | `headless/` | `clanker-host`: the host without a window, for a computer that only lends its files, and for tests. |
 | `../src/platform/` | The web side: `desktop.ts` talks to the host, and `web/*` stands in for native modules (expo-file-system, secure store, pickers, WebView, …). `metro.config.js` swaps them in for web builds only, so the phone build is unchanged. |
@@ -75,7 +76,7 @@ Keep `desktop:dev` running while editing the frontend. If the window stops refle
 
 To try it without the app, build the web version with `npx expo export --platform web --output-dir desktop/dist`, run the host with `--web desktop/dist --local-port 8955 --local-token test`, and open `http://127.0.0.1:8791/?desktop=8955:test` as the engine. The host prints a link for the clients.
 
-Host tests: `cd desktop; cargo test -p clanker-host -p clanker-p2p`. `cargo test -p clanker-p2p -- --ignored --nocapture` also connects two over the internet.
+Host tests: `cd desktop; cargo test -p clanker-host -p clanker-p2p -p clanker-whatsapp`. `cargo test -p clanker-p2p -- --ignored --nocapture` also connects two over the internet.
 
 ### macOS
 

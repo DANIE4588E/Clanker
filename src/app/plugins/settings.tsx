@@ -2,7 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { Row, Section, ToggleRow } from '@/components/Form';
 import { AGENT_DEFAULTS, talks } from '@/lib/agent/core';
 import { addPlugin, reconnectPlugin, removePlugin, signOutProvider } from '@/components/PluginActions';
@@ -42,15 +42,18 @@ function AnswerRow({ write }: { write: boolean }) {
   );
 }
 
+const useAgentName = () => useAgent((s) => s.agents[AGENT_ID]?.config.name) ?? AGENT_DEFAULTS.name;
+
 /** Whether anyone in a WhatsApp chat can talk to the always-on agent there. */
 function TalkRow({ write }: { write: boolean }) {
+  const name = useAgentName();
   const watch = useAgent((s) => s.agents[AGENT_ID]?.config.watch);
   return (
     <ToggleRow
       icon="message-circle"
-      title="Talk to Clanker in chats"
+      title={`Talk to ${name} in chats`}
       detail={
-        !watch ? 'Starts once you set up the always-on agent' : write ? 'You or anyone else can say “Hi Clanker” in any chat, and it joins in' : 'Needs “Allow changes” to answer'
+        !watch ? 'Starts once you set up the always-on agent' : write ? `You or anyone else can say “Hi ${name}” in any chat, and it joins in` : 'Needs “Allow changes” to answer'
       }
       value={watch ? talks({ watch }) : AGENT_DEFAULTS.watch.talk}
       disabled={!watch || !write}
@@ -59,14 +62,14 @@ function TalkRow({ write }: { write: boolean }) {
   );
 }
 
-const ANSWER_NOTE =
-  'Say “Clanker” or reply to one of its messages to talk to it, at any hour. For a few minutes after it answers, you can go on without its name.\n\n' +
-  'Answering for you, in groups it only takes messages that mention you or reply to you, and outside its active hours they wait. Either way it sees that one chat, and none of your mail, files, notes or memories.';
+const answerNote = (name: string) =>
+  `Say “${name}” or reply to one of its messages to talk to it, at any hour. For a few minutes after it answers, you can go on without its name.\n\n` +
+  'Answering for you, in groups it only takes messages that mention you or reply to you, and outside its active hours they wait. Either way it sees that one chat, and none of your mail, files or notes. It can use memories that aren’t marked sensitive, which you choose in Settings → Memory.';
 
 /** A plugin's settings: whether agents may change things, its account, and removing it. */
 export default function PluginSettingsScreen() {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const { id } = useLocalSearchParams<{ id: string }>();
   const plugin = pluginById(id);
   const status = usePluginStatus(plugin);
@@ -76,6 +79,7 @@ export default function PluginSettingsScreen() {
   const allInstalled = usePlugins((s) => s.installed);
   const ownClient = usePlugins((s) => !!plugin && !!s.clients[plugin.provider]);
   const mcp = usePlugins((s) => (plugin ? s.mcp[plugin.provider] : undefined));
+  const agentName = useAgentName();
   const agentAway = useAgent((s) => !!s.agents[AGENT_ID] && s.agents[AGENT_ID].config.runOn !== selfDeviceId());
   const [refreshing, setRefreshing] = useState(false);
 
@@ -90,7 +94,7 @@ export default function PluginSettingsScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PluginHeader title={plugin.title} />
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 32 }]}>
         <View style={styles.hero}>
           <PluginTile id={plugin.id} size={48} />
           <View style={{ flex: 1 }}>
@@ -113,7 +117,7 @@ export default function PluginSettingsScreen() {
             footer={
               (write
                 ? 'Agents can create and change things. They’re told to check with you before sending, deleting or replacing anything you didn’t ask for.'
-                : 'Agents can only search and read.') + (answers ? `\n\n${ANSWER_NOTE}` : '')
+                : 'Agents can only search and read.') + (answers ? `\n\n${answerNote(agentName)}` : '')
             }
           >
             <ToggleRow
@@ -129,7 +133,7 @@ export default function PluginSettingsScreen() {
           </Section>
         )}
         {answers && status === 'absent' && agentAway && (
-          <Section title="Permissions" footer={ANSWER_NOTE}>
+          <Section title="Permissions" footer={answerNote(agentName)}>
             <AnswerRow write />
             <TalkRow write />
           </Section>

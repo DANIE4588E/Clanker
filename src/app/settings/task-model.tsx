@@ -7,7 +7,7 @@ import { PROVIDER_LABELS } from '@/lib/providers';
 import { useTheme } from '@/lib/theme';
 import { resolveTaskModel, useSettings, type ModelRef, type SuggestionRefresh } from '@/store/settings';
 
-type Task = 'title' | 'suggestions' | 'memory' | 'skills';
+type Task = 'title' | 'suggestions' | 'followUps' | 'memory' | 'skills';
 
 const REFRESHES: { value: SuggestionRefresh; label: string; icon: 'calendar' | 'power' | 'plus-square' }[] = [
   { value: 'daily', label: 'Daily', icon: 'calendar' },
@@ -33,14 +33,24 @@ const TASKS = {
     fallbackDetail: 'Whichever model the chat uses',
   },
   suggestions: {
-    screen: 'Suggested prompts',
+    screen: 'Starter prompts',
     icon: 'message-circle',
-    toggle: 'Suggested prompts',
-    detail: 'Show starters and follow-up prompts',
+    toggle: 'Starter prompts',
+    detail: 'Show ideas on new chats',
     intro:
-      'The model below suggests starters for new chats and a follow-up after each completed reply. Each set of starters or follow-up takes one extra request. Press Send on a grey prompt to edit it before sending.',
+      'The model below suggests prompts to start a new chat with. Each new set takes one extra request.',
     fallback: 'The selected model',
-    fallbackDetail: 'The selected model for starters and the chat’s own model for follow-ups',
+    fallbackDetail: 'Whichever model is picked for new chats',
+  },
+  followUps: {
+    screen: 'Follow-up prompts',
+    icon: 'corner-down-right',
+    toggle: 'Follow-up prompts',
+    detail: 'Offer a next message after each reply',
+    intro:
+      'After each completed reply, a short extra request asks a model for a next message, shown in grey in the message box. Press Send on it to edit it before sending. A small, fast model is usually plenty.',
+    fallback: "The chat's model",
+    fallbackDetail: 'Whichever model the chat uses',
   },
   memory: {
     screen: 'Save memories automatically',
@@ -65,13 +75,13 @@ const TASKS = {
 } as const;
 
 /**
- * Settings → General → Generate titles / Suggested prompts, and Settings → Memory → Save from chats
+ * Settings → General → Generate titles / Starter prompts / Follow-up prompts, and Settings → Memory → Save from chats
  * automatically: turn it on or off and pick its model.
  */
 export default function TaskModelScreen() {
   const { colors } = useTheme();
   const { task: param } = useLocalSearchParams<{ task?: string }>();
-  const task: Task = param === 'suggestions' || param === 'memory' || param === 'skills' ? param : 'title';
+  const task: Task = param === 'suggestions' || param === 'followUps' || param === 'memory' || param === 'skills' ? param : 'title';
   const copy = TASKS[task];
 
   const endpoints = useSettings((s) => s.endpoints);
@@ -83,12 +93,14 @@ export default function TaskModelScreen() {
         ? s.memoryAuto && s.memory
         : task === 'skills'
           ? s.skillsAuto
-          : s.suggestions
+          : task === 'followUps'
+            ? s.followUpSuggestions
+            : s.suggestions
   );
   // Saving automatically needs memory itself on.
   const memoryOff = useSettings((s) => task === 'memory' && !s.memory);
   const chosen = useSettings((s) =>
-    task === 'title' ? s.titleModel : task === 'memory' ? s.memoryModel : task === 'skills' ? s.skillModel : s.suggestionModel
+    task === 'title' ? s.titleModel : task === 'memory' ? s.memoryModel : task === 'skills' ? s.skillModel : task === 'followUps' ? s.followUpSuggestionModel : s.suggestionModel
   );
   const refresh = useSettings((s) => s.suggestionRefresh);
   const setRefresh = useSettings((s) => s.setSuggestionRefresh);
@@ -97,6 +109,7 @@ export default function TaskModelScreen() {
     if (task === 'title') s.setTitleGeneration(value);
     else if (task === 'memory') s.setMemoryAuto(value);
     else if (task === 'skills') s.setSkillsAuto(value);
+    else if (task === 'followUps') s.setFollowUpSuggestions(value);
     else s.setSuggestions(value);
   };
   const choose = (ref: ModelRef | null) => {
@@ -104,6 +117,7 @@ export default function TaskModelScreen() {
     if (task === 'title') s.setTitleModel(ref);
     else if (task === 'memory') s.setMemoryModel(ref);
     else if (task === 'skills') s.setSkillModel(ref);
+    else if (task === 'followUps') s.setFollowUpSuggestionModel(ref);
     else s.setSuggestionModel(ref);
   };
   // A choice whose model has since gone counts as the fallback, as it does when generating.

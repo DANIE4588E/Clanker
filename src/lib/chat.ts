@@ -380,7 +380,7 @@ export function startAgentRun(r: {
   agentId: string;
   threadId: string;
   chatId?: string;
-  /** The WhatsApp chat it's about. It then knows nothing else: no memory, and a folder of its own. */
+  /** The WhatsApp chat it's about. It then saves no memories and sees only those that aren't sensitive, with a folder of its own. */
   about?: string;
   /** The agent itself was spoken to there. */
   talk?: boolean;
@@ -1880,7 +1880,7 @@ async function runCompletion(
   if (!stopped && !wrapUp && !controllers.has(id) && toolsOn && toolOn('goal_done', id)) keepGoalGoing(id, calls.some(c => c.name !== HANDOFF));
   // A chat working on a task board card that has stopped for good hands its card over for review.
   if (!controller.signal.aborted && !controllers.has(id) && latest?.task) taskReplyEnded(id);
-  if (!stopped && !unseen && !opts?.scheduled && !controllers.has(id) && useSettings.getState().suggestions) {
+  if (!stopped && !unseen && !opts?.scheduled && !controllers.has(id) && useSettings.getState().followUpSuggestions) {
     void suggestFollowUp(id, replyId, endpoint, planner.model);
   }
   // Unless a queued message went out as the next turn (or the user stopped it manually), notify.
@@ -1964,15 +1964,15 @@ async function suggestFollowUp(id: string, replyId: string, chatEndpoint: Endpoi
       break;
     }
   }
-  const { endpoints, suggestionModel } = useSettings.getState();
-  const picked = resolveTaskModel(endpoints, suggestionModel);
+  const { endpoints, followUpSuggestionModel } = useSettings.getState();
+  const picked = resolveTaskModel(endpoints, followUpSuggestionModel);
   const endpoint = picked?.endpoint ?? chatEndpoint;
   const model = picked?.model ?? chatModel;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
   try {
     const apiKey = (await apiKeys.get(endpoint.id)) ?? undefined;
-    if (controller.signal.aborted || !useSettings.getState().suggestions) return;
+    if (controller.signal.aborted || !useSettings.getState().followUpSuggestions) return;
     let raw = '';
     await getAdapter(endpoint.type).stream({
       endpoint, model, apiKey, signal: controller.signal, effort: endpoint.efforts?.[model]?.[0],
@@ -1986,11 +1986,11 @@ async function suggestFollowUp(id: string, replyId: string, chatEndpoint: Endpoi
     if (!suggestedPrompt || suggestedPrompt.length > 120 || /^[\/@<`]/.test(suggestedPrompt) || /[\r\n]/.test(suggestedPrompt)) return;
     const current = useChats.getState().conversations[id];
     const latest = current?.messages[current.messages.length - 1];
-    if (controller.signal.aborted || !useSettings.getState().suggestions || current?.memory === false ||
+    if (controller.signal.aborted || !useSettings.getState().followUpSuggestions || current?.memory === false ||
         latest?.id !== replyId || latest.status !== 'done' || latest.content !== last.content) return;
     useChats.getState().updateMessage(id, replyId, { suggestedPrompt });
   } catch {
-    // Leave the ordinary placeholder in place if the suggestion model is unavailable.
+    // Leave the ordinary placeholder in place if the follow-up model is unavailable.
   } finally {
     clearTimeout(timeout);
   }

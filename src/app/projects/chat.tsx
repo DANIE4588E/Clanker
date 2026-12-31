@@ -1,6 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { isDesktop } from '@/platform/desktop';
 import { Opening } from '@/components/Opening';
 import { ChatScreen } from '@/components/ChatScreen';
@@ -26,10 +27,11 @@ export default function ProjectChatScreen() {
 function Placeholder({ chatId }: { chatId?: string }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const count = useChats((s) => (chatId && s.conversations[chatId] ? messageCount(s.conversations[chatId]) : 0));
   return (
     // Clear of where the header and the composer will be.
-    <View style={[styles.page, { backgroundColor: colors.background, paddingTop: insets.top + 60, paddingBottom: insets.bottom + 72 }]}>
+    <View style={[styles.page, { backgroundColor: colors.background, paddingTop: insets.top + 60, paddingBottom: bottomInset + 72 }]}>
       {count > 0 && <ChatSkeleton count={count} />}
     </View>
   );

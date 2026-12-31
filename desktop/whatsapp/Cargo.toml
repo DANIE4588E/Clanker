@@ -1,0 +1,21 @@
+[package]
+name = "clanker-whatsapp"
+description = "The user's own WhatsApp, linked like WhatsApp Web: for the desktop host, and the phone app through whatsapp-android."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+mime_guess = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+# rusqlite stays on the release that shares whatsapp-rust's SQLite build.
+rusqlite = { version = "0.43", default-features = false, features = ["cache", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+url = "2"
+whatsapp-rust = "0.9"

@@ -27,7 +27,6 @@ pub mod oauth;
 pub mod openwith;
 pub mod pairing;
 pub mod paths;
-pub mod public_web;
 pub mod rpc;
 pub mod scratch;
 pub mod search;
@@ -37,10 +36,6 @@ pub mod state;
 pub mod terminal;
 pub mod transfer;
 pub mod web;
-pub mod whatsapp;
-pub mod whatsapp_media;
-pub mod whatsapp_store;
-mod whatsapp_upload;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -96,7 +91,7 @@ pub struct Shared {
     /// Plugin sign-ins waiting for the system browser to bring their code back (see `oauth`).
     pub oauth: oauth::Registry,
     /// The user's own WhatsApp, once they linked it.
-    pub whatsapp: Arc<whatsapp::WhatsApp>,
+    pub whatsapp: Arc<clanker_whatsapp::WhatsApp>,
     pub rpc: rpc::Rpc,
     /// Joins the web version's pages to the desktop app's.
     pub link: Arc<link::Link>,
@@ -179,7 +174,7 @@ pub async fn start(opts: HostOptions) -> anyhow::Result<Host> {
         speech: speech::Speech::new(&opts.data_dir),
         computer: computer::Computer::new(),
         oauth: Default::default(),
-        whatsapp: whatsapp::WhatsApp::new(&opts.data_dir),
+        whatsapp: clanker_whatsapp::WhatsApp::new(&opts.data_dir),
         rpc: rpc::Rpc::default(),
         link: Default::default(),
         web: Default::default(),
@@ -337,6 +332,12 @@ impl From<std::io::Error> for ApiError {
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, e.to_string())
+    }
+}
+
+impl From<clanker_whatsapp::Error> for ApiError {
+    fn from(e: clanker_whatsapp::Error) -> Self {
+        Self::new(StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), e.message)
     }
 }
 

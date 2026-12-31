@@ -930,6 +930,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clanker-p2p",
+ "clanker-whatsapp",
  "cpal",
  "dunce",
  "enigo",
@@ -960,7 +961,6 @@ dependencies = [
  "rand 0.8.8",
  "reqwest 0.12.28",
  "rfd",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -970,7 +970,6 @@ dependencies = [
  "transcribe-rs",
  "uiautomation",
  "url",
- "whatsapp-rust",
  "windows 0.101.0",
  "windows 0.62.2",
  "xcap",
@@ -1005,6 +1004,35 @@ dependencies = [
  "clanker-p2p",
  "iroh",
  "jni 0.21.1",
+ "tokio",
+]
+
+[[package]]
+name = "clanker-whatsapp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "image",
+ "mime_guess",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "whatsapp-rust",
+]
+
+[[package]]
+name = "clanker-whatsapp-android"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clanker-whatsapp",
+ "jni 0.21.1",
+ "serde_json",
  "tokio",
 ]
 

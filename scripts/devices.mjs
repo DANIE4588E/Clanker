@@ -157,7 +157,7 @@ const network = new Map();
 let count = 0;
 
 /** A phone with the app. `slow` is how many milliseconds its clock runs behind. `urls` is where it says it is. */
-export function makeDevice(name, { slow = 0, disk: kept, secrets = new Map() } = {}) {
+export function makeDevice(name, { slow = 0, disk: kept, secrets = new Map(), native: more = {} } = {}) {
   const ip = `10.0.0.${++count}`;
   const url = `http://${ip}:8791`;
   class Clock extends Date {
@@ -247,6 +247,7 @@ export function makeDevice(name, { slow = 0, disk: kept, secrets = new Map() } =
     'expo-device': { deviceName: name },
     '@/lib/net': { fetch },
     'modules/clanker-host': { ClankerHost },
+    ...more,
   };
 
   const loaded = new Map();

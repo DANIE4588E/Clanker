@@ -1,8 +1,11 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Input, Row, Section, ToggleRow } from '@/components/Form';
+import { SegmentedControl } from '@/components/SegmentedControl';
+import * as Haptics from '@/lib/haptics';
+import { sortMemories, unsorted } from '@/lib/memory';
 import { resolveEmbedding } from '@/lib/memoryIndex';
 import { isAlways, promptMemories, rankByWords } from '@/lib/memoryRank';
 import { friendlyModelName } from '@/lib/modelNames';
@@ -10,7 +13,7 @@ import { entryOn, MEMORY_TOOLS } from '@/lib/tools/catalog';
 import { DIALOG_MAX } from '@/lib/layout';
 import { useTheme } from '@/lib/theme';
 import { useShallow } from 'zustand/react/shallow';
-import { MAX_MEMORY_CHARS, MAX_TOTAL_CHARS, poolOf, useMemory, type Memory } from '@/store/memory';
+import { isShared, MAX_MEMORY_CHARS, MAX_TOTAL_CHARS, poolOf, useMemory, type Memory } from '@/store/memory';
 import { useProjects } from '@/store/projects';
 import { resolveTaskModel, useSettings } from '@/store/settings';
 
@@ -19,6 +22,13 @@ const SOURCES: Record<Memory['source'], string> = {
   auto: 'Saved automatically',
   user: 'Added by you',
 };
+
+type Show = 'all' | 'sensitive' | 'shared';
+const SHOW: { value: Show; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'sensitive', label: 'Sensitive' },
+  { value: 'shared', label: 'Shared' },
+];
 
 /** Memories listed until asked for the rest; there can be hundreds. */
 const LISTED = 60;
@@ -58,8 +68,10 @@ export default function MemoryScreen() {
   const disabled = useSettings((s) => s.disabledTools);
   const setToolsEnabled = useSettings((s) => s.setToolsEnabled);
 
-  // The memory being edited; an empty id is a new one. `always` is set once its switch is touched.
-  const [editing, setEditing] = useState<{ id: string; text: string; always?: boolean } | null>(null);
+  // The memory being edited; an empty id is a new one. `always` and `sensitive` are set once their switch is touched.
+  const [editing, setEditing] = useState<{ id: string; text: string; always?: boolean; sensitive?: boolean } | null>(null);
+  const [show, setShow] = useState<Show>('all');
+  const [sorting, setSorting] = useState(false);
   const [filter, setFilter] = useState('');
   const [listAll, setListAll] = useState(false);
 
@@ -67,9 +79,11 @@ export default function MemoryScreen() {
     if (!editing) return;
     const store = useMemory.getState();
     try {
-      if (editing.id) store.update(editing.id, editing.text, editing.always);
-      else store.add(editing.text, 'user', undefined, projectId, editing.always);
+      if (editing.id) store.update(editing.id, editing.text, editing.always, editing.sensitive);
+      else store.add(editing.text, 'user', undefined, projectId, editing.always, editing.sensitive);
       setEditing(null);
+      // Left to be decided. Until it is, or when that fails, it counts as sensitive.
+      if (!projectId && editing.sensitive === undefined && memory) void sortMemories().catch(() => {});
     } catch (e) {
       report(e);
     }
@@ -78,6 +92,22 @@ export default function MemoryScreen() {
   const remove = (id: string) => {
     useMemory.getState().remove(id);
     setEditing(null);
+  };
+
+  const sort = async () => {
+    setSorting(true);
+    try {
+      await sortMemories();
+    } catch (e) {
+      Alert.alert('Could not sort memories', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSorting(false);
+    }
+  };
+
+  const flip = (m: Memory) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    useMemory.getState().setSensitive({ [m.id]: isShared(m) });
   };
 
   const clearAll = () =>
@@ -96,9 +126,11 @@ export default function MemoryScreen() {
   const byId = new Map(memories.map((m) => [m.id, m]));
   const sought = filter.trim().toLowerCase();
   // What holds the text as typed, then what shares words with it.
-  const matching = sought
+  const found = sought
     ? [...new Set([...memories.filter((m) => m.text.toLowerCase().includes(sought)).map((m) => m.id), ...rankByWords(sought, memories).map((s) => s.id)])].flatMap((id) => byId.get(id) ?? [])
     : [...memories].sort((a, b) => b.updatedAt - a.updatedAt);
+  const matching = show === 'all' || projectId ? found : found.filter((m) => isShared(m) === (show === 'shared'));
+  const waiting = projectId ? 0 : unsorted(memories).length;
   const shown = listAll ? matching : matching.slice(0, LISTED);
   const editingAlways = editing ? isAlways(editing) : false;
 
@@ -166,6 +198,20 @@ export default function MemoryScreen() {
         </Section>
       )}
 
+      {waiting > 0 && (
+        <Section footer="Until they’re sorted they count as sensitive. This also happens by itself after a reply, when saving automatically is on.">
+          <Row
+            icon="shield"
+            title={sorting ? 'Sorting…' : `Sort ${waiting} ${waiting === 1 ? 'memory' : 'memories'}`}
+            detail="A model decides which are sensitive"
+            tint="link"
+            onPress={() => void sort()}
+            disabled={!memory || sorting}
+            trailing={() => (sorting ? <ActivityIndicator size="small" color={colors.textTertiary} /> : null)}
+          />
+        </Section>
+      )}
+
       {full >= 0.9 && (
         <Text style={[styles.intro, { color: colors.danger }]}>
           {full >= 1 ? 'Memory is full, so nothing new can be saved.' : 'Memory is almost full.'} Delete or shorten memories you no longer need.
@@ -182,22 +228,46 @@ export default function MemoryScreen() {
         />
       )}
 
+      {!projectId && memories.length > 0 && (
+        <View style={styles.filter}>
+          <SegmentedControl options={SHOW} value={show} onChange={setShow} />
+        </View>
+      )}
+
       <Section
         title={`${memories.length} saved · ${Math.min(100, Math.ceil(full * 100))}% full`}
-        footer={memories.length ? 'Tap a memory to edit or delete it, or to choose whether every chat gets it.' : undefined}
+        footer={memories.length ? projectId
+              ? 'Tap a memory to edit or delete it, or to choose whether every chat gets it.'
+              : 'Sensitive memories are kept out of the always-on agent’s WhatsApp replies; it can use shared ones there. A model decides when one is saved, and the lock switches it. Tap a memory to edit or delete it, or to choose whether every chat gets it.'
+            : undefined}
         inset={16}
       >
         {shown.map((m) => (
           <Pressable
             key={m.id}
-            onPress={() => setEditing({ id: m.id, text: m.text, always: m.always })}
+            onPress={() => setEditing({ id: m.id, text: m.text, always: m.always, sensitive: m.sensitive })}
             style={({ pressed }) => [styles.memory, pressed && { backgroundColor: colors.surfaceHover }]}
           >
-            <Text style={[styles.memoryText, { color: colors.text }]}>{m.text}</Text>
-            <Text style={[styles.memoryMeta, { color: colors.textTertiary }]}>
-              {every.has(m.id) ? 'In every chat · ' : ''}
-              {SOURCES[m.source]} · {when(m.updatedAt)}
-            </Text>
+            <View style={styles.memoryBody}>
+              <Text style={[styles.memoryText, { color: colors.text }]}>{m.text}</Text>
+              <Text style={[styles.memoryMeta, { color: colors.textTertiary }]}>
+                {projectId ? '' : isShared(m) ? 'Shared · ' : m.sensitive ? 'Sensitive · ' : 'Not sorted yet · '}
+                {every.has(m.id) ? 'In every chat · ' : ''}
+                {SOURCES[m.source]} · {when(m.updatedAt)}
+              </Text>
+            </View>
+            {!projectId && (
+              <Pressable
+                onPress={() => flip(m)}
+                hitSlop={8}
+                accessibilityRole="switch"
+                accessibilityLabel="Sensitive"
+                accessibilityState={{ checked: !isShared(m) }}
+                style={({ pressed }) => [styles.lock, pressed && { opacity: 0.5 }]}
+              >
+                <Feather name={isShared(m) ? 'unlock' : 'lock'} size={17} color={isShared(m) ? colors.textTertiary : colors.text} />
+              </Pressable>
+            )}
           </Pressable>
         ))}
         {!memories.length && (
@@ -210,7 +280,7 @@ export default function MemoryScreen() {
         )}
         {memories.length > 0 && !shown.length && (
           <View style={styles.empty}>
-            <Text style={[styles.emptyText, { color: colors.textTertiary }]}>No memory matches “{filter.trim()}”.</Text>
+            <Text style={[styles.emptyText, { color: colors.textTertiary }]}>{sought ? `No memory matches “${filter.trim()}”.` : show === 'shared' ? 'No memories are shared.' : 'No memories are sensitive.'}</Text>
           </View>
         )}
         {matching.length > shown.length && (
@@ -252,6 +322,20 @@ export default function MemoryScreen() {
                 value={editingAlways}
                 onValueChange={(always) => editing && setEditing({ ...editing, always })}
               />
+              {!projectId && (
+                <ToggleRow
+                  title="Sensitive"
+                  detail={
+                    editing?.sensitive === undefined
+                      ? 'Decided for you after saving, unless you switch it'
+                      : editing.sensitive
+                        ? 'Kept out of WhatsApp replies'
+                        : 'The agent can use it in WhatsApp replies'
+                  }
+                  value={editing?.sensitive ?? true}
+                  onValueChange={(sensitive) => editing && setEditing({ ...editing, sensitive })}
+                />
+              )}
             </View>
             <View style={styles.buttons}>
               {!!editing?.id && (
@@ -276,7 +360,9 @@ export default function MemoryScreen() {
 const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 48 },
   intro: { fontSize: 13, lineHeight: 18, marginHorizontal: 16, marginBottom: 24 },
-  memory: { paddingHorizontal: 16, paddingVertical: 12, gap: 4 },
+  memory: { paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  memoryBody: { flex: 1, gap: 4 },
+  lock: { padding: 8, marginRight: -8 },
   memoryText: { fontSize: 16, lineHeight: 22 },
   memoryMeta: { fontSize: 13 },
   empty: { alignItems: 'center', gap: 10, paddingVertical: 28, paddingHorizontal: 28 },

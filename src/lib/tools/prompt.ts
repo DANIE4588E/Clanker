@@ -4,7 +4,7 @@ import { isWorking, useChats, type Goal } from '@/store/chats';
 import { useSettings } from '@/store/settings';
 import { compressedKeys, compressionNudge, formatTokens, historyTokens, historyUnits } from '../context';
 import { describeJob, jobsOf, markTold } from '../jobs';
-import { fitRecall, listMemories, memoriesFor, memoriesNow, memoryDiff, memoryOn, memorySection, recallFor } from '../memory';
+import { fitRecall, listMemories, memoriesFor, memoriesNow, memoryDiff, memoryOn, memorySection, recallFor, sharedMemorySection } from '../memory';
 import { PLAN_RULES, todoText } from '../planning';
 import { MODE_LABEL, chatMode } from '../permissions';
 import { agentRole, runAbout } from '../agent/bridge';
@@ -370,8 +370,11 @@ export function agentSystemPrompt(agentDepth = 0, allowed?: ReadonlySet<string>,
  * project instructions. With tools, memories come from the chat's snapshot for prompt caching.
  */
 export function systemPrompt(conversationId: string | null, withTools: boolean, instructionSection?: string, allowed?: ReadonlySet<string>) {
-  // One that writes to other people knows nothing of the user's: no devices, instructions or skills.
-  if (runAbout(conversationId)) return agentSection(conversationId);
+  // One that writes to other people knows of the user only the memories that aren't sensitive: no
+  // devices, instructions or skills.
+  if (conversationId && runAbout(conversationId)) {
+    return [agentSection(conversationId), sharedMemorySection(conversationId, toolOn('memory_search', conversationId))].filter(Boolean).join('\n\n');
+  }
   const always = agentRole(conversationId) ? conversationId! : undefined;
   // Without tools there are no context notes to carry memory changes, so the prompt shows memory as
   // it is now rather than the chat's snapshot, with what bears on the last message.

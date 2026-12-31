@@ -1,4 +1,5 @@
-//! The user's own WhatsApp, linked the way WhatsApp Web is: by a QR code scanned on their phone.
+//! The user's own WhatsApp, linked the way WhatsApp Web is: by a QR code scanned on their phone, or
+//! by a code typed in there, which also works when Clanker runs on that same phone.
 //!
 //! WhatsApp has no official API for personal chats. This is an unofficial client, which its terms
 //! don't allow; the app says so before linking. Nothing connects until the user links it.
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
+use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::proto_helpers::MessageExt;
 use whatsapp_rust::wacore::store::device::DevicePropsOverride;
@@ -19,11 +21,13 @@ use whatsapp_rust::wacore::types::events::{EventHandler, InboundMessage};
 use whatsapp_rust::wacore_binary::jid::JidExt;
 use whatsapp_rust::waproto::whatsapp as wa;
 
-use crate::whatsapp_media::{self, picture};
-use crate::whatsapp_store::{by_clanker, outgoing, NewMessage, SentAs, Store};
-use crate::{now_ms, ApiError, ApiResult};
+use crate::media::{self, picture};
+use crate::store::{by_clanker, outgoing, NewMessage, SentAs, Store};
+use crate::{now_ms, Error, Result};
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long something waits for a connection that's on its way, just after launch or a phone waking.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +35,7 @@ pub enum LinkState {
     #[default]
     Off,
     Starting,
-    /// Waiting for the phone to scan the code.
+    /// Waiting for the code to be scanned, or typed in.
     Qr,
     Connected,
     Reconnecting,
@@ -45,6 +49,8 @@ struct Status {
     state: LinkState,
     /// What the code to scan says, and until when.
     qr: Option<(String, Instant)>,
+    /// The code to type in on the phone, when linking by number.
+    code: Option<(String, Instant)>,
     account: Option<String>,
     error: Option<String>,
     /// How much of the history came over, 0 to 100.
@@ -70,7 +76,7 @@ pub struct Send {
     pub key: String,
     pub chat: String,
     pub text: String,
-    pub attachment: Option<crate::whatsapp_upload::Attachment>,
+    pub attachment: Option<crate::upload::Attachment>,
     /// The message it answers. Without the user's say, that's the only kind there is.
     #[serde(default)]
     pub answers: Option<String>,
@@ -80,12 +86,15 @@ pub struct Send {
     /// With `auto`: Clanker was spoken to, rather than answering for the user.
     #[serde(default)]
     pub talk: bool,
+    /// What the agent is called, for whether it was spoken to.
+    #[serde(default = "crate::default_name")]
+    pub name: String,
     #[serde(default)]
     pub mentions: Vec<String>,
 }
 
-fn failed(e: impl std::fmt::Display) -> ApiError {
-    ApiError::internal(format!("WhatsApp: {e}"))
+fn failed(e: impl std::fmt::Display) -> Error {
+    Error::internal(format!("WhatsApp: {e}"))
 }
 
 impl WhatsApp {
@@ -110,8 +119,8 @@ impl WhatsApp {
         }
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = this.link().await {
-                eprintln!("clanker-host: WhatsApp didn't start: {}", e.message);
+            if let Err(e) = this.link(None).await {
+                eprintln!("clanker: WhatsApp didn't start: {}", e.message);
             }
         });
     }
@@ -123,10 +132,11 @@ impl WhatsApp {
     pub fn status(&self) -> Value {
         let s = self.status.lock().unwrap();
         let count = self.store.lock().unwrap().as_ref().and_then(|d| d.count().ok()).unwrap_or(0);
-        let qr = s.qr.as_ref().filter(|(_, until)| *until > Instant::now());
+        let live = |code: &Option<(String, Instant)>| code.as_ref().filter(|(_, until)| *until > Instant::now()).map(|(code, _)| code.clone());
         json!({
             "state": s.state,
-            "qr": qr.map(|(code, _)| code),
+            "qr": live(&s.qr),
+            "code": live(&s.code),
             "account": s.account,
             "error": s.error,
             "history": s.history,
@@ -134,8 +144,10 @@ impl WhatsApp {
         })
     }
 
-    /// Starts the client: with a code to scan the first time, straight away after that.
-    pub async fn link(self: &Arc<Self>) -> ApiResult<()> {
+    /// Starts the client: with a code to scan the first time, or with `phone` one to type in on the
+    /// phone with that number. Straight away after that.
+    pub async fn link(self: &Arc<Self>, phone: Option<&str>) -> Result<()> {
+        let phone = phone.map(number).transpose().map_err(Error::bad)?;
         let mut bot = self.bot.lock().await;
         let state = self.status.lock().unwrap().state;
         if bot.is_some() && matches!(state, LinkState::Starting | LinkState::Qr | LinkState::Connected | LinkState::Reconnecting) {
@@ -149,7 +161,7 @@ impl WhatsApp {
             self.remove_session().await?;
         }
         *self.status.lock().unwrap() = Status { state: LinkState::Starting, ..Default::default() };
-        match self.start().await {
+        match self.start(phone).await {
             Ok(handle) => {
                 *bot = Some(handle);
                 Ok(())
@@ -161,7 +173,7 @@ impl WhatsApp {
         }
     }
 
-    async fn start(&self) -> anyhow::Result<BotHandle> {
+    async fn start(&self, phone: Option<String>) -> anyhow::Result<BotHandle> {
         std::fs::create_dir_all(&self.dir)?;
         {
             let mut store = self.store.lock().unwrap();
@@ -172,19 +184,53 @@ impl WhatsApp {
         let backend = SqliteStore::open(self.dir.join("session.db").to_string_lossy().as_ref()).await?;
         // Its handler must return at once, so a thread of its own writes things down, in order.
         let (tx, rx) = mpsc::channel::<Arc<Event>>();
-        let sink = Sink { status: self.status.clone(), store: self.store.clone(), linked: self.linked_mark(), me: Vec::new() };
+        let sink = Sink { status: self.status.clone(), store: self.store.clone(), linked: self.linked_mark(), by_code: phone.is_some(), me: Vec::new() };
         std::thread::Builder::new().name("whatsapp".into()).spawn(move || sink.run(rx))?;
-        let bot = Bot::builder()
+        let mut bot = Bot::builder()
             .with_backend(backend)
             .with_device_props(DevicePropsOverride::new().with_os("Clanker"))
-            .with_event_handler(Forward(StdMutex::new(tx)))
-            .build()
-            .await?;
-        Ok(bot.spawn())
+            .with_event_handler(Forward(StdMutex::new(tx)));
+        if let Some(phone_number) = phone {
+            bot = bot.with_pair_code(PairCodeOptions { phone_number, ..Default::default() });
+        }
+        Ok(bot.build().await?.spawn())
+    }
+
+    /// The client once it's connected, waiting a little when that's about to happen.
+    async fn connected(&self) -> Option<Arc<Client>> {
+        let until = Instant::now() + CONNECT_WAIT;
+        loop {
+            let state = self.status.lock().unwrap().state;
+            if state == LinkState::Connected {
+                return self.bot.lock().await.as_ref().map(|b| b.client());
+            }
+            let coming = matches!(state, LinkState::Starting | LinkState::Reconnecting) && self.linked_mark().exists();
+            if !coming || Instant::now() >= until {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Connects afresh. A phone stops an app that isn't on screen and changes networks, after which
+    /// the old connection is dead without anything saying so.
+    pub async fn wake(&self) {
+        // Not in the middle of linking, which a new connection would undo, nor of sending.
+        let Ok(_one) = self.sending.try_lock() else { return };
+        let client = self.bot.lock().await.as_ref().map(|b| b.client());
+        let Some(client) = client else { return };
+        {
+            let mut s = self.status.lock().unwrap();
+            if !matches!(s.state, LinkState::Connected | LinkState::Reconnecting) {
+                return;
+            }
+            s.state = LinkState::Reconnecting;
+        }
+        client.reconnect_immediately().await;
     }
 
     /// Stops waiting for a code to be scanned. A link that was made stays.
-    pub async fn cancel(&self) -> ApiResult<()> {
+    pub async fn cancel(&self) -> Result<()> {
         let mut bot = self.bot.lock().await;
         if self.linked_mark().exists() {
             return Ok(());
@@ -196,8 +242,8 @@ impl WhatsApp {
         self.remove_session().await
     }
 
-    /// Takes this computer off the phone's linked devices and deletes everything kept here.
-    pub async fn unlink(&self) -> ApiResult<()> {
+    /// Takes this device off the phone's linked devices and deletes everything kept here.
+    pub async fn unlink(&self) -> Result<()> {
         let mut bot = self.bot.lock().await;
         if let Some(handle) = bot.take() {
             // Without a connection the phone still lists it, until the user removes it there.
@@ -210,7 +256,7 @@ impl WhatsApp {
         remove(self.dir.clone()).await
     }
 
-    async fn remove_session(&self) -> ApiResult<()> {
+    async fn remove_session(&self) -> Result<()> {
         let _ = std::fs::remove_file(self.linked_mark());
         for name in ["session.db", "session.db-wal", "session.db-shm"] {
             let file = self.dir.join(name);
@@ -225,11 +271,11 @@ impl WhatsApp {
     pub async fn read<T: std::marker::Send + 'static>(
         &self,
         f: impl FnOnce(&Store) -> rusqlite::Result<T> + std::marker::Send + 'static,
-    ) -> ApiResult<T> {
+    ) -> Result<T> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let guard = store.lock().unwrap();
-            let db = guard.as_ref().ok_or_else(|| ApiError::bad("WhatsApp isn’t linked on this computer. The user can link it under Plugins."))?;
+            let db = guard.as_ref().ok_or_else(|| Error::bad("WhatsApp isn’t linked on this device. The user can link it under Plugins."))?;
             f(db).map_err(failed)
         })
         .await
@@ -237,42 +283,34 @@ impl WhatsApp {
     }
 
     /// The picture in a message, fetched from WhatsApp now.
-    pub async fn picture(&self, chat: String, id: String) -> ApiResult<Value> {
+    pub async fn picture(&self, chat: String, id: String) -> Result<Value> {
         let (kind, data) = self
             .read(move |db| db.picture(&chat, &id))
             .await?
-            .ok_or_else(|| ApiError::not_found("That message has no picture kept here. Ones that came before Clanker could look at pictures have none."))?;
-        let client = {
-            let bot = self.bot.lock().await;
-            let connected = self.status.lock().unwrap().state == LinkState::Connected;
-            bot.as_ref().filter(|_| connected).map(|b| b.client())
-        };
+            .ok_or_else(|| Error::not_found("That message has no picture kept here. Ones that came before Clanker could look at pictures have none."))?;
+        let client = self.connected().await;
         let (jpeg, small) =
-            whatsapp_media::fetch(client.as_deref(), &data).await.map_err(|e| ApiError::bad(format!("The picture couldn’t be fetched: {e}.")))?;
+            media::fetch(client.as_deref(), &data).await.map_err(|e| Error::bad(format!("The picture couldn’t be fetched: {e}.")))?;
         Ok(json!({ "kind": kind, "jpeg": jpeg.jpeg, "width": jpeg.width, "height": jpeg.height, "small": small }))
     }
 
     /// Sends a message, always with the prefix. One the user didn't see has to pass `may_answer`, or `may_talk`.
-    pub async fn send(&self, m: Send) -> ApiResult<Value> {
-        let text = outgoing(&m.text).map_err(ApiError::bad)?;
+    pub async fn send(&self, m: Send) -> Result<Value> {
+        let text = outgoing(&m.text).map_err(Error::bad)?;
         if m.key.trim().is_empty() {
-            return Err(ApiError::bad("A message needs a key."));
+            return Err(Error::bad("A message needs a key."));
         }
         if m.attachment.is_some() && (m.auto || text.chars().count() > 1024) {
-            return Err(ApiError::bad("Attachments need an explicit send and a caption up to 1024 characters including Clanker:."));
+            return Err(Error::bad("Attachments need an explicit send and a caption up to 1024 characters including Clanker:."));
         }
         let _one = self.sending.lock().await;
         let asked = m.chat.clone();
         let chat = self
             .read(move |db| db.knows(&asked))
             .await?
-            .ok_or_else(|| ApiError::not_found("There is no such WhatsApp chat. Find it with whatsapp_chats."))?;
-        let client = {
-            let bot = self.bot.lock().await;
-            let connected = self.status.lock().unwrap().state == LinkState::Connected;
-            bot.as_ref().filter(|_| connected).map(|b| b.client()).ok_or_else(|| ApiError::bad("WhatsApp isn’t connected right now. Nothing was sent."))?
-        };
-        let to: Jid = chat.parse().map_err(|_| ApiError::bad("That isn’t a chat that can be written to."))?;
+            .ok_or_else(|| Error::not_found("There is no such WhatsApp chat. Find it with whatsapp_chats."))?;
+        let client = self.connected().await.ok_or_else(|| Error::bad("WhatsApp isn’t connected right now. Nothing was sent."))?;
+        let to: Jid = chat.parse().map_err(|_| Error::bad("That isn’t a chat that can be written to."))?;
 
         let now = now_ms() as i64;
         let (key, to_chat, answers) = (m.key.clone(), chat.clone(), m.answers.clone());
@@ -281,13 +319,13 @@ impl WhatsApp {
             (true, false) => SentAs::ForUser,
             (true, true) => SentAs::Talk,
         };
-        let mentions = m.mentions.clone();
+        let (mentions, name) = (m.mentions.clone(), m.name.clone());
         let body = text.clone();
         let allowed = self
             .read(move |db| {
                 if sent_as != SentAs::Asked {
                     let Some(id) = answers.as_deref() else { return Ok(Err("An automatic message has to answer one.".to_string())) };
-                    let may = if sent_as == SentAs::Talk { db.may_talk(&to_chat, id, now)? } else { db.may_answer(&to_chat, id, now)? };
+                    let may = if sent_as == SentAs::Talk { db.may_talk(&to_chat, id, now, &name)? } else { db.may_answer(&to_chat, id, now)? };
                     if let Err(why) = may {
                         return Ok(Err(why));
                     }
@@ -305,10 +343,10 @@ impl WhatsApp {
                 })
             })
             .await?;
-        allowed.map_err(ApiError::forbidden)?;
+        allowed.map_err(Error::forbidden)?;
 
         let wire = match m.attachment {
-            Some(file) => file.upload(&client, &text, &m.mentions).await.map_err(ApiError::bad)?,
+            Some(file) => file.upload(&client, &text, &m.mentions).await.map_err(Error::bad)?,
             None => outgoing_message(&text, &m.mentions),
         };
         let stored = describe(&wire).unwrap_or_else(|| text.clone());
@@ -330,7 +368,7 @@ impl WhatsApp {
 }
 
 /// Deletes a file or folder that a client just closed, which Windows may hold for a moment longer.
-async fn remove(path: PathBuf) -> ApiResult<()> {
+async fn remove(path: PathBuf) -> Result<()> {
     for _ in 0..30 {
         let done = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
         match done {
@@ -339,7 +377,16 @@ async fn remove(path: PathBuf) -> ApiResult<()> {
             Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
         }
     }
-    Err(ApiError::internal(format!("Couldn’t delete {}. Close Clanker and delete it by hand.", path.display())))
+    Err(Error::internal(format!("Couldn’t delete {}. Close Clanker and delete it by hand.", path.display())))
+}
+
+/// A phone number as WhatsApp wants it: with the country code, digits only.
+fn number(phone: &str) -> std::result::Result<String, String> {
+    let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    if !(8..=15).contains(&digits.len()) || digits.starts_with('0') {
+        return Err("Enter the whole number with its country code, like +65 9123 4567.".into());
+    }
+    Ok(digits)
 }
 
 struct Forward(StdMutex<mpsc::Sender<Arc<Event>>>);
@@ -355,6 +402,8 @@ struct Sink {
     status: SharedStatus,
     store: SharedStore,
     linked: PathBuf,
+    /// Linking by number. WhatsApp offers codes to scan meanwhile, which nobody is shown.
+    by_code: bool,
     /// The user's own ids, for telling when someone means them.
     me: Vec<String>,
 }
@@ -377,19 +426,34 @@ impl Sink {
     fn write(&self, f: impl FnOnce(&mut Store) -> rusqlite::Result<()>) {
         if let Some(db) = self.store.lock().unwrap().as_mut() {
             if let Err(e) = f(db) {
-                eprintln!("clanker-host: WhatsApp messages weren't saved: {e}");
+                eprintln!("clanker: WhatsApp messages weren't saved: {e}");
             }
         }
     }
 
     fn on(&mut self, event: &Event) {
         match event {
+            Event::PairingQrCode(_) if self.by_code => {}
             Event::PairingQrCode(q) => self.set(|s| {
                 s.state = LinkState::Qr;
                 s.qr = Some((q.code.to_string(), Instant::now() + q.timeout));
             }),
+            Event::PairingCode(c) => self.set(|s| {
+                s.state = LinkState::Qr;
+                s.code = Some((c.code.clone(), Instant::now() + c.timeout));
+            }),
+            Event::PairingCodeError(e) => self.set(|s| {
+                let error = format!("WhatsApp gave no code. Check the number, or wait a few minutes before trying again. ({})", e.error);
+                *s = Status { state: LinkState::Error, error: Some(error), ..Default::default() }
+            }),
+            Event::PairingCodeRefresh(_) => self.set(|s| {
+                *s = Status { state: LinkState::Error, error: Some("WhatsApp wants a new code.".into()), ..Default::default() }
+            }),
+            // The code to type in can outlast the ones to scan, and the connection stays for it.
+            Event::PairingQrCodesExhausted(x) if !x.disconnected => {}
             Event::PairingQrCodesExhausted(_) => self.set(|s| {
-                *s = Status { state: LinkState::Error, error: Some("No one scanned the code in time.".into()), ..Default::default() }
+                let error = if self.by_code { "The code ran out before it was entered." } else { "No one scanned the code in time." };
+                *s = Status { state: LinkState::Error, error: Some(error.into()), ..Default::default() }
             }),
             Event::PairSuccess(p) => {
                 let _ = std::fs::write(&self.linked, "");
@@ -402,6 +466,7 @@ impl Sink {
                 self.set(|s| {
                     s.state = LinkState::Starting;
                     s.qr = None;
+                    s.code = None;
                     s.account = Some(format!("+{}", p.id.user));
                 });
                 self.knows_me(&p.id, Some(&p.lid));
@@ -413,6 +478,7 @@ impl Sink {
             Event::Connected(_) => self.set(|s| {
                 s.state = LinkState::Connected;
                 s.qr = None;
+                s.code = None;
                 s.error = None;
             }),
             Event::Disconnected(_) => self.set(|s| {
@@ -600,7 +666,7 @@ fn tags(m: &wa::Message) -> Vec<String> {
     context(m).map(|c| c.mentioned_jid.iter().take(50).cloned().collect()).unwrap_or_default()
 }
 
-fn valid_tags(text: &str, ids: &[String], recent: &[crate::whatsapp_store::Message]) -> bool {
+fn valid_tags(text: &str, ids: &[String], recent: &[crate::store::Message]) -> bool {
     ids.len() <= 5 && ids.iter().all(|id| {
         let Some((n, server)) = id.split_once('@') else { return false };
         matches!(server, "lid" | "s.whatsapp.net") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
@@ -610,7 +676,7 @@ fn valid_tags(text: &str, ids: &[String], recent: &[crate::whatsapp_store::Messa
 }
 
 fn outgoing_message(text: &str, ids: &[String]) -> wa::Message {
-    use crate::whatsapp_media::with;
+    use crate::media::with;
     use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt;
     if ids.is_empty() {
         return wa::Message::text(text);
@@ -708,7 +774,7 @@ fn preview(t: &wa::message::ExtendedTextMessage) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::whatsapp_media::with;
+    use crate::media::with;
     use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt;
 
     #[test]
@@ -729,7 +795,7 @@ mod tests {
 
     #[test]
     fn answering_clankers_message_speaks_to_it() {
-        let sink = Sink { status: Default::default(), store: Default::default(), linked: PathBuf::new(), me: vec!["6591@s.whatsapp.net".into()] };
+        let sink = Sink { status: Default::default(), store: Default::default(), linked: PathBuf::new(), by_code: false, me: vec!["6591@s.whatsapp.net".into()] };
         let quoting = |who: &str, text: &str| {
             with(|m: &mut wa::Message| {
                 m.extended_text_message = with(|t: &mut wa::message::ExtendedTextMessage| {

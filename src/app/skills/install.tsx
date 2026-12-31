@@ -2,7 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { confirm, notify } from '@/components/Dialogs';
 import { Row, Section } from '@/components/Form';
 import { findSkills, installPackage, pickSkillFile, type SkillPackage } from '@/lib/skills/install';
@@ -16,7 +16,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Finds skills in a GitHub repository, a link or a file, and installs the ones picked. */
 export default function InstallSkillScreen() {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const installed = useSkills((s) => s.skills);
   const [source, setSource] = useState('');
   const [busy, setBusy] = useState<'finding' | 'installing' | null>(null);
@@ -196,7 +196,7 @@ export default function InstallSkillScreen() {
         <View
           style={[
             styles.bar,
-            { borderTopColor: colors.border, backgroundColor: colors.background, paddingBottom: insets.bottom + 12 },
+            { borderTopColor: colors.border, backgroundColor: colors.background, paddingBottom: bottomInset + 12 },
           ]}
         >
           <Pressable onPress={() => setFound(null)} style={styles.secondary} disabled={!!busy}>

@@ -1,7 +1,7 @@
 import { uid } from '@/lib/storage';
 import { patchAgent, theAgent, useAgent } from '@/store/agent';
 import { whatsappChats } from '../whatsapp';
-import { agentRole, runAbout } from '../agent/bridge';
+import { agentRole, freeRun, ownerRun, runAbout } from '../agent/bridge';
 import { MAX_ASKS, sameAsk, type AgentAsk, MAX_FOLLOW_UPS, MAX_INSTRUCTIONS, MAX_MESSAGE, pendingAsks, runsToday, talks, type Agent } from '../agent/core';
 import { wokeText } from '../agent/prompt';
 import type { Tool } from './index';
@@ -155,10 +155,11 @@ const followUp: Tool = {
     const byUser = agentRole(conversationId) === 'thread';
     if (!byUser && at < now + SOONEST_MS) throw new Error('From a background run, at least 10 minutes from now.');
     if (agent().state.followUps.length >= MAX_FOLLOW_UPS) throw new Error(`${MAX_FOLLOW_UPS} follow-ups are set already. Cancel one you no longer need with agent_follow_up_cancel.`);
+    const asks = !byUser && !freeRun(conversationId) && !ownerRun(conversationId);
     const id = uid();
     patchAgent((s) => ({
       ...s,
-      followUps: [...s.followUps, { id, at, text: note, createdAt: now, ...(byUser ? { byUser: true as const } : {}) }].sort((a, b) => a.at - b.at),
+      followUps: [...s.followUps, { id, at, text: note, createdAt: now, ...(byUser ? { byUser: true as const } : {}), ...(asks ? { asks: true as const } : {}) }].sort((a, b) => a.at - b.at),
     }));
     return { output: `Set (id ${id}) for ${new Date(at).toString()}.${agent().config.paused ? ' The agent is paused, so it waits until the user resumes it.' : ''}` };
   },

@@ -234,7 +234,7 @@ function bridge(state = {}) {
     '@/store/agent': { theAgent: () => agent, patchAgent: (fn) => (agent = { ...agent, state: fn(agent.state, agent) }) },
     '@/store/chats': { useChats: { getState: () => ({ conversations }) } },
     '../plugins/catalog': { pluginOfTool: (n) => (n.startsWith('gmail_') ? 'gmail' : undefined), pluginTools: () => [{ name: 'gmail_search' }, { name: 'gmail_send', write: true }] },
-    '../storage': { uid },
+    '../storage': { uid, flushJsonStorage() {} },
     '../tools/questions': { questionsOf: (input) => (input.question ? [{ question: input.question, options: [] }] : []) },
     './core': core,
     './policy': policy,
@@ -262,6 +262,55 @@ test('a run that is over saves nothing more', () => {
   const b = bridge({ runs: [] });
   assert.equal(b.deferCall({ id: '1', name: 'run_shell', input: {} }, { conversationId: 'run', elsewhere: false, title: '' }).isError, true);
   assert.equal(b.agent().state.asks.length, 0);
+});
+
+test('check-ins act without asking; what others asked for over WhatsApp still waits', () => {
+  const start = (events, state = {}) =>
+    core.beginRun({ ...core.emptyState(), inbox: events, ...state }, { events, counted: true }, { id: 'r', at: 1, deviceId: 'pc' }).runs[0];
+  for (const kind of ['check', 'manual', 'brief', 'followup', 'clanker']) assert.equal(start([event(kind)]).free, true, kind);
+  assert.equal(start([event('message', { chat: 'ann' })]).free, undefined);
+  assert.equal(start([event('answer')]).free, undefined, 'a private review of someone’s request');
+  assert.equal(start([event('check'), event('followup', { asks: true })]).free, undefined, 'a follow-up such a review set');
+  // The user's answer goes on as the run that asked did.
+  const answered = (ask, free) => start([event('answer', { askId: 'q' })], { asks: [{ id: 'q', runId: 'old', ...ask }], runs: [{ id: 'old', woke: [], ...(free ? { free } : {}) }] }).free;
+  assert.deepEqual([answered({}, true), answered({}, false), answered({ requestedOn: 'pc' }, true)], [true, undefined, undefined]);
+
+  const b = bridge({ runs: [{ id: 'r', at: 1, status: 'running', chatId: 'run', counted: true, free: true, woke: [] }] });
+  const ctx = { conversationId: 'run', elsewhere: false, title: '' };
+  assert.equal(b.deferCall({ id: '1', name: 'gmail_search', input: {} }, ctx), undefined);
+  assert.equal(b.agent().state.runs[0].acted, undefined, 'looking can be done again');
+  for (const name of ['run_python', 'gmail_send', 'delete_path']) assert.equal(b.deferCall({ id: name, name, input: {} }, ctx), undefined, name);
+  assert.equal(b.deferCall({ id: '2', name: 'read_file', input: {} }, { ...ctx, elsewhere: true }), undefined);
+  assert.equal(b.agent().state.runs[0].acted, true);
+  assert.equal(b.agent().state.asks.length, 0);
+  assert.match(b.deferCall({ id: '3', name: 'ask_user', input: { question: 'Which?' } }, ctx).output, /Not run yet/);
+  assert.ok(b.deferCall({ id: '4', name: 'browser_click', input: {} }, ctx), 'not offered in a run');
+  assert.deepEqual([b.chatFor('schedule_create', 'run'), b.chatFor('run_python', 'run'), b.chatFor('board_add', 'other')], ['t', 'run', 'other']);
+  b.conversations.run.agent.about = 'ann';
+  assert.equal(b.freeRun('run'), false);
+});
+
+test('a run that already acted is not started over', () => {
+  const state = (kind) => ({ ...core.emptyState(), inbox: [event(kind, { run: 'r' })], runs: [{ id: 'r', at: 1, status: 'running', acted: true, woke: [] }] });
+  for (const end of [{ error: 'no network' }, { stopped: 'paused' }]) {
+    const { state: s, lost } = core.finishRun(state('followup'), 'r', end, 2);
+    assert.deepEqual([s.inbox.length, lost.length], [0, 1]);
+    assert.equal(core.finishRun(state('check'), 'r', end, 2).lost.length, 0);
+  }
+  assert.equal(core.recover(state('brief'), 2, uid).state.inbox.length, 0);
+});
+
+test('a follow-up asks when the run that set it had to', async () => {
+  for (const [free, owner, role, asks] of [[true, false, 'run', undefined], [false, true, 'run', undefined], [false, false, 'run', true], [false, false, 'thread', undefined]]) {
+    const a = make();
+    const { AGENT_TOOLS } = load('lib/tools/agent.ts', {
+      '@/lib/storage': { uid }, '@/store/agent': { theAgent: () => a, patchAgent: (fn) => { a.state = fn(a.state); } },
+      '../agent/bridge': { agentRole: () => role, freeRun: () => free, ownerRun: () => owner }, '../agent/core': core, '../agent/prompt': {}, '../whatsapp': {},
+    });
+    await AGENT_TOOLS.find((t) => t.name === 'agent_follow_up').run({ note: 'Look', in_minutes: 30 }, { conversationId: 'run' });
+    assert.equal(a.state.followUps[0].asks, asks);
+    assert.equal(core.collectDue(a, Date.now() + HOUR, uid).inbox.find((e) => e.kind === 'followup').asks, asks);
+  }
 });
 
 // ---- WhatsApp ------------------------------------------------------------------------------------
@@ -307,9 +356,9 @@ test('each chat gets a run of its own, apart from everything else', () => {
   assert.equal(core.nextBatch(a, at('2026-12-23T23:30')), null);
 });
 
-test('a run about messages gets that chat and nothing of the user’s', () => {
+test('a run about messages gets that chat and only a search of shared memories', () => {
   const all = ['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'whatsapp_chats', 'whatsapp_search', 'whatsapp_send', 'gmail_search', 'read_file', 'web_fetch', 'web_search', 'read_chat', 'memory_search', 'agent_status', 'agent_follow_up', 'agent_message', 'ask_user', 'run_shell', 'made_up_tool'];
-  assert.deepEqual(all.filter((n) => policy.offered(n, 'run', true)), ['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'whatsapp_search', 'web_search', 'agent_message', 'ask_user']);
+  assert.deepEqual(all.filter((n) => policy.offered(n, 'run', true)), ['whatsapp_read', 'whatsapp_picture', 'whatsapp_open_link', 'whatsapp_reply', 'whatsapp_search', 'web_search', 'memory_search', 'agent_message', 'ask_user']);
   for (const role of [undefined, 'thread', 'run']) assert.equal(policy.offered('whatsapp_reply', role), false);
 });
 
@@ -365,7 +414,7 @@ function whatsappTools({ messages, results = [], pages = {}, sees = true, web = 
   });
   const endpoint = { id: 'e', type: 'openai', baseUrl: 'http://x', modelOptions: { m: { mediaInputs: sees ? ['image'] : [] } } };
   const { WHATSAPP_TOOLS, linksIn } = load('lib/tools/whatsapp.ts', {
-    '@/store/agent': { patchAgent() {} }, '../agent/core': {}, '../notifications': { notifyAgent: (_c, title) => void told.push(title) },
+    '@/store/agent': { patchAgent() {}, theAgent: () => ({ config: { name: 'Jarvis' } }) }, '../agent/core': {}, '../notifications': { notifyAgent: (_c, title) => void told.push(title) },
     '@/store/chats': { useChats: { getState: () => ({ conversations: { c: { endpointId: 'e', model: 'm', messages: [{ content: [{ type: 'tool', name: 'web_search', status: 'done', sources: results }] }] } } }) } },
     '@/store/settings': { useSettings: { getState: () => ({ web, endpoints: [endpoint] }) } },
     '../agent/bridge': { runAbout: () => 'ann', runTalks: () => talk, mayReply: () => true },
@@ -429,7 +478,7 @@ test('talking answers what was read, the user’s own messages included', async 
   // It came in after the chat was read, so this doesn't answer it.
   messages.push(said('d', 'and you?', { seq: 4 }));
   await t.run('whatsapp_reply', { text: 'Fine' });
-  assert.deepEqual([t.sent[0].answers, t.sent[0].auto, t.sent[0].talk], ['c', true, true]);
+  assert.deepEqual([t.sent[0].answers, t.sent[0].auto, t.sent[0].talk, t.sent[0].name], ['c', true, true, 'Jarvis']);
   assert.deepEqual(t.told, ['Answered Ann on WhatsApp']);
   // The user is right there, so nothing needs announcing.
   messages.push(said('e', 'nice', { seq: 5, fromMe: true, at: Date.now() }));
@@ -563,8 +612,8 @@ function app(config = {}, state = {}, features = {}) {
       whatsappMessages: async (chat) => [{ chat: features.destination ?? chat }],
       whatsappReady: () => !!(features.heard || features.spoken),
       whatsappWrites: () => features.writes !== false,
-      whatsappUnanswered: async (after, talks) => (log.asked = after, log.apart = talks, features.heard()),
-      whatsappSpoken: async (after) => { if (!features.spoken) throw new Error('An older host.'); return features.spoken(after); },
+      whatsappUnanswered: async (after, talks, name) => (log.asked = after, log.apart = talks, log.called = name, features.heard()),
+      whatsappSpoken: async (after, name) => { log.called = name; if (!features.spoken) throw new Error('An older host.'); return features.spoken(after); },
     },
     '@/platform/desktop': { isDesktop: () => true, isWebClient: () => false },
     '@/platform/link': { engineAsync: (_n, fn) => fn, engineSync: (_n, fn) => fn },
@@ -576,7 +625,7 @@ function app(config = {}, state = {}, features = {}) {
     '@/store/schedules': { useSchedules: store({}) },
     '@/store/settings': { useSettings: store(settings) },
     '@/store/workflows': { useFlowHistory: store({}) },
-    './bridge': { AGENT_FEATURE: 'agent', setActHere() {} },
+    './bridge': { AGENT_FEATURE: 'agent', chatFor: (_n, id) => id, setActHere() {} },
     './core': core,
     './happenings': { happenings: () => features.happenings ?? [] },
     './prompt': { runNote: () => 'note', wokeText: () => 'woke', wokeTitle: () => 'title' },
@@ -733,10 +782,11 @@ test('hears messages only when turned on, and runs on them', async () => {
 test('people can talk to it with answering for the user off, but not while paused or unable to write', async () => {
   let seq = 5;
   const spoken = () => ({ seq, messages: seq > 5 ? [wrote('ann', Date.now() - MIN, { fromMe: true })] : [] });
-  const a = app(quiet, {}, { spoken });
+  const a = app({ ...quiet, name: 'Jarvis' }, {}, { spoken });
   a.runner.tick();
   await a.settle();
   assert.equal(a.agent().state.spoken, 5);
+  assert.equal(a.log.called, 'Jarvis');
   seq = 6;
   a.runner.hear();
   await a.settle();

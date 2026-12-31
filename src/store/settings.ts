@@ -36,7 +36,7 @@ export function wholeAtLeast(n: unknown, min: number, fallback: number): number 
 /** What sending does while a reply is running: wait for it to finish, or steer it mid-task. */
 export type FollowUpMode = 'queue' | 'steer';
 
-/** When prompt suggestions are written afresh: once a day, each time the app starts, or for every new chat. */
+/** When starter prompts are written afresh: once a day, each time the app starts, or for every new chat. */
 export type SuggestionRefresh = 'daily' | 'launch' | 'chat';
 
 /**
@@ -228,16 +228,20 @@ interface SettingsState {
   showArchived: boolean;
   /** Whether a short request after the first reply names the chat. */
   titleGeneration: boolean;
-  /** Whether new chats show automatically generated prompt suggestions. */
+  /** Whether new chats show automatically generated starter prompts. */
   suggestions: boolean;
+  /** Whether the composer offers a next message after each completed reply. */
+  followUpSuggestions: boolean;
   /** Whether chat text can be selected by holding it (to copy it or ask about it). */
   textSelection: boolean;
   /** Whether replies that finish, or stop to ask something, while the app is out of sight are announced (lib/notifications). */
   notifications: boolean;
   /** The model that names chats, or null for the chat's own model. */
   titleModel: ModelRef | null;
-  /** The model that writes prompt suggestions, or null for the selected model. */
+  /** The model that writes starter prompts for new chats, or null for the selected model. */
   suggestionModel: ModelRef | null;
+  /** The model that writes the next message offered after a reply, or null for the chat's own model. */
+  followUpSuggestionModel: ModelRef | null;
   /** The model that saves memories after each reply, or null for the chat's own model. */
   memoryModel: ModelRef | null;
   /** The embedding model that finds memories by meaning, or null to find them by words alone (see lib/memoryIndex). */
@@ -316,10 +320,12 @@ interface SettingsState {
   setShowArchived: (on: boolean) => void;
   setTitleGeneration: (on: boolean) => void;
   setSuggestions: (on: boolean) => void;
+  setFollowUpSuggestions: (on: boolean) => void;
   setTextSelection: (on: boolean) => void;
   setNotifications: (on: boolean) => void;
   setTitleModel: (ref: ModelRef | null) => void;
   setSuggestionModel: (ref: ModelRef | null) => void;
+  setFollowUpSuggestionModel: (ref: ModelRef | null) => void;
   setMemoryModel: (ref: ModelRef | null) => void;
   setEmbeddingModel: (ref: ModelRef | null) => void;
   setSkillModel: (ref: ModelRef | null) => void;
@@ -379,10 +385,12 @@ export const useSettings = create<SettingsState>()(
       showArchived: false,
       titleGeneration: true,
       suggestions: true,
+      followUpSuggestions: true,
       textSelection: true,
       notifications: true,
       titleModel: null,
       suggestionModel: null,
+      followUpSuggestionModel: null,
       memoryModel: null,
       embeddingModel: null,
       skillModel: null,
@@ -436,6 +444,7 @@ export const useSettings = create<SettingsState>()(
         // Side tasks that used the removed endpoint go back to the chat's model.
         const titleModel = get().titleModel?.endpointId === id ? null : get().titleModel;
         const suggestionModel = get().suggestionModel?.endpointId === id ? null : get().suggestionModel;
+        const followUpSuggestionModel = get().followUpSuggestionModel?.endpointId === id ? null : get().followUpSuggestionModel;
         const memoryModel = get().memoryModel?.endpointId === id ? null : get().memoryModel;
         const embeddingModel = get().embeddingModel?.endpointId === id ? null : get().embeddingModel;
         const skillModel = get().skillModel?.endpointId === id ? null : get().skillModel;
@@ -450,7 +459,7 @@ export const useSettings = create<SettingsState>()(
         // Orchestrator pairs keep the models they lost: a pair is something the user named and set up,
         // so it stays on the list showing which side needs a new model, rather than disappearing or
         // being moved to another model behind their back.
-        set({ endpoints, active, efforts, titleModel, suggestionModel, memoryModel, embeddingModel, skillModel, subagentModel, subagentModels, sideModel, favoriteModels, swarmRoleModels });
+        set({ endpoints, active, efforts, titleModel, suggestionModel, followUpSuggestionModel, memoryModel, embeddingModel, skillModel, subagentModel, subagentModels, sideModel, favoriteModels, swarmRoleModels });
       },
       moveEndpoint: (id, target) => {
         const { endpoints } = get();
@@ -499,10 +508,12 @@ export const useSettings = create<SettingsState>()(
       setShowArchived: (showArchived) => set({ showArchived }),
       setTitleGeneration: (titleGeneration) => set({ titleGeneration }),
       setSuggestions: (suggestions) => set({ suggestions }),
+      setFollowUpSuggestions: (followUpSuggestions) => set({ followUpSuggestions }),
       setTextSelection: (textSelection) => set({ textSelection }),
       setNotifications: (notifications) => set({ notifications }),
       setTitleModel: (titleModel) => set({ titleModel }),
       setSuggestionModel: (suggestionModel) => set({ suggestionModel }),
+      setFollowUpSuggestionModel: (followUpSuggestionModel) => set({ followUpSuggestionModel }),
       setMemoryModel: (memoryModel) => set({ memoryModel }),
       setEmbeddingModel: (embeddingModel) => set({ embeddingModel }),
       setSkillModel: (skillModel) => set({ skillModel }),
@@ -599,7 +610,7 @@ export const useSettings = create<SettingsState>()(
     {
       name: 'settings',
       storage: jsonFileStorage,
-      version: 7,
+      version: 8,
       // Endpoint headers are kept in the keychain (lib/secrets), and left out here once they're there.
       partialize: (s) => ({ ...s, endpoints: s.endpoints.map(persistedEndpoint) }),
       migrate: (persisted, version) => {
@@ -653,6 +664,11 @@ export const useSettings = create<SettingsState>()(
         if (version < 7) {
           state.voice = { ...VOICE_DEFAULTS, ...(state.voice ?? {}) };
           state.computer = { ...COMPUTER_DEFAULTS, ...(state.computer ?? {}) };
+        }
+        // v7 had one switch and model for starters and follow-ups; follow-ups keep what was chosen.
+        if (version < 8) {
+          state.followUpSuggestions = state.suggestions ?? true;
+          state.followUpSuggestionModel = state.suggestionModel ?? null;
         }
         return state;
       },

@@ -11,7 +11,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{redirect, Client, Url};
 use serde::Serialize;
 
-use crate::whatsapp_media::{jpeg, Jpeg};
+use crate::media::{jpeg, Jpeg};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECTS: usize = 8;
@@ -200,7 +200,7 @@ mod tests {
         assert!(e.contains("private network"), "{e}");
     }
 
-    /// Needs the internet: `cargo test -p clanker-host -- --ignored opens_real_links`.
+    /// Needs the internet: `cargo test -p clanker-whatsapp -- --ignored opens_real_links`.
     #[tokio::test]
     #[ignore]
     async fn opens_real_links() {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["host", "headless", "app", "p2p", "p2p-android"]
+members = ["host", "headless", "app", "p2p", "p2p-android", "whatsapp", "whatsapp-android"]
 
 # Keep transcribe-rs's rc.12 API with the DLL path fix for newer Cargo layouts.
 [patch.crates-io]
@@ -33,3 +33,10 @@ opt-level = 2
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# The WhatsApp library in the phone app (scripts/build-p2p.mjs): it waits on the network, so small beats fast.
+[profile.phone]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1

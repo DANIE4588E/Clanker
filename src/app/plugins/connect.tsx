@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomInset } from '@/components/tabFrameContext';
 import { browserSignIn, settleConnecting } from '@/components/PluginActions';
 import { PluginTile } from '@/components/PluginIcon';
 import { QrCode } from '@/components/QrCode';
@@ -23,10 +24,11 @@ import {
 } from '@/lib/plugins/auth';
 import { pluginById, pluginGranted, type PluginDef } from '@/lib/plugins/catalog';
 import { PROVIDERS, type TokenConfig } from '@/lib/plugins/providers';
-import { cancelWhatsAppLink, linkWhatsApp, whatsappStatus, type WhatsAppStatus } from '@/lib/whatsapp';
+import { cancelWhatsAppLink, hideLinkCode, linkWhatsApp, showLinkCode, whatsappStatus, type WhatsAppStatus } from '@/lib/whatsapp';
 import { desktopConfig } from '@/platform/desktop';
 import { useTheme } from '@/lib/theme';
 import { AGENT_ID, useAgent } from '@/store/agent';
+import { selfDeviceId } from '@/store/devices';
 import { usePlugins } from '@/store/plugins';
 
 type Mode = 'setup' | 'device' | 'token' | 'qr';
@@ -148,7 +150,7 @@ function OpenButton({ label, url }: { label: string; url: string }) {
 
 function DeviceSignIn({ plugin, onSignedIn, onUseToken }: { plugin: PluginDef; onSignedIn: () => void; onUseToken: () => void }) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const provider = PROVIDERS[plugin.provider];
   const [session, setSession] = useState<DeviceSession | null>(null);
   const [failure, setFailure] = useState('');
@@ -225,7 +227,7 @@ function DeviceSignIn({ plugin, onSignedIn, onUseToken }: { plugin: PluginDef; o
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <SheetHeader title={`Connect ${plugin.title}`} />
-      <View style={[styles.form, { paddingBottom: insets.bottom + 32 }]}>
+      <View style={[styles.form, { paddingBottom: bottomInset + 32 }]}>
         <PluginTile id={plugin.id} size={60} />
         <Text style={[styles.formTitle, { color: colors.text }]}>Enter this code on {provider.title}</Text>
         <Text style={[styles.formLead, { color: colors.textSecondary }]}>
@@ -277,16 +279,31 @@ function DeviceSignIn({ plugin, onSignedIn, onUseToken }: { plugin: PluginDef; o
   );
 }
 
-// ---- A code to scan (WhatsApp) ----------------------------------------------------------------
+// ---- A code to scan or type in (WhatsApp) -----------------------------------------------------
+
+/** WhatsApp shows the boxes for it as two halves. */
+const halves = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`;
 
 function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () => void }) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const [agreed, setAgreed] = useState(false);
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
   const [failure, setFailure] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const watch = useAgent((s) => s.agents[AGENT_ID]?.config.watch);
+  // A phone can't scan its own screen, so there it starts with the number.
+  const onPhone = !desktopConfig();
+  const [byNumber, setByNumber] = useState(onPhone);
+  const [number, setNumber] = useState('');
+  /** The number a code was asked for. */
+  const [phone, setPhone] = useState('');
+  const [copied, setCopied] = useState(false);
+  // The next link waits until the one before it is called off.
+  const cancelling = useRef<Promise<void>>(Promise.resolve());
+  const digits = number.replace(/\D/g, '');
+  const whole = digits.length >= 8 && digits.length <= 15 && !digits.startsWith('0');
+  // An agent on another device answers through that one's link.
+  const watch = useAgent((s) => (s.agents[AGENT_ID]?.config.runOn === selfDeviceId() ? s.agents[AGENT_ID].config.watch : undefined));
   const does = watch && [watch.whatsapp && 'answer new messages without asking you first', talks({ watch }) && 'join in when anyone says “Clanker” in a chat'].filter(Boolean).join(', and ');
   const linked = useRef(onLinked);
   useEffect(() => {
@@ -294,8 +311,9 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
   });
 
   useEffect(() => {
-    if (!agreed) return;
+    if (!agreed || (byNumber && !phone)) return;
     let over = false;
+    let shown = '';
     let timer: ReturnType<typeof setTimeout> | undefined;
     const look = async () => {
       try {
@@ -312,27 +330,51 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
           setFailure(s.error ?? 'The link didn’t work.');
           return;
         }
+        if (s.account) setFailure('');
+        else if (s.code && s.code !== shown) {
+          shown = s.code;
+          showLinkCode(halves(s.code));
+        } else if (shown && !s.code) {
+          // One entered at the last moment still goes through, so it keeps looking.
+          setFailure('The code ran out.');
+        }
         timer = setTimeout(look, 1000);
       } catch (e) {
         if (!over) setFailure(message(e));
       }
     };
-    linkWhatsApp().then(look, (e) => !over && setFailure(message(e)));
+    void cancelling.current.then(() => {
+      if (!over) linkWhatsApp(byNumber ? phone : undefined).then(look, (e) => !over && setFailure(message(e)));
+    });
     return () => {
       // Closed or tried again before it was linked. A link already made stays.
-      if (!over) void cancelWhatsAppLink().catch(() => {});
+      if (!over) cancelling.current = cancelWhatsAppLink().catch(() => {});
       over = true;
       clearTimeout(timer);
+      hideLinkCode();
     };
-  }, [agreed, attempt]);
+  }, [agreed, byNumber, phone, attempt]);
 
+  const again = () => {
+    setFailure('');
+    setStatus(null);
+    setCopied(false);
+    setAttempt((n) => n + 1);
+  };
+  const change = (toNumber: boolean) => {
+    setByNumber(toNumber);
+    setPhone('');
+    again();
+  };
+  const asking = byNumber && !phone;
   const scanned = !!status?.account;
+  const code = byNumber ? status?.code : status?.qr;
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <SheetHeader title={`Connect ${plugin.title}`} />
-      <KeyboardAwareScrollView contentContainerStyle={[styles.form, { paddingBottom: insets.bottom + 32 }]}>
+      <KeyboardAwareScrollView contentContainerStyle={[styles.form, { paddingBottom: bottomInset + 32 }]} keyboardShouldPersistTaps="handled">
         <PluginTile id={plugin.id} size={60} />
-        <Text style={[styles.formTitle, { color: colors.text }]}>{agreed ? 'Scan this with your phone' : 'Link your WhatsApp'}</Text>
+        <Text style={[styles.formTitle, { color: colors.text }]}>{!agreed ? 'Link your WhatsApp' : asking ? 'Your WhatsApp number' : byNumber ? 'Enter this code in WhatsApp' : 'Scan this with your phone'}</Text>
         {!agreed ? (
           <>
             <Text style={[styles.formLead, { color: colors.textSecondary }]}>
@@ -347,9 +389,17 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
             <View style={[styles.note, { backgroundColor: colors.surface }]}>
               <Feather name="hard-drive" size={18} color={colors.textSecondary} />
               <Text style={[styles.noteText, { color: colors.text }]}>
-                Your messages are kept unencrypted on this computer until you remove the plugin. What an agent reads goes to the model you use and into its chat, which may sync to your other devices.
+                Your messages are kept {onPhone ? 'in this phone’s app storage' : 'unencrypted on this computer'} until you remove the plugin. What an agent reads goes to the model you use and into its chat, which may sync to your other devices.
               </Text>
             </View>
+            {onPhone && (
+              <View style={[styles.note, { backgroundColor: colors.surface }]}>
+                <Feather name="smartphone" size={18} color={colors.textSecondary} />
+                <Text style={[styles.noteText, { color: colors.text }]}>
+                  New messages come in while Clanker is running. The ones you miss arrive when you open it again.
+                </Text>
+              </View>
+            )}
             {!!does && (
               <View style={[styles.note, { backgroundColor: colors.surface }]}>
                 <Feather name="corner-up-left" size={18} color={colors.textSecondary} />
@@ -362,10 +412,69 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
               <Text style={[styles.ctaText, { color: colors.background }]}>Link anyway</Text>
             </Pressable>
           </>
+        ) : asking ? (
+          <>
+            <Text style={[styles.formLead, { color: colors.textSecondary }]}>Enter the number you use WhatsApp with, starting with the country code. WhatsApp then gives you a code to link with.</Text>
+            <View style={[styles.field, { backgroundColor: colors.surface }]}>
+              <TextInput
+                value={number}
+                onChangeText={setNumber}
+                placeholder="+65 9123 4567"
+                placeholderTextColor={colors.textTertiary}
+                keyboardType="phone-pad"
+                autoComplete="tel"
+                textContentType="telephoneNumber"
+                accessibilityLabel="WhatsApp number with country code"
+                autoFocus
+                onSubmitEditing={() => whole && setPhone(digits)}
+                style={[styles.fieldInput, { color: colors.text }]}
+              />
+            </View>
+            <Pressable
+              onPress={() => setPhone(digits)}
+              disabled={!whole}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.cta, { backgroundColor: colors.text, opacity: !whole ? 0.4 : pressed ? 0.8 : 1 }]}
+            >
+              <Text style={[styles.ctaText, { color: colors.background }]}>Get a code</Text>
+            </Pressable>
+            <Pressable onPress={() => change(false)} hitSlop={8} accessibilityRole="button" style={styles.textButton}>
+              <Text style={[styles.textButtonLabel, { color: colors.link }]}>{onPhone ? 'WhatsApp is on another phone' : 'Scan a code instead'}</Text>
+            </Pressable>
+          </>
         ) : (
           <>
-            <Steps steps={['Open WhatsApp on your phone.', 'Go to Settings (on Android: ⋮) → Linked devices → Link a device.', 'Point the phone at this code.']} />
-            {status?.qr && !failure && (
+            <Steps
+              steps={
+                byNumber
+                  ? [
+                      'Open WhatsApp and tap its notification about linking a device. Without one, go to Settings (on Android: ⋮) → Linked devices → Link a device → Link with phone number instead.',
+                      'Enter this code.',
+                      'Come back to Clanker.',
+                    ]
+                  : ['Open WhatsApp on your phone.', 'Go to Settings (on Android: ⋮) → Linked devices → Link a device.', 'Point the phone at this code.']
+              }
+            />
+            {byNumber && status?.code && !failure && (
+              <View style={[styles.codeCard, { backgroundColor: colors.surface }]}>
+                <Text selectable style={[styles.code, { color: colors.text }]}>
+                  {halves(status.code)}
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    void Clipboard.setStringAsync(status.code!);
+                    setCopied(true);
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  style={[styles.copy, { backgroundColor: colors.chrome }]}
+                >
+                  <Feather name={copied ? 'check' : 'copy'} size={15} color={colors.text} />
+                  <Text style={[styles.copyText, { color: colors.text }]}>{copied ? 'Copied' : 'Copy'}</Text>
+                </Pressable>
+              </View>
+            )}
+            {!byNumber && status?.qr && !failure && (
               <View style={styles.qr}>
                 <QrCode text={status.qr} size={264} label="Code to scan with WhatsApp on your phone" />
               </View>
@@ -374,11 +483,7 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
               <>
                 <Text style={[styles.failure, { color: colors.danger }]}>{failure}</Text>
                 <Pressable
-                  onPress={() => {
-                    setFailure('');
-                    setStatus(null);
-                    setAttempt((n) => n + 1);
-                  }}
+                  onPress={again}
                   accessibilityRole="button"
                   style={({ pressed }) => [styles.cta, { backgroundColor: colors.text, opacity: pressed ? 0.8 : 1 }]}
                 >
@@ -388,8 +493,13 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
             ) : (
               <View style={[styles.waiting, styles.centered]}>
                 <ActivityIndicator color={colors.textTertiary} />
-                <Text style={[styles.waitingText, { color: colors.textSecondary }]}>{scanned ? 'Linking…' : status?.qr ? 'Waiting for your phone…' : 'Getting a code…'}</Text>
+                <Text style={[styles.waitingText, { color: colors.textSecondary }]}>{scanned ? 'Linking…' : code ? (byNumber ? 'Waiting for WhatsApp…' : 'Waiting for your phone…') : 'Getting a code…'}</Text>
               </View>
+            )}
+            {!scanned && (
+              <Pressable onPress={() => change(true)} hitSlop={8} accessibilityRole="button" style={styles.textButton}>
+                <Text style={[styles.textButtonLabel, { color: colors.link }]}>{byNumber ? 'Change the number' : 'Link with a phone number instead'}</Text>
+              </Pressable>
             )}
           </>
         )}
@@ -402,7 +512,7 @@ function WhatsAppLink({ plugin, onLinked }: { plugin: PluginDef; onLinked: () =>
 
 function TokenSignIn({ plugin, onSignedIn }: { plugin: PluginDef; onSignedIn: () => void }) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const provider = PROVIDERS[plugin.provider];
   const auth = (provider.auth.kind === 'device' ? provider.auth.token : provider.auth) as TokenConfig;
   const [token, setToken] = useState('');
@@ -424,7 +534,7 @@ function TokenSignIn({ plugin, onSignedIn }: { plugin: PluginDef; onSignedIn: ()
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <SheetHeader title={`Connect ${plugin.title}`} />
-      <KeyboardAwareScrollView contentContainerStyle={[styles.form, { paddingBottom: insets.bottom + 32 }]} keyboardShouldPersistTaps="handled">
+      <KeyboardAwareScrollView contentContainerStyle={[styles.form, { paddingBottom: bottomInset + 32 }]} keyboardShouldPersistTaps="handled">
         <PluginTile id={plugin.id} size={60} />
         <Text style={[styles.formTitle, { color: colors.text }]}>Connect {plugin.title}</Text>
         <Text style={[styles.formLead, { color: colors.textSecondary }]}>
@@ -497,7 +607,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 
 function ClientSetup({ plugin, onDone }: { plugin: PluginDef; onDone: () => void }) {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomInset();
   const provider = PROVIDERS[plugin.provider];
   const oauth = provider.auth.kind === 'oauth' ? provider.auth : null;
   const saved = usePlugins((s) => s.clients[plugin.provider]);
@@ -521,7 +631,7 @@ function ClientSetup({ plugin, onDone }: { plugin: PluginDef; onDone: () => void
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <SheetHeader title={`Set up ${provider.title}`} />
-      <KeyboardAwareScrollView contentContainerStyle={[styles.form, { paddingBottom: insets.bottom + 32 }]} keyboardShouldPersistTaps="handled">
+      <KeyboardAwareScrollView contentContainerStyle={[styles.form, { paddingBottom: bottomInset + 32 }]} keyboardShouldPersistTaps="handled">
         <PluginTile id={plugin.id} size={60} />
         <Text style={[styles.formTitle, { color: colors.text }]}>One-time setup</Text>
         <Text style={[styles.formLead, { color: colors.textSecondary }]}>

@@ -632,7 +632,7 @@ export const PLUGINS: PluginDef[] = [
     title: 'WhatsApp',
     summary: 'Read your chats and reply for you',
     description:
-      'Use WhatsApp to read, search and answer your own chats. It links to your number like WhatsApp Web, on a computer. Everything Clanker sends starts with “Clanker:”. The link is unofficial, and WhatsApp may suspend numbers that use one.',
+      'Use WhatsApp to read, search and answer your own chats. It links to your number like WhatsApp Web, on a computer or an Android phone, each with its own link. Everything Clanker sends starts with “Clanker:”. The link is unofficial, and WhatsApp may suspend numbers that use one.',
     category: 'productivity',
     isNew: true,
     website: 'https://www.whatsapp.com',

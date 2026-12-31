@@ -48,6 +48,21 @@ export const TAB_ROUTES: Partial<Record<string, TabId>> = {
   usage: 'usage',
 };
 
+/** Screens that show for a moment on the way to another, or in a window of their own: no tab bar. */
+const BARE_ROUTES = ['pair', 'overlay', 'oauth/[provider]', 'oauth2redirect'];
+export const hasTabBar = (name: string) => !BARE_ROUTES.includes(name);
+
+/**
+ * The tab a screen's bar marks as open: its own, or for a page inside a section (a project's chat)
+ * that section's. One without a tab is found through More, as Settings is.
+ */
+export function tabOfRoute(name: string, tabs: readonly TabId[]): TabId {
+  // A chat's files and subagents.
+  if (name === '(drawer)' || name.startsWith('chats/')) return 'home';
+  const section = name.split('/')[0];
+  return tabs.find((id) => id === section) ?? 'more';
+}
+
 const BY_PATH = Object.fromEntries(Object.entries(SECTIONS).map(([id, s]) => [s.href as string, id as TabId])) as Partial<Record<string, TabId>>;
 export const sectionAt = (path: string): TabId | undefined => BY_PATH[path];
 

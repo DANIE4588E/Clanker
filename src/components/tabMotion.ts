@@ -28,8 +28,8 @@ const pages = new Map<TabId, SharedValue<number>>();
 let going: { id: TabId; page: TabId } | null = null;
 /** Where the highlight rests or is heading; null until a bar has been drawn. */
 let heading: number | null = null;
-/** The tab last on screen, and its page. */
-let shown: { index: number; page: TabId } | null = null;
+/** The tab last on screen, and its page; none for a page inside a section, which doesn't come in as a tab does. */
+let shown: { index: number; page?: TabId } | null = null;
 let giveUp: ReturnType<typeof setTimeout> | undefined;
 
 function glide(index: number) {
@@ -53,7 +53,7 @@ export function addPage(page: TabId, enter: SharedValue<number>) {
 export const goingTo = () => going?.id;
 
 /** A tab was tapped: the highlight sets off, and `open` runs once that's under way. */
-export function setOff(to: { id: TabId; index: number; page: TabId }, from: { index: number; page: TabId }, open: () => void) {
+export function setOff(to: { id: TabId; index: number; page: TabId }, from: { index: number; page?: TabId }, open: () => void) {
   const target = { id: to.id, page: to.page };
   going = target;
   side.set(to.index < from.index ? -1 : 1);
@@ -75,15 +75,15 @@ export function setOff(to: { id: TabId; index: number; page: TabId }, from: { in
 }
 
 /** Back on the tab that's still on screen, before the one tapped had opened. */
-export function stay(index: number, page: TabId) {
+export function stay(index: number, page?: TabId) {
   going = null;
   clearTimeout(giveUp);
   glide(index);
-  pages.get(page)?.set(withTiming(1, ENTER));
+  if (page) pages.get(page)?.set(withTiming(1, ENTER));
 }
 
 /** A tab's page is on screen, by a tap or any other way (back, the sidebar). */
-export function arrive(id: TabId, index: number, page: TabId) {
+export function arrive(id: TabId, index: number, page?: TabId) {
   // On the way to another: Home's screen can pass through its last chat before the Agent's.
   if (going && going.id !== id) return;
   shown = { index, page };
