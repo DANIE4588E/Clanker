@@ -2,11 +2,12 @@
 # computer never has to be a PC, a Mac and an Android build box at the same time.
 #
 # Each build runs where it can: build:all builds what its own machine can (the APKs and the Windows
-# installer on Windows, the dmg and the updater archive on a Mac) and uploads those itself. What is
-# left over is built here: a Mac runner makes the real dmg, a Linux runner cross-builds the NSIS
-# installer with cargo-xwin, and a Linux runner builds the APKs from the release key in the repo's
-# secrets (README, "Release signing"). CI builds everything too, which is how a release published
-# any other way still ends up with every platform.
+# installer on Windows, the dmg and the updater archive on a Mac, the .deb on Linux) and uploads
+# those itself. What is left over is built here: a Mac runner makes the real dmg, a Linux runner
+# cross-builds the NSIS installer with cargo-xwin, a Linux runner builds the native .deb, and a
+# Linux runner builds the APKs from the release key in the repo's secrets (README, "Release
+# signing"). CI builds everything too, which is how a release published any other way still ends up
+# with every platform.
 #
 # Pushing the release tag starts it. A tag such as v1.3.0-beta.34+build.1 builds newer work under a
 # version that is already out, as a release of its own; what follows a + doesn't count when the app
@@ -170,6 +171,82 @@ jobs:
           fi
           gh release upload "$TAG" \
             desktop/target/x86_64-pc-windows-msvc/release/bundle/nsis/Clanker_${VERSION}_*-setup.exe \
+            --clobber
+
+  linux:
+    name: Linux (.deb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE }}
+          cache: npm
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libasound2-dev \
+            libxcb1-dev \
+            libxrandr-dev \
+            libdbus-1-dev \
+            libpipewire-0.3-dev \
+            libgbm-dev \
+            libegl-dev \
+            libwayland-dev \
+            libclang-dev
+
+      - name: Check the version against the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          case "$TAG" in
+            "v$VERSION") echo "Building $TAG, which matches app.json." ;;
+            "v$VERSION"-*) echo "Building $TAG, a try-out of v$VERSION." ;;
+            "v$VERSION+"*) echo "Building $TAG, a later build of v$VERSION." ;;
+            v*) echo "::error::$TAG is not v$VERSION, the version in app.json. Bump app.json on the tagged commit, or build the tag that matches it."; exit 1 ;;
+            *) echo "$TAG is not a tag, so it is not tied to a version." ;;
+          esac
+
+      - run: node scripts/desktop.mjs build
+
+      - name: Upload to the release
+        if: ${{ env.UPLOAD == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+            # build:all publishes the release before this runs; this makes a bare tag push work too.
+            node scripts/release-notes.mjs "$VERSION" "$TAG" > "$RUNNER_TEMP/release-notes.md"
+            gh release create "$TAG" --verify-tag --title "Clanker $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" $PRE \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
+          gh release upload "$TAG" \
+            desktop/target/release/bundle/deb/*_${VERSION}_*.deb \
             --clobber
 
   android:

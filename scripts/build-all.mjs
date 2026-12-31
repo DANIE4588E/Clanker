@@ -5,13 +5,14 @@
  * built to the GitHub release of that version, publishing the release when it isn't there yet.
  *
  * Each desktop app is built by its own system: the Windows installer by Windows, the dmg and the
- * updater's .app.tar.gz by a Mac. Whichever one this machine can't build goes to GitHub Actions
- * (.github/workflows/release.yml, which builds the Mac app on a Mac runner, cross-builds the Windows
- * installer on Linux with cargo-xwin, and builds the APKs there too from the release key in the
- * repo's secrets). The command starts that run, unless it published the release a moment ago, in
- * which case pushing its tag already started it, waits for it, and ends by listing what the release
- * has, so one run on this PC covers Android, Windows and macOS. `--only macos` on a Mac builds the
- * dmg there instead. Pushing only the tag gets every platform as well, since CI builds the APKs.
+ * updater's .app.tar.gz by a Mac, and the .deb by Linux. Whichever ones this machine can't build go
+ * to GitHub Actions (.github/workflows/release.yml, which builds the Mac app on a Mac runner,
+ * cross-builds the Windows installer on Linux with cargo-xwin, builds the Linux .deb on Linux, and
+ * builds the APKs there too from the release key in the repo's secrets). The command starts that
+ * run, unless it published the release a moment ago, in which case pushing its tag already started
+ * it, waits for it, and ends by listing what the release has, so one run on this PC covers
+ * Android, Windows, macOS and Linux. `--only macos` on a Mac builds the dmg there instead. Pushing
+ * only the tag gets every platform as well, since CI builds the APKs.
  *
  * The APKs come from build-apk.mjs and the desktop files from desktop.mjs; both take the version from
  * app.json. When one leg fails the others are still built and uploaded, and the command exits with an
@@ -36,17 +37,19 @@ const BUNDLE_DIR = path.join(ROOT, 'desktop', 'target', 'release', 'bundle');
 const NSIS_DIR = path.join(BUNDLE_DIR, 'nsis');
 const MAC_DMG_DIR = path.join(BUNDLE_DIR, 'dmg');
 const MAC_APP_DIR = path.join(BUNDLE_DIR, 'macos');
+const LINUX_DEB_DIR = path.join(BUNDLE_DIR, 'deb');
 const WORKFLOW = 'release.yml';
-const TARGETS = ['android', 'windows', 'macos'];
-// The system that builds each desktop app. Tauri only makes a dmg on macOS, and an NSIS installer
-// needs the Windows toolchain, so the workflow cross-builds that one on Linux.
-const OWN_OS = { windows: 'win32', macos: 'darwin' };
-const BUILDER = { win32: 'Windows', darwin: 'a Mac' };
+const TARGETS = ['android', 'windows', 'macos', 'linux'];
+// The system that builds each desktop app. Tauri only makes a dmg on macOS, a .deb on Linux, and
+// an NSIS installer needs the Windows toolchain (which the workflow cross-builds on Linux).
+const OWN_OS = { windows: 'win32', macos: 'darwin', linux: 'linux' };
+const BUILDER = { win32: 'Windows', darwin: 'a Mac', linux: 'Linux' };
 // Which file on the release shows a target was built.
 const ASSET = {
   android: (name, version) => name.startsWith(`clanker-${version}`) && name.endsWith('.apk'),
   windows: (name, version) => name.includes(`_${version}_`) && name.endsWith('-setup.exe'),
   macos: (name, version) => name.includes(`_${version}_`) && name.endsWith('.dmg'),
+  linux: (name, version) => name.includes(`_${version}_`) && name.endsWith('.deb'),
 };
 
 const HELP = `Build the Android APKs and the desktop installers into builds/<version>/ and put them on the
@@ -56,8 +59,8 @@ Usage:
   npm run build:all -- [options]
 
 Options:
-  --only <target>   Build just this target; repeatable ("android", "windows", "macos")
-                    (default: all three)
+  --only <target>   Build just this target; repeatable ("android", "windows", "macos", "linux")
+                    (default: all four)
   --no-upload       Leave the files in builds/ and don't touch the release (needs --no-ci,
                     since Actions uploads what it builds)
   --no-ci           Build the other machine's desktop app here instead of asking Actions,
@@ -163,6 +166,19 @@ function buildMacos(outDir, opts, version) {
   const artifacts = freshArtifacts([MAC_DMG_DIR, MAC_APP_DIR], version, started, (f) => f.endsWith('.dmg') || f.endsWith('.app.tar.gz'));
   if (!artifacts.length) throw new Error(`No new ${version} dmg or updater archive in ${MAC_DMG_DIR} or ${MAC_APP_DIR}`);
   copyArtifacts(artifacts, outDir);
+}
+
+// desktop.mjs builds the .deb package on Linux (tauri.linux.conf.json lists that target).
+function buildLinux(outDir, opts, version) {
+  if (opts.dryRun) {
+    console.log(`Would run desktop.mjs build and copy the ${version} .deb from ${LINUX_DEB_DIR}`);
+    return;
+  }
+  const started = Date.now();
+  runScript('desktop.mjs', ['build']);
+  const packages = freshArtifacts([LINUX_DEB_DIR], version, started, (f) => f.endsWith('.deb'));
+  if (!packages.length) throw new Error(`No new ${version} .deb in ${LINUX_DEB_DIR}`);
+  copyArtifacts(packages, outDir);
 }
 
 function gh(args) {
@@ -384,7 +400,8 @@ function main() {
     try {
       if (target === 'android') buildAndroid(outDir, opts);
       else if (target === 'windows') buildWindows(outDir, opts, version);
-      else buildMacos(outDir, opts, version);
+      else if (target === 'macos') buildMacos(outDir, opts, version);
+      else buildLinux(outDir, opts, version);
     } catch (err) {
       failures.push(`${target}: ${err instanceof Error ? err.message : String(err)}`);
       console.error(`\n${failures.at(-1)}`);

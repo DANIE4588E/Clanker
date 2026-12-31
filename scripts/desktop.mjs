@@ -5,6 +5,7 @@
 //   npm run desktop:dev     the app against the Expo web dev server, with live reload
 //   npm run desktop:build   Windows: an installer in desktop/target/release/bundle/nsis
 //                           macOS: Clanker.app, its dmg, and the updater's .app.tar.gz next to it
+//                           Linux: a .deb package in desktop/target/release/bundle/deb
 //                           (under desktop/target/<target triple>/release when --target names one)
 //   npm run desktop:host -- --data <dir> --share <folder> --lan --pair
 //                           the host alone, without a window (for a computer that only lends its files)
