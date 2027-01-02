@@ -1,8 +1,11 @@
-# Unreleased
+# Clanker 1.3.0-beta.60
 
 ## Voice chat
-- Hold or right-click the microphone on desktop or Android to start a two-way voice chat. Tap as usual for dictation. Mute or hang up in the composer; private reads and actions ask for confirmation.
-- Choose a speech-to-speech model in Settings → Voice. Voice chat and desktop computer use now support MiniCPM-o 5.5 via ModelBest or vLLM-Omni duplex, alongside OpenAI Realtime and Gemini Live. Only computer use shares the screen. Android calls need a new build.
+- **Talk to Clanker on desktop and Android.** Hold or right-click the microphone and choose Start voice chat. Mute or hang up in the composer. A tap still starts dictation. On Android, install the new build to make calls.
+- **You control what Clanker can access.** Voice chat streams audio to your chosen provider without sharing your screen. Clanker asks for confirmation before reading private data or taking action. Dictation audio stays on your device.
+- **Choose a speech-to-speech model in Settings → Voice.** Voice chat and desktop computer use now support MiniCPM-o 5.5 through ModelBest or vLLM-Omni duplex, alongside OpenAI Realtime and Gemini Live.
+
+---
 
 # Clanker 1.3.0-beta.59
 
