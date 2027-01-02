@@ -1,3 +1,11 @@
+# Clanker 1.3.0-beta.59
+
+## Always-on agent
+- **The agent revisits your questions.** During private check-ins, it can look for a new fix, double-check earlier advice or catch an approaching deadline in an older notice. If a verified change affects your options, it can tell you what changed, cite the source and suggest a next step, even when it isn't urgent.
+- **You can check sooner.** Automatic check-ins research one topic at most once every six hours. Start a manual check-in to try the next topic without waiting. When chat history and Clanker monitoring are enabled, the agent can use recent chat titles to pick a topic. Those suggestions stay out of WhatsApp conversations.
+
+---
+
 # Clanker 1.3.0-beta.58
 
 ## Navigation

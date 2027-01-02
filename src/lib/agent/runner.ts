@@ -5,7 +5,7 @@ import { isOnline, onReached } from '@/lib/devices/reach';
 import { askToNotify, notifyAgent } from '@/lib/notifications';
 import { canDo } from '@/lib/schedules/claims';
 import { flushJsonStorage, uid } from '@/lib/storage';
-import { executeTool } from '@/lib/tools';
+import { executeTool, toolOn } from '@/lib/tools';
 import { ANSWERED, answerHeading, NO_ANSWER, questionsOf } from '@/lib/tools/questions';
 import { whatsappMessages, whatsappReady, whatsappSpoken, whatsappUnanswered, whatsappWrites } from '@/lib/whatsapp';
 import { isDesktop, isWebClient } from '@/platform/desktop';
@@ -109,7 +109,7 @@ function ensureThread(a: Agent): string | null {
         at: Date.now(),
         model: c.model,
         woke: 'Set up',
-        text: `${looks}, and stay quiet unless something needs you. On check-ins I act on my own, without asking you to allow each step. What other people ask of me over WhatsApp waits here for you.\n\nTell me what to keep an eye on, or what you don’t want to hear about.`,
+        text: `${looks}, and tell you about useful discoveries, corrections and things that need you. On check-ins I act on my own, without asking you to allow each step. What other people ask of me over WhatsApp waits here for you.\n\nTell me what to keep an eye on, or what you don’t want to hear about.`,
       },
     ],
   }));
@@ -170,7 +170,8 @@ async function run(a: Agent, batch: Batch, threadId: string) {
   const { config: c } = a;
   const mine = (current = { runId } as NonNullable<typeof current>);
   const asked = new Set(a.state.asks.map((q) => q.id));
-  patchAgent((s) => beginRun(s, batch, { id: runId, at: Date.now(), deviceId: selfDeviceId() }));
+  const at = Date.now();
+  patchAgent((s) => beginRun(s, batch, { id: runId, at, deviceId: selfDeviceId() }));
   flushJsonStorage();
   let end: Parameters<typeof finishRun>[2];
   try {
@@ -181,7 +182,8 @@ async function run(a: Agent, batch: Batch, threadId: string) {
       chatId: resumed,
       title: wokeTitle(batch.events),
       text: wokeText(batch.events),
-      note: runNote(a, threadId, batch.events, !!resumed, resumed ? useChats.getState().conversations[resumed]?.agent?.about : batch.about),
+      note: runNote(a, threadId, batch.events, !!resumed, resumed ? useChats.getState().conversations[resumed]?.agent?.about : batch.about, at,
+        () => toolOn('search_chats', threadId) && toolOn('read_chat', threadId)),
       about: batch.about,
       talk: batch.talk,
       model: { endpointId: c.endpointId, model: c.model },
