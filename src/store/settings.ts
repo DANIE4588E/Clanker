@@ -80,8 +80,8 @@ export const VOICE_DEFAULTS: VoiceSettings = {
  */
 export type ComputerMode = 'off' | 'observe' | 'ask' | 'auto';
 
-/** The realtime model that drives live screen-plus-voice sessions (OpenAI Realtime, Gemini Live). */
-export type ComputerLive = { endpointId: string; model: string; speak: boolean; provider: 'openai' | 'gemini' };
+/** Speech-to-speech model shared by voice chat and live computer use on this device. */
+export type ComputerLive = { endpointId: string; model: string; speak: boolean; provider: 'openai' | 'gemini' | 'minicpm' | 'vllm' };
 
 export type ComputerSettings = {
   mode: ComputerMode;
@@ -459,7 +459,8 @@ export const useSettings = create<SettingsState>()(
         // Orchestrator pairs keep the models they lost: a pair is something the user named and set up,
         // so it stays on the list showing which side needs a new model, rather than disappearing or
         // being moved to another model behind their back.
-        set({ endpoints, active, efforts, titleModel, suggestionModel, followUpSuggestionModel, memoryModel, embeddingModel, skillModel, subagentModel, subagentModels, sideModel, favoriteModels, swarmRoleModels });
+        const computer = get().computer;
+        set({ computer: computer.live?.endpointId === id ? { ...computer, live: null } : computer, endpoints, active, efforts, titleModel, suggestionModel, followUpSuggestionModel, memoryModel, embeddingModel, skillModel, subagentModel, subagentModels, sideModel, favoriteModels, swarmRoleModels });
       },
       moveEndpoint: (id, target) => {
         const { endpoints } = get();

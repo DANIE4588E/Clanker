@@ -1,3 +1,5 @@
+import { useVoiceCall } from '@/components/VoiceCall';
+import { withCallMic } from '@/lib/live/microphone';
 import { useRun } from '@/lib/devices/runs';
 import { hostFiles } from '@/lib/devices/workspaceFiles';
 import { useWorkflows } from '@/store/workflows';
@@ -90,7 +92,7 @@ import { uid } from '@/lib/storage';
 import { useDictation } from '@/store/dictation';
 import { useSettings } from '@/store/settings';
 import { startLiveSession } from '@/lib/live/driver';
-import { liveSupported, realtimeEndpoint } from '@/lib/live/models';
+import { liveSupported, realtimeProvider } from '@/lib/live/models';
 import { startVoiceSession } from '@/lib/computer/voice';
 
 // The composer is a one-line pill while the keyboard is down and a two-row box (text above,
@@ -309,6 +311,7 @@ export function Composer({
   // Voice dictation: each composer is its own owner, so only the one dictating shows the bar.
   const [composerId] = useState(() => uid());
   const dictate = speechOffered();
+  const voiceCall = useVoiceCall(conversationId);
   const textRef = useRef(text);
   useEffect(() => {
     textRef.current = text;
@@ -330,7 +333,7 @@ export function Composer({
   const liveReady = useSettings((s) => {
     const live = s.computer.live;
     const endpoint = live ? s.endpoints.find((e) => e.id === live.endpointId) : undefined;
-    return !!endpoint && realtimeEndpoint(endpoint);
+    return !!endpoint && realtimeProvider(endpoint) === live?.provider;
   });
   const [liveOn, setLiveOn] = useState(false);
   const liveAbort = useRef<AbortController | null>(null);
@@ -339,11 +342,15 @@ export function Composer({
       liveAbort.current.abort();
       return;
     }
+    if (['recording', 'requesting', 'finishing'].includes(useDictation.getState().phase)) return notify('Computer use', 'Finish dictating first.');
     const controller = new AbortController();
     liveAbort.current = controller;
     setLiveOn(true);
-    (liveReady ? startLiveSession : startVoiceSession)({ conversationId, signal: controller.signal })
+    withCallMic(() => (liveReady ? startLiveSession : startVoiceSession)({ conversationId, signal: controller.signal }))
       .then(({ ended }) => ended)
+      .then(reason => {
+        if (liveReady && !controller.signal.aborted && reason !== 'Stopped.') notify('Computer use ended', reason);
+      })
       .catch((e) => {
         notify('Computer use', e instanceof Error ? e.message : String(e));
         return '';
@@ -570,7 +577,8 @@ export function Composer({
   }, [selection]);
   const focusedRef = useRef(false);
   const toggleDictation = () => {
-    if (!dictate) return;
+    if (!dictate || liveOn) return;
+    if (voiceCall.active) return voiceCall.toggle();
     const d = useDictation.getState();
     if (d.phase === 'idle') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1039,6 +1047,7 @@ export function Composer({
 
   return (
     <>
+      {dictate && voiceCall.menu}
       <AttachmentMenu
         visible={!hidden && popover === 'attach'}
         x={anchor.x}
@@ -1128,6 +1137,7 @@ export function Composer({
         style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle, tray && styles.overTray]}
       >
         {/* What the reply waits on the user for, answered without leaving the input. */}
+        {voiceCall.bar}
         <NeedsYouStrip conversationId={loading ? null : conversationId} />
         {dragging && (
           <View
@@ -1420,6 +1430,12 @@ export function Composer({
           {dictate && (
             <Pressable
               onPress={toggleDictation}
+              onLongPress={e => voiceCall.open({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })}
+              {...(Platform.OS === 'web' ? { onContextMenu: (e: MouseEvent) => {
+                e.preventDefault();
+                e.stopPropagation();
+                voiceCall.open({ x: e.clientX, y: e.clientY });
+              } } as object : {})}
               // Drawn close to its neighbour, it mustn't take taps meant for that.
               hitSlop={micMargin < 0 ? { top: 6, bottom: 6, left: 0, right: 6 } : 6}
               style={({ pressed }) => [
@@ -1429,14 +1445,14 @@ export function Composer({
                 pressed && { opacity: 0.5 },
               ]}
               accessibilityRole="button"
-              accessibilityLabel={listening ? 'Stop dictation' : 'Dictate'}
-              accessibilityHint="Speak instead of typing; the words are added to the draft"
-              {...({ title: 'Dictate (Ctrl+Shift+M or Cmd+Shift+M)' } as object)}
+              accessibilityLabel={voiceCall.active ? 'Toggle microphone' : listening ? 'Stop dictation' : 'Dictate'}
+              accessibilityHint="Tap to dictate. Hold or right-click for voice chat."
+              {...({ title: 'Dictate (Ctrl+Shift+M or Cmd+Shift+M) · Hold or right-click for voice chat' } as object)}
             >
               {finishingDictation ? (
                 <ActivityIndicator size="small" color={colors.text} />
               ) : (
-                <Feather name={listening ? 'square' : 'mic'} size={listening ? 14 : 18} color={listening ? colors.accentFg : colors.text} />
+                <Feather name={voiceCall.active ? 'phone' : listening ? 'square' : 'mic'} size={listening ? 14 : 18} color={listening ? colors.accentFg : colors.text} />
               )}
             </Pressable>
           )}

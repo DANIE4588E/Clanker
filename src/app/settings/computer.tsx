@@ -1,8 +1,8 @@
+import { LiveModelSettings } from '@/components/LiveModelSettings';
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Chip, Input, Row, Section, ToggleRow } from '@/components/Form';
+import { Chip, Row, Section, ToggleRow } from '@/components/Form';
 import { hostComputerStatus, openComputerPermission, type HostComputerStatus } from '@/lib/computer/host';
-import { defaultLiveModel, liveModelDef, liveSupported, LIVE_MODELS, realtimeEndpoint, type LiveProvider } from '@/lib/live/models';
 import { useTheme } from '@/lib/theme';
 import { useSettings, type ComputerMode } from '@/store/settings';
 
@@ -20,7 +20,6 @@ export default function ComputerScreen() {
   const { colors } = useTheme();
   const computer = useSettings((s) => s.computer);
   const setComputer = useSettings((s) => s.setComputer);
-  const endpoints = useSettings((s) => s.endpoints);
   const [supported, setSupported] = useState<boolean | null>(null);
   const [status, setStatus] = useState<HostComputerStatus | null>(null);
 
@@ -42,18 +41,11 @@ export default function ComputerScreen() {
     return () => window.removeEventListener('focus', refresh);
   }, []);
 
-  // Only OpenAI's and Google's own APIs have realtime models; OpenAI-compatible servers don't.
-  const liveEndpoints = endpoints.filter(realtimeEndpoint);
-  const live = computer.live && liveEndpoints.some((e) => e.id === computer.live?.endpointId) ? computer.live : null;
   // macOS asks for each of these itself, and the host reports whether it has them yet.
   const permissions =
     supported === true && status?.platform === 'macos' && (status.accessibility === false || status.screenRecording === false)
       ? { accessibility: status.accessibility === false, screenRecording: status.screenRecording === false }
       : null;
-
-  const pickLive = (provider: LiveProvider, endpointId: string) => {
-    setComputer({ live: { endpointId, model: defaultLiveModel(provider), speak: live?.speak ?? true, provider } });
-  };
 
   return (
     <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
@@ -144,80 +136,8 @@ export default function ComputerScreen() {
         </View>
       </Section>
 
-      {liveSupported() && (
-        <Section
-          title="Live mode"
-          footer="Optional. The computer-use button in the chat box opens a listening orb: on-device dictation (Settings → Voice) writes down what you say and the chat's own model does it. With a realtime model picked here, it becomes a spoken conversation that also talks back. That needs an OpenAI or Gemini API key; OpenAI-compatible servers and subscription logins don't have realtime APIs."
-        >
-          {liveEndpoints.length === 0 ? (
-            <Row
-              icon="info"
-              title="No realtime endpoint"
-              detail="Add an OpenAI or Gemini API key under Providers to use one. Without it, the button uses dictation and your chat's model."
-            />
-          ) : (
-            <View style={styles.chips}>
-              {liveEndpoints.map((e) => {
-                const provider = e.type as LiveProvider;
-                return (
-                  <Chip
-                    key={e.id}
-                    label={e.name}
-                    selected={live?.endpointId === e.id}
-                    onPress={() => pickLive(provider, e.id)}
-                  />
-                );
-              })}
-            </View>
-          )}
-          {live && (
-            <>
-              <View style={styles.modelRow}>
-                <Text style={[styles.label, { color: colors.textSecondary }]}>Realtime model</Text>
-                {/* Remounts (resetting the draft) whenever the chosen model or endpoint changes. */}
-                <LiveModelInput
-                  key={`${live.endpointId}:${live.model}`}
-                  value={live.model}
-                  placeholder={defaultLiveModel(live.provider)}
-                  onCommit={(model) => {
-                    const next = model.trim() || defaultLiveModel(live.provider);
-                    if (next !== live.model) setComputer({ live: { ...live, model: next } });
-                  }}
-                />
-                <Text style={[styles.hint, { color: colors.textTertiary }]}>
-                  {liveModelDef(live.model)?.note ?? 'A realtime model id from this provider (for example gpt-realtime or a Gemini Live model).'}
-                  {LIVE_MODELS.some((m) => m.id === live.model) ? '' : ' Custom ids are sent as typed.'}
-                </Text>
-              </View>
-              <ToggleRow
-                title="Speak the steps"
-                detail="Hear short spoken updates while it works. Off: it only plays sounds when it needs you."
-                value={live.speak}
-                onValueChange={(speak) => setComputer({ live: { ...live, speak } })}
-              />
-              <Row icon="x-circle" title="Turn off live mode" detail="Use dictation and the chat's model instead" onPress={() => setComputer({ live: null })} />
-            </>
-          )}
-        </Section>
-      )}
+      <LiveModelSettings computer />
     </ScrollView>
-  );
-}
-
-/** The live model id, edited as a draft and saved on blur or submit. */
-function LiveModelInput({ value, placeholder, onCommit }: { value: string; placeholder: string; onCommit: (model: string) => void }) {
-  const [draft, setDraft] = useState(value);
-  return (
-    <Input
-      value={draft}
-      onChangeText={setDraft}
-      onBlur={() => onCommit(draft)}
-      onSubmitEditing={() => onCommit(draft)}
-      autoCapitalize="none"
-      autoCorrect={false}
-      placeholder={placeholder}
-      accessibilityLabel="Realtime model name"
-    />
   );
 }
 
@@ -227,7 +147,4 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 14 },
   rules: { padding: 14, gap: 6 },
   rule: { fontSize: 14, lineHeight: 20 },
-  modelRow: { padding: 14, gap: 8 },
-  label: { fontSize: 13, fontWeight: '600' },
-  hint: { fontSize: 12, lineHeight: 17 },
 });

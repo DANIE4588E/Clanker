@@ -349,6 +349,7 @@ async function repoint(from: string, to: string) {
     embeddingModel: move(s.embeddingModel),
     skillModel: move(s.skillModel),
     sideModel: move(s.sideModel),
+    ...(s.computer?.live?.endpointId === from ? { computer: { ...s.computer, live: move(s.computer.live) } } : {}),
     subagentModel: move(s.subagentModel),
     subagentModels: s.subagentModels
       .map(move)

@@ -1,29 +1,5 @@
-/** PCM16 helpers and audio playback for live mode (desktop webview: Web Audio API). */
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + step));
-  }
-  return btoa(bin);
-}
-
-export function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-export function pcm16FromBytes(bytes: Uint8Array): Int16Array {
-  const n = bytes.length >> 1;
-  const out = new Int16Array(n);
-  for (let i = 0; i < n; i++) {
-    out[i] = ((bytes[i * 2] | (bytes[i * 2 + 1] << 8)) << 16) >> 16;
-  }
-  return out;
-}
+/** Share the recorder's codec; Hermes needn't have browser atob/btoa. */
+export { base64FromBytes as bytesToBase64, bytesFromBase64 as base64ToBytes, pcmFromBytes as pcm16FromBytes } from '../speech/wav';
 
 export function bytesFromPcm16(pcm: Int16Array): Uint8Array {
   const out = new Uint8Array(pcm.length * 2);
@@ -76,12 +52,12 @@ export class PcmPlayer {
     return this.ctx;
   }
 
-  play(pcm: Int16Array) {
+  play(pcm: Int16Array, rate = this.rate) {
     if (!pcm.length) return;
     const ctx = this.ensure();
     if (!ctx) return;
     if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-    const buffer = ctx.createBuffer(1, pcm.length, this.rate);
+    const buffer = ctx.createBuffer(1, pcm.length, rate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768;
     const source = ctx.createBufferSource();

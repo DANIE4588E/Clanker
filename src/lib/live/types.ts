@@ -17,6 +17,9 @@ export type LiveToolDef = { name: string; description: string; parameters: Recor
 
 export type LiveConfig = {
   apiKey: string;
+  baseUrl?: string;
+  /** Only explicit computer sessions may stream screen frames. */
+  video?: boolean;
   model: string;
   instructions: string;
   /** Whether the model should speak its steps (the adapter still sends instructions either way). */

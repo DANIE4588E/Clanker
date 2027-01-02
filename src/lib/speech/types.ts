@@ -38,10 +38,15 @@ export type RecorderPoll = {
   error?: string;
 };
 
+export type RecorderOptions = {
+  /** A voice call rather than dictation: echo-cancelled and with no length limit (Android). */
+  call?: boolean;
+};
+
 export type Recorder = {
   /** Asks for microphone permission; false when denied. */
-  permission(): Promise<boolean>;
-  start(): Promise<void>;
+  permission(options?: RecorderOptions): Promise<boolean>;
+  start(options?: RecorderOptions): Promise<void>;
   poll(since: number): Promise<RecorderPoll>;
   stop(): Promise<void>;
   cancel(): Promise<void>;

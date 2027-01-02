@@ -96,7 +96,7 @@ export default function SettingsScreen() {
           <Row
             icon="mic"
             title="Voice"
-            detail={`Dictate on-device · ${SPEECH_MODELS[voiceModel]?.name ?? 'speech model'}`}
+            detail={`Voice chat and dictation · ${SPEECH_MODELS[voiceModel]?.name ?? 'speech model'}`}
             onPress={() => router.push('/settings/voice' as never)}
           />
         )}

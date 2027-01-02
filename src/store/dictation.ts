@@ -1,3 +1,4 @@
+import { callInProgress } from '@/lib/live/microphone';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 import { speechRuntime } from '@/lib/speech';
@@ -239,6 +240,10 @@ export const useDictation = create<DictationState>()((set, get) => ({
     if (current.phase === 'recording' || current.phase === 'requesting' || current.phase === 'finishing') get().cancel();
     lastStart = opts;
     const base = { owner: opts.owner, level: 0, elapsedMs: 0, rtf: null, error: null, busy: false, polishing: false, review: null };
+    if (callInProgress()) {
+      set({ ...base, phase: 'error', model: null, error: 'End the voice session before dictating.' });
+      return;
+    }
     const runtime = speechRuntime();
     if (!runtime) {
       set({ ...base, phase: 'error', model: null, error: "Dictation isn't available in this build." });

@@ -360,3 +360,55 @@ test('cleanPolished keeps output that is close to the raw length and rejects a s
   assert.equal(polish.polishPrompt('hello', ['Clanker']), 'Known terms: Clanker\n\nTranscript:\nhello');
   assert.equal(polish.polishPrompt('hello'), 'Transcript:\nhello');
 });
+
+// ---- voice calls -------------------------------------------------------------------------------
+
+test('phone call: playback sends exact little-endian samples and does nothing once closed', () => {
+  const log = [];
+  const ClankerSpeech = {
+    openPlayer: () => 7,
+    play: (token, data, rate) => log.push(['play', token, Array.from(data), rate]),
+    interrupt: (token) => log.push(['interrupt', token]),
+    closePlayer: (token) => log.push(['close', token]),
+    isPlaying: () => true,
+  };
+  const { createPlayer } = load('live/player.native.ts', {
+    '../../../modules/clanker-speech': { ClankerSpeech },
+    '../speech/wav': wav,
+  });
+  const player = createPlayer();
+  player.play(new Int16Array([9, 1, -2]).subarray(1), 24000);
+  assert.equal(player.playing, true);
+  player.interrupt();
+  player.close();
+  player.close();
+  player.play(new Int16Array([1]), 24000);
+  player.interrupt();
+  assert.equal(player.playing, false);
+  assert.deepEqual(log, [['play', 7, [1, 0, 254, 255], 24000], ['interrupt', 7], ['close', 7]]);
+});
+
+test('phone call: the recorder asks for the call microphone without promising on-device audio', async () => {
+  const log = [];
+  const { getRecorder } = load('speech/recorder.native.ts', {
+    'react-native': {
+      Platform: { OS: 'android' },
+      PermissionsAndroid: {
+        PERMISSIONS: {},
+        RESULTS: { GRANTED: 'granted' },
+        request: async (_, rationale) => (log.push(rationale.message), 'granted'),
+      },
+    },
+    '../../../modules/clanker-speech': {
+      ClankerSpeech: { start: async () => log.push('start'), startCall: async () => log.push('startCall') },
+    },
+  });
+  const recorder = getRecorder();
+  await recorder.permission();
+  await recorder.permission({ call: true });
+  await recorder.start();
+  await recorder.start({ call: true });
+  assert.match(log[0], /stays on this phone/);
+  assert.doesNotMatch(log[1], /stays on this phone/);
+  assert.deepEqual(log.slice(2), ['start', 'startCall']);
+});

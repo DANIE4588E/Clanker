@@ -1,3 +1,9 @@
+# Unreleased
+
+## Voice chat
+- Hold or right-click the microphone on desktop or Android to start a two-way voice chat. Tap as usual for dictation. Mute or hang up in the composer; private reads and actions ask for confirmation.
+- Choose a speech-to-speech model in Settings → Voice. Voice chat and desktop computer use now support MiniCPM-o 5.5 via ModelBest or vLLM-Omni duplex, alongside OpenAI Realtime and Gemini Live. Only computer use shares the screen. Android calls need a new build.
+
 # Clanker 1.3.0-beta.59
 
 ## Always-on agent

@@ -1,12 +1,8 @@
 import { isDesktop } from '@/platform/desktop';
 
-/**
- * Realtime models that can drive a live computer-use session (speech in, screen frames in,
- * speech and tool calls out). Live mode needs an OpenAI or Gemini endpoint with an API key;
- * subscription logins don't include the realtime APIs.
- */
+import type { ComputerLive } from '@/store/settings';
 
-export type LiveProvider = 'openai' | 'gemini';
+export type LiveProvider = ComputerLive['provider'];
 
 export type LiveModelDef = {
   id: string;
@@ -20,6 +16,8 @@ export const LIVE_MODELS: LiveModelDef[] = [
   { id: 'gpt-realtime-mini', provider: 'openai', name: 'GPT Realtime Mini', note: 'Cheaper and quicker; good for simple screen work' },
   { id: 'gemini-live-1', provider: 'gemini', name: 'Gemini Live', note: 'Gemini Live over the Live API: hears you, sees the screen, calls the computer tools' },
   { id: 'gemini-2.5-flash-native-audio-preview-12-2025', provider: 'gemini', name: 'Gemini 2.5 Flash Live', note: 'Preview native-audio model over the Gemini Live API' },
+  { id: 'MiniCPM-o-5.5', provider: 'minicpm', name: 'MiniCPM-o 5.5', note: 'ModelBest realtime API with full-duplex audio and function calling.' },
+  { id: 'openbmb/MiniCPM-o-5_5', provider: 'vllm', name: 'MiniCPM-o 5.5 (vLLM-Omni)', note: 'Self-hosted vLLM-Omni duplex server. Use the served model name.' },
 ];
 
 export function defaultLiveModel(provider: LiveProvider) {
@@ -30,24 +28,23 @@ export function liveModelDef(id: string): LiveModelDef | undefined {
   return LIVE_MODELS.find((m) => m.id === id);
 }
 
-export function liveProviderOf(id: string): LiveProvider {
-  const def = liveModelDef(id);
-  if (def) return def.provider;
-  return /^gemini/i.test(id) ? 'gemini' : 'openai';
-}
+type Target = { type: string; baseUrl: string; models?: string[] };
 
-/**
- * Whether an endpoint is OpenAI's or Google's own API, which have the realtime APIs. Servers that
- * only speak the OpenAI format (llama.cpp, llama-swap, DeepSeek, OpenRouter, …) don't.
- */
-export function realtimeEndpoint(e: { type: string; baseUrl: string }): boolean {
+/** Never route a custom endpoint's credentials to a hosted vendor based on a model name. */
+export function realtimeProvider(e: Target): LiveProvider | null {
   try {
-    const host = new URL(e.baseUrl).hostname;
-    return (e.type === 'openai' && host === 'api.openai.com') || (e.type === 'gemini' && host === 'generativelanguage.googleapis.com');
+    const url = new URL(e.baseUrl);
+    if (!['https:', 'http:', 'wss:', 'ws:'].includes(url.protocol)) return null;
+    if (e.type === 'gemini' && url.hostname === 'generativelanguage.googleapis.com') return 'gemini';
+    if (e.type !== 'openai') return null;
+    if (url.hostname === 'api.openai.com') return 'openai';
+    if (url.hostname === 'api.modelbest.ai') return 'minicpm';
+    return 'vllm';
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** Live sessions need the desktop app (the overlay, the host) — wherever the host is available. */
+export const realtimeEndpoint = (e: Target) => realtimeProvider(e) !== null;
+/** Only the computer variant needs a desktop host. */
 export const liveSupported = () => isDesktop();

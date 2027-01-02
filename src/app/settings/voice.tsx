@@ -1,3 +1,4 @@
+import { LiveModelSettings } from '@/components/LiveModelSettings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { DictationBar } from '@/components/DictationBar';
@@ -101,6 +102,7 @@ export default function VoiceScreen() {
 
   return (
     <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+      {offered && <LiveModelSettings />}
       {!offered && (
         <Text style={[styles.notice, { color: colors.textTertiary }]}>
           Dictation isn&apos;t available in this build. Rebuild the app with the speech module to use it.
@@ -191,7 +193,7 @@ export default function VoiceScreen() {
 
       <Section
         title="Accuracy"
-        footer="Everything runs on this device: audio never leaves it. With Tidy transcripts on, the finished text (not the audio) goes to your chat's model to fix punctuation and the spelling of names, and Undo is offered right after."
+        footer="Dictation audio stays on this device. Voice chat streams audio to your selected provider. With Tidy transcripts on, the finished text (not the audio) goes to your chat's model to fix punctuation and the spelling of names, and Undo is offered right after."
       >
         <ToggleRow
           title="Learn names from this chat"
