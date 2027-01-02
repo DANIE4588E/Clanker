@@ -29,7 +29,7 @@ const message: Tool = {
   name: 'agent_message',
   description:
     'Send the user a message from this background run: it shows in your chat with them, with a notification. The only thing from this run they see. ' +
-    'Once per run, and only for something new that they would want to know now. Sending nothing is fine and usual.',
+    'Once per run, and only for something new that they would want to know now. A verified discovery or correction that changes their options counts, even if not urgent.',
   parameters: {
     type: 'object',
     properties: { text: { type: 'string', description: 'The message, in markdown, short enough to read on a phone. The point first.' } },

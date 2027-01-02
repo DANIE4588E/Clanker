@@ -132,6 +132,8 @@ export type AgentState = {
   outbox: Outgoing[];
   lastCheck?: number;
   lastBrief?: number;
+  /** Last successful discovery pass, independent of the short run history. */
+  discovery?: { at: number; next: number };
   /** What was already wrong or in review in Clanker at the last look; unset: nothing looked at yet. */
   seen?: string[];
   /** How far it has heard WhatsApp messages (see noteMessages); unset: not listening yet. */
@@ -470,6 +472,14 @@ export const actsAlone = (s: AgentState, events: AgentEvent[]) =>
     return !!ask && !ask.requestedOn && !!s.runs.find((r) => r.id === ask.runId)?.free;
   });
 
+/** Rotate research within existing check-ins, not on every hourly poll or WhatsApp wake. */
+export function discoveryFocus(s: AgentState, events: AgentEvent[], now: number) {
+  if (!events.some((e) => e.kind === 'check' || e.kind === 'manual') ||
+      events.some((e) => e.asks || e.ownerRequest || e.kind === 'answer' || e.kind === 'message')) return;
+  if (!events.some((e) => e.kind === 'manual') && s.discovery && now - s.discovery.at < 6 * HOUR) return;
+  return s.discovery?.next ?? 0;
+}
+
 export function beginRun(s: AgentState, batch: Batch, run: Pick<AgentRun, 'id' | 'at' | 'deviceId'>): AgentState {
   const ids = new Set(batch.events.map((e) => e.id));
   return {
@@ -512,11 +522,14 @@ export function finishRun(s: AgentState, runId: string, end: RunEnd, now: number
     return [];
   });
   const status = end.error ? 'error' : end.stopped ? 'stopped' : 'done';
+  const run = s.runs.find((r) => r.id === runId);
+  const focus = status === 'done' && run ? discoveryFocus(s, s.inbox.filter((e) => e.run === runId), run.at) : undefined;
   return {
     lost,
     state: {
       ...s,
       inbox,
+      ...(focus !== undefined && run ? { discovery: { at: run.at, next: focus + 1 } } : {}),
       ...(end.error ? { problem: end.error } : {}),
       runs: s.runs.map((r) =>
         r.id === runId

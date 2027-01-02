@@ -1052,3 +1052,46 @@ test('install approval accepts package IDs only; other actions get separate priv
   assert.equal(a.log.runs[0].about, undefined);
   assert.equal(a.log.runs[0].chatId, undefined);
 });
+
+test('discovery rotates only on completed check-ins, surviving run history pruning', () => {
+  const check = event('check');
+  const now = check.at;
+  const s = make({}, { inbox: [check] }).state;
+  const running = core.beginRun(s, { events: [check], counted: true }, { id: 'r', at: now, deviceId: 'pc' });
+  assert.equal(core.discoveryFocus(s, [check], now), 0);
+  assert.equal(core.finishRun(running, 'r', { error: 'offline' }, now).state.discovery, undefined);
+  const done = core.finishRun(running, 'r', {}, now).state;
+  done.runs = [];
+  assert.equal(core.discoveryFocus(done, [check], now + HOUR), undefined);
+  assert.equal(core.discoveryFocus(done, [check], now + 6 * HOUR), 1);
+  assert.equal(core.discoveryFocus(done, [event('manual')], now + HOUR), 1);
+  assert.equal(core.discoveryFocus(s, [check, event('followup', { asks: true })], now), undefined);
+  for (const kind of ['message', 'brief', 'answer', 'followup', 'clanker']) {
+    assert.equal(core.discoveryFocus(s, [event(kind)], now), undefined);
+  }
+});
+
+test('private discovery uses bounded visible titles, never WhatsApp, disabled history or resumed runs', () => {
+  const check = event('check');
+  const a = make();
+  const chats = [{ agent: {} }, { memory: false }, { projectId: 'isolated' }, { archivedAt: 1 }, { sync: { off: true } },
+    { scheduleId: 's' }, { updatedAt: 1 }].map((props) => ({ title: 'excluded', updatedAt: check.at, ...props }));
+  for (let i = 0; i < 8; i++) chats.push({ title: 'topic' + i, updatedAt: check.at - i });
+  const { runNote } = load('lib/agent/prompt.ts', {
+    '@/store/agent': {}, '@/store/chats': { useChats: { getState: () => ({ conversations: chats }) } },
+    '../projects': { canSee: (_, c) => !c.projectId && c.memory !== false },
+    '../notes': {}, '../workspace': {}, './bridge': {}, './core': core, './woke': {},
+  });
+  const note = (events = [check], resumed = false, about, enabled = true) => runNote(a, 'thread', events, resumed, about, check.at, () => enabled);
+  assert.match(note(), /topic0/);
+  assert.doesNotMatch(note(), /excluded|topic4/);
+  assert.doesNotMatch(note([check], false, undefined, false), /topic/);
+  assert.doesNotMatch(note([check], false, 'chat'), /topic|Investigate/);
+  assert.doesNotMatch(note([check], true), /topic|Investigate/);
+  assert.doesNotMatch(note([event('followup', { ownerRequest: true })]), /topic|Investigate/);
+  a.state.discovery = { at: check.at - 7 * HOUR, next: 1 };
+  assert.match(note(), /Revisit an uncertain claim/);
+  assert.match(note(), /topic4/);
+  a.config.watch.clanker = false;
+  assert.doesNotMatch(note(), /topic/);
+});
