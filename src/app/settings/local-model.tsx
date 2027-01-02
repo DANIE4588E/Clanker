@@ -78,7 +78,7 @@ export default function LocalModelScreen() {
     });
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Stack.Screen options={{ title: repoTitle(model.repo) }} />
       <Text style={[styles.intro, { color: colors.textTertiary }]} selectable>
         {model.repo} · {model.quant}

@@ -67,6 +67,7 @@ function ProjectsList() {
         }}
       />
       <FlatList
+        contentInsetAdjustmentBehavior="automatic"
         data={list}
         keyExtractor={(item) => item.project.id}
         keyboardShouldPersistTaps="handled"

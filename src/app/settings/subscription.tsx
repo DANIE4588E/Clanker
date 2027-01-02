@@ -608,7 +608,7 @@ export default function SubscriptionScreen() {
             ) : null,
         }}
       />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {!savedOnce && (
           <>
             <Label>Subscription</Label>
@@ -785,7 +785,7 @@ export default function SubscriptionScreen() {
               <View style={[styles.accountCard, { backgroundColor: colors.surface }]}>
                 <Text style={[styles.signInNote, { color: colors.textSecondary }]}>
                   {accounts.length === 0
-                    ? `Use your existing ${meta.subtitle.toLowerCase()} with OAuth — no API key required. Tokens stay in the device keychain.`
+                    ? `Use your existing ${meta.subtitle} with OAuth — no API key required. Tokens stay in the device keychain.`
                     : `Sign in with another ${meta.name} account to auto load-balance usage or switch between accounts manually.`}
                 </Text>
                 <Pressable

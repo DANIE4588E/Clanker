@@ -42,7 +42,7 @@ export default function AgentScreen() {
   const { on, total } = countToolsOn(disabledTools);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Section title="Tools" footer="Turn these off for models that don't support tool calling.">
         <ToggleRow
           icon="tool"

@@ -72,7 +72,7 @@ export default function SettingsScreen() {
   const computerMode = useSettings((s) => s.computer.mode);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Section>
         <Row
           icon="sliders"

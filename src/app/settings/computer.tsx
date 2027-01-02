@@ -56,7 +56,7 @@ export default function ComputerScreen() {
   };
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       {supported === false && (
         <Text style={[styles.notice, { color: colors.textTertiary }]}>
           Computer use needs the Clanker desktop app on Windows or macOS. On this device the computer tools aren&apos;t offered.

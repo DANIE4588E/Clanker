@@ -104,7 +104,7 @@ export default function InstallSkillScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={[styles.intro, { color: colors.textTertiary }]}>
           Skills use the SKILL.md format shared by Claude Code, Hermes Agent and other agents, so most published skills work
           here. Only install skills from sources you trust: models follow their instructions and may run their scripts.

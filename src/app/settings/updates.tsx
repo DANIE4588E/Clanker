@@ -22,7 +22,7 @@ export default function UpdatesScreen() {
   const setPrereleases = useUpdates((s) => s.setPrereleases);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Section
         footer={
           prereleases

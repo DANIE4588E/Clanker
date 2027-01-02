@@ -100,7 +100,7 @@ export default function VoiceScreen() {
   const whisperOffered = modelOfferedOn('whisper-large-v3-turbo', platform);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       {!offered && (
         <Text style={[styles.notice, { color: colors.textTertiary }]}>
           Dictation isn&apos;t available in this build. Rebuild the app with the speech module to use it.

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View, type TextInputInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { GlassFill, liquidGlass } from '@/components/Glass';
 import { useTheme } from '@/lib/theme';
 import { messageText, useChats, type Message } from '@/store/chats';
 
@@ -76,7 +77,8 @@ export function FindBar({ conversationId, onClose, onChange }: Props) {
     setCurrent(matches[(index + by + matches.length) % matches.length]);
   };
 
-  const circle = [styles.circle, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }];
+  const chrome = liquidGlass ? styles.glass : { backgroundColor: colors.chrome, borderColor: colors.chromeBorder };
+  const circle = [styles.circle, chrome];
   const arrow = (name: 'chevron-up' | 'chevron-down', by: number, label: string) => (
     <Pressable
       onPress={() => step(by)}
@@ -85,13 +87,15 @@ export function FindBar({ conversationId, onClose, onChange }: Props) {
       style={({ pressed }) => [circle, matches.length < 2 && { opacity: 0.4 }, pressed && { opacity: 0.6 }]}
       accessibilityLabel={label}
     >
+      <GlassFill radius={23} />
       <Feather name={name} size={22} color={colors.text} />
     </Pressable>
   );
 
   return (
     <View pointerEvents="box-none" style={[styles.bar, { paddingTop: insets.top + 6 }]}>
-      <View style={[styles.field, { backgroundColor: colors.chrome, borderColor: colors.chromeBorder }]}>
+      <View style={[styles.field, chrome]}>
+        <GlassFill radius={23} />
         <Feather name="search" size={18} color={colors.textSecondary} />
         <TextInput
           ref={input}
@@ -138,6 +142,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     gap: 8,
   },
+  glass: { borderWidth: 0 },
   input: { flex: 1, fontSize: 16, paddingVertical: 0 },
   count: { fontSize: 14, fontVariant: ['tabular-nums'] },
   circle: {

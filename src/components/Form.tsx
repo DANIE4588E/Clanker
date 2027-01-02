@@ -2,6 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from '@/lib/haptics';
 import { Children, Fragment, isValidElement, useEffect, useState, type ReactNode } from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -13,22 +14,26 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
-import Animated, { Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { BrandIcon, type BrandId } from '@/components/BrandIcon';
+import { Reveal } from '@/components/Reveal';
 import { Toggle } from '@/components/Toggle';
+import { entering, FOLD } from '@/lib/motion';
 import { useTheme } from '@/lib/theme';
 
 /** Form pieces shared by the settings screens. */
 
 type IconName = keyof typeof Feather.glyphMap;
 
+// Rounder cards and plain headings on an iPhone, as in its own Settings.
+const IOS = Platform.OS === 'ios';
 const PAD = 16;
 const ICON = 20;
 const GAP = 14;
 /** Separators start under the row titles, past the icons. */
 export const ICON_INSET = PAD + ICON + GAP;
 
-const TURN = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1) };
+const TURN = IOS ? FOLD : entering(220);
 
 export function Label({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
@@ -283,7 +288,8 @@ export function Disclosure({
           <Feather name="chevron-right" size={16} color={colors.textSecondary} />
         </Animated.View>
       </Pressable>
-      {open && (
+      {IOS && <Reveal open={open}>{children}</Reveal>}
+      {!IOS && open && (
         <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(120)}>
           {children}
         </Animated.View>
@@ -294,7 +300,7 @@ export function Disclosure({
 
 const styles = StyleSheet.create({
   label: { fontSize: 13, fontWeight: '500', marginTop: 20, marginBottom: 8, marginLeft: 4 },
-  input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
+  input: { borderRadius: IOS ? 18 : 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
   chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   section: { marginBottom: 28 },
   sectionHead: {
@@ -307,12 +313,12 @@ const styles = StyleSheet.create({
     minHeight: 24,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: IOS ? 15 : 12,
     fontWeight: '600',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
+    letterSpacing: IOS ? 0 : 0.6,
+    textTransform: IOS ? 'none' : 'uppercase',
   },
-  card: { borderRadius: 16, overflow: 'hidden' },
+  card: { borderRadius: IOS ? 26 : 16, overflow: 'hidden' },
   separator: { height: StyleSheet.hairlineWidth },
   footer: { fontSize: 13, lineHeight: 18, marginTop: 8, marginHorizontal: PAD },
   row: { paddingHorizontal: PAD, minHeight: 52, justifyContent: 'center' },

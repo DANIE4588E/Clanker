@@ -1,6 +1,6 @@
 import { HostHistory } from './workflows/HostHistory';
 import Feather from '@expo/vector-icons/Feather';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { fonts, useTheme } from '@/lib/theme';
 import { uid } from '@/lib/storage';
@@ -26,6 +26,7 @@ import { runAsks, stepAt, stepTurn, useRunAsks, useRunWaiting, viewRun } from '@
 import { manualRun, retryRun, reviewRun, seenRun, stopRun } from '@/lib/workflows/launch';
 import { saveWorkflow } from '@/lib/workflows/library';
 import type { FlowRun, StepAgent, StepLog, Values, Workflow } from '@/lib/workflows/types';
+import { PageStack } from './PageStack';
 import { QuestionCard } from './QuestionCard';
 import { StepAgentView } from './Subagents';
 import { RunGraph, agentActivity } from './workflows/RunGraph';
@@ -74,6 +75,9 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function WorkflowPanel(props: Props) {
   return <Panel key={JSON.stringify([props.chatId, props.projectId, props.runId, props.workflowId])} {...props} />;
 }
+
+// How deep each page is, for which side it comes in from.
+const DEPTH: Record<Page['kind'], number> = { library: 0, edit: 1, launch: 1, run: 2, step: 3, remoteStep: 3 };
 
 function Panel(props: Props) {
   const { colors: c } = useTheme();
@@ -364,8 +368,14 @@ function Panel(props: Props) {
     return <RunView run={r} canOpen={!!all[r.workflow.id]} onOpen={() => launch(r.workflow.id)} onRetry={act(() => view(retryRun(r.id)))} onStep={openStep} act={act} />;
   }
 
+  const paged = (content: ReactNode) => (
+    <PageStack id={'id' in page ? `${page.kind}:${page.id}` : page.kind} depth={DEPTH[page.kind]}>
+      {content}
+    </PageStack>
+  );
+
   if (page.kind === 'remoteStep') {
-    return (
+    return paged(
       <RemoteRunPage
         key={`${page.deviceId}:${page.id}:${page.key}`}
         id={page.id}
@@ -381,13 +391,13 @@ function Panel(props: Props) {
     page.kind === 'edit' ? editor(page.value) : page.kind === 'launch' ? launcher(page.id) : page.kind === 'library' ? library() : runPage(page.id);
 
   if (page.kind === 'step' && runs[page.id]) {
-    return <StepPage run={runs[page.id]} stepKey={page.key} onBack={() => view(page.id)} />;
+    return paged(<StepPage run={runs[page.id]} stepKey={page.key} onBack={() => view(page.id)} />);
   }
 
   const parent = page.kind === 'run' ? runs[runs[page.id]?.parent?.runId ?? ''] : undefined;
 
   if (page.kind === 'edit') {
-    return (
+    return paged(
       <View style={{ flex: 1, backgroundColor: c.background }}>
         {!!error && (
           <View style={s.bannerFloat} pointerEvents="box-none">
@@ -401,7 +411,7 @@ function Panel(props: Props) {
     );
   }
 
-  return (
+  return paged(
     <View style={{ flex: 1, backgroundColor: c.background }}>
       {page.kind !== 'library' && (
         <View style={[s.topbar, { borderBottomColor: c.border }]}>

@@ -47,7 +47,7 @@ export default function AppearanceScreen() {
   const setChatDetail = useSettings((s) => s.setChatDetail);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Section title="Theme">
         <View style={styles.segment}>
           <SegmentedControl options={THEMES} value={theme} onChange={setTheme} />

@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useLayoutEffect, type RefObject, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { BackHandler, Platform, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
-import Animated, { Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { FileIcon } from '@/components/FileIcon';
 import { OverlayPortal } from '@/components/OverlayHost';
@@ -9,11 +9,12 @@ import { PluginTile } from '@/components/PluginIcon';
 import { itemUri } from '@/lib/library';
 import { SLASH_KINDS, type MentionOption, type MentionSection } from '@/lib/mentions';
 import { useWideLayout } from '@/lib/layout';
+import { entering, leaving } from '@/lib/motion';
 import { popupRadius, useTheme, type Colors } from '@/lib/theme';
 
 // Same motion as the composer's other popovers: a quick ease-out in, a shorter exit.
-const ENTER = { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) };
-const EXIT = { duration: 120, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
+const ENTER = entering(200);
+const EXIT = leaving(120);
 const ICON = 32;
 const CARD_PAD = 6;
 // The desktop app, with a mouse and keyboard to move through the list.

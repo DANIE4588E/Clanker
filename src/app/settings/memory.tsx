@@ -135,7 +135,7 @@ export default function MemoryScreen() {
   const editingAlways = editing ? isAlways(editing) : false;
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       {project && <Stack.Screen options={{ title: `${project.name} memory` }} />}
       <Text style={[styles.intro, { color: colors.textTertiary }]}>
         {project

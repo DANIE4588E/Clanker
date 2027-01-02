@@ -6,6 +6,11 @@ import { Platform, useWindowDimensions } from 'react-native';
 export const WIDE_MIN_WIDTH = 900;
 /** Widest the chat column grows to on a desktop, for comfortable line lengths. */
 export const CHAT_COLUMN_MAX = 860;
+/**
+ * How far an iPhone's floating controls sit from the foot of the screen, given its bottom inset: into
+ * the home indicator's strip, about as far from the bottom edge as they are from the sides.
+ */
+export const floatingGap = (inset: number) => Math.max(inset - 16, 12);
 /** The section panel's width until it's dragged, and how far a drag may take it. */
 export const PANEL_WIDTH = 280;
 export const PANEL_MIN = 200;

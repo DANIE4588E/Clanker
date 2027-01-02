@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { KeyboardController, KeyboardEvents, useGenericKeyboardHandler, type NativeEvent } from 'react-native-keyboard-controller';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { dailyTotals, useUsageEvents } from '@/lib/activity';
@@ -108,12 +108,21 @@ function Fitted({ children, style, hideWithKeyboard, fitFadeOutDuration = 150 }:
   );
 }
 
+/** What a new chat opens with on an iPhone, over the calendar when that's shown. */
+function Greeting() {
+  const { colors } = useTheme();
+  const hour = new Date().getHours();
+  const time = hour < 5 ? 'evening' : hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  return <Text style={[styles.greeting, { color: colors.text }]}>{`Good ${time}`}</Text>;
+}
+
 /** The last few months of token use, opening the Usage page. */
 function RecentActivity({ hideWithKeyboard }: { hideWithKeyboard?: boolean }) {
   const events = useUsageEvents();
   const days = useMemo(() => dailyTotals(events), [events]);
   return (
     <Fitted style={styles.activity} hideWithKeyboard={hideWithKeyboard} fitFadeOutDuration={FIT_FADE_IN_DURATION}>
+      {Platform.OS === 'ios' && <Greeting />}
       <ActivityHeatmap days={days} span={HEATMAP_DAYS} caption onPress={() => router.push('/usage')} />
     </Fitted>
   );
@@ -208,6 +217,11 @@ export function EmptyState({ covered, hasEndpoint, onSuggestion, onAddEndpoint, 
         </Fitted>
       )}
       {activityCalendar && !project && !remote && !memoryOff && <RecentActivity hideWithKeyboard={suggestionsOn} />}
+      {Platform.OS === 'ios' && !activityCalendar && !project && !remote && !memoryOff && (
+        <Fitted hideWithKeyboard={suggestionsOn}>
+          <Greeting />
+        </Fitted>
+      )}
       {loading && (
         <Text style={[styles.status, styles.loading, { color: colors.textTertiary }]}>Generating suggestions…</Text>
       )}
@@ -248,6 +262,7 @@ const styles = StyleSheet.create({
   status: { fontSize: 14, flexShrink: 1 },
   loading: { paddingVertical: 14 },
   slot: { flex: 1, justifyContent: 'center', overflow: 'hidden' },
+  greeting: { fontSize: 30, fontWeight: '600', letterSpacing: -0.4, textAlign: 'center', marginBottom: 24 },
   activity: { paddingVertical: 12 },
   temporary: { alignItems: 'center', gap: 8, paddingHorizontal: 12 },
   temporaryTitle: { fontSize: 20, fontWeight: '600' },

@@ -36,7 +36,7 @@ export default function ProvidersScreen() {
   );
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Section
         title="Subscriptions"
         footer="Connect a Codex or Claude subscription without an API key. Tokens stay in the device keychain."

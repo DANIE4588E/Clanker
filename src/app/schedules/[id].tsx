@@ -85,7 +85,7 @@ export default function ScheduleScreen() {
     : undefined;
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Stack.Screen
         options={{
           title: s.title,

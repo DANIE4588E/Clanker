@@ -47,7 +47,7 @@ const POINTS = [
 function Intro() {
   const { colors } = useTheme();
   return (
-    <ScrollView contentContainerStyle={styles.intro}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.intro}>
       <View style={[styles.introIcon, { backgroundColor: colors.surface }]}>
         <ClankerMark size={40} color={colors.text} />
       </View>
@@ -110,7 +110,7 @@ function Activity({ agent: a }: { agent: Agent }) {
   const threadId = s.threadId && conversations[s.threadId] ? s.threadId : undefined;
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content}>
       <Section
         footer={`${runsToday(a, now)}${c.maxRuns ? ` of ${c.maxRuns}` : ''} background run${runsToday(a, now) === 1 && !c.maxRuns ? '' : 's'} today. It lives on ${deviceLabel(c.runOn).replace(/^This/, 'this')} and works while Clanker is open there.`}
       >

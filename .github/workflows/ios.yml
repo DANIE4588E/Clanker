@@ -1,0 +1,62 @@
+# Builds the iPhone app on every push to main and sends it to TestFlight.
+#
+# The build itself runs on Expo's Macs (eas.json, profile "production"), which hold the Apple
+# certificate and the App Store Connect key, so none of that is in this repo. This job only starts
+# the build, waits for it and reports how it went. Each build counts against the Expo account's
+# monthly allowance, so pushes that only touch the docs or the desktop app don't make one.
+#
+# It needs one secret: EXPO_TOKEN, an access token of an Expo account that can build the project
+# (README, "iPhone builds"). Without it the job says so and builds nothing.
+
+name: iOS (TestFlight)
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - desktop/**
+      - previews/**
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time. Of the pushes that come in during a build, only the newest is built after it.
+concurrency:
+  group: ios-testflight
+
+jobs:
+  ios:
+    name: Build and send to TestFlight
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    steps:
+      - name: Check for the Expo token
+        id: token
+        run: |
+          if [ -n "$EXPO_TOKEN" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No iOS build was made: the EXPO_TOKEN secret isn't set. See \"iPhone builds\" in the README."
+          fi
+
+      - uses: actions/checkout@v4
+        if: ${{ steps.token.outputs.set == 'true' }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ steps.token.outputs.set == 'true' }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+        if: ${{ steps.token.outputs.set == 'true' }}
+
+      - name: Build on Expo and submit to TestFlight
+        if: ${{ steps.token.outputs.set == 'true' }}
+        run: npx --yes eas-cli@28 build --platform ios --profile production --auto-submit --non-interactive

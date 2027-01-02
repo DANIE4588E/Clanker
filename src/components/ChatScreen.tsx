@@ -14,12 +14,12 @@ import { ChatSkeleton } from '@/components/ChatSkeleton';
 import { ContextMenu, type MenuAnchor } from '@/components/ContextMenu';
 import { usePromptOpen } from '@/components/Dialogs';
 import { FindBar } from '@/components/FindBar';
-import { composerGrowth } from '@/components/Composer';
-import { COMPOSER_FADE, ComposerDock } from '@/components/ComposerDock';
+import { COMPOSER_FADE, ComposerDock, dockGrowth, useDockGap } from '@/components/ComposerDock';
 import { EdgeFade, edgeFadeMask } from '@/components/EdgeFade';
 import { EffortAmbient } from '@/components/EffortAmbient';
 import { DesktopHome } from '@/components/desktop/DesktopHome';
 import { EmptyState } from '@/components/EmptyState';
+import { liquidGlass } from '@/components/Glass';
 import { ItemSync } from '@/components/ItemSync';
 import { MessageList } from '@/components/MessageList';
 import { ModelPicker, useChatOrchestrator } from '@/components/ModelPicker';
@@ -32,7 +32,7 @@ import { useTheme } from '@/lib/theme';
 import { pageGlowEdgeColor, type EffortTier } from '@/lib/effortTheme';
 import { useContextUsage } from '@/lib/usage';
 import { useChatReady } from '@/lib/useChatReady';
-import { isWorking, messageCount, messageText, useChats } from '@/store/chats';
+import { isWorking, messageCount, messageText, useChats, type Conversation } from '@/store/chats';
 import { useProjects } from '@/store/projects';
 import { chatBox, useBox, useDrafts, type Box } from '@/store/drafts';
 import { useSettings, findOrchestrator, type ModelRef, type OrchestratorPair } from '@/store/settings';
@@ -49,6 +49,8 @@ import { useOutgoing } from '@/lib/devices/sending';
 
 // How far the header fade reaches past its controls into the conversation.
 const HEADER_FADE = 16;
+// Under glass controls, how far it runs past the status bar instead.
+const GLASS_FADE = 24;
 
 /** Says why sending failed, with the way to Settings when it's for want of a model. */
 export function reportSendError(e: unknown) {
@@ -251,9 +253,10 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
   const composerProgress = useSharedValue(0);
   const composerSlide = useSharedValue(0);
   const topInset = headerHeight - HEADER_FADE;
+  const { closing } = useDockGap();
   // Let the conversation use the space the composer gives up as it slides away.
   const bottomInset = useDerivedValue(() => {
-    const dockInset = Math.max(composerBase + composerGrowth(composerProgress.value) - COMPOSER_FADE, 0);
+    const dockInset = Math.max(composerBase + dockGrowth(composerProgress.value, closing) - COMPOSER_FADE, 0);
     return Math.max(dockInset * (1 - composerSlide.value), finding ? bottomSpace : 0);
   });
   const emptyInsetStyle = useAnimatedStyle(() => ({ paddingBottom: bottomInset.value }));
@@ -425,17 +428,17 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
 
   // The chat's menu, built when it opens so it shows the chat as it is then (pinned, archived).
   const menuChat = menuAnchor && currentId ? useChats.getState().conversations[currentId] : undefined;
-  const menuItems = menuChat
-    ? chatScreenActions(menuChat, {
-        onNewChat: () => {
-          newChat();
-          setTimeout(() => setComposerFocus((n) => n + 1), NEW_CHAT_FOCUS_MS);
-        },
-        onFind: () => setFindIn(currentId),
-        // An archived or deleted chat leaves the screen: back to the project, or to a new chat.
-        onLeave: onBack ?? (() => open(null)),
-      })
-    : [];
+  const chatMenu = (chat: Conversation) =>
+    chatScreenActions(chat, {
+      onNewChat: () => {
+        newChat();
+        setTimeout(() => setComposerFocus((n) => n + 1), NEW_CHAT_FOCUS_MS);
+      },
+      onFind: () => setFindIn(currentId),
+      // An archived or deleted chat leaves the screen: back to the project, or to a new chat.
+      onLeave: onBack ?? (() => open(null)),
+    });
+  const menuItems = menuChat ? chatMenu(menuChat) : [];
 
   // The header title: raw ids, or with friendly names the brand mark plus a tidied model name.
   // A remote chat carries its backend's mark (Hermes / DeepSeek Harness); local ones carry none.
@@ -458,7 +461,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
   // Over the glow on a desktop, the list fades itself out under the header and composer (a CSS
   // mask) instead of the fades painting over it, so the glow's own gradients stay visible there.
   const maskList = Platform.OS === 'web' && wide && pageGlow && hasMessages;
-  const dockFull = composerBase ? composerBase + composerGrowth(1) : 0;
+  const dockFull = composerBase ? composerBase + dockGrowth(1, closing) : 0;
   useEffect(() => {
     const el = listBox.current as unknown as HTMLElement | null;
     if (Platform.OS !== 'web' || !el?.style) return;
@@ -466,6 +469,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
     el.style.setProperty('mask-image', mask);
     el.style.setProperty('-webkit-mask-image', mask);
   }, [maskList, headerHeight, dockFull, currentId, opened]);
+
+  const headerFade = liquidGlass ? [styles.glassFade, { height: insets.top + GLASS_FADE }] : StyleSheet.absoluteFill;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -527,7 +532,7 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
             <View style={[styles.container, styles.column]}>
             <DesktopHome
               top={heroTop}
-              dockHeight={composerBase ? composerBase + composerGrowth(1) : 0}
+              dockHeight={dockFull}
               project={projectName}
               remote={elsewhere ? backendName : undefined}
               memoryOff={memoryOff}
@@ -605,10 +610,11 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
             <EdgeFade solid="top" style={styles.headerEdge} />
           </>
         ) : (
-          !maskList && <EdgeFade solid="top" style={StyleSheet.absoluteFill} />
+          // Glass needs the messages behind it to show, so there only the status bar's strip fades.
+          !maskList && <EdgeFade solid="top" style={headerFade} />
         )}
         {/* Over the max-effort glow the fade washes into the glow's colour instead of plain background. */}
-        {pageGlow && !maskList && <EdgeFade solid="top" color={pageGlowEdgeColor(scheme, colors.background, 'top')} style={StyleSheet.absoluteFill} />}
+        {pageGlow && !maskList && <EdgeFade solid="top" color={pageGlowEdgeColor(scheme, colors.background, 'top')} style={headerFade} />}
         {finding ? (
           <FindBar conversationId={currentId} onClose={closeFind} onChange={setFind} />
         ) : (
@@ -627,6 +633,8 @@ export function ChatScreen({ onMenu, onBack, sidebarOpen, startsNew }: { onMenu?
                   }
                 : undefined
             }
+            chatId={currentId}
+            chatMenu={chatMenu}
             memoryOff={memoryOff}
             desktop={wide}
             chatTitle={hasMessages ? conversation?.title : undefined}
@@ -676,6 +684,7 @@ const styles = StyleSheet.create({
   column: { width: '100%', maxWidth: CHAT_COLUMN_MAX, alignSelf: 'center' },
   // Absolute and centred by auto margins, as the browser does for a box pinned to both sides.
   columnOverlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, maxWidth: CHAT_COLUMN_MAX, marginHorizontal: 'auto' },
+  glassFade: { position: 'absolute', top: 0, left: 0, right: 0 },
   headerSolid: { position: 'absolute', top: 0, left: 0, right: 0, bottom: HEADER_FADE },
   headerEdge: { position: 'absolute', left: 0, right: 0, bottom: 0, height: HEADER_FADE },
   headerArea: { position: 'absolute', top: 0, left: 0, right: 0, paddingBottom: HEADER_FADE },

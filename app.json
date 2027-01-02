@@ -8,13 +8,21 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.danie4588e.Clanker",
+      "entitlements": {
+        "com.apple.developer.kernel.extended-virtual-addressing": true,
+        "com.apple.developer.kernel.increased-memory-limit": true
+      },
       "supportsTablet": true,
       "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Clanker connects to computers and model servers on your own network.",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,
           "NSAllowsLocalNetworking": true
-        }
-      }
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "version": "1.3.0"
     },
     "android": {
       "adaptiveIcon": {
@@ -38,7 +46,8 @@
         "expo-image-picker",
         {
           "photosPermission": "Clanker uses your photos so you can attach them to chats.",
-          "cameraPermission": "Clanker uses your camera so you can attach photos to chats."
+          "cameraPermission": "Clanker uses your camera so you can attach photos to chats.",
+          "microphonePermission": "Clanker uses your microphone to turn what you say into text."
         }
       ],
       [
@@ -94,10 +103,17 @@
       "llama.rn",
       "./plugins/withAndroidRelease",
       "./plugins/withDictationPermission",
-      "./plugins/withFastSpeech"
+      "./plugins/withFastSpeech",
+      "./plugins/withLlamaBridge"
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "608eab96-8d32-47a3-9284-249e07b53460"
+      }
+    },
+    "owner": "pushkaltoocool"
   }
 }

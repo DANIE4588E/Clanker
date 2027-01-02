@@ -12,6 +12,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type GestureResponderEvent,
   type StyleProp,
@@ -21,7 +22,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePlaces } from '@/lib/devices/listing';
 import { useSyncing } from '@/lib/devices/sync';
-import { useOpenSection } from '@/lib/layout';
+import { floatingGap, useOpenSection } from '@/lib/layout';
 import { FEATURE_IDS, isFeature, type FeatureId, type TabId } from '@/lib/navLayout';
 import { SECTIONS, useActiveSection, useOpenTab } from '@/lib/sections';
 import { useTheme } from '@/lib/theme';
@@ -44,13 +45,17 @@ import { DragCard, dropProps, isDragging, LOOSE, useChatDrag } from './ChatDrag'
 import { deviceIcon, useChatMenu } from './ChatMenu';
 import { ChatRowStatus, chatRowLabel, chatRowStatus } from '@/components/ChatRowStatus';
 import type { MenuAnchor } from './ContextMenu';
+import { DrawerBackdrop } from './DrawerBackdrop';
 import { ItemSync } from '@/components/ItemSync';
 import { onRightClick, usePinMenu } from './PinMenu';
 import { SectionBadge, SectionIcon } from './SectionIcon';
 import { SyncIcon } from './SyncIcon';
 import { openProjectChat, useProjectMenu } from './ProjectMenu';
 import { nextOf, statusOf, useMinute } from './ScheduleActions';
+import { SidebarBar } from './SidebarBar';
 
+/** The iPhone's own layout, over the blurred chat: New chat, search and settings float at the bottom. */
+const IOS = Platform.OS === 'ios';
 const DAY = 24 * 60 * 60 * 1000;
 
 type Item =
@@ -160,6 +165,9 @@ export function Sidebar({ desktop = false }: Props) {
   const { drag, begin: beginDrag } = useChatDrag();
   const draggedId = drag?.chat.id;
   const dropProjectId = drag?.target?.projectId;
+  const { width: screenWidth } = useWindowDimensions();
+  const ios = IOS && !desktop;
+  const iosWidth = Math.min(screenWidth * 0.84, 380);
   const [query, setQuery] = useState('');
   // The More page's search box opens the sidebar and types here, once it has slid in.
   const searchInput = useRef<ComponentRef<typeof TextInput>>(null);
@@ -442,16 +450,18 @@ export function Sidebar({ desktop = false }: Props) {
           drop={LOOSE}
         />
       ) : (
-        <Text {...(desktop && section.pinned ? dropProps('') : null)} style={[styles.section, { color: colors.textTertiary }]}>
+        <Text {...(desktop && section.pinned ? dropProps('') : null)} style={[styles.section, { color: colors.textTertiary }, ios && [styles.iosSection, { color: colors.text }]]}>
           {section.title}
         </Text>
       ),
-    [colors, projectsFolded, schedulesFolded, recentsShut, goTo, select, desktop]
+    [colors, projectsFolded, schedulesFolded, recentsShut, goTo, select, desktop, ios]
   );
 
   return (
     <CurrentChat desktop={desktop}>
-      <View style={[styles.container, { backgroundColor: colors.sidebar, paddingTop: insets.top + 8 }]}>
+      <View style={[styles.container, { backgroundColor: ios ? 'transparent' : colors.sidebar, paddingTop: insets.top + 8 }]}>
+        {ios && <DrawerBackdrop side="left" panelWidth={iosWidth} closeLabel="Close sidebar" onClose={closeDrawer} />}
+        <View style={ios ? { flex: 1, width: iosWidth } : styles.grow}>
         {desktop && (
           <View style={styles.desktopTop}>
             <Pressable accessibilityRole="button" accessibilityLabel="Collapse sidebar (Ctrl+Shift+S)"
@@ -471,25 +481,32 @@ export function Sidebar({ desktop = false }: Props) {
             </Pressable>
           </View>
         )}
-        <View style={styles.top}>
-          <View style={[styles.search, { backgroundColor: colors.surface }, desktop && styles.searchDesktop]}>
-            <Feather name="search" size={16} color={colors.textTertiary} />
-            <TextInput
-              ref={searchInput}
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Search"
-              placeholderTextColor={colors.textTertiary}
-              style={[styles.searchInput, { color: colors.text }, desktop && styles.searchInputDesktop]}
-            />
+        {ios ? (
+          <View style={styles.iosTop}>
+            <Text accessibilityRole="header" style={[styles.iosTitle, styles.grow, { color: colors.text }]}>Clanker</Text>
+            <Syncing onPress={() => goTo('/settings/devices')} />
           </View>
-          {!desktop && <Syncing onPress={() => goTo('/settings/devices')} />}
-          {!desktop && (
-            <Pressable onPress={() => select(null)} hitSlop={8} style={styles.newChatIcon} accessibilityLabel="New chat">
-              <Feather name="edit" size={20} color={colors.text} />
-            </Pressable>
-          )}
-        </View>
+        ) : (
+          <View style={styles.top}>
+            <View style={[styles.search, { backgroundColor: colors.surface }, desktop && styles.searchDesktop]}>
+              <Feather name="search" size={16} color={colors.textTertiary} />
+              <TextInput
+                ref={searchInput}
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search"
+                placeholderTextColor={colors.textTertiary}
+                style={[styles.searchInput, { color: colors.text }, desktop && styles.searchInputDesktop]}
+              />
+            </View>
+            {!desktop && <Syncing onPress={() => goTo('/settings/devices')} />}
+            {!desktop && (
+              <Pressable onPress={() => select(null)} hitSlop={8} style={styles.newChatIcon} accessibilityLabel="New chat">
+                <Feather name="edit" size={20} color={colors.text} />
+              </Pressable>
+            )}
+          </View>
+        )}
 
         {/* Anywhere in the list a project doesn't claim, a dragged chat drops out of its project. */}
         <View style={styles.grow} {...(desktop ? dropProps(LOOSE) : null)}>
@@ -499,7 +516,8 @@ export function Sidebar({ desktop = false }: Props) {
             keyExtractor={itemKey}
             stickySectionHeadersEnabled={false}
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingBottom: 12 }}
+            keyboardDismissMode={ios ? 'on-drag' : undefined}
+            contentContainerStyle={{ paddingBottom: ios ? floatingGap(insets.bottom) + 72 : 12 }}
             renderSectionHeader={renderSectionHeader}
             renderItem={renderItem}
             // Not an empty list's placeholder: the desktop's Projects section is there with no chats yet.
@@ -513,19 +531,25 @@ export function Sidebar({ desktop = false }: Props) {
           />
         </View>
 
-        <Pressable
-          onPress={() => goTo('/settings')}
-          style={({ pressed }) => [
-            styles.footer,
-            { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 },
-            pressed && { opacity: 0.6 },
-          ]}
-        >
-          <View style={[styles.avatar, { backgroundColor: colors.surfaceHover }]}>
-            <Feather name="settings" size={16} color={colors.text} />
-          </View>
-          <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Settings</Text>
-        </Pressable>
+        {/* On an iPhone these float over the foot of the list, within the thumb's reach. */}
+        {ios ? (
+          <SidebarBar width={iosWidth} query={query} onQuery={setQuery} searchAsked={searchAsked} onNew={() => select(null)} onSettings={() => goTo('/settings')} />
+        ) : (
+          <Pressable
+            onPress={() => goTo('/settings')}
+            style={({ pressed }) => [
+              styles.footer,
+              { borderTopColor: colors.border, paddingBottom: insets.bottom + 12 },
+              pressed && { opacity: 0.6 },
+            ]}
+          >
+            <View style={[styles.avatar, { backgroundColor: colors.surfaceHover }]}>
+              <Feather name="settings" size={16} color={colors.text} />
+            </View>
+            <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }]}>Settings</Text>
+          </Pressable>
+        )}
+        </View>
 
         {projectMenu}
         {pinMenu}
@@ -583,12 +607,13 @@ function SectionRows({ desktop, closeDrawer, onMenu }: { desktop: boolean; close
               styles.item,
               styles.row,
               desktop && styles.itemDesktop,
+              IOS && !desktop && styles.iosPage,
               id === active && { backgroundColor: colors.surface },
               (pressed || hovered) && { backgroundColor: colors.surfaceHover },
             ]}
           >
-            <SectionIcon id={id} size={desktop ? 16 : 18} color={desktop ? colors.textSecondary : colors.text} />
-            <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }]}>{SECTIONS[id].label}</Text>
+            <SectionIcon id={id} size={desktop ? 16 : IOS ? 23 : 18} color={desktop ? colors.textSecondary : colors.text} />
+            <Text style={[styles.itemText, { color: colors.text, fontWeight: '500' }, desktop && { fontSize: 14 }, IOS && !desktop && styles.iosPageText]}>{SECTIONS[id].label}</Text>
             <SectionBadge id={id} hidden={tucked} />
           </Pressable>
         );
@@ -1114,6 +1139,11 @@ function PanelButton({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  iosTop: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 20, paddingRight: 14, marginBottom: 10 },
+  iosTitle: { fontSize: 28, fontWeight: '700', letterSpacing: -0.3 },
+  iosPage: { gap: 18, paddingVertical: 12, minHeight: 48 },
+  iosPageText: { fontSize: 19, fontWeight: '500' },
+  iosSection: { fontSize: 15, paddingTop: 26, paddingBottom: 8 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 8 },
   search: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, paddingHorizontal: 12 },
   searchInput: { flex: 1, fontSize: 16, paddingVertical: 9 },

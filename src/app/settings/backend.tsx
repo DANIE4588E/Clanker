@@ -235,7 +235,7 @@ export default function BackendScreen() {
             ),
         }}
       />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Disclosure title="Setting up the host" initiallyOpen={!existing}>
           <View style={[styles.steps, { backgroundColor: colors.surface }]}>
             {STEPS.map((step, i) => (

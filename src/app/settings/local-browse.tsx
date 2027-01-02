@@ -79,7 +79,7 @@ export default function LocalBrowseScreen() {
   );
 
   return (
-    <FlatList
+    <FlatList contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: colors.background }}
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"

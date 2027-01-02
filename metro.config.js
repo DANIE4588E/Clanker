@@ -36,7 +36,14 @@ const WEB_SHIMS = {
   'react-native-webview': 'react-native-webview.tsx',
 };
 
+/** iPhone builds draw the app's Feather icons as SF Symbols (src/platform/ios/Feather.tsx). */
+const iosShimDir = path.join(__dirname, 'src', 'platform', 'ios');
+const FEATHER = '@expo/vector-icons/Feather';
+
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (platform === 'ios' && moduleName === FEATHER && !context.originModulePath.startsWith(iosShimDir)) {
+    return { type: 'sourceFile', filePath: path.join(iosShimDir, 'Feather.tsx') };
+  }
   const shim = platform === 'web' && WEB_SHIMS[moduleName];
   // A shim importing the module it wraps gets the real one.
   if (shim && !context.originModulePath.startsWith(shimDir)) {

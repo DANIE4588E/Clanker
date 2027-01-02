@@ -26,7 +26,7 @@ export default function OrchestratorPairsScreen() {
   );
   const teal = scheme === 'dark' ? '#69D5C0' : '#087965';
   return (
-    <ScrollView style={{ backgroundColor: c.background }} contentContainerStyle={s.page}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: c.background }} contentContainerStyle={s.page}>
       {!pairs.length ? (
         <View style={s.empty}>
           <View style={s.symbol}>

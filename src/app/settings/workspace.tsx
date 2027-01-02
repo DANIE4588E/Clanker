@@ -37,7 +37,7 @@ export default function WorkspacesScreen() {
   const total = summaries.reduce((n, s) => n + s.size, 0);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Text style={[styles.intro, { color: colors.textTertiary }]}>
         Each chat has its own workspace for the files you attach and the files models create. Chats in a project share
         the project&apos;s. {summaries.length ? `${formatSize(total)} in all.` : ''}

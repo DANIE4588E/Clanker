@@ -9,6 +9,7 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Asks } from '@/components/Asks';
 import { DialogHost } from '@/components/Dialogs';
+import { liquidGlass } from '@/components/Glass';
 import { GoalSheetHost } from '@/components/GoalSheet';
 import { SwarmSetupSheetHost } from '@/components/SwarmSetupSheet';
 import { OverlayHost } from '@/components/OverlayHost';
@@ -47,6 +48,18 @@ const RUNTIME_DELAY = 600;
 const HEADER_END = Platform.OS === 'web' ? { headerRightContainerStyle: { paddingEnd: 16 } } : null;
 
 /**
+ * An iPhone's page headers: the page scrolls under the bar, whose buttons are glass on iOS 26 (a
+ * blurred bar before that). The screen's scroller needs `contentInsetAdjustmentBehavior="automatic"`
+ * to start below the bar; one that doesn't scroll pads itself by `useHeaderHeight()`.
+ *
+ * Every tab with the stack's header needs this: a solid header's space is measured as the page is
+ * attached, which comes out as none for the pages TabPreload builds unseen, leaving them under it.
+ */
+const bar = Platform.OS === 'ios' ? ({ headerTransparent: true, scrollEdgeEffects: { top: 'soft' }, ...(liquidGlass ? null : { headerBlurEffect: 'systemChromeMaterial' as const }) } as const) : null;
+/** The same with a large title, for the first page of a section. */
+const largeBar = bar && ({ ...bar, headerLargeTitleEnabled: true, headerLargeTitleShadowVisible: false } as const);
+
+/**
  * The settings tabs' way back to the Settings list, for the desktop window: the tabs are opened
  * from the section panel in place of whatever was open, so the stack's own back button would
  * leave settings behind entirely.
@@ -82,6 +95,24 @@ function HeaderBack({ label, onPress }: { label: string; onPress: () => void }) 
     </Pressable>
   );
 }
+
+/** A sheet's way out on an iPhone, beside dragging it down. The bar puts its own glass around it. */
+function SheetClose() {
+  const { colors } = useTheme();
+  const navigation = useNavigation();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Close"
+      onPress={() => (navigation.canGoBack() ? navigation.goBack() : router.replace('/'))}
+      hitSlop={8}
+      style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+    >
+      <Feather name="x" size={20} color={colors.text} />
+    </Pressable>
+  );
+}
+const sheet = bar && ({ ...bar, headerLeft: () => <SheetClose /> } as const);
 
 /** The app: its navigator, the desktop shell and the services the main window runs (see app/_layout). */
 export function AppRoot() {
@@ -217,65 +248,65 @@ export function AppRoot() {
             >
               <Stack.Screen name="(drawer)" options={{ headerShown: false, ...full }} />
               <Stack.Screen name="more" options={{ title: 'More', headerShown: false, ...full, ...(wide ? null : { animation: 'none' }) }} />
-              <Stack.Screen name="settings/index" options={{ title: 'Settings', ...top }} />
-              <Stack.Screen name="settings/general" options={{ title: 'General', ...top, ...settings }} />
+              <Stack.Screen name="settings/index" options={{ ...largeBar, title: 'Settings', ...top }} />
+              <Stack.Screen name="settings/general" options={{ ...bar, title: 'General', ...top, ...settings }} />
               <Stack.Screen name="settings/custom-instructions" options={{ title: 'Custom instructions' }} />
-              <Stack.Screen name="settings/providers" options={{ title: 'Providers', ...top, ...settings }} />
-              <Stack.Screen name="settings/agent" options={{ title: 'Agent', ...top, ...settings }} />
-              <Stack.Screen name="settings/voice" options={{ title: 'Voice', ...settings }} />
-              <Stack.Screen name="settings/computer" options={{ title: 'Computer', ...settings }} />
-              <Stack.Screen name="settings/appearance" options={{ title: 'Appearance', ...top, ...settings }} />
-              <Stack.Screen name="settings/updates" options={{ title: 'Updates', ...top, ...settings }} />
-              <Stack.Screen name="settings/devices" options={{ title: 'Devices', ...top, ...settings }} />
+              <Stack.Screen name="settings/providers" options={{ ...bar, title: 'Providers', ...top, ...settings }} />
+              <Stack.Screen name="settings/agent" options={{ ...bar, title: 'Agent', ...top, ...settings }} />
+              <Stack.Screen name="settings/voice" options={{ ...bar, title: 'Voice', ...settings }} />
+              <Stack.Screen name="settings/computer" options={{ ...bar, title: 'Computer', ...settings }} />
+              <Stack.Screen name="settings/appearance" options={{ ...bar, title: 'Appearance', ...top, ...settings }} />
+              <Stack.Screen name="settings/updates" options={{ ...bar, title: 'Updates', ...top, ...settings }} />
+              <Stack.Screen name="settings/devices" options={{ ...bar, title: 'Devices', ...top, ...settings }} />
               <Stack.Screen name="settings/desktop" options={{ title: 'Desktop', ...top, ...settings }} />
-              <Stack.Screen name="settings/backend" options={{ presentation: 'modal', title: 'Backend', ...dialog }} />
-              <Stack.Screen name="settings/endpoint" options={{ presentation: 'modal', title: 'Endpoint', ...dialog }} />
-              <Stack.Screen name="settings/subscription" options={{ presentation: 'modal', title: 'Subscription', ...dialog }} />
+              <Stack.Screen name="settings/backend" options={{ ...sheet, presentation: 'modal', title: 'Backend', ...dialog }} />
+              <Stack.Screen name="settings/endpoint" options={{ ...sheet, presentation: 'modal', title: 'Endpoint', ...dialog }} />
+              <Stack.Screen name="settings/subscription" options={{ ...sheet, presentation: 'modal', title: 'Subscription', ...dialog }} />
               <Stack.Screen name="settings/local" options={{ title: 'On-device models' }} />
-              <Stack.Screen name="settings/local-browse" options={{ title: 'Hugging Face' }} />
-              <Stack.Screen name="settings/local-repo" options={{ title: '' }} />
-              <Stack.Screen name="settings/local-model" options={{ title: '' }} />
+              <Stack.Screen name="settings/local-browse" options={{ ...bar, title: 'Hugging Face' }} />
+              <Stack.Screen name="settings/local-repo" options={{ ...bar, title: '' }} />
+              <Stack.Screen name="settings/local-model" options={{ ...bar, title: '' }} />
               <Stack.Screen name="pair" options={{ headerShown: false, animation: 'none' }} />
               {/* The computer-use overlay windows: see-through, no header, no scene background. */}
               <Stack.Screen name="overlay" options={{ headerShown: false, animation: 'none', contentStyle: { backgroundColor: 'transparent' } }} />
-              <Stack.Screen name="settings/workspace" options={{ title: 'Workspace files' }} />
-              <Stack.Screen name="settings/tools" options={{ title: 'Files & code' }} />
-              <Stack.Screen name="settings/subagents" options={{ title: 'Subagents' }} />
-              <Stack.Screen name="settings/subagent-models" options={{ title: '' }} />
-              <Stack.Screen name="settings/orchestrators" options={{ title: 'Orchestrator pairs' }} />
+              <Stack.Screen name="settings/workspace" options={{ ...bar, title: 'Workspace files' }} />
+              <Stack.Screen name="settings/tools" options={{ ...bar, title: 'Files & code' }} />
+              <Stack.Screen name="settings/subagents" options={{ ...bar, title: 'Subagents' }} />
+              <Stack.Screen name="settings/subagent-models" options={{ ...bar, title: '' }} />
+              <Stack.Screen name="settings/orchestrators" options={{ ...bar, title: 'Orchestrator pairs' }} />
               <Stack.Screen name="settings/orchestrator-editor" options={{ title: '' }} />
-              <Stack.Screen name="settings/context" options={{ title: 'Auto-compression' }} />
-              <Stack.Screen name="settings/task-model" options={{ title: '' }} />
+              <Stack.Screen name="settings/context" options={{ ...bar, title: 'Auto-compression' }} />
+              <Stack.Screen name="settings/task-model" options={{ ...bar, title: '' }} />
               <Stack.Screen name="settings/search" options={{ title: 'Web access' }} />
-              <Stack.Screen name="settings/memory" options={{ title: 'Memory' }} />
+              <Stack.Screen name="settings/memory" options={{ ...bar, title: 'Memory' }} />
               <Stack.Screen name="settings/memory-search" options={{ title: 'Search by meaning' }} />
               <Stack.Screen name="settings/files" options={{ title: 'Files' }} />
-              <Stack.Screen name="usage" options={tab('usage', { title: 'Usage', ...top })} />
-              <Stack.Screen name="chats/files" options={{ title: 'Uploaded files', ...top }} />
+              <Stack.Screen name="usage" options={tab('usage', { ...largeBar, title: 'Usage', ...top })} />
+              <Stack.Screen name="chats/files" options={{ ...bar, title: 'Uploaded files', ...top }} />
               <Stack.Screen name="chats/agents" options={{ title: 'Subagents' }} />
               <Stack.Screen name="library/index" options={tab('library', { headerShown: false, ...full })} />
               <Stack.Screen name="library/file" options={{ headerShown: false, ...full }} />
               <Stack.Screen name="library/deleted" options={{ title: 'Deleted', ...top }} />
-              <Stack.Screen name="projects/index" options={tab('projects', { title: 'Projects', ...top })} />
+              <Stack.Screen name="projects/index" options={tab('projects', { ...bar, title: 'Projects', ...top })} />
               <Stack.Screen name="projects/[id]" options={{ title: '' }} />
               <Stack.Screen name="projects/chat" options={{ headerShown: false, ...full }} />
               {/* A popup on a desktop, as its form is short; a page on a phone. */}
               <Stack.Screen name="projects/edit" options={{ title: 'Edit project', ...dialog }} />
               <Stack.Screen name="projects/instructions" options={{ title: 'Instructions' }} />
-              <Stack.Screen name="agent/index" options={tab('agent', { title: 'Agent', ...(wide ? { headerBackVisible: false, headerLeft: agentBack } : null) })} />
+              <Stack.Screen name="agent/index" options={tab('agent', { ...bar, title: 'Agent', ...(wide ? { headerBackVisible: false, headerLeft: agentBack } : null) })} />
               <Stack.Screen name="agent/edit" options={{ title: 'Agent settings', ...dialog }} />
-              <Stack.Screen name="schedules/index" options={tab('schedules', { title: 'Schedules', ...top })} />
+              <Stack.Screen name="schedules/index" options={tab('schedules', { ...bar, title: 'Schedules', ...top })} />
               {/* A popup on a desktop, as the project form is. */}
               <Stack.Screen name="schedules/edit" options={{ title: 'New schedule', ...dialog }} />
-              <Stack.Screen name="schedules/[id]" options={{ title: '' }} />
+              <Stack.Screen name="schedules/[id]" options={{ ...bar, title: '' }} />
               {/* Workflows: the runs of the saved step plans, as the workbench's Workflows tab has them. */}
               {/* Full width: the workflow editor is a canvas; the list pages centre themselves. */}
-              <Stack.Screen name="workflows/index" options={tab('workflows', { title: 'Workflows', ...top, ...full })} />
-              <Stack.Screen name="skills/index" options={tab('skills', { title: 'Skills', headerShown: !wide, ...full })} />
-              <Stack.Screen name="skills/skill" options={{ title: '' }} />
+              <Stack.Screen name="workflows/index" options={tab('workflows', { ...bar, title: 'Workflows', ...top, ...full })} />
+              <Stack.Screen name="skills/index" options={tab('skills', { ...largeBar, title: 'Skills', headerShown: !wide, ...full })} />
+              <Stack.Screen name="skills/skill" options={{ ...bar, title: '' }} />
               <Stack.Screen name="skills/found" options={{ title: '' }} />
               <Stack.Screen name="skills/edit" options={{ title: '' }} />
-              <Stack.Screen name="skills/install" options={{ presentation: 'modal', title: 'Install skills', ...dialog }} />
+              <Stack.Screen name="skills/install" options={{ ...sheet, presentation: 'modal', title: 'Install skills', ...dialog }} />
               <Stack.Screen name="plugins/index" options={tab('plugins', { headerShown: false, ...full })} />
               <Stack.Screen name="plugins/list" options={{ headerShown: false }} />
               <Stack.Screen name="plugins/plugin" options={{ headerShown: false }} />

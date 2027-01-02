@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 import { buildAgentGroups, createAgentCache, type AgentGroup } from '@/lib/agentGroups';
 import { friendlyModelName } from '@/lib/modelNames';
@@ -16,6 +16,7 @@ import { useSettings } from '@/store/settings';
 import { useWorkbench } from '@/store/workbench';
 import { Markdown } from './Markdown';
 import { NestedScroll } from './NestedScroll';
+import { PageStack } from './PageStack';
 import { QuestionCard } from './QuestionCard';
 import { ToolCall } from './ToolCall';
 
@@ -273,13 +274,13 @@ export function SubagentsView({
 
   if (!conversationId) return <Empty title="Subagents" detail="Open a chat to follow its subagents and review their results." />;
   if (!opened) return null;
-  if (node) {
-    return (
-      <ChatWorking.Provider value={working}>
-        <AgentDetail conversationId={conversationId} node={node} onSelect={onSelect} />
-      </ChatWorking.Provider>
-    );
-  }
+  // How far down the tree of agents the page is, so going back up comes in from the other side.
+  const paged = (id: string, depth: number, page: ReactNode) => (
+    <PageStack id={id} depth={depth}>
+      <ChatWorking.Provider value={working}>{page}</ChatWorking.Provider>
+    </PageStack>
+  );
+  if (node) return paged(node.key, 1 + depthOf(groups.flatMap((g) => g.nodes), node.key), <AgentDetail conversationId={conversationId} node={node} onSelect={onSelect} />);
   if (!groups.length) {
     return <Empty title="No subagents yet" detail="When this chat delegates a task, you can follow its steps and read the result here." />;
   }
@@ -288,8 +289,7 @@ export function SubagentsView({
   const live = groups.reduce((n, g) => n + runningIn(g.nodes, working), 0);
   const shown = onlyRunning ? groups.map((g) => ({ ...g, nodes: filterRunning(g.nodes, working) })).filter((g) => g.nodes.length) : groups;
 
-  return (
-    <ChatWorking.Provider value={working}>
+  return paged('', 0,
     <ScrollView style={styles.flex} contentContainerStyle={styles.list}>
       <View style={[styles.listHeader, { backgroundColor: colors.surface }]}>
         {[false, true].map((running) => {
@@ -318,8 +318,17 @@ export function SubagentsView({
       ))}
       {onlyRunning && !shown.length && <Text style={[styles.summary, { color: colors.textTertiary }]}>No subagents running. Select All to review past tasks.</Text>}
     </ScrollView>
-    </ChatWorking.Provider>
   );
+}
+
+/** How many agents are above this one, or -1 when it isn't among them. */
+function depthOf(nodes: AgentNode[], key: string): number {
+  for (const n of nodes) {
+    if (n.key === key) return 0;
+    const below = depthOf(n.children, key);
+    if (below >= 0) return below + 1;
+  }
+  return -1;
 }
 
 function filterRunning(nodes: AgentNode[], working?: boolean): AgentNode[] {

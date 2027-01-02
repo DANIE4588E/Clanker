@@ -37,7 +37,7 @@ export default function ToolsScreen() {
   const phoneOn = usePhoneService();
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       {!tools && (
         <Text style={[styles.notice, { color: colors.textTertiary }]}>
           Files & code is off, so models get none of these tools. Turn it on in Settings.

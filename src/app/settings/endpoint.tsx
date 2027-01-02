@@ -283,7 +283,7 @@ export default function EndpointScreen() {
             ),
         }}
       />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {!existing && (
           <>
             <Label>Quick start</Label>

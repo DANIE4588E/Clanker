@@ -22,7 +22,7 @@ export default function SubagentsScreen() {
   const active = tools && parallelism > 0;
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text style={[styles.intro, { color: colors.textTertiary }]}>
         Models can hand parts of a task to subagents: other agents that start with a fresh context, work on their own with
         the same tools and workspace, and report back. Several can work at once. Watch them from a reply&apos;s agent rows, or

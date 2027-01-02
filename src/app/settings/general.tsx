@@ -41,7 +41,7 @@ export default function GeneralScreen() {
   const memoryCount = useMemory((s) => s.memories.filter((m) => !m.projectId).length);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Section title="Chats">
         <Row
           icon="edit-3"

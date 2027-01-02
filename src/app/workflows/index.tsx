@@ -1,5 +1,6 @@
 import { useLocalSearchParams } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { Platform, StyleSheet, View } from 'react-native';
 import { WorkflowPanel } from '@/components/WorkflowPanel';
 import { useTheme } from '@/lib/theme';
 import { useChats } from '@/store/chats';
@@ -12,6 +13,8 @@ import { useUI } from '@/store/ui';
  */
 export default function WorkflowsScreen() {
   const { colors } = useTheme();
+  // An iPhone's header is see-through (see AppRoot), and the editor's canvas has to start below it.
+  const header = useHeaderHeight();
   const { runId, chatId, projectId, workflowId } = useLocalSearchParams<{
     runId?: string;
     chatId?: string;
@@ -26,7 +29,7 @@ export default function WorkflowsScreen() {
   const chat = chatId || undefined;
   const project = projectId || chatProject || newChatProject || undefined;
   return (
-    <View style={[styles.screen, { backgroundColor: colors.background }]}>
+    <View style={[styles.screen, { backgroundColor: colors.background }, Platform.OS === 'ios' && { paddingTop: header }]}>
       {/* Opened again for another run or workflow, it starts over on that one. */}
       <WorkflowPanel
         key={`${chat ?? ''}:${project ?? ''}:${runId ?? ''}:${workflowId ?? ''}`}

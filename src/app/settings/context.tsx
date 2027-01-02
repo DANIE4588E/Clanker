@@ -42,7 +42,7 @@ export default function ContextScreen() {
   const { trigger, target } = useSettings((s) => s.compression);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Text style={[styles.intro, { color: colors.textTertiary }]}>
         Once a chat fills the model&apos;s context budget past the point set below, long tool outputs are
         set aside first, then the oldest messages are condensed. The model can still get them back when it needs them.

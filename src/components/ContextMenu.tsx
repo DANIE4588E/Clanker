@@ -1,12 +1,14 @@
 import Feather from '@expo/vector-icons/Feather';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Fragment, useEffect, useState } from 'react';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import { Image, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useWideLayout } from '@/lib/layout';
+import { entering, leaving } from '@/lib/motion';
 import { popupRadius, useTheme } from '@/lib/theme';
+import { GlassFill, liquidGlass } from './Glass';
 
 /** A glyph, or a picture (an app's icon, by URL or data URL). */
 export type MenuIcon = { feather: keyof typeof Feather.glyphMap } | { mci: keyof typeof MaterialCommunityIcons.glyphMap } | { image: string };
@@ -37,8 +39,8 @@ const MARGIN = 16;
 const SEPARATOR = 17;
 const DESKTOP_SEPARATOR = 11;
 
-const ENTER = { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) };
-const EXIT = { duration: 120, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
+const ENTER = entering(200);
+const EXIT = leaving(120);
 
 export function MenuGlyph({ icon, size, color }: { icon: MenuIcon; size: number; color: string }) {
   return 'image' in icon ? (
@@ -104,10 +106,13 @@ export function ContextMenu({
   const top = below ? point.y + 4 : Math.max(insets.top + MARGIN, point.y - height - 4);
   const left = Math.min(Math.max(MARGIN, point.x - (wide ? 4 : 40)), screen.width - width - MARGIN);
 
+  // Glass can't fade, so it melts away by itself and only the rows on it fade.
   const cardStyle = useAnimatedStyle(() => ({
-    opacity: open.value,
+    opacity: liquidGlass ? 1 : open.value,
     transform: [{ scale: reduceMotion ? 1 : 0.92 + 0.08 * open.value }],
   }));
+
+  const rowsStyle = useAnimatedStyle(() => ({ opacity: liquidGlass ? open.value : 1 }));
 
   if (!shown) return null;
   return (
@@ -119,13 +124,15 @@ export function ContextMenu({
           styles.card,
           wide && styles.cardDesktop,
           { top, left, width, backgroundColor: wide ? colors.popover : colors.surface, borderColor: wide ? colors.popoverBorder : colors.border },
+          liquidGlass && styles.cardGlass,
           scrolls && { height },
           // Grows from the pressed point.
           { transformOrigin: [point.x - left, below ? 0 : height, 0] },
           cardStyle,
         ]}
       >
-        <ScrollView scrollEnabled={scrolls} showsVerticalScrollIndicator={scrolls} bounces={false} style={styles.rows}>
+        <GlassFill radius={24} visible={!!anchor} />
+        <Animated.ScrollView scrollEnabled={scrolls} showsVerticalScrollIndicator={scrolls} bounces={false} style={[styles.rows, rowsStyle]}>
         {shown.items.map((item) => {
           const color = item.destructive ? colors.danger : colors.text;
           const row = (
@@ -165,7 +172,7 @@ export function ContextMenu({
             </Fragment>
           );
         })}
-        </ScrollView>
+        </Animated.ScrollView>
       </Animated.View>
     </Modal>
   );
@@ -192,6 +199,7 @@ const styles = StyleSheet.create({
     shadowRadius: 20,
     shadowOffset: { width: 0, height: 10 },
   },
+  cardGlass: { backgroundColor: 'transparent', borderWidth: 0, shadowOpacity: 0 },
   rows: { flexGrow: 0, flexShrink: 1 },
   row: { height: ROW, flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 20 },
   rowDesktop: { height: DESKTOP_ROW, gap: 10, paddingHorizontal: 10, marginHorizontal: DESKTOP_PAD, borderRadius: popupRadius.row },

@@ -3,18 +3,19 @@ import { Image } from 'expo-image';
 import { memo, useEffect, useState } from 'react';
 import { FlatList, Linking, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { faviconUrl, siteName, type Site, type SourceEntry } from '@/lib/sources';
 import { useSheetInset } from '@/lib/layout';
+import { entering, leaving } from '@/lib/motion';
 import { useTheme } from '@/lib/theme';
 
 // Chips shown before "N more"; a lone extra chip is shown rather than hidden behind "1 more".
 const FIRST_CHIPS = 3;
 
-const ENTER = { duration: 260, easing: Easing.bezier(0.23, 1, 0.32, 1) };
-const EXIT = { duration: 180, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
+const ENTER = entering(260);
+const EXIT = leaving(180);
 // A drag down past this, or a fling, closes the sheet.
 const DISMISS_DRAG = 120;
 

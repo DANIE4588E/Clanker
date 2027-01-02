@@ -62,6 +62,7 @@ import { EffortSlider } from '@/components/EffortSlider';
 import { promptNewProject } from '@/components/ChatMenu';
 import { ModelMenu } from '@/components/desktop/ModelMenu';
 import { FileIcon } from '@/components/FileIcon';
+import { GlassFill, liquidGlass } from '@/components/Glass';
 import { LineIcon, type LineIconName } from '@/components/LineIcon';
 import { HorizontalScroll } from '@/components/HorizontalScroll';
 import { measureInOverlay } from '@/components/OverlayHost';
@@ -74,6 +75,7 @@ import { useImagePaste } from '@/components/useImagePaste';
 import { useWebFileAttach } from '@/components/useWebFileAttach';
 import { notify } from '@/components/Dialogs';
 import { useWideLayout } from '@/lib/layout';
+import { WITH_KEYBOARD } from '@/lib/motion';
 import { useTheme } from '@/lib/theme';
 import type { ContextUsage } from '@/lib/usage';
 import { useChats } from '@/store/chats';
@@ -105,7 +107,8 @@ const TOOLBAR_PAD = 8;
 const MODE_SLOT_MAX = 220;
 const COLLAPSED = { margin: 36, padLeft: TOOLBAR_PAD + BUTTON + 2, padRight: TOOLBAR_PAD + BUTTON + 8, padBottom: 0 };
 const EXPANDED = { margin: 12, padLeft: 16, padRight: 16, padBottom: ROW - 6 };
-const TWEEN = { duration: 80, easing: Easing.bezier(0.2, 0, 0, 1) };
+// An iPhone's box opens along with its keyboard.
+const TWEEN = Platform.OS === 'ios' ? WITH_KEYBOARD : { duration: 80, easing: Easing.bezier(0.2, 0, 0, 1) };
 const TOOLBAR_GAP = 4;
 // The visible space wanted between neighbouring toolbar icons once expanded. The effort gauge is
 // drawn well inside its round button while the two meters fill their boxes, so equal box gaps
@@ -209,6 +212,8 @@ type Props = {
   keyboardVisible: boolean;
   /** The dock is out of view, so its overlays should be closed too. */
   hidden: boolean;
+  /** Faded out behind the effort slider: its glass goes too, as glass can't be made see-through. */
+  faded?: boolean;
   /** Shown when the selected model takes an effort level. On a desktop it opens a card on the
    *  composer to pick the level with (onChange); on a phone onPress opens the dock's slider. */
   effort?: { levels: string[]; level: string; defaultLevel?: string; onPress?: () => void; onChange?: (level: string) => void };
@@ -291,6 +296,7 @@ export function Composer({
   onContinue,
   keyboardVisible,
   hidden,
+  faded = false,
   effort,
   context,
   quota,
@@ -1125,8 +1131,9 @@ export function Composer({
         ref={box}
         // The box grows as lines are added; the list above it moves up with it.
         onLayout={typedOpen ? () => measureBox() : undefined}
-        style={[styles.box, { backgroundColor: colors.composer }, boxMargins, boxStyle, tray && styles.overTray]}
+        style={[styles.box, liquidGlass ? styles.glassBox : { backgroundColor: colors.composer }, boxMargins, boxStyle, tray && styles.overTray]}
       >
+        <GlassFill radius={ROW / 2} visible={!faded} />
         {/* What the reply waits on the user for, answered without leaving the input. */}
         <NeedsYouStrip conversationId={loading ? null : conversationId} />
         {dragging && (
@@ -1549,6 +1556,8 @@ function useWebAutoGrow(input: RefObject<TextInputInstance | null>, text: string
 
 const styles = StyleSheet.create({
   box: { borderRadius: ROW / 2, overflow: 'hidden' },
+  // Unclipped, for the glass's own shadow.
+  glassBox: { overflow: 'visible' },
   dropHint: {
     position: 'absolute',
     top: 0,

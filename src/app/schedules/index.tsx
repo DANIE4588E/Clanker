@@ -32,6 +32,7 @@ export default function SchedulesScreen() {
         }}
       />
       <FlatList
+        contentInsetAdjustmentBehavior="automatic"
         data={list}
         keyExtractor={(s) => s.id}
         contentContainerStyle={styles.content}

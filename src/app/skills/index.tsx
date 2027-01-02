@@ -102,7 +102,7 @@ export default function SkillsScreen() {
   }
 
   return (
-    <ScrollView
+    <ScrollView contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: colors.background }}
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"

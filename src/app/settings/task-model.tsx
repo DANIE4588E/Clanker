@@ -124,7 +124,7 @@ export default function TaskModelScreen() {
   const valid = resolveTaskModel(endpoints, chosen) ? chosen : null;
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Stack.Screen options={{ title: copy.screen }} />
       <Text style={[styles.intro, { color: colors.textTertiary }]}>{copy.intro}</Text>
 

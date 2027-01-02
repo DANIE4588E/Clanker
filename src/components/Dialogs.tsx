@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { create } from 'zustand';
 import { DIALOG_MAX, useWideLayout } from '@/lib/layout';
 import { popupRadius, useTheme } from '@/lib/theme';
@@ -68,10 +68,25 @@ const dismiss = () => {
   open?.onDismiss?.();
 };
 
-export const confirm = (opts: Omit<Confirm, 'kind'> & Dismissable) => show({ kind: 'confirm', ...opts });
+/**
+ * An iPhone shows confirmations and notices in the system's own alert. That can't be closed from
+ * here, so the function returned does nothing; the user answers it.
+ */
+const systemAlert = (opts: Omit<Confirm, 'kind'> & Dismissable) => {
+  // One asking takes the place of any dialog of ours, as another of ours would.
+  dismiss();
+  Alert.alert(opts.title, opts.message, [
+    ...(opts.noCancel ? [] : [{ text: opts.cancelLabel ?? 'Cancel', style: 'cancel' as const, onPress: opts.onCancel ?? opts.onDismiss }]),
+    { text: opts.confirmLabel, style: opts.destructive ? 'destructive' : 'default', onPress: opts.onConfirm },
+  ]);
+  return () => {};
+};
+
+export const confirm = (opts: Omit<Confirm, 'kind'> & Dismissable) =>
+  Platform.OS === 'ios' ? systemAlert(opts) : show({ kind: 'confirm', ...opts });
 /** A notice with an OK button. */
 export const notify = (title: string, message?: string) =>
-  show({ kind: 'confirm', title, message, confirmLabel: 'OK', noCancel: true, onConfirm: () => {} });
+  confirm({ title, message, confirmLabel: 'OK', noCancel: true, onConfirm: () => {} });
 export const prompt = (opts: Omit<Prompt, 'kind'>) => show({ kind: 'prompt', ...opts });
 export const choose = (opts: Omit<Choose, 'kind'> & Dismissable) => show({ kind: 'choose', ...opts });
 
@@ -246,7 +261,7 @@ function Button({
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'center', padding: 28 },
   // Kept to a readable width on a tablet or desktop window rather than spanning it.
-  dialog: { width: '100%', maxWidth: DIALOG_MAX, alignSelf: 'center', borderRadius: 24, padding: 22, gap: 14, borderWidth: StyleSheet.hairlineWidth, maxHeight: '80%' },
+  dialog: { width: '100%', maxWidth: DIALOG_MAX, alignSelf: 'center', borderRadius: Platform.OS === 'ios' ? 32 : 24, padding: 22, gap: 14, borderWidth: StyleSheet.hairlineWidth, maxHeight: '80%' },
   dialogWide: {
     maxWidth: 420,
     borderRadius: popupRadius.dialog + 2,

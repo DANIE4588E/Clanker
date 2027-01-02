@@ -83,7 +83,7 @@ export default function DesktopScreen() {
   }
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Section title="When the window closes" footer={ON_CLOSE_FOOTERS[view.onClose]}>
         <View style={styles.segment}>
           <SegmentedControl options={ON_CLOSE} value={view.onClose} onChange={(onClose) => void save({ onClose })} />

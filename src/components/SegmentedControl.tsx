@@ -12,6 +12,13 @@ const SIZES = { md: { radius: 12, pad: 3, thumb: 9, padV: 8, font: 14 }, sm: { r
 
 type Option<T extends string> = { value: T; label: string; icon?: keyof typeof Feather.glyphMap };
 
+export type SegmentedControlProps<T extends string> = {
+  options: Option<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  size?: keyof typeof SIZES;
+};
+
 /**
  * A pill track whose thumb slides to the chosen option. The thumb moves by transform rather than
  * by position so the slide stays on Reanimated's fast path instead of relaying out every frame;
@@ -22,12 +29,7 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   size = 'md',
-}: {
-  options: Option<T>[];
-  value: T;
-  onChange: (value: T) => void;
-  size?: keyof typeof SIZES;
-}) {
+}: SegmentedControlProps<T>) {
   const { colors } = useTheme();
   const s = SIZES[size];
   const index = Math.max(0, options.findIndex((o) => o.value === value));

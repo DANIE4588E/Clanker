@@ -9,6 +9,7 @@ import { useTheme } from '@/lib/theme';
 import { useNav } from '@/store/nav';
 import { useUI } from '@/store/ui';
 import { useWorkbench } from '@/store/workbench';
+import { blurredDrawers } from './DrawerBackdrop';
 import { MenuBars } from './SectionIcon';
 import { Sidebar } from './Sidebar';
 
@@ -70,11 +71,11 @@ export function SidebarDrawer({ children }: { children: ReactNode }) {
       onOpen={() => useUI.getState().setDrawerOpen(true)}
       onClose={() => useUI.getState().setDrawerOpen(false)}
       drawerPosition="left"
-      drawerType={wide ? 'front' : 'slide'}
+      drawerType={wide || blurredDrawers ? 'front' : 'slide'}
       swipeEnabled={here && (open || SWIPED.includes(path)) && !workbenchOpen && !effortOpen && !webTouch && !hScrollTouch}
       swipeEdgeWidth={width / 2}
-      drawerStyle={{ width: Math.min(width * 0.85, 360), backgroundColor: colors.sidebar, ...(wide ? { display: 'none' } : null) }}
-      overlayStyle={{ backgroundColor: colors.overlay }}
+      drawerStyle={{ width: blurredDrawers ? width : Math.min(width * 0.85, 360), backgroundColor: blurredDrawers ? 'transparent' : colors.sidebar, ...(wide ? { display: 'none' } : null) }}
+      overlayStyle={{ backgroundColor: blurredDrawers ? 'transparent' : colors.overlay }}
       overlayAccessibilityLabel="Close sidebar"
       renderDrawerContent={() => sidebar}
     >

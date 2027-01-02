@@ -81,7 +81,7 @@ export default function LocalRepoScreen() {
     : [];
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Stack.Screen options={{ title: repoTitle(id) }} />
       <Text style={[styles.repo, { color: colors.textTertiary }]} selectable>
         {id}

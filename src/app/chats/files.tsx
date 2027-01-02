@@ -40,7 +40,7 @@ export default function ChatFilesScreen() {
   };
 
   return (
-    <FlatList
+    <FlatList contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: colors.background }}
       contentContainerStyle={styles.content}
       data={uploads}

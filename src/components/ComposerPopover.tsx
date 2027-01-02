@@ -1,16 +1,18 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { BackHandler, Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native';
-import Animated, { Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { GlassFill, liquidGlass } from '@/components/Glass';
 import { OverlayPortal } from '@/components/OverlayHost';
 import { EFFORT_AMBIENT } from '@/lib/effortTheme';
 import { useWideLayout } from '@/lib/layout';
+import { entering, leaving } from '@/lib/motion';
 import { popupRadius, useTheme } from '@/lib/theme';
 import { useSettings } from '@/store/settings';
 
 // Same motion as the attach menu: a quick ease-out in, a shorter exit.
-const ENTER = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1) };
-const EXIT = { duration: 140, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
+const ENTER = entering(220);
+const EXIT = leaving(140);
 const CARD_WIDTH = 320;
 
 type Props = {
@@ -95,12 +97,15 @@ export function ComposerPopover({ visible, right, left, bottom, top, width: card
   }, [visible]);
 
   const cardStyle = useAnimatedStyle(() => ({
-    opacity: open.value,
+    // Glass can't fade: it melts away by itself, and only what's on it fades.
+    opacity: liquidGlass ? 1 : open.value,
     transform: [
       { translateY: interpolate(open.value, [0, 1], reduceMotion ? [8, 0] : [0, 0]) },
       { scale: interpolate(open.value, [0, 1], reduceMotion ? [1, 1] : [0.92, 1]) },
     ],
   }));
+
+  const contentStyle = useAnimatedStyle(() => ({ opacity: liquidGlass ? open.value : 1 }));
 
   if (!mounted) return null;
   const width = Math.min(cardWidth ?? CARD_WIDTH, (maxWidth ?? Dimensions.get('window').width) - 24);
@@ -133,11 +138,13 @@ export function ComposerPopover({ visible, right, left, bottom, top, width: card
             flush && styles.flush,
             clip && styles.clip,
             { backgroundColor: background ?? (wide ? colors.popover : colors.surface), borderColor: wide ? colors.popoverBorder : colors.border },
+            liquidGlass && styles.cardGlass,
             lit && { borderColor: ambient.border, shadowColor: ambient.glow, boxShadow: `0 0 24px ${ambient.glow}` },
           ]}
         >
+          <GlassFill radius={22} visible={visible} />
           {backdrop}
-          {children}
+          {liquidGlass ? <Animated.View style={contentStyle}>{children}</Animated.View> : children}
         </View>
       </Animated.View>
     </OverlayPortal>
@@ -154,6 +161,7 @@ const styles = StyleSheet.create({
   cardWide: { borderRadius: popupRadius.menu + 2, padding: 16, borderWidth: 1, shadowOpacity: 0.28, shadowRadius: 20, shadowOffset: { width: 0, height: 10 } },
   flush: { padding: 0, overflow: 'hidden' },
   clip: { overflow: 'hidden' },
+  cardGlass: { backgroundColor: 'transparent', borderWidth: 0, shadowOpacity: 0, overflow: 'visible' },
   card: {
     borderRadius: 22,
     padding: 18,

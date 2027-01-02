@@ -8,9 +8,11 @@ import { BrandIcon, type BrandId } from './BrandIcon';
 import { WorkbenchToggle } from './desktop/workbench';
 import { MenuBars } from './SectionIcon';
 import { useTheme } from '@/lib/theme';
+import type { Conversation } from '@/store/chats';
+import type { MenuItem } from './ContextMenu';
 import { desktopConfig } from '@/platform/desktop';
 
-type Props = {
+export type ChatHeaderProps = {
   title: string;
   /** Opens the sidebar; shown when there is no `onBack`. */
   onMenu?: () => void;
@@ -19,6 +21,9 @@ type Props = {
   onTitle?: () => void;
   /** Given on a started chat: opens its menu, below the point given (the button's bottom right). */
   onMore?: (anchor: { x: number; y: number }) => void;
+  /** On an iPhone the menu is the system's, built from the chat's actions, in place of `onMore`. */
+  chatId?: string | null;
+  chatMenu?: (chat: Conversation) => MenuItem[];
   /** Memory is off for this chat (or the one about to be started). */
   memoryOff?: boolean;
   /** Given on a new chat: flips memory for it, in place of the menu button. */
@@ -33,7 +38,7 @@ type Props = {
   chatTitle?: string;
 };
 
-export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, onToggleMemory, backend, brand, desktop, chatTitle }: Props) {
+export function ChatHeader({ title, onMenu, onBack, onTitle, onMore, memoryOff, onToggleMemory, backend, brand, desktop, chatTitle }: ChatHeaderProps) {
   const { colors } = useTheme();
   const collapsed = useUI((s) => s.sidebarCollapsed);
   const moreRef = useRef<HostInstance>(null);

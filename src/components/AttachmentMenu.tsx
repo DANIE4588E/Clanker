@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
-  Easing,
   Extrapolation,
   interpolate,
   useAnimatedStyle,
@@ -11,9 +10,11 @@ import Animated, {
 } from 'react-native-reanimated';
 import type { SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { GlassFill, liquidGlass } from '@/components/Glass';
 import { LineIcon, type LineIconName } from '@/components/LineIcon';
 import { OverlayPortal } from '@/components/OverlayHost';
 import type { Colors } from '@/lib/theme';
+import { entering, leaving } from '@/lib/motion';
 import { popupRadius, useTheme } from '@/lib/theme';
 import { useWideLayout } from '@/lib/layout';
 
@@ -29,8 +30,8 @@ const ITEMS: { key: AttachAction; icon: LineIconName; label: string }[] = [
 const SLASH_ITEMS: { key: AttachAction; icon: LineIconName; label: string }[] = [{ key: 'plugins', icon: 'plug', label: 'Plugins' }];
 
 // Enter: strong ease-out so the card feels instant; exit: shorter, dismissal should be snappy.
-const ENTER = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1) };
-const EXIT = { duration: 140, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
+const ENTER = entering(220);
+const EXIT = leaving(140);
 // Fraction of the master progress each row trails the one before it, for a light cascade.
 const ROW_STAGGER = 0.18;
 
@@ -91,12 +92,15 @@ export function AttachmentMenu({ visible, x, bottom, onPick, onClose, slash = fa
 
   // One master value drives everything, so reversing mid-open retargets smoothly.
   const cardStyle = useAnimatedStyle(() => ({
-    opacity: open.value,
+    // Glass can't fade: it melts away by itself, and only what's on it fades.
+    opacity: liquidGlass ? 1 : open.value,
     transform: [
       { translateY: interpolate(open.value, [0, 1], reduceMotion ? [8, 0] : [0, 0]) },
       { scale: interpolate(open.value, [0, 1], reduceMotion ? [1, 1] : [0.92, 1]) },
     ],
   }));
+
+  const contentStyle = useAnimatedStyle(() => ({ opacity: liquidGlass ? open.value : 1 }));
 
   if (!mounted) return null;
   const rows = slash ? [...ITEMS, ...SLASH_ITEMS] : ITEMS;
@@ -120,8 +124,11 @@ export function AttachmentMenu({ visible, x, bottom, onPick, onClose, slash = fa
             styles.card,
             wide && styles.cardWide,
             { backgroundColor: wide ? colors.popover : colors.surface, borderColor: wide ? colors.popoverBorder : colors.border },
+            liquidGlass && styles.cardGlass,
           ]}
         >
+          <GlassFill radius={26} visible={visible} />
+          <Animated.View style={contentStyle}>
           {rows.map((item, i) => (
             <Row
               key={item.key}
@@ -141,6 +148,7 @@ export function AttachmentMenu({ visible, x, bottom, onPick, onClose, slash = fa
               wide={wide}
             />
           ))}
+          </Animated.View>
         </View>
       </Animated.View>
     </OverlayPortal>
@@ -225,6 +233,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 12 },
     elevation: 16,
   },
+  cardGlass: { backgroundColor: 'transparent', borderWidth: 0, shadowOpacity: 0 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

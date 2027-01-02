@@ -96,7 +96,7 @@ export default function SkillScreen() {
   const fromWeb = !!skill.origin && /^https?:\/\//.test(skill.origin);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Stack.Screen
         options={{
           title: skill.name,

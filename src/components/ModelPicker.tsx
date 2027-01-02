@@ -17,6 +17,7 @@ import { QuotaLines } from './SubscriptionUsageCard';
 import { brandOfBackendKind, brandOfEndpoint, brandOfModel, friendlyModelName } from '@/lib/modelNames';
 import { favoriteModelKey, favoritePairKey, withFavorites } from '@/lib/favoriteModels';
 import { useWideLayout } from '@/lib/layout';
+import { entering, leaving } from '@/lib/motion';
 import { useTheme } from '@/lib/theme';
 import { useSectionUsage } from '@/lib/useSectionUsage';
 import { groupByProvider, groupLabel, isModelHidden, modelGroup, modelInGroup, modelProvider } from '@/lib/remote/types';
@@ -43,8 +44,8 @@ type Props = {
 
 const BACKEND_LABELS = { hermes: 'Hermes', harness: 'DeepSeek Harness' } as const;
 
-const ENTER = { duration: 260, easing: Easing.bezier(0.23, 1, 0.32, 1) };
-const EXIT = { duration: 180, easing: Easing.bezier(0.3, 0, 0.8, 0.6) };
+const ENTER = entering(260);
+const EXIT = leaving(180);
 /** The share of the screen it opens at, the same whichever backend's models it shows. */
 const SHEET_HEIGHT = 0.6;
 
@@ -867,6 +868,8 @@ function MoveArrows({ name, index, count, onMove }: { name: string; index: numbe
   );
 }
 
+const SHEET_RADIUS = Platform.OS === 'ios' ? 36 : 24;
+
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   sheet: {
@@ -874,8 +877,8 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: SHEET_RADIUS,
+    borderTopRightRadius: SHEET_RADIUS,
     borderWidth: StyleSheet.hairlineWidth,
   },
   handle: { paddingTop: 8, paddingBottom: 4 },

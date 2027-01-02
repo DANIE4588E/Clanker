@@ -117,7 +117,7 @@ export default function UsageScreen() {
   const colorOf = breakdown === 'models' ? modelColor : providerColor;
 
   return (
-    <ScrollView
+    <ScrollView contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: colors.background }}
       contentContainerStyle={[styles.content, { paddingBottom: bottom + 32 }]}
     >

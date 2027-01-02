@@ -31,7 +31,7 @@ export default function SubagentModelsScreen() {
   };
 
   return (
-    <ScrollView style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: colors.background }} contentContainerStyle={styles.content}>
       <Stack.Screen options={{ title: choosing ? 'Models agents may choose' : 'Default subagent model' }} />
       <Text style={[styles.intro, { color: colors.textTertiary }]}>
         {choosing

@@ -24,6 +24,7 @@ import { useSubscriptionQuota } from '@/lib/useSubscriptionQuota';
 import { Composer, composerGrowth, type ComposerModel } from './Composer';
 import { EdgeFade } from './EdgeFade';
 import { EffortAmbient } from './EffortAmbient';
+import { liquidGlass } from './Glass';
 import { EffortSlider } from './EffortSlider';
 import { ChatStatus } from './ChatStatus';
 import { SwarmCard } from './SwarmCard';
@@ -32,7 +33,8 @@ import { QueuedMessages } from './QueuedMessages';
 import { useChatOrchestrator, orchestratorLabel } from './ModelPicker';
 import { setChatRun, useRun } from '@/lib/devices/runs';
 import { useOutgoing } from '@/lib/devices/sending';
-import { useWideLayout } from '@/lib/layout';
+import { floatingGap, useWideLayout } from '@/lib/layout';
+import { entering } from '@/lib/motion';
 
 // Effort panel backdrop: a solid wash of background from just above the label down to the
 // screen bottom, with a fade of VEIL_FADE above it, so text behind the panel drops out.
@@ -41,10 +43,34 @@ const VEIL_FADE = 120;
 // Room under the slider for its glow (a 22px blur + 3px spread) over the keyboard, where the
 // veil below the panel would otherwise paint across the glow's lower half.
 const GLOW_ROOM = 28;
-const EFFORT_FADE = { duration: 160 };
-const DOCK_SLIDE = { duration: 180, easing: Easing.out(Easing.cubic) };
+const EFFORT_FADE = { duration: Platform.OS === 'ios' ? 240 : 160 };
+// How far up the glass box its fade reaches.
+const GLASS_FADE = 26;
+const DOCK_SLIDE = Platform.OS === 'ios' ? entering(220) : { duration: 180, easing: Easing.out(Easing.cubic) };
+// Between the box and the keyboard.
+const KEYBOARD_GAP = 8;
 /** How far the composer's fade reaches past it into the content above. */
 export const COMPOSER_FADE = 28;
+
+/**
+ * The gap under the composer with the keyboard closed, and how much of it goes as the composer
+ * expands. On an iPhone the gap closes along with the box's expansion; elsewhere it changes at once.
+ */
+export function useDockGap() {
+  const insets = useSafeAreaInsets();
+  const wide = useWideLayout();
+  // The tab bar, where there is one, has the system bar's space already, and only wants a little air.
+  // Without it: clear of the system bar, plus some air. A home indicator has air of its own around it.
+  const tabBar = useBelowScreen() > insets.bottom;
+  const resting = tabBar ? KEYBOARD_GAP : liquidGlass && insets.bottom ? floatingGap(insets.bottom) : Math.max(insets.bottom, 8) + 12;
+  return { resting, closing: Platform.OS === 'ios' && !wide ? resting - KEYBOARD_GAP : 0 };
+}
+
+/** How much taller the dock stands at a given progress than with its composer collapsed (`closing` from useDockGap). */
+export function dockGrowth(progress: number, closing: number) {
+  'worklet';
+  return composerGrowth(progress) - closing * progress;
+}
 
 // Keeps the keyboard height so the over-keyboard effort panel can sit just above it.
 function useKeyboard() {
@@ -291,10 +317,14 @@ export function ComposerDock({
     },
   );
 
+  const { resting: restingGap, closing } = useDockGap();
   // The parent pads for the keyboard. Travel past that padding and the dock's full height.
   const dockStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: slide.get() * (dockHeight.get() + keyboardHeight.get()) }],
+    ...(closing ? { paddingBottom: restingGap - closing * progress.get() } : null),
   }));
+  // The fade under the box moves down as the gap closes.
+  const fadeStyle = useAnimatedStyle(() => ({ transform: [{ translateY: liquidGlass ? closing * progress.get() : 0 }] }));
 
   // The slider lives in an over-keyboard layer (its own window on top of the IME), so the
   // keyboard stays up underneath it, the veil paints across it, and every touch hits the
@@ -347,7 +377,11 @@ export function ComposerDock({
     glowFade.set(withTiming(pageGlow ? 1 : 0, { duration: pageGlow ? 340 : 180, easing: Easing.out(Easing.cubic) }));
   }, [pageGlow, glowFade]);
   const glowFadeStyle = useAnimatedStyle(() => ({ opacity: glowFade.value }));
-  const fadeFrame = fadeBleed ? [StyleSheet.absoluteFill, { left: -fadeBleed, right: -fadeBleed }] : StyleSheet.absoluteFill;
+  // The slider's layer covers the whole window, the tab bar included, so it counts from the window's foot.
+  const panelBottom = keyboardVisible ? keyboard.height + KEYBOARD_GAP : restingGap + (belowScreen > insets.bottom ? belowScreen : 0);
+  const bottomPad = keyboardVisible && !closing ? KEYBOARD_GAP : restingGap;
+  // A glass box needs the messages behind it to show, so there only what's below its middle fades.
+  const fadeFrame = liquidGlass ? [styles.glassFade, { height: bottomPad + GLASS_FADE }] : fadeBleed ? [StyleSheet.absoluteFill, { left: -fadeBleed, right: -fadeBleed }] : StyleSheet.absoluteFill;
 
   // Picking "Ask Clanker" on some text opens the box to ask about it.
   const quoteCount = quotes.length;
@@ -390,13 +424,6 @@ export function ComposerDock({
     if (hidden) input.current?.blur();
   }, [hidden]);
 
-  // The gap under the composer with the keyboard closed: clear of the system bar, plus some air.
-  // The tab bar, where there is one, has the system bar's space already, and only wants a little air.
-  const restingGap = belowScreen > insets.bottom ? 8 : Math.max(insets.bottom, 8) + 12;
-  // The slider's layer covers the whole window, the tab bar included, so it counts from the window's foot.
-  const panelBottom = keyboardVisible ? keyboard.height + 8 : restingGap + (belowScreen > insets.bottom ? belowScreen : 0);
-  const bottomPad = keyboardVisible ? 8 : restingGap;
-
   return (
     <>
       {/* Floats over the bottom of the content; what scrolls under it fades out into the
@@ -411,7 +438,7 @@ export function ComposerDock({
           // Mid-animation sizes race the UI thread; the layout after it settles is exact.
           const p = progress.get();
           if (p > 0 && p < 1) return;
-          onBaseHeight(Math.round(height - composerGrowth(p)));
+          onBaseHeight(Math.round(height - dockGrowth(p, closing)));
         }}
         style={[
           styles.area,
@@ -423,9 +450,13 @@ export function ComposerDock({
           dockStyle,
         ]}
       >
-        {heroTop == null && !noFade && <EdgeFade solid="bottom" style={fadeFrame} />}
         {heroTop == null && !noFade && (
-          <Animated.View pointerEvents="none" style={[fadeFrame, glowFadeStyle]}>
+          <Animated.View pointerEvents="none" style={[fadeFrame, fadeStyle]}>
+            <EdgeFade solid="bottom" style={StyleSheet.absoluteFill} />
+          </Animated.View>
+        )}
+        {heroTop == null && !noFade && (
+          <Animated.View pointerEvents="none" style={[fadeFrame, glowFadeStyle, fadeStyle]}>
             <EdgeFade solid="bottom" color={pageGlowEdgeColor(scheme, colors.background, 'bottom')} style={StyleSheet.absoluteFill} />
           </Animated.View>
         )}
@@ -497,6 +528,7 @@ export function ComposerDock({
             // Its popovers live in the root overlay, so they'd float over a page pushed on top
             // (the desktop's Library, say) unless closed while this screen isn't the one showing.
             hidden={dockHidden || !focused}
+            faded={showEffort}
             effort={
               effort
                 ? wide
@@ -621,6 +653,7 @@ export function turnEffort(state: Parameters<typeof resolveEffort>[0], ref: (Mod
 
 const styles = StyleSheet.create({
   area: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingTop: COMPOSER_FADE },
+  glassFade: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   // The overlay host is stretched to the full screen by its native side; children fill it.
   overlay: { flex: 1 },
   scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
