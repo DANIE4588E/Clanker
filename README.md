@@ -2,6 +2,8 @@
 
 A ChatGPT-style chat app for iOS and Android (Expo + React Native) that talks to **your own endpoints**.
 
+This is the stable branch. Current development, including remote agent backends, is on [`dev`](https://github.com/danielyongzx1/Clanker/tree/dev). The standalone Harness Desktop plugin lives in [`dsh-clanker-bridge`](https://github.com/danielyongzx1/dsh-clanker-bridge).
+
 Supported API formats:
 
 | Format | Example base URL |
@@ -162,6 +164,12 @@ Common flags (pass after `--`):
 - `--overwrite` – overwrite existing APKs of the same names instead of auto-numbering (`-2`, `-3`, …)
 - `--allow-debug-key` – copy APKs signed with the public debug key anyway (see below)
 - `--dry-run` – preview commands and output paths without building
+
+### iPhone builds
+
+Every push to `main` builds the iPhone app and sends it to TestFlight: [.github/workflows/ios.yml](.github/workflows/ios.yml) starts it, and Expo's Macs build it with the `production` profile in `eas.json`. Pushes that only change Markdown, `desktop/` or `previews/` are skipped. Run it by hand from the repository's **Actions** tab, or from a computer signed in to the Expo account with `npx eas-cli@latest build --platform ios --profile production --auto-submit`.
+
+The Apple certificate and App Store Connect key stay with Expo. GitHub needs one secret, an [access token](https://expo.dev/settings/access-tokens) of an Expo account that can build the project in `app.json` (`gh secret set EXPO_TOKEN`); without it the workflow builds nothing and says so. Apple takes plain version numbers only, so `1.3.0-beta.59` is `1.3.0` in TestFlight and the build number tells the betas apart.
 
 ### Release signing
 
